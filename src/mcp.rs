@@ -1110,7 +1110,8 @@ async fn handle_mcp_request_for_surface_inner(
                 server_mcp_apps_enabled,
             ));
             if surface.is_cli_like() {
-                payload["instructions"] = cli::initialize_instructions(default_project);
+                payload["instructions"] =
+                    cli::initialize_instructions_for_surface(surface, default_project);
             }
             if surface == request_policy::McpSurface::ZxczV1 {
                 attach_zxcz_v1_capabilities(&mut payload, runtime);
@@ -1120,7 +1121,8 @@ async fn handle_mcp_request_for_surface_inner(
         "initialize" if !stateless_2026 => {
             let mut payload = protocol::legacy_initialize_payload(&request.params);
             if surface.is_cli_like() {
-                payload["instructions"] = cli::initialize_instructions(default_project);
+                payload["instructions"] =
+                    cli::initialize_instructions_for_surface(surface, default_project);
             }
             if surface == request_policy::McpSurface::ZxczV1 {
                 attach_zxcz_v1_capabilities(&mut payload, runtime);

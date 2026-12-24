@@ -352,17 +352,43 @@ impl ToolRuntime {
                     Ok(scope) => scope,
                     Err(reason) => return review_changes_failure(&project, reason),
                 };
-                let summary_result = self
-                    .git_review_summary_for_scope(
-                        resolved_project.clone(),
-                        resolved_project.clone(),
-                        &scope,
-                    )
-                    .await;
+                let scope_duration_ms = elapsed_ms(metadata_started);
+                let source = super::git_review_snapshot::committed_source_identity(&scope);
+                let summary_fut = async {
+                    let started = Instant::now();
+                    let res = self
+                        .git_review_summary_for_scope(
+                            resolved_project.clone(),
+                            resolved_project.clone(),
+                            &scope,
+                        )
+                        .await;
+                    (res, elapsed_ms(started))
+                };
+                let diff_fut = async {
+                    let started = Instant::now();
+                    let res = self
+                        .git_review_diff_page(
+                            resolved_project.clone(),
+                            paths.clone(),
+                            max_hunks,
+                            max_hunk_lines,
+                            max_page_bytes,
+                            None,
+                            &source,
+                        )
+                        .await;
+                    (res, elapsed_ms(started))
+                };
+                let ((summary_result, summary_ms), (diff, diff_page_duration_ms)) =
+                    tokio::join!(summary_fut, diff_fut);
+                let metadata_duration_ms = scope_duration_ms.saturating_add(summary_ms);
                 if !summary_result.success {
                     return summary_result;
                 }
-                let metadata_duration_ms = elapsed_ms(metadata_started);
+                if !diff.success {
+                    return diff;
+                }
                 let symbol_observation_attempted = summary_result
                     .output
                     .get("files")
@@ -375,23 +401,6 @@ impl ToolRuntime {
                             )
                         })
                     });
-                let source = super::git_review_snapshot::committed_source_identity(&scope);
-                let diff_started = Instant::now();
-                let diff = self
-                    .git_review_diff_page(
-                        resolved_project.clone(),
-                        paths.clone(),
-                        max_hunks,
-                        max_hunk_lines,
-                        max_page_bytes,
-                        None,
-                        &source,
-                    )
-                    .await;
-                let diff_page_duration_ms = elapsed_ms(diff_started);
-                if !diff.success {
-                    return diff;
-                }
                 let partial = summary_result
                     .output
                     .pointer("/coverage/partial")
@@ -444,17 +453,43 @@ impl ToolRuntime {
                     Ok(scope) => scope,
                     Err(reason) => return review_changes_failure(&project, reason),
                 };
-                let summary_result = self
-                    .git_review_summary_for_scope(
-                        resolved_project.clone(),
-                        resolved_project.clone(),
-                        &scope,
-                    )
-                    .await;
+                let scope_duration_ms = elapsed_ms(metadata_started);
+                let source = super::git_review_snapshot::committed_source_identity(&scope);
+                let summary_fut = async {
+                    let started = Instant::now();
+                    let res = self
+                        .git_review_summary_for_scope(
+                            resolved_project.clone(),
+                            resolved_project.clone(),
+                            &scope,
+                        )
+                        .await;
+                    (res, elapsed_ms(started))
+                };
+                let diff_fut = async {
+                    let started = Instant::now();
+                    let res = self
+                        .git_review_diff_page(
+                            resolved_project.clone(),
+                            paths.clone(),
+                            max_hunks,
+                            max_hunk_lines,
+                            max_page_bytes,
+                            None,
+                            &source,
+                        )
+                        .await;
+                    (res, elapsed_ms(started))
+                };
+                let ((summary_result, summary_ms), (diff, diff_page_duration_ms)) =
+                    tokio::join!(summary_fut, diff_fut);
+                let metadata_duration_ms = scope_duration_ms.saturating_add(summary_ms);
                 if !summary_result.success {
                     return summary_result;
                 }
-                let metadata_duration_ms = elapsed_ms(metadata_started);
+                if !diff.success {
+                    return diff;
+                }
                 let symbol_observation_attempted = summary_result
                     .output
                     .get("files")
@@ -467,23 +502,6 @@ impl ToolRuntime {
                             )
                         })
                     });
-                let source = super::git_review_snapshot::committed_source_identity(&scope);
-                let diff_started = Instant::now();
-                let diff = self
-                    .git_review_diff_page(
-                        resolved_project.clone(),
-                        paths.clone(),
-                        max_hunks,
-                        max_hunk_lines,
-                        max_page_bytes,
-                        None,
-                        &source,
-                    )
-                    .await;
-                let diff_page_duration_ms = elapsed_ms(diff_started);
-                if !diff.success {
-                    return diff;
-                }
                 let partial = summary_result
                     .output
                     .pointer("/coverage/partial")
@@ -515,7 +533,7 @@ impl ToolRuntime {
                     diff.output,
                     metadata_duration_ms,
                     diff_page_duration_ms,
-                    4 + u64::from(symbol_observation_attempted),
+                    3 + u64::from(symbol_observation_attempted),
                 )
             }
         };

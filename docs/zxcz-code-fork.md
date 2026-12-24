@@ -73,22 +73,26 @@ relying on sparsified model fields.
 
 ### 2.3 Direct tools on `tools/list` and gateway compatibility
 
-`zxcz-v1` directly exposes **19 core tools** on `tools/list` (each preserving
-its `project` property in `inputSchema`, omitting `_wc` and `outputSchema`):
+`zxcz-v1` directly exposes **19 tools** on `tools/list` when no default
+project is set (**18** when `X-WebCodex-MCP-Project` is set, omitting
+`list_projects`). Each descriptor preserves its `project` property in
+`inputSchema` and omits `_wc`, `outputSchema`, and `_meta`:
 
-- **7 base direct tools** (shared with `cli`): `read_files`,
+- **6 base coding direct tools** (shared with `cli`): `read_files`,
   `search_project_texts`, `edit_project_files`, `run_shell`, `observe_jobs`,
-  `stop_job`, `read_tool_manifest`.
+  `stop_job`.
 - **12 `zxcz-v1` extra direct tools**: `list_project_files`,
   `read_project_overview`, `get_git_status`, `write_project_file`,
   `apply_patch`, `run_process`, `list_jobs`, `fence_execution_requests`,
   `review_changes`, `read_workspace_changes`, `read_git_log`, `read_git_blob`.
-- When `X-WebCodex-MCP-Project` is **not** set, `list_projects` is also exposed
-  directly.
-- Remaining admitted runtime tools remain callable through `call_runtime_tool`.
-- **Transition compatibility**: `X-WebCodex-MCP-Surface: cli` +
-  `call_runtime_tool` remains supported during rollout so existing `zxcz-code`
-  releases can migrate cleanly to `zxcz-v1`.
+- **`list_projects`**: exposed directly when `X-WebCodex-MCP-Project` is **not**
+  set.
+- `read_tool_manifest` and `call_runtime_tool` are omitted from `zxcz-v1`
+  `tools/list`.
+- **Transition compatibility**: `call_runtime_tool` remains callable during
+  rollout, and `X-WebCodex-MCP-Surface: cli` keeps `read_tool_manifest` +
+  `call_runtime_tool` unchanged so existing `zxcz-code` releases can migrate
+  cleanly to `zxcz-v1`.
 
 ### 2.4 Orthogonal execution & job state
 

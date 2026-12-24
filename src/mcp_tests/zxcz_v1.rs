@@ -173,15 +173,31 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
         "get_git_status",
     ];
 
-    // Without default project: all extra direct tools + list_projects are present.
+    // Without default project: exact 19 direct tools (12 model + list_projects + 6 workbench/Git).
+    // Meta/gateway tools (call_runtime_tool, read_tool_manifest) are omitted on zxcz-v1.
     let (status, listed) =
         post_surface(&service, Some("zxcz-v1"), None, "tools/list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools.len(),
+        19,
+        "zxcz-v1 without default project must expose exactly 19 tools: {:?}",
+        tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect::<Vec<_>>()
+    );
     assert!(
         tools.iter().any(|tool| tool["name"] == "list_projects"),
         "zxcz-v1 without default project should include list_projects"
     );
+    for omitted in ["call_runtime_tool", "read_tool_manifest"] {
+        assert!(
+            !tools.iter().any(|tool| tool["name"] == omitted),
+            "zxcz-v1 tools/list must omit '{omitted}'"
+        );
+    }
     for name in expected_extra {
         let tool = tools
             .iter()
@@ -199,15 +215,22 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
             tool.get("outputSchema").is_none(),
             "zxcz-v1 tool '{name}' should omit outputSchema matching cli"
         );
+        assert!(
+            tool.get("_meta").is_none(),
+            "zxcz-v1 tool '{name}' must not include _meta: {tool}"
+        );
     }
-    for name in crate::mcp::cli::DIRECT_TOOLS {
+    for name in crate::mcp::cli::DIRECT_TOOLS
+        .iter()
+        .filter(|name| **name != "read_tool_manifest")
+    {
         assert!(
             tools.iter().any(|tool| tool["name"] == *name),
             "zxcz-v1 tools/list missing base direct tool '{name}'"
         );
     }
 
-    // With default project: list_projects is omitted, while extra direct tools retain project property.
+    // With default project: list_projects is omitted (18 tools), while extra direct tools retain project property.
     let (status, with_default) = post_surface(
         &service,
         Some("zxcz-v1"),
@@ -218,6 +241,7 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
     .await;
     assert_eq!(status, StatusCode::OK, "{with_default}");
     let default_tools = with_default["result"]["tools"].as_array().unwrap();
+    assert_eq!(default_tools.len(), 18);
     assert!(!default_tools
         .iter()
         .any(|tool| tool["name"] == "list_projects"));
@@ -232,11 +256,17 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
         );
     }
 
-    // CLI surface must still keep DIRECT_TOOLS unchanged (extra tools not directly listed).
+    // CLI surface must still keep DIRECT_TOOLS (including read_tool_manifest) and call_runtime_tool unchanged.
     let (status, cli_listed) =
         post_surface(&service, Some("cli"), None, "tools/list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{cli_listed}");
     let cli_tools = cli_listed["result"]["tools"].as_array().unwrap();
+    for retained in ["call_runtime_tool", "read_tool_manifest"] {
+        assert!(
+            cli_tools.iter().any(|tool| tool["name"] == retained),
+            "cli tools/list must keep transition tool '{retained}'"
+        );
+    }
     for name in expected_extra {
         assert!(
             !cli_tools.iter().any(|tool| tool["name"] == name),
@@ -535,7 +565,8 @@ async fn zxcz_v1_read_tool_manifest_returns_projected_manifest_without_blocked_k
     let runtime = Arc::new(test_runtime());
     let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
 
-    let (status, body) = post_surface(
+    // Direct read_tool_manifest is no longer exposed on zxcz-v1.
+    let (_status, direct_denied) = post_surface(
         &service,
         Some("zxcz-v1"),
         None,
@@ -544,6 +575,28 @@ async fn zxcz_v1_read_tool_manifest_returns_projected_manifest_without_blocked_k
             "name": "read_tool_manifest",
             "arguments": {
                 "tool_name": "read_git_blob"
+            }
+        }),
+    )
+    .await;
+    assert!(
+        direct_denied.get("error").is_some(),
+        "direct read_tool_manifest must be rejected on zxcz-v1: {direct_denied}"
+    );
+
+    // Transition compatibility via call_runtime_tool continues to serve projected manifest.
+    let (status, body) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        None,
+        "tools/call",
+        json!({
+            "name": "call_runtime_tool",
+            "arguments": {
+                "tool": "read_tool_manifest",
+                "arguments": {
+                    "tool_name": "read_git_blob"
+                }
             }
         }),
     )

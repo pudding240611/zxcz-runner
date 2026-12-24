@@ -181,18 +181,25 @@ fn process_preparation_fence_controls_effects_and_start_notification() {
 fn bounded_search_fast_poll_only_applies_during_initial_window() {
     use super::execution::child_poll_interval;
 
-    for (bounded, elapsed_ms, expected_ms) in [
-        (false, 0, 50),
-        (false, 50, 50),
-        (true, 0, 10),
-        (true, 99, 10),
-        (true, 100, 50),
-        (true, 500, 50),
-    ] {
-        assert_eq!(
-            child_poll_interval(bounded, Duration::from_millis(elapsed_ms)),
-            Duration::from_millis(expected_ms),
-        );
+    for bounded in [false, true] {
+        for (elapsed_ms, expected_ms) in [
+            (0, 1),
+            (14, 1),
+            (15, 3),
+            (74, 3),
+            (75, 10),
+            (249, 10),
+            (250, 25),
+            (999, 25),
+            (1000, 50),
+            (5000, 50),
+        ] {
+            assert_eq!(
+                child_poll_interval(bounded, Duration::from_millis(elapsed_ms)),
+                Duration::from_millis(expected_ms),
+                "bounded={bounded} elapsed_ms={elapsed_ms}"
+            );
+        }
     }
 }
 

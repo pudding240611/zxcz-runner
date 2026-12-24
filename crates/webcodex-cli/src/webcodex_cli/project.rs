@@ -14,6 +14,8 @@ use super::{
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct ProjectFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) registration_incarnation: Option<String>,
     pub(crate) id: String,
     pub(crate) path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,6 +289,7 @@ pub(crate) fn resolve_project(
     Ok((
         project_path,
         ProjectFile {
+            registration_incarnation: Some(uuid::Uuid::new_v4().to_string()),
             id,
             path: canonical_project.to_string_lossy().to_string(),
             shell_profile: None,
@@ -2240,5 +2243,35 @@ mod tests {
         assert_eq!(first.id, "demo");
         assert!(second.id.starts_with("demo-"), "{}", second.id);
         assert_ne!(first.id, second.id);
+    }
+
+    #[test]
+    fn newly_registered_project_writes_stable_registration_incarnation() {
+        let tmp = canonical_test_tempdir();
+        let root = tmp.path().join("root");
+        let project = root.join("smoke");
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let first = register_existing_project(&registry, &project, &[root.clone()], false, None)
+            .unwrap()
+            .0;
+        let raw_first = std::fs::read_to_string(&first.record_path).unwrap();
+        let parsed_first: toml::Value = toml::from_str(&raw_first).unwrap();
+        let incarnation = parsed_first
+            .get("registration_incarnation")
+            .and_then(toml::Value::as_str)
+            .expect("registration_incarnation must be written at top level");
+        let parsed_uuid = uuid::Uuid::parse_str(incarnation).expect("valid UUID");
+        assert_eq!(parsed_uuid.get_version_num(), 4);
+
+        let second = register_existing_project(&registry, &project, &[root], false, None)
+            .unwrap()
+            .0;
+        assert!(second.already_registered);
+        assert_eq!(
+            std::fs::read_to_string(&second.record_path).unwrap(),
+            raw_first
+        );
     }
 }

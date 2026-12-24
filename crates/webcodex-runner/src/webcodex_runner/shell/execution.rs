@@ -2,11 +2,17 @@
 
 use super::*;
 
-/// Keep the short-lived bounded-search hot path responsive without increasing
-/// polling work for ordinary commands or long-running searches.
-pub(super) fn child_poll_interval(bounded_search: bool, elapsed: Duration) -> Duration {
-    if bounded_search && elapsed < Duration::from_millis(100) {
+/// Ramp subprocess exit polling quickly for short commands while keeping long-
+/// running commands at the original 50ms ceiling.
+pub(super) fn child_poll_interval(_bounded_search: bool, elapsed: Duration) -> Duration {
+    if elapsed < Duration::from_millis(15) {
+        Duration::from_millis(1)
+    } else if elapsed < Duration::from_millis(75) {
+        Duration::from_millis(3)
+    } else if elapsed < Duration::from_millis(250) {
         Duration::from_millis(10)
+    } else if elapsed < Duration::from_millis(1000) {
+        Duration::from_millis(25)
     } else {
         Duration::from_millis(50)
     }

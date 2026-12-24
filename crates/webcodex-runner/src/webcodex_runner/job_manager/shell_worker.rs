@@ -7,11 +7,16 @@ use super::lifecycle::{
 use super::*;
 
 const LOCAL_SHELL_FAST_POLL_WINDOW: Duration = Duration::from_millis(750);
-const LOCAL_SHELL_FAST_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 fn local_shell_poll_interval(step_elapsed: Duration) -> Duration {
-    if step_elapsed < LOCAL_SHELL_FAST_POLL_WINDOW {
-        LOCAL_SHELL_FAST_POLL_INTERVAL
+    if step_elapsed < Duration::from_millis(15) {
+        Duration::from_millis(1)
+    } else if step_elapsed < Duration::from_millis(75) {
+        Duration::from_millis(3)
+    } else if step_elapsed < Duration::from_millis(250) {
+        Duration::from_millis(10)
+    } else if step_elapsed < LOCAL_SHELL_FAST_POLL_WINDOW {
+        Duration::from_millis(25)
     } else {
         Duration::from_millis(JOB_UPDATE_INTERVAL_MS)
     }
@@ -24,22 +29,24 @@ mod fast_poll_tests {
     #[test]
     fn short_shell_steps_poll_quickly_and_long_steps_keep_the_existing_cadence() {
         assert_eq!(JOB_UPDATE_INTERVAL_MS, 250);
-        assert_eq!(
-            local_shell_poll_interval(Duration::ZERO),
-            Duration::from_millis(25)
-        );
-        assert_eq!(
-            local_shell_poll_interval(Duration::from_millis(749)),
-            Duration::from_millis(25)
-        );
-        assert_eq!(
-            local_shell_poll_interval(Duration::from_millis(750)),
-            Duration::from_millis(JOB_UPDATE_INTERVAL_MS)
-        );
-        assert_eq!(
-            local_shell_poll_interval(Duration::from_secs(60)),
-            Duration::from_millis(JOB_UPDATE_INTERVAL_MS)
-        );
+        for (elapsed_ms, expected_ms) in [
+            (0, 1),
+            (14, 1),
+            (15, 3),
+            (74, 3),
+            (75, 10),
+            (249, 10),
+            (250, 25),
+            (749, 25),
+            (750, JOB_UPDATE_INTERVAL_MS),
+            (60_000, JOB_UPDATE_INTERVAL_MS),
+        ] {
+            assert_eq!(
+                local_shell_poll_interval(Duration::from_millis(elapsed_ms)),
+                Duration::from_millis(expected_ms),
+                "elapsed_ms={elapsed_ms}"
+            );
+        }
     }
 }
 

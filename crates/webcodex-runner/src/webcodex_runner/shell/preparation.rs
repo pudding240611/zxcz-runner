@@ -163,7 +163,15 @@ pub(super) fn run_prepare_command(
                         )),
                     };
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                let elapsed = start.elapsed();
+                let sleep_for = if elapsed < Duration::from_millis(20) {
+                    Duration::from_millis(1)
+                } else if elapsed < Duration::from_millis(100) {
+                    Duration::from_millis(5)
+                } else {
+                    Duration::from_millis(20)
+                };
+                std::thread::sleep(sleep_for);
             }
             Err(e) => {
                 let cleanup = terminate_child_process_tree(&mut child).err();

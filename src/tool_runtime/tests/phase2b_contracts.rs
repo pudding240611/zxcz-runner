@@ -754,6 +754,189 @@ fn review_changes_commit_scope_handles_real_root_single_and_merge_commits() {
     assert_eq!(exact_scope.insertions, 1);
 }
 
+#[test]
+fn single_hop_commit_scope_command_matches_root_single_and_merge_policies() {
+    use crate::tool_runtime::git_committed::committed_single_commit_scope_command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init", "-b", "main"]);
+
+    std::fs::write(repo.join("root.txt"), "one\ntwo\n").unwrap();
+    run_git(repo, &["add", "root.txt"]);
+    run_git(repo, &["commit", "-m", "root"]);
+    let root_sha = run_git(repo, &["rev-parse", "HEAD"]);
+
+    std::fs::write(repo.join("main.txt"), "main-line\n").unwrap();
+    run_git(repo, &["add", "main.txt"]);
+    run_git(repo, &["commit", "-m", "main-change"]);
+    let main_sha = run_git(repo, &["rev-parse", "HEAD"]);
+
+    run_git(repo, &["checkout", "-b", "side", &root_sha]);
+    std::fs::write(repo.join("side.txt"), "side-1\nside-2\n").unwrap();
+    run_git(repo, &["add", "side.txt"]);
+    run_git(repo, &["commit", "-m", "side-change"]);
+    let side_sha = run_git(repo, &["rev-parse", "HEAD"]);
+
+    run_git(repo, &["checkout", "main"]);
+    run_git(repo, &["merge", "--no-ff", "side", "-m", "merge-side"]);
+    let merge_sha = run_git(repo, &["rev-parse", "HEAD"]);
+
+    // Root commit: ok with None, rejected with exact policy.
+    let root_ok = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&root_sha, None, None),
+        None,
+    );
+    let root_scope = parse_committed_git_scope(&root_ok).unwrap();
+    assert_eq!(root_scope.requested_base, EMPTY_GIT_TREE_SHA1);
+    assert_eq!(root_scope.requested_head, root_sha);
+    assert_eq!(root_scope.files_changed, 1);
+    assert_eq!(root_scope.insertions, 2);
+    let root_exact = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&root_sha, Some("exact"), None),
+        None,
+    );
+    assert!(
+        root_exact.contains("status=root_commit_has_no_parent"),
+        "{root_exact}"
+    );
+
+    // Ordinary single-parent commit: ok with None, mismatch with wrong parent.
+    let single_ok = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&main_sha, None, None),
+        None,
+    );
+    let single_scope = parse_committed_git_scope(&single_ok).unwrap();
+    assert_eq!(single_scope.requested_base, root_sha);
+    assert_eq!(single_scope.requested_head, main_sha);
+    assert_eq!(single_scope.files_changed, 1);
+    assert_eq!(single_scope.insertions, 1);
+    let single_mismatch = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&main_sha, None, Some(&side_sha)),
+        None,
+    );
+    assert!(
+        single_mismatch.contains("status=parent_commit_mismatch"),
+        "{single_mismatch}"
+    );
+
+    // Merge commit: policy matrix.
+    let merge_no_policy = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&merge_sha, None, None),
+        None,
+    );
+    assert!(
+        merge_no_policy.contains("status=merge_commit_parent_policy_required"),
+        "{merge_no_policy}"
+    );
+    let merge_fp = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&merge_sha, Some("first_parent"), None),
+        None,
+    );
+    let merge_fp_scope = parse_committed_git_scope(&merge_fp).unwrap();
+    assert_eq!(merge_fp_scope.requested_base, main_sha);
+    assert_eq!(merge_fp_scope.requested_head, merge_sha);
+    assert_eq!(merge_fp_scope.files_changed, 1);
+    assert_eq!(merge_fp_scope.insertions, 2);
+
+    let merge_exact_missing = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&merge_sha, Some("exact"), None),
+        None,
+    );
+    assert!(
+        merge_exact_missing.contains("status=merge_commit_parent_commit_required"),
+        "{merge_exact_missing}"
+    );
+    let merge_exact_wrong = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&merge_sha, Some("exact"), Some(&root_sha)),
+        None,
+    );
+    assert!(
+        merge_exact_wrong.contains("status=parent_commit_not_a_parent"),
+        "{merge_exact_wrong}"
+    );
+    let merge_exact_ok = run_posix_script(
+        repo,
+        &committed_single_commit_scope_command(&merge_sha, Some("exact"), Some(&side_sha)),
+        None,
+    );
+    let merge_exact_scope = parse_committed_git_scope(&merge_exact_ok).unwrap();
+    assert_eq!(merge_exact_scope.requested_base, side_sha);
+    assert_eq!(merge_exact_scope.requested_head, merge_sha);
+    assert_eq!(merge_exact_scope.files_changed, 1);
+    assert_eq!(merge_exact_scope.insertions, 1);
+
+    // Invalid parent_policy must fail closed identically on root and single-parent commits.
+    for sha in [&root_sha, &main_sha] {
+        let invalid_policy = run_posix_script(
+            repo,
+            &committed_single_commit_scope_command(sha, Some("bogus"), None),
+            None,
+        );
+        assert!(
+            invalid_policy.contains("status=invalid_parent_policy"),
+            "sha={sha}: {invalid_policy}"
+        );
+        assert_eq!(
+            parse_committed_git_scope(&invalid_policy),
+            Err("invalid_parent_policy")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn read_git_blob_fails_closed_when_base64_exits_nonzero_after_emitting_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    run_git(repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("hello.txt"), "hello world\n").unwrap();
+    run_git(repo, &["add", "hello.txt"]);
+    run_git(repo, &["commit", "-m", "init"]);
+    let head = run_git(repo, &["rev-parse", "HEAD"]);
+
+    let bin_dir = tempfile::tempdir().unwrap();
+    let fake_base64 = bin_dir.path().join("base64");
+    std::fs::write(
+        &fake_base64,
+        "#!/bin/sh\nprintf 'aGVsbG8gd29ybGQK'\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_base64, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let command = git_blob_read_command(&head, "hello.txt", None, None, 4096);
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&command)
+        .current_dir(repo)
+        .env("PATH", path_env)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stdout.contains("status=blob_unavailable"),
+        "nonzero base64 exit must fail closed even with complete output: {stdout}"
+    );
+    assert_eq!(parse_git_blob_output(&stdout), Err("blob_unavailable"));
+}
+
 #[cfg(unix)]
 #[test]
 fn read_git_blob_rejects_symlinks_invalid_utf8_without_iconv_binary_and_oversized_blobs() {

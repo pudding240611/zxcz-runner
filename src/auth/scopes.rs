@@ -139,6 +139,7 @@ pub(crate) fn oauth_scope_policy_for_runtime_tool(tool_name: &str) -> OAuthToolS
 /// Each security scheme is one sufficient way to authorize the tool: RequireAny
 /// therefore produces separate one-scope alternatives, while RequireAll keeps
 /// every required scope in one scheme. Unknown exposes no authorization hint.
+#[cfg(test)]
 pub(crate) fn oauth_mcp_security_scheme_scopes(tool_name: &str) -> Option<Vec<Vec<&'static str>>> {
     match oauth_scope_policy_for_runtime_tool(tool_name) {
         OAuthToolScopePolicy::Require(scope) => Some(vec![vec![scope]]),
@@ -347,8 +348,6 @@ mod tests {
             SCOPE_PROJECT_WRITE.to_string(),
             SCOPE_JOB_RUN.to_string(),
         ];
-        let mut oauth = AuthContext::new(super::super::context::AuthKind::OAuth2Token);
-        oauth.scopes = pat.scopes.clone();
         for path in [
             "/api/shell/run",
             "/api/shell/file",
@@ -362,9 +361,7 @@ mod tests {
                 oauth_route_scope_policy_for_path_method("POST", path),
                 OAuthRouteScopePolicy::Unknown,
             );
-            for auth in [&pat, &oauth] {
-                assert!(enforce_route_scope(auth, "POST", path).is_err(), "{path}");
-            }
+            assert!(enforce_route_scope(&pat, "POST", path).is_err(), "{path}");
         }
     }
 
@@ -372,37 +369,33 @@ mod tests {
     fn route_scope_enforcement_is_principal_neutral() {
         let mut pat = AuthContext::new(super::super::context::AuthKind::ApiToken);
         pat.scopes = vec![SCOPE_RUNTIME_READ.to_string()];
-        let mut oauth = AuthContext::new(super::super::context::AuthKind::OAuth2Token);
-        oauth.scopes = vec![SCOPE_RUNTIME_READ.to_string()];
         let shared = crate::auth::shared_key_context("scope-matrix");
         let bootstrap = crate::auth::bootstrap_context();
 
         for path in ["/api/runtime/status", "/api/tools/list"] {
-            for (label, auth) in [("pat", &pat), ("oauth", &oauth), ("shared", &shared)] {
+            for (label, auth) in [("pat", &pat), ("shared", &shared)] {
                 assert!(
                     enforce_route_scope(auth, "POST", path).is_ok(),
                     "{label} should honor runtime:read on {path}"
                 );
             }
         }
-        for (label, auth) in [("pat", &pat), ("oauth", &oauth)] {
-            assert_eq!(
-                enforce_route_scope(auth, "POST", "/api/projects/resolve-or-register"),
-                Err((
-                    Some(SCOPE_PROJECT_WRITE),
-                    "missing required scope: project:write".to_string()
-                )),
-                "{label} runtime:read must not access /api/projects/resolve-or-register"
-            );
-            assert_eq!(
-                enforce_route_scope(auth, "POST", "/api/users/me"),
-                Err((
-                    Some(SCOPE_ACCOUNT_MANAGE),
-                    "missing required scope: account:manage".to_string()
-                )),
-                "{label} runtime:read must not access /api/users/me"
-            );
-        }
+        assert_eq!(
+            enforce_route_scope(&pat, "POST", "/api/projects/resolve-or-register"),
+            Err((
+                Some(SCOPE_PROJECT_WRITE),
+                "missing required scope: project:write".to_string()
+            )),
+            "pat runtime:read must not access /api/projects/resolve-or-register"
+        );
+        assert_eq!(
+            enforce_route_scope(&pat, "POST", "/api/users/me"),
+            Err((
+                Some(SCOPE_ACCOUNT_MANAGE),
+                "missing required scope: account:manage".to_string()
+            )),
+            "pat runtime:read must not access /api/users/me"
+        );
         assert!(enforce_route_scope(&shared, "POST", "/api/projects/resolve-or-register").is_ok());
         assert_eq!(
             enforce_route_scope(&shared, "POST", "/api/users/me"),
@@ -535,54 +528,6 @@ mod tests {
     fn oauth_scope_policy_runtime_tool_scopes() {
         for (tool, policy) in [
             (
-                "list_tools",
-                OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
-            ),
-            (
-                "start_session",
-                OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
-            ),
-            (
-                "read_session_summary",
-                OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
-            ),
-            (
-                "update_session_context",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
-            ),
-            (
-                "close_session",
-                OAuthToolScopePolicy::Require(SCOPE_SESSION_COLLABORATE),
-            ),
-            (
-                "post_session_message",
-                OAuthToolScopePolicy::Require(SCOPE_SESSION_COLLABORATE),
-            ),
-            (
-                "list_session_messages",
-                OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
-            ),
-            (
-                "get_session_assignment",
-                OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
-            ),
-            (
-                "observe_session_messages",
-                OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
-            ),
-            (
-                "resolve_session_message",
-                OAuthToolScopePolicy::Require(SCOPE_SESSION_COLLABORATE),
-            ),
-            (
-                "complete_session_message",
-                OAuthToolScopePolicy::Require(SCOPE_SESSION_COLLABORATE),
-            ),
-            (
-                "read_session_discussion_summary",
-                OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
-            ),
-            (
                 "get_runtime_status",
                 OAuthToolScopePolicy::Require(SCOPE_RUNTIME_READ),
             ),
@@ -602,48 +547,8 @@ mod tests {
                 "write_project_file",
                 OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
             ),
-            (
-                "begin_artifact_upload",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
-            ),
-            (
-                "upload_artifact_chunk",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
-            ),
-            (
-                "finish_artifact_upload",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
-            ),
-            (
-                "abort_artifact_upload",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
-            ),
             ("run_shell", OAuthToolScopePolicy::Require(SCOPE_JOB_RUN)),
             ("stop_job", OAuthToolScopePolicy::Require(SCOPE_JOB_RUN)),
-            (
-                "start_agent_task_endpoint_continuation",
-                OAuthToolScopePolicy::RequireAll(&[
-                    SCOPE_COMMUNICATION_READ,
-                    SCOPE_COMMUNICATION_MANAGE,
-                ]),
-            ),
-            (
-                "start_agent_task_coding_run",
-                OAuthToolScopePolicy::RequireAll(&[
-                    SCOPE_COMMUNICATION_READ,
-                    SCOPE_COMMUNICATION_MANAGE,
-                    SCOPE_CODING_AGENT_RUN,
-                    SCOPE_PROJECT_WRITE,
-                ]),
-            ),
-            (
-                "reconcile_agent_task_coding_run",
-                OAuthToolScopePolicy::RequireAll(&[
-                    SCOPE_COMMUNICATION_READ,
-                    SCOPE_COMMUNICATION_MANAGE,
-                    SCOPE_CODING_AGENT_RUN,
-                ]),
-            ),
         ] {
             assert_eq!(oauth_scope_policy_for_runtime_tool(tool), policy, "{tool}");
         }
@@ -652,24 +557,9 @@ mod tests {
     #[test]
     fn oauth_route_policy_tool_scope_policy_matches_metadata_for_representative_tools() {
         for tool in [
-            "list_tools",
-            "start_session",
-            "read_session_summary",
-            "update_session_context",
-            "close_session",
-            "post_session_message",
-            "list_session_messages",
-            "observe_session_messages",
-            "resolve_session_message",
-            "complete_session_message",
-            "read_session_discussion_summary",
             "read_workspace_changes",
             "read_files",
             "write_project_file",
-            "begin_artifact_upload",
-            "upload_artifact_chunk",
-            "finish_artifact_upload",
-            "abort_artifact_upload",
             "run_shell",
         ] {
             let metadata = lookup_tool_metadata(tool).unwrap();
@@ -750,59 +640,10 @@ mod tests {
             );
         }
         for base in [SCOPE_PROJECT_WRITE, SCOPE_JOB_RUN, SCOPE_MCP_LOCAL] {
-            let mut auth = crate::auth::AuthContext::new(crate::auth::AuthKind::OAuth2Token);
+            let mut auth = crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken);
             auth.scopes = vec![base.to_string()];
             assert!(!auth.has_scope(SCOPE_CODING_AGENT_RUN), "{base}");
         }
-    }
-
-    #[test]
-    fn memory_scope_policy_and_lightweight_credential_classes_are_explicit() {
-        assert_eq!(
-            oauth_scope_policy_for_runtime_tool("search_memory"),
-            OAuthToolScopePolicy::RequireAll(MEMORY_READ_SCOPES)
-        );
-        assert_eq!(
-            oauth_scope_policy_for_runtime_tool("read_memory"),
-            OAuthToolScopePolicy::RequireAll(MEMORY_READ_SCOPES)
-        );
-        assert_eq!(
-            oauth_scope_policy_for_runtime_tool("set_memory"),
-            OAuthToolScopePolicy::RequireAll(MEMORY_MANAGE_SCOPES)
-        );
-        assert_eq!(
-            oauth_scope_policy_for_runtime_tool("delete_memory"),
-            OAuthToolScopePolicy::RequireAll(MEMORY_MANAGE_SCOPES)
-        );
-        assert!(KNOWN_SCOPES.contains(&SCOPE_MEMORY_READ));
-        assert!(KNOWN_SCOPES.contains(&SCOPE_MEMORY_MANAGE));
-
-        let direct = crate::auth::shared_key_context("memory-scope-contract");
-        assert!(direct.has_scope(SCOPE_MEMORY_READ));
-        assert!(direct.has_scope(SCOPE_MEMORY_MANAGE));
-        assert!(
-            crate::auth::shared_key::DIRECT_SHARED_KEY_MODEL_SCOPES.contains(&SCOPE_MEMORY_READ)
-        );
-        assert!(
-            crate::auth::shared_key::DIRECT_SHARED_KEY_MODEL_SCOPES.contains(&SCOPE_MEMORY_MANAGE)
-        );
-
-        for (label, auth) in [
-            ("open", crate::auth::open_anonymous_context()),
-            (
-                "project-credential",
-                crate::auth::shared_key::project_credential_context("wc_pgrant_memoryscope"),
-            ),
-        ] {
-            assert!(!auth.has_scope(SCOPE_MEMORY_READ), "{label}");
-            assert!(!auth.has_scope(SCOPE_MEMORY_MANAGE), "{label}");
-        }
-        assert!(
-            !crate::auth::project_share::PROJECT_SHARE_OAUTH_SCOPES.contains(&SCOPE_MEMORY_READ)
-        );
-        assert!(
-            !crate::auth::project_share::PROJECT_SHARE_OAUTH_SCOPES.contains(&SCOPE_MEMORY_MANAGE)
-        );
     }
 
     #[test]

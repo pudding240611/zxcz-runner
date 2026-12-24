@@ -74,48 +74,24 @@ pub(crate) enum StoreDomain {
     Accounts,
     Activity,
     AdminProjectLifecycle,
-    AgentTask,
-    AgentWait,
-    AgentWake,
-    ArtifactHandoff,
     Audit,
-    Communication,
     Core,
-    Goal,
     JobReceipts,
-    JobTerminalWait,
-    Memory,
-    ModelReference,
-    OAuth,
     ProjectReference,
     Schema,
-    WindowActivity,
-    Workbench,
 }
 
 impl StoreDomain {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 20] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Accounts,
         Self::Activity,
         Self::AdminProjectLifecycle,
-        Self::AgentTask,
-        Self::AgentWait,
-        Self::AgentWake,
-        Self::ArtifactHandoff,
         Self::Audit,
-        Self::Communication,
         Self::Core,
-        Self::Goal,
         Self::JobReceipts,
-        Self::JobTerminalWait,
-        Self::Memory,
-        Self::ModelReference,
-        Self::OAuth,
         Self::ProjectReference,
         Self::Schema,
-        Self::WindowActivity,
-        Self::Workbench,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -123,23 +99,11 @@ impl StoreDomain {
             Self::Accounts => "accounts",
             Self::Activity => "activity",
             Self::AdminProjectLifecycle => "admin_project_lifecycle",
-            Self::AgentTask => "agent_task",
-            Self::AgentWait => "agent_wait",
-            Self::AgentWake => "agent_wake",
-            Self::ArtifactHandoff => "artifact_handoff",
             Self::Audit => "audit",
-            Self::Communication => "communication",
             Self::Core => "core",
-            Self::Goal => "goal",
             Self::JobReceipts => "job_receipts",
-            Self::JobTerminalWait => "job_terminal_wait",
-            Self::Memory => "memory",
-            Self::ModelReference => "model_reference",
-            Self::OAuth => "oauth",
             Self::ProjectReference => "project_reference",
             Self::Schema => "schema",
-            Self::WindowActivity => "window_activity",
-            Self::Workbench => "workbench",
         }
     }
 }

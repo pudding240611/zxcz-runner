@@ -14,7 +14,6 @@ use super::{
     now_ts, RunnerFeature, RunnerRegistry, RunnerRegistryTelemetry,
     RunnerRequestCancellationReason, RUNNER_ONLINE_WINDOW_SECS,
 };
-use std::fmt;
 use std::time::Instant;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -22,7 +21,7 @@ use webcodex_core::runner_instruction::RunnerInstructionRequest;
 use webcodex_core::runner_operation::{
     RunnerFileOperation, RunnerInvocationMetadata, RunnerOperation, RunnerProcessOperation,
     RunnerProjectOperation, RunnerProjectOperationKind, RunnerScriptOperation,
-    RunnerShellOperation, RunnerSkillResourceOperation,
+    RunnerShellOperation,
 };
 use webcodex_core::runner_protocol::{
     RunnerConfigOperationRequest, RunnerRequest, ShellFileOpRequest, ShellJobContext,
@@ -39,56 +38,7 @@ use webcodex_core::runner_protocol::{
     RUNNER_CAPABILITY_FILE_WRITE, RUNNER_CAPABILITY_INTERNAL_POSIX_SCRIPT,
     RUNNER_CAPABILITY_STRUCTURED_FILE_DELETE, RUNNER_CAPABILITY_STRUCTURED_PROCESS_ARGV,
 };
-use webcodex_core::runner_skill::{RunnerSkillExecutionRequest, RunnerSkillRequest};
 use webcodex_core::workflow_session_contract::ExecutionShell;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EnqueueRunnerSkillError {
-    InvalidRequest {
-        message: String,
-    },
-    ExactRunnerUnavailable {
-        client_id: String,
-    },
-    ExactRunnerOffline {
-        client_id: String,
-    },
-    RunnerChanged {
-        client_id: String,
-    },
-    UnsupportedCapability {
-        client_id: String,
-        capability: &'static str,
-    },
-    DispatchUnavailable {
-        message: String,
-    },
-}
-
-impl fmt::Display for EnqueueRunnerSkillError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidRequest { message } | Self::DispatchUnavailable { message } => {
-                formatter.write_str(message)
-            }
-            Self::ExactRunnerUnavailable { .. } => {
-                formatter.write_str("exact Runner is unavailable")
-            }
-            Self::ExactRunnerOffline { .. } => {
-                formatter.write_str("exact Runner is offline; Skill request was not dispatched")
-            }
-            Self::RunnerChanged { .. } => {
-                formatter.write_str("stale Runner identity; Skill request was not dispatched")
-            }
-            Self::UnsupportedCapability { capability, .. } => write!(
-                formatter,
-                "skill_capability_unavailable: exact Runner does not support {capability}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for EnqueueRunnerSkillError {}
 
 pub(super) fn next_request_id() -> String {
     Uuid::new_v4().to_string()
@@ -391,10 +341,7 @@ impl RunnerRegistry {
         requested_by: String,
     ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
         validate_file_request(&body)?;
-        if matches!(
-            body.op.as_str(),
-            "read_project_artifact_export_chunk" | "skill_list_packages" | "skill_read_file"
-        ) {
+        if body.op == "read_project_artifact_export_chunk" {
             return Err(format!(
                 "{} is internal-only; generic file-op enqueue is forbidden",
                 body.op
@@ -431,25 +378,6 @@ impl RunnerRegistry {
             return self
                 .enqueue_apply_text_edits_with_occurrence(body, requested_by)
                 .await;
-        }
-        self.enqueue_validated_file_op(body, requested_by).await
-    }
-
-    /// Enqueue one read-only Skill filesystem primitive. Generic
-    /// `enqueue_file_op` callers cannot reach these operations; ToolRuntime calls
-    /// this method only after the authoritative model-surface/project gates
-    /// have resolved.
-    pub async fn enqueue_skill_file_op(
-        &self,
-        body: ShellFileOpRequest,
-        requested_by: String,
-    ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
-        validate_file_request(&body)?;
-        if !matches!(body.op.as_str(), "skill_list_packages" | "skill_read_file") {
-            return Err(format!(
-                "Skill file-op enqueue only accepts project Skill runtime ops (got {})",
-                body.op
-            ));
         }
         self.enqueue_validated_file_op(body, requested_by).await
     }
@@ -1168,99 +1096,6 @@ impl RunnerRegistry {
         Ok((request_id, rx))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn enqueue_skill_resource_execution(
-        &self,
-        client_id: String,
-        cwd: Option<String>,
-        request: RunnerSkillExecutionRequest,
-        timeout_secs: u64,
-        wait_timeout_secs: u64,
-        requested_by: String,
-    ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
-        self.enqueue_skill_resource_execution_typed(
-            client_id,
-            cwd,
-            request,
-            timeout_secs,
-            wait_timeout_secs,
-            requested_by,
-        )
-        .await
-        .map_err(|error| error.to_string())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn enqueue_skill_resource_execution_typed(
-        &self,
-        client_id: String,
-        cwd: Option<String>,
-        request: RunnerSkillExecutionRequest,
-        timeout_secs: u64,
-        wait_timeout_secs: u64,
-        requested_by: String,
-    ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), ExecutionAdmissionError> {
-        request
-            .validate()
-            .map_err(|error| format!("invalid Runner Skill execution request: {error}"))
-            .map_err(ExecutionAdmissionError::invalid_request)?;
-        if !(webcodex_core::runner_protocol::STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS
-            ..=webcodex_core::runner_protocol::STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS)
-            .contains(&timeout_secs)
-            || wait_timeout_secs == 0
-            || wait_timeout_secs > timeout_secs
-        {
-            return Err(ExecutionAdmissionError::invalid_request(
-                "invalid Runner Skill execution timeout".to_string(),
-            ));
-        }
-        let normalized_cwd = cwd.map(|cwd| cwd.trim().to_string());
-        if normalized_cwd.as_deref().is_some_and(|cwd| {
-            cwd.len() > webcodex_core::runner_protocol::PROCESS_CWD_MAX_BYTES || cwd.contains('\0')
-        }) {
-            return Err(ExecutionAdmissionError::invalid_request(
-                "invalid Runner Skill execution cwd".to_string(),
-            ));
-        }
-        let request_id = next_request_id();
-        let (tx, rx) = oneshot::channel();
-        let runner_request = encode_runner_operation(
-            &request_id,
-            &client_id,
-            requested_by,
-            RunnerOperation::RunSkillResource(RunnerSkillResourceOperation {
-                cwd: normalized_cwd,
-                request,
-                timeout_secs,
-            }),
-        )
-        .map_err(ExecutionAdmissionError::invalid_request)?;
-        let mut inner = self.inner.lock().await;
-        let Some(runner) = inner.runners.get(&client_id) else {
-            return Err(ExecutionAdmissionError::unknown_runner(client_id.clone()));
-        };
-        if !runner
-            .runner_features
-            .supports(RunnerFeature::SkillResourceExecution)
-        {
-            return Err(ExecutionAdmissionError::capability_unavailable(format!(
-                "capability_unavailable: runner {client_id} does not support {}",
-                webcodex_core::runner_protocol::RUNNER_CAPABILITY_SKILL_RESOURCE_EXECUTION
-            )));
-        }
-        enqueue_pending_request_locked(
-            self.telemetry.as_ref(),
-            &mut inner,
-            &client_id,
-            request_id.clone(),
-            runner_request,
-            Some(tx),
-            None,
-        )?;
-        notify_runner_locked(&inner, &client_id);
-        Ok((request_id, rx))
-    }
-
     /// Enqueue one WebCodex-generated POSIX program through the dedicated
     /// Runner runtime. This is not a caller shell escape hatch: the server
     /// selects the language and request kind, arguments are unavailable, and
@@ -1468,79 +1303,6 @@ impl RunnerRegistry {
             );
             pending.dispatched
         })
-    }
-
-    /// Enqueue one canonical Runner-local Skill request for one exact live Runner process.
-    /// Runtime and management capabilities are independent and revalidated at dequeue.
-    pub async fn enqueue_runner_skill_typed(
-        &self,
-        client_id: &str,
-        expected_runner_instance_id: &str,
-        operation: RunnerSkillRequest,
-        auth: Option<&crate::RunnerAccess>,
-        requested_by: String,
-    ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), EnqueueRunnerSkillError> {
-        operation
-            .validate()
-            .map_err(|_| EnqueueRunnerSkillError::InvalidRequest {
-                message: "invalid Runner Skill request".to_string(),
-            })?;
-        let required = operation.required_capability();
-        let request_id = next_request_id();
-        let (tx, rx) = oneshot::channel();
-        let request = encode_runner_operation(
-            &request_id,
-            client_id,
-            requested_by,
-            RunnerOperation::Skill(operation),
-        )
-        .map_err(|_| EnqueueRunnerSkillError::InvalidRequest {
-            message: "invalid Runner Skill request".to_string(),
-        })?;
-        let mut inner = self.inner.lock().await;
-        let runner = inner.runners.get(client_id).ok_or_else(|| {
-            EnqueueRunnerSkillError::ExactRunnerUnavailable {
-                client_id: client_id.to_string(),
-            }
-        })?;
-        assert_runner_access(auth, runner).map_err(|_| {
-            EnqueueRunnerSkillError::ExactRunnerUnavailable {
-                client_id: client_id.to_string(),
-            }
-        })?;
-        if runner.runner_instance_id != expected_runner_instance_id {
-            return Err(EnqueueRunnerSkillError::RunnerChanged {
-                client_id: client_id.to_string(),
-            });
-        }
-        if !runner.runner_features.supports(required) {
-            return Err(EnqueueRunnerSkillError::UnsupportedCapability {
-                client_id: client_id.to_string(),
-                capability: required.as_wire_name(),
-            });
-        }
-        if now_ts().saturating_sub(runner.last_seen) > RUNNER_ONLINE_WINDOW_SECS {
-            return Err(EnqueueRunnerSkillError::ExactRunnerOffline {
-                client_id: client_id.to_string(),
-            });
-        }
-        enqueue_pending_request_with_fence_locked(
-            self.telemetry.as_ref(),
-            &mut inner,
-            client_id,
-            request_id.clone(),
-            request,
-            Some(tx),
-            None,
-            PendingDispatchFence::Skill {
-                runner_instance_id: expected_runner_instance_id.to_string(),
-            },
-        )
-        .map_err(|error| EnqueueRunnerSkillError::DispatchUnavailable {
-            message: error.to_string(),
-        })?;
-        notify_runner_locked(&inner, client_id);
-        Ok((request_id, rx))
     }
 
     /// Enqueue one bounded first-class config operation against one exact live

@@ -1,4 +1,3 @@
-use crate::models::ActionEventWorkflowLinkRecord;
 use crate::{ActionEventRecord, ActionSessionRecord, Database};
 use salvo::prelude::*;
 use serde::Serialize;
@@ -80,28 +79,6 @@ pub struct ActionEventView {
     pub response_bytes: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkflowSessionRelation {
-    Recording,
-    WorkOnProject,
-}
-
-impl WorkflowSessionRelation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Recording => "recording",
-            Self::WorkOnProject => "work_on_project",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionAuditWorkflowLinkInput {
-    pub workflow_session_id: String,
-    pub relation: WorkflowSessionRelation,
-    pub project: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct ActionAuditEventInput {
     pub explicit_session_id: Option<String>,
@@ -149,7 +126,6 @@ pub struct ActionAuditEventInput {
     pub window_continuity_eligible: Option<bool>,
     pub window_meaningful: bool,
     pub recorder_gap_session_id: Option<String>,
-    pub workflow_links: Vec<ActionAuditWorkflowLinkInput>,
 }
 
 /// Compare exact successful Runner targets without storing raw inventory selectors.
@@ -436,17 +412,6 @@ fn record_action_event_inner(db: &Database, input: ActionAuditEventInput) -> any
             .recorder_gap_session_id
             .map(|value| trim_and_truncate(&value, 128)),
     };
-    let workflow_links = input
-        .workflow_links
-        .into_iter()
-        .map(|link| ActionEventWorkflowLinkRecord {
-            event_id: event_id.clone(),
-            workflow_session_id: trim_and_truncate(&link.workflow_session_id, 128),
-            workflow_session_relation: link.relation.as_str().to_string(),
-            project: link.project.map(|project| trim_and_truncate(&project, 512)),
-            linked_at_ms: window_ended_at_ms.unwrap_or_else(|| event.ended_at.saturating_mul(1000)),
-        })
-        .collect::<Vec<_>>();
 
     let (success_inc, failed_inc, timeout_inc) = match event.status.as_str() {
         "success" => (1, 0, 0),
@@ -455,7 +420,6 @@ fn record_action_event_inner(db: &Database, input: ActionAuditEventInput) -> any
     };
     db.append_action_event_and_update_session(
         &event,
-        &workflow_links,
         success_inc,
         failed_inc,
         timeout_inc,

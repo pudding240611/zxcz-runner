@@ -19,12 +19,6 @@ fn app_presentation_is_derived_without_granting_execution_or_host_review() {
             );
         }
     }
-    assert!(lookup_tool_definition("present_agent_continuation")
-        .unwrap()
-        .presents_app());
-    assert!(lookup_tool_definition("open_webcodex_workbench")
-        .unwrap()
-        .presents_app());
     assert!(!lookup_tool_definition("run_process")
         .unwrap()
         .presents_app());
@@ -40,7 +34,12 @@ fn object_tool_arguments_keep_null_normalization_and_required_fields() {
             serde_json::to_value(empty).unwrap()
         );
     }
-    for name in ["run_process", "run_shell", "read_files", "edit_project_files"] {
+    for name in [
+        "run_process",
+        "run_shell",
+        "read_files",
+        "edit_project_files",
+    ] {
         assert!(
             ToolCall::from_tool_name(name, Value::Null).is_err(),
             "{name}"
@@ -190,9 +189,9 @@ fn tool_definitions_drive_session_and_permission_policy() {
         runtime_tool_is_change_summary_like, runtime_tool_is_git_like, runtime_tool_is_read_like,
         runtime_tool_is_shell_like, runtime_tool_is_write_like, runtime_tool_permission_risk,
         runtime_tool_requires_explicit_business_session, runtime_tool_requires_permission,
-        runtime_tool_session_risk_class, tool_definitions, PERMISSION_RISK_ARTIFACT_WRITE,
-        PERMISSION_RISK_DESTRUCTIVE, PERMISSION_RISK_JOB, PERMISSION_RISK_PATCH,
-        PERMISSION_RISK_SHELL, PERMISSION_RISK_WRITE, TOOL_CATEGORY_GIT,
+        runtime_tool_session_risk_class, tool_definitions, PERMISSION_RISK_DESTRUCTIVE,
+        PERMISSION_RISK_JOB, PERMISSION_RISK_PATCH, PERMISSION_RISK_SHELL, PERMISSION_RISK_WRITE,
+        TOOL_CATEGORY_GIT,
     };
     use crate::tool_policy::lookup_tool_definition;
 
@@ -209,11 +208,6 @@ fn tool_definitions_drive_session_and_permission_policy() {
             ToolRisk::ProjectWrite,
         ),
         ("run_shell", ToolEffect::Execute, ToolRisk::JobRun),
-        (
-            "post_conversation_message",
-            ToolEffect::Mutate,
-            ToolRisk::CommunicationManage,
-        ),
     ] {
         let metadata = lookup_tool_definition(name)
             .unwrap_or_else(|| panic!("{name} definition"))
@@ -430,77 +424,26 @@ fn tool_definitions_drive_session_and_permission_policy() {
         .filter(|definition| definition.requires_explicit_business_session())
         .map(|definition| definition.name)
         .collect::<Vec<_>>();
-    assert_eq!(
-        explicit_business_session_tools,
-        vec![
-            "record_external_observation",
-            "list_external_observations",
-            "finish_coding_task",
-            "read_session_summary",
-            "update_session_context",
-            "close_session",
-            "read_validation_summary",
-            "post_session_message",
-            "list_session_messages",
-            "get_session_assignment",
-            "observe_session_messages",
-            "resolve_session_message",
-            "complete_session_message",
-            "read_session_discussion_summary",
-            "read_session_handoff",
-            "get_session_handoff_state",
-        ]
-    );
+    assert!(explicit_business_session_tools.is_empty());
 
     let artifact_upload_path_binding_tools = tool_definitions()
         .filter(|definition| definition.requires_artifact_upload_path_binding())
         .map(|definition| definition.name)
         .collect::<Vec<_>>();
-    assert_eq!(
-        artifact_upload_path_binding_tools,
-        vec![
-            "upload_artifact_chunk",
-            "finish_artifact_upload",
-            "abort_artifact_upload"
-        ]
-    );
+    assert!(artifact_upload_path_binding_tools.is_empty());
 
     for (tool, risk) in [
         ("run_process", PERMISSION_RISK_SHELL),
         ("run_shell", PERMISSION_RISK_SHELL),
         ("stop_job", PERMISSION_RISK_JOB),
         ("delete_project_files", PERMISSION_RISK_DESTRUCTIVE),
-        ("save_project_artifact", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("import_host_files", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("transfer_project_artifact", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("import_artifact_handoff", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("finish_artifact_upload", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("abort_artifact_upload", PERMISSION_RISK_ARTIFACT_WRITE),
         ("apply_patch", PERMISSION_RISK_PATCH),
         ("write_project_file", PERMISSION_RISK_WRITE),
         ("edit_project_files", PERMISSION_RISK_WRITE),
-        ("assign_agent_task", PERMISSION_RISK_WRITE),
-        ("reconcile_agent_task_coding_run", PERMISSION_RISK_WRITE),
-        ("heartbeat_agent_task_attempt", PERMISSION_RISK_WRITE),
-        ("complete_agent_task_attempt", PERMISSION_RISK_WRITE),
-        ("update_agent_identity", PERMISSION_RISK_WRITE),
-        ("rotate_agent_continuation_endpoint", PERMISSION_RISK_WRITE),
-        ("detach_agent_endpoint", PERMISSION_RISK_WRITE),
-        ("consume_agent_deliveries", PERMISSION_RISK_WRITE),
-        ("consume_agent_wake", PERMISSION_RISK_WRITE),
-        ("computer_key_input", PERMISSION_RISK_WRITE),
-        ("update_session_context", PERMISSION_RISK_WRITE),
-        ("close_session", PERMISSION_RISK_WRITE),
-        ("resolve_session_message", PERMISSION_RISK_WRITE),
-        ("complete_session_message", PERMISSION_RISK_WRITE),
+        ("reload_runner_config", PERMISSION_RISK_WRITE),
     ] {
         assert_eq!(runtime_tool_permission_risk(tool), risk, "{tool}");
     }
-
-    let close_session = lookup_tool_definition("close_session").unwrap().metadata();
-    assert_eq!(close_session.effect, ToolEffect::Mutate);
-    assert_eq!(close_session.approval, ToolApprovalPolicy::None);
-    assert!(!runtime_tool_requires_permission("close_session"));
 
     assert_eq!(
         runtime_tool_session_risk_class("__unknown__"),

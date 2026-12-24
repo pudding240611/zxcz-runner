@@ -2,6 +2,7 @@ use super::*;
 use crate::mcp::request_policy::{resolve, BUDGET_HEADER, PROFILE_HEADER};
 use crate::mcp_host::{McpHostConfig, McpHostProfile, McpHostRuntimePolicy};
 use salvo::http::{HeaderMap, HeaderValue};
+use std::time::Duration;
 #[path = "request_policy/diagnostics.rs"]
 mod diagnostics;
 #[path = "request_policy/runtime_status.rs"]
@@ -52,9 +53,9 @@ fn request_policy_is_explicit_bounded_and_never_sticky() {
     headers.insert(PROFILE_HEADER, HeaderValue::from_static("direct"));
     let direct = resolve(&headers, base).unwrap().effective;
     assert_eq!(direct.profile, McpHostProfile::Direct);
-    assert_eq!(direct.max_sync_wait_secs, 50);
-    assert_eq!(direct.continuation_wait_secs, 50);
-    assert_eq!(direct.host_budget_secs, 55);
+    assert_eq!(direct.max_sync_wait_secs, 55);
+    assert_eq!(direct.continuation_wait_secs, 55);
+    assert_eq!(direct.host_budget_secs, 60);
     headers.insert(BUDGET_HEADER, HeaderValue::from_static("999999"));
     assert_eq!(resolve(&headers, base).unwrap().effective, direct);
     headers.insert(BUDGET_HEADER, HeaderValue::from_static("9"));
@@ -115,7 +116,7 @@ fn request_headers_cannot_escape_explicit_deployment_timing_caps() {
     );
     headers.insert(BUDGET_HEADER, HeaderValue::from_static("99999"));
     let attempted_raise = resolve(&headers, base).unwrap().effective;
-    assert_eq!(attempted_raise.host_budget_secs, 55);
+    assert_eq!(attempted_raise.host_budget_secs, 60);
     assert_eq!(
         (
             attempted_raise.max_sync_wait_secs,
@@ -131,7 +132,7 @@ fn request_headers_cannot_escape_explicit_deployment_timing_caps() {
     let legacy = resolve(&headers, deployment()).unwrap().effective;
     assert_eq!(
         (legacy.max_sync_wait_secs, legacy.continuation_wait_secs),
-        (50, 50)
+        (55, 55)
     );
 }
 
@@ -203,29 +204,24 @@ async fn post(
     )
 }
 
-fn context_call(gateway: bool) -> Value {
-    let mut params = if gateway {
-        adaptive_runtime_gateway_params("read_tool_manifest", json!({"tool_name":"run_process"}))
+fn policy_call(gateway: bool) -> Value {
+    if gateway {
+        adaptive_runtime_gateway_params("get_runtime_status", json!({"compact": true}))
     } else {
-        json!({"name":"read_tool_manifest", "arguments":{"tool_name":"run_process"}})
-    };
-    params["arguments"]["_wc"] = json!({"context":["webcodex.workflow"]});
-    params
+        json!({"name":"get_runtime_status", "arguments":{"compact": true}})
+    }
 }
 
-fn profile_from_result(body: &Value) -> &str {
+fn policy_source_from_result(body: &Value) -> (&str, &str) {
     assert_eq!(
         body["result"]["structuredContent"]["success"], true,
         "{body}"
     );
-    body["result"]["structuredContent"]["output"]["context_projection"]["materials"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["key"] == "webcodex.workflow")
-        .unwrap()["projection"]["tool_strategy"]["profile"]
-        .as_str()
-        .unwrap()
+    let mcp_host = &body["result"]["structuredContent"]["output"]["mcp_host"];
+    (
+        mcp_host["profile"].as_str().unwrap(),
+        mcp_host["profile_source"].as_str().unwrap(),
+    )
 }
 
 #[tokio::test]
@@ -241,29 +237,35 @@ async fn request_policy_isolated_across_concurrent_http_direct_and_gateway_calls
         post(
             &service,
             "tools/call",
-            context_call(false),
+            policy_call(false),
             Some("direct"),
             Some("9")
         ),
         post(
             &service,
             "tools/call",
-            context_call(true),
+            policy_call(true),
             Some("direct"),
             None
         ),
-        post(&service, "tools/call", context_call(false), None, None),
+        post(&service, "tools/call", policy_call(false), None, None),
     );
-    for (result, expected) in [
-        (direct, "direct"),
-        (gateway_direct, "direct"),
-        (omitted, "direct"),
+    for (result, expected_profile, expected_source) in [
+        (direct, "direct", "request_header"),
+        (gateway_direct, "direct", "request_header"),
+        (omitted, "direct", "deployment"),
     ] {
         assert_eq!(result.0, StatusCode::OK, "{}", result.1);
-        assert_eq!(profile_from_result(&result.1), expected);
+        assert_eq!(
+            policy_source_from_result(&result.1),
+            (expected_profile, expected_source)
+        );
     }
-    let later = post(&service, "tools/call", context_call(true), None, None).await;
-    assert_eq!(profile_from_result(&later.1), "direct");
+    let later = post(&service, "tools/call", policy_call(true), None, None).await;
+    assert_eq!(
+        policy_source_from_result(&later.1),
+        ("direct", "deployment")
+    );
     assert_eq!(runtime.mcp_host_policy, deployment());
     let compact_status = post(
         &service,
@@ -290,13 +292,13 @@ async fn request_policy_isolated_across_concurrent_http_direct_and_gateway_calls
     let deployment_status =
         &status.1["result"]["structuredContent"]["output"]["effective_config"]["mcp_host"];
     assert_eq!(deployment_status["profile"], "direct");
-    assert_eq!(deployment_status["host_budget_secs"], 55);
-    assert_eq!(deployment_status["max_sync_wait_secs"], 50);
-    assert_eq!(deployment_status["continuation_wait_secs"], 50);
+    assert_eq!(deployment_status["host_budget_secs"], 60);
+    assert_eq!(deployment_status["max_sync_wait_secs"], 55);
+    assert_eq!(deployment_status["continuation_wait_secs"], 55);
     let bad = post(
         &service,
         "tools/call",
-        context_call(false),
+        policy_call(false),
         Some("PRIVATE_BAD_PROFILE"),
         None,
     )

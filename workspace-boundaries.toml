@@ -14,7 +14,6 @@ providers = [
     "webcodex-runner-registry",
     "webcodex-store",
     "webcodex-tool-contracts",
-    "webcodex-workflow-session",
 ]
 
 [forbidden_external_dependencies]
@@ -36,21 +35,18 @@ normal = [
     "webcodex-store",
     "webcodex-tool-contracts",
     "webcodex-tool-runtime-contracts",
-    "webcodex-workflow-session",
     "webcodex-workspace",
 ]
 dev = [
     "webcodex-runner-registry",
     "webcodex-store",
     "webcodex-tool-contracts",
-    "webcodex-workflow-session",
 ]
 build = []
 test_support = [
     "webcodex-runner-registry",
     "webcodex-store",
     "webcodex-tool-contracts",
-    "webcodex-workflow-session",
 ]
 
 [packages.webcodex-admin]
@@ -161,20 +157,11 @@ test_support = []
 
 [packages.webcodex-tool-runtime-contracts]
 layer = "runtime"
-role = "Tool runtime result, recorder metadata, and audit contracts."
+role = "Tool runtime result and audit contracts."
 normal = [
     "webcodex-core",
     "webcodex-tool-contracts",
-    "webcodex-workflow-session",
 ]
-dev = []
-build = []
-test_support = []
-
-[packages.webcodex-workflow-session]
-layer = "domain"
-role = "Workflow Session continuity, evidence, and handoff domain."
-normal = ["webcodex-core", "webcodex-tool-contracts"]
 dev = []
 build = []
 test_support = []

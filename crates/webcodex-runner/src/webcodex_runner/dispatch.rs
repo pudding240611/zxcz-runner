@@ -3,12 +3,10 @@ use super::job_manager::{decode_failure_prestart_lifecycle, JobManager, PendingJ
 use super::{
     handle_prepare_managed_worktree_operation, handle_probe_project_identity,
     handle_project_lifecycle_operation, handle_project_operation,
-    handle_resolve_or_register_project_operation, handle_runner_instruction_request,
-    handle_runner_skill_request, CommandResult, HotRunnerConfig, ReloadableRunnerConfig,
-    RunnerSink, ShellCommandResult, SubmitResultError,
+    handle_resolve_or_register_project_operation, handle_runner_instruction_request, CommandResult,
+    HotRunnerConfig, ReloadableRunnerConfig, RunnerSink, ShellCommandResult, SubmitResultError,
 };
 use crate::webcodex_runner::file_dispatch::handle_file_operation_with_artifact_store;
-use crate::webcodex_runner::runner_skills::run_skill_resource;
 use crate::webcodex_runner::shell::ShellExecutionContext;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -180,8 +178,7 @@ fn submit_decode_failure(
         | "start_validation_job"
         | "start_process_job"
         | "start_detached_process_job"
-        | "start_script_job"
-        | "start_skill_resource_job" => {
+        | "start_script_job" => {
             if submit_invalid_job_start(sink, &request, error.clone()) {
                 Ok(true)
             } else {
@@ -209,7 +206,7 @@ fn submit_decode_failure(
                 runtime,
             )
             .map(|_| true),
-        "run_process" | "run_script" | "run_internal_posix_script" | "skill_resource_execution" => {
+        "run_process" | "run_script" | "run_internal_posix_script" => {
             sink.submit_shell_result_with_metadata(
                 request_id,
                 ShellCommandResult::not_started(invalid_command(format!(
@@ -344,38 +341,6 @@ pub(crate) fn dispatch_request_with_outcome(
             let result = handle_runner_config_operation(runtime, &operation);
             let current = runtime.snapshot();
             sink.submit_result_with_metadata(request_id, result, &current, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::Skill(operation) => {
-            let result = handle_runner_skill_request(
-                &config.skills,
-                runtime.client_id(),
-                runtime.server_url(),
-                policy,
-                operation,
-            );
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::RunSkillResource(operation) => {
-            let result = run_skill_resource(
-                &ShellExecutionContext {
-                    generation: config.generation,
-                    policy,
-                    shell,
-                    project_registry_dir,
-                    cache: jobs.prepared_profiles(),
-                    cwd: operation.cwd.as_deref(),
-                    timeout_secs: operation.timeout_secs,
-                    stop_requested: Some(runtime.shutdown_flag()),
-                },
-                &config.skills,
-                runtime.client_id(),
-                runtime.server_url(),
-                &operation.request,
-                None,
-            );
-            sink.submit_shell_result_with_metadata(request_id, result, config, runtime)
                 .map(|_| true)
         }
         RunnerOperation::RunProcess(operation) => {
@@ -535,7 +500,6 @@ pub(crate) fn dispatch_request_with_outcome(
                     sink.clone(),
                     PendingJobStart::from_invocation(
                         config,
-                        runtime,
                         project_registry_dir,
                         invocation_metadata,
                         operation,
@@ -560,13 +524,6 @@ pub(crate) fn dispatch_request(
     project_registry_dir: &Path,
     request: RunnerRequest,
 ) -> Result<bool, SubmitResultError> {
-    dispatch_request_with_outcome(
-        sink,
-        config,
-        runtime,
-        jobs,
-        project_registry_dir,
-        request,
-    )
-    .map(|outcome| outcome.handled)
+    dispatch_request_with_outcome(sink, config, runtime, jobs, project_registry_dir, request)
+        .map(|outcome| outcome.handled)
 }

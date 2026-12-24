@@ -66,24 +66,6 @@ fn open_auth_context() -> crate::auth::AuthContext {
     crate::auth::shared_key::open_anonymous_context()
 }
 
-fn oauth_bridge_auth_context(hash: &str, scopes: Vec<&str>) -> crate::auth::AuthContext {
-    crate::auth::AuthContext {
-        kind: crate::auth::AuthKind::OAuth2Token,
-        user_id: None,
-        username: None,
-        api_key_id: Some("oauth-access-token".to_string()),
-        role: Some("shared-key".to_string()),
-        scopes: scopes.into_iter().map(str::to_string).collect(),
-        is_bootstrap: false,
-        token_kind: Some("oauth2_shared_key".to_string()),
-        allowed_client_id: Some("oauth-client".to_string()),
-        shared_key_hash: Some(hash.to_string()),
-        project_grant_id: None,
-
-        project_root_scopes: Vec::new(),
-    }
-}
-
 fn project_summary(id: &str, path: &str) -> RunnerProjectSummary {
     RunnerProjectSummary {
         deferred_root_path: None,

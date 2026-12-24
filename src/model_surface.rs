@@ -543,39 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn direct_app_presentation_requirement_is_definition_derived_with_workbench_fallback() {
-        for definition in webcodex_tool_contracts::tool_definitions() {
-            let requires_direct =
-                definition.presents_app() && definition.name != "open_webcodex_workbench";
-            assert_eq!(
-                tool_requires_direct_app_presentation(definition.name),
-                requires_direct,
-                "{}",
-                definition.name
-            );
-            if definition.presents_app() {
-                let route =
-                    manifest_invocation_route(definition.name, SuggestedToolCallRoute::Direct);
-                assert_eq!(
-                    route["fallback"]["blocked_when_mcp_apps_enabled"], requires_direct,
-                    "{}",
-                    definition.name
-                );
-            }
-        }
-        // CLI suppresses every App presentation definition, including the
-        // workbench whose Adaptive surface has a read-only non-App fallback.
-        let workbench = lookup_tool_definition("open_webcodex_workbench").unwrap();
-        assert!(workbench.presents_app());
-        assert!(!tool_requires_direct_app_presentation(workbench.name));
-        let route = manifest_invocation_route(workbench.name, SuggestedToolCallRoute::Direct);
-        assert_eq!(route["fallback"]["mode"], "gateway");
-        assert_eq!(route["fallback"]["target"], workbench.name);
-        assert_eq!(route["fallback"]["blocked_when_mcp_apps_enabled"], false);
-        assert!(!tool_requires_direct_app_presentation("unknown_tool"));
-    }
-
-    #[test]
     fn direct_specs_are_definition_derived_and_model_visible() {
         let specs = adaptive_runtime_direct_tool_specs();
         let expected = adaptive_runtime_direct_tool_definitions()
@@ -594,37 +561,15 @@ mod tests {
     }
 
     #[test]
-    fn coding_intent_tools_are_reachable() {
-        for tool_name in crate::tool_runtime::tool_definition::CODING_INTENT_TOOL_NAMES {
-            let (availability, gateway) = adaptive_runtime_tool_invocation_route(tool_name);
-            assert_ne!(
-                availability, TOOL_SURFACE_AVAILABILITY_UNAVAILABLE,
-                "{tool_name}"
-            );
-            if availability == TOOL_SURFACE_AVAILABILITY_DIRECT {
-                assert_eq!(gateway, None, "{tool_name}");
-            } else {
-                assert_eq!(
-                    gateway,
-                    Some(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME),
-                    "{tool_name}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn long_tail_and_direct_fallback_routes_are_canonical() {
         assert_eq!(
             adaptive_runtime_gateway_target_route("apply_patch"),
             AdaptiveRuntimeGatewayTargetRoute::Gateway
         );
-        for tool_name in ["read_files", "run_script"] {
-            assert_eq!(
-                adaptive_runtime_gateway_target_route(tool_name),
-                AdaptiveRuntimeGatewayTargetRoute::Direct
-            );
-        }
+        assert_eq!(
+            adaptive_runtime_gateway_target_route("read_files"),
+            AdaptiveRuntimeGatewayTargetRoute::Direct
+        );
     }
 
     #[test]
@@ -650,13 +595,13 @@ mod tests {
 
     #[test]
     fn hidden_tools_fail_closed_without_protocol_admission() {
-        assert!(!is_model_visible_tool_name("list_skills"));
+        assert!(!is_model_visible_tool_name("read_tool_trace"));
         assert_eq!(
-            adaptive_runtime_gateway_target_route("list_skills"),
+            adaptive_runtime_gateway_target_route("read_tool_trace"),
             AdaptiveRuntimeGatewayTargetRoute::Unknown
         );
         assert_eq!(
-            adaptive_runtime_tool_invocation_route_with_operator_extension("list_skills", true),
+            adaptive_runtime_tool_invocation_route_with_operator_extension("read_tool_trace", true),
             (
                 TOOL_SURFACE_AVAILABILITY_GATEWAY,
                 Some(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME)
@@ -673,22 +618,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_tools_stay_gateway_only_on_adaptive_runtime() {
-        for tool_name in ["observe_browser", "control_browser"] {
-            assert!(adaptive_runtime_direct_tool_definitions()
-                .iter()
-                .all(|definition| definition.name != tool_name));
-            assert_eq!(
-                adaptive_runtime_tool_invocation_route(tool_name),
-                (
-                    TOOL_SURFACE_AVAILABILITY_GATEWAY,
-                    Some(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME)
-                )
-            );
-        }
-    }
-
-    #[test]
     fn structured_suggested_call_targets_project_to_actionable_adaptive_routes() {
         let mut targets = std::collections::BTreeSet::new();
         for spec in registered_tool_specs()
@@ -697,18 +626,6 @@ mod tests {
         {
             collect_suggested_call_targets(&spec.output_schema, &mut targets);
         }
-        for expected in [
-            "list_runners",
-            "read_git_log",
-            "read_project_artifact_chunk",
-            "list_skill_versions",
-        ] {
-            assert!(
-                targets.contains(expected),
-                "formal SuggestedToolCall discovery missed representative target {expected}: {targets:?}"
-            );
-        }
-        assert!(!targets.is_empty());
         for target in targets {
             assert_ne!(
                 test_suggested_call_route(&target),
@@ -716,12 +633,6 @@ mod tests {
                 "Adaptive projection must make formal SuggestedToolCall target {target} immediately executable"
             );
         }
-
-        assert_eq!(
-            adaptive_runtime_tool_invocation_route("read_session_discussion_summary"),
-            (TOOL_SURFACE_AVAILABILITY_DIRECT, None),
-            "session_hint.suggested_next_tool remains a non-parser-ready direct-only hint"
-        );
         assert_eq!(
             adaptive_runtime_tool_invocation_route("apply_patch"),
             (
@@ -734,109 +645,79 @@ mod tests {
 
     #[test]
     fn suggested_call_value_and_schema_projection_cover_representative_gateway_edges() {
-        for (source_tool, target_tool, arguments) in [
-            (
-                "work_on_project",
-                "list_runners",
-                json!({"include_projects": false, "summary_only": true}),
+        let source_tool = "read_git_log";
+        let target_tool = "read_git_log";
+        let arguments = json!({
+            "project": "demo",
+            "head_commit": "0123456789012345678901234567890123456789",
+            "limit": 20,
+            "skip": 20
+        });
+        assert!(
+            matches!(
+                test_suggested_call_route(target_tool),
+                SuggestedToolCallRoute::Gateway(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME)
             ),
-            (
-                "read_git_log",
-                "read_git_log",
-                json!({"project": "demo", "head_commit": "0123456789012345678901234567890123456789", "limit": 20, "skip": 20}),
-            ),
-            (
-                "read_project_artifact_chunk",
-                "read_project_artifact_chunk",
-                json!({"project": "demo", "path": "out.bin", "encoding": "base64", "offset": 65536, "length": 65536, "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
-            ),
-            (
-                "install_skill",
-                "list_skill_versions",
-                json!({"project": "demo", "skill_key": "trusted-skill"}),
-            ),
-        ] {
-            assert!(
-                matches!(
-                    test_suggested_call_route(target_tool),
-                    SuggestedToolCallRoute::Gateway(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME)
-                ),
-                "representative edge {source_tool}->{target_tool} should remain Adaptive gateway-routed"
-            );
-            let canonical_schema = webcodex_tool_contracts::output_schema_for_tool(source_tool);
-            let follow_up_kind = if matches!(source_tool, "work_on_project" | "install_skill") {
-                "fallback_recovery"
-            } else {
-                "mechanically_followable"
-            };
-            let canonical_call = json!({
-                "follow_up_kind": follow_up_kind,
-                "tool": target_tool,
-                "arguments": arguments
-            });
-            webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(
-                &canonical_call,
+            "representative edge {source_tool}->{target_tool} should remain Adaptive gateway-routed"
+        );
+        let canonical_schema = webcodex_tool_contracts::output_schema_for_tool(source_tool);
+        let follow_up_kind = "mechanically_followable";
+        let canonical_call = json!({
+            "follow_up_kind": follow_up_kind,
+            "tool": target_tool,
+            "arguments": arguments
+        });
+        webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(
+            &canonical_call,
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "canonical SuggestedToolCall {source_tool}->{target_tool} must pass the target registered inputSchema unchanged: {error}"
             )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "canonical SuggestedToolCall {source_tool}->{target_tool} must pass the target registered inputSchema unchanged: {error}"
-                )
-            });
-            let mut projected_value = json!({
-                "success": false,
-                "output": {"suggested_call": canonical_call.clone()},
-                "error": "recovery"
-            });
-            project_suggested_tool_calls_in_value(
-                &mut projected_value,
-                &canonical_schema,
-                &test_suggested_call_route,
-            );
-            let projected_call = &projected_value["output"]["suggested_call"];
-            assert_eq!(projected_call["tool"], ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME);
-            assert_eq!(projected_call["follow_up_kind"], follow_up_kind);
-            assert_eq!(projected_call["arguments"]["tool"], target_tool);
-            assert_eq!(
-                projected_call["arguments"]["arguments"],
-                canonical_call["arguments"]
-            );
-            let gateway_input_schema = crate::mcp::adaptive_runtime_gateway_input_schema_for_test();
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-                &projected_call["arguments"],
-                &gateway_input_schema,
-            )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "Adaptive projected SuggestedToolCall {source_tool}->{target_tool} must pass the actual registered call_runtime_tool inputSchema unchanged: {error}"
-                )
-            });
+        });
+        let mut projected_value = json!({
+            "success": false,
+            "output": {"suggested_call": canonical_call.clone()},
+            "error": "recovery"
+        });
+        project_suggested_tool_calls_in_value(
+            &mut projected_value,
+            &canonical_schema,
+            &test_suggested_call_route,
+        );
+        let projected_call = &projected_value["output"]["suggested_call"];
+        assert_eq!(projected_call["tool"], ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME);
+        assert_eq!(projected_call["follow_up_kind"], follow_up_kind);
+        assert_eq!(projected_call["arguments"]["tool"], target_tool);
+        assert_eq!(
+            projected_call["arguments"]["arguments"],
+            canonical_call["arguments"]
+        );
+        let gateway_input_schema = crate::mcp::adaptive_runtime_gateway_input_schema_for_test();
+        crate::test_support::validate_schema_instance_for_test(
+            &projected_call["arguments"],
+            &gateway_input_schema,
+        )
+        .unwrap();
 
-            let mut projected_schema = canonical_schema;
-            project_suggested_tool_call_schema(&mut projected_schema, &test_suggested_call_route);
-            let suggested_schema =
-                &projected_schema["properties"]["output"]["properties"]["suggested_call"];
-            assert_eq!(
-                suggested_schema["properties"]["tool"]["const"],
-                ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME
-            );
-            assert_eq!(
-                suggested_schema["properties"]["follow_up_kind"]["const"],
-                follow_up_kind
-            );
-            assert_eq!(
-                suggested_schema["properties"]["arguments"]["properties"]["tool"]["const"],
-                target_tool
-            );
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-                projected_call,
-                suggested_schema,
-            )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "Adaptive projected SuggestedToolCall {source_tool}->{target_tool} must match its projected schema: {error}"
-                )
-            });
-        }
+        let mut projected_schema = canonical_schema;
+        project_suggested_tool_call_schema(&mut projected_schema, &test_suggested_call_route);
+        let suggested_schema =
+            &projected_schema["properties"]["output"]["properties"]["suggested_call"];
+        assert_eq!(
+            suggested_schema["properties"]["tool"]["const"],
+            ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME
+        );
+        assert_eq!(
+            suggested_schema["properties"]["follow_up_kind"]["const"],
+            follow_up_kind
+        );
+        assert_eq!(
+            suggested_schema["properties"]["arguments"]["properties"]["tool"]["const"],
+            target_tool
+        );
+        crate::test_support::validate_schema_instance_for_test(projected_call, suggested_schema)
+            .unwrap();
     }
 
     #[test]
@@ -869,75 +750,8 @@ mod tests {
         });
 
         assert!(value.get("next").is_none());
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&value, &schema)
+        crate::test_support::validate_schema_instance_for_test(&value, &schema)
             .expect("removing a mismatched optional generated edge must stay schema-valid");
-    }
-
-    #[test]
-    fn continuation_follow_ups_use_current_routes_in_both_schema_and_value() {
-        use webcodex_core::runtime_contract::GeneratedFollowUpKind::FallbackRecovery;
-        for (target, arguments, expected_route) in [
-            (
-                "wait_for_job_terminal",
-                json!({"job_id":"wc_job_exact", "idempotency_key":"wait-once"}),
-                SuggestedToolCallRoute::Gateway(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME),
-            ),
-            (
-                "wait_for_agent_events",
-                json!({
-                    "agent_id":"wc_dagent_qqqqqqqqqqqqqqqq", "endpoint_id":"wc_endpoint_qqqqqqqqqqqqqqqq",
-                    "expected_controller_generation":1, "events":[{"kind":"agent_task_terminal", "task_id":"wc_agent_task_qqqqqqqqqqqqqqqq"}],
-                    "idempotency_key":"wait-once"
-                }),
-                SuggestedToolCallRoute::Gateway(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME),
-            ),
-            (
-                "present_job_terminal_continuation",
-                json!({"wait_id":"wc_job_wait_qqqqqqqqqqqqqqqq"}),
-                SuggestedToolCallRoute::Direct,
-            ),
-            (
-                "present_agent_continuation",
-                json!({
-                    "agent_id":"wc_dagent_qqqqqqqqqqqqqqqq", "endpoint_id":"wc_endpoint_qqqqqqqqqqqqqqqq", "expected_controller_generation":1
-                }),
-                SuggestedToolCallRoute::Direct,
-            ),
-        ] {
-            let input = webcodex_tool_contracts::input_schema_for_tool(target);
-            crate::tool_runtime::ToolCall::from_tool_name(target, arguments.clone()).unwrap();
-            let mut schema = json!({
-                "type":"object", "additionalProperties":false,
-                "properties":{"next":webcodex_tool_contracts::suggested_tool_call_schema(FallbackRecovery, target, input, "continuation edge")},
-                "required":["next"]
-            });
-            let mut value = json!({"next":{"follow_up_kind":"fallback_recovery", "tool":target, "arguments":arguments}});
-            project_suggested_tool_calls_in_value(&mut value, &schema, &|name| {
-                suggested_tool_call_route(name, false)
-            });
-            project_suggested_tool_call_schema(&mut schema, &|name| {
-                suggested_tool_call_route(name, false)
-            });
-            assert_eq!(suggested_tool_call_route(target, false), expected_route);
-            if matches!(expected_route, SuggestedToolCallRoute::Gateway(_)) {
-                assert_eq!(value["next"]["tool"], ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME);
-                assert_eq!(value["next"]["arguments"]["tool"], target);
-                assert_eq!(value["next"]["arguments"]["arguments"], arguments);
-                assert_eq!(
-                    schema["properties"]["next"]["properties"]["tool"]["const"],
-                    ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME
-                );
-            } else {
-                assert_eq!(value["next"]["tool"], target);
-                assert_eq!(value["next"]["arguments"], arguments);
-                assert_eq!(
-                    schema["properties"]["next"]["properties"]["tool"]["const"],
-                    target
-                );
-            }
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&value, &schema)
-                .unwrap();
-        }
     }
 
     #[test]
@@ -977,97 +791,9 @@ mod tests {
         assert!(value.get("next").is_none());
         assert!(schema["properties"].get("next").is_none());
         assert_eq!(schema["required"], json!(["type"]));
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&value, &schema)
-            .unwrap_or_else(|error| {
-                panic!("unavailable edge removal must stay schema-valid: {error}")
-            });
-    }
-
-    #[test]
-    fn finish_coding_task_nested_read_workspace_changes_recovery_projects_with_route() {
-        let canonical_schema =
-            webcodex_tool_contracts::output_schema_for_tool("finish_coding_task");
-        let canonical_call = json!({
-            "follow_up_kind": "mechanically_followable",
-            "tool": "read_git_diff_hunks",
-            "arguments": {
-                "project": "demo",
-                "cached": false,
-                "paths": [],
-                "max_hunks": 30,
-                "max_hunk_lines": 400,
-                "max_page_bytes": webcodex_core::runtime_contract::DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES
-            }
-        });
-        let canonical_value = json!({
-            "success": true,
-            "output": {
-                "changes": {
-                    "read_workspace_changes": {
-                        "diff_review_handoff": {"next_call": canonical_call.clone()}
-                    },
-                    "hunks_truncated": true
-                }
-            }
-        });
-
-        let mut current_adaptive = canonical_value.clone();
-        project_suggested_tool_calls_in_value(
-            &mut current_adaptive,
-            &canonical_schema,
-            &|target| suggested_tool_call_route(target, false),
+        crate::test_support::validate_schema_instance_for_test(&value, &schema).unwrap_or_else(
+            |error| panic!("unavailable edge removal must stay schema-valid: {error}"),
         );
-        let current_call = &current_adaptive["output"]["changes"]["read_workspace_changes"]
-            ["diff_review_handoff"]["next_call"];
-        assert_eq!(current_call["tool"], ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME);
-        assert_eq!(current_call["follow_up_kind"], "mechanically_followable");
-        assert_eq!(current_call["arguments"]["tool"], "read_git_diff_hunks");
-        assert_eq!(
-            current_call["arguments"]["arguments"], canonical_call["arguments"],
-            "current Adaptive routing must gateway-wrap the exact specialist recovery call"
-        );
-        let synthetic_gateway_route = |target: &str| {
-            if target == "read_git_diff_hunks" {
-                SuggestedToolCallRoute::Gateway(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME)
-            } else {
-                SuggestedToolCallRoute::Direct
-            }
-        };
-        let mut projected_value = canonical_value;
-        project_suggested_tool_calls_in_value(
-            &mut projected_value,
-            &canonical_schema,
-            &synthetic_gateway_route,
-        );
-        let projected_call = &projected_value["output"]["changes"]["read_workspace_changes"]
-            ["diff_review_handoff"]["next_call"];
-        assert_eq!(projected_call["tool"], ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME);
-        assert_eq!(projected_call["arguments"]["tool"], "read_git_diff_hunks");
-        assert_eq!(
-            projected_call["arguments"]["arguments"],
-            canonical_call["arguments"]
-        );
-
-        let mut projected_schema = canonical_schema;
-        project_suggested_tool_call_schema(&mut projected_schema, &synthetic_gateway_route);
-        let projected_call_schema = &projected_schema["properties"]["output"]["properties"]
-            ["changes"]["properties"]["read_workspace_changes"]["properties"]
-            ["diff_review_handoff"]["properties"]["next_call"];
-        assert_eq!(
-            projected_call_schema["properties"]["tool"]["const"],
-            ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME
-        );
-        assert_eq!(
-            projected_call_schema["properties"]["arguments"]["properties"]["tool"]["const"],
-            "read_git_diff_hunks"
-        );
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-            &projected_value,
-            &projected_schema,
-        )
-        .unwrap_or_else(|error| {
-            panic!("projected finish_coding_task nested recovery must match schema: {error}")
-        });
     }
 
     #[test]

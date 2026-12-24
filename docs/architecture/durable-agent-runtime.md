@@ -174,9 +174,9 @@ implementation, review or multi-step work. Use one for an explicit durable
 plan/handoff request or established exact Goal. The optional `preferred` setting
 expresses a preference when useful; user intent still wins, and it neither proves
 unattended Host continuation nor authorizes Agent/Endpoint setup. The current
-selection and continuation policy is owned by
+selection and continuation policy was historically owned by
 [`model-workflow-policy.md`](../agent/model-workflow-policy.md) and
-[`src/model_workflow.rs`](../../src/model_workflow.rs).
+`src/model_workflow.rs` (retired in `zxcz-runner` slimming).
 
 For selected Goal work, request the optional `webcodex.goal_workflow` guidance.
 On exact Workflow Session re-entry, `work_on_project` may return owner-scoped

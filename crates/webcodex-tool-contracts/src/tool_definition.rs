@@ -5,29 +5,20 @@
 //! and Runner capability requirements. Non-runtime route metadata fallbacks remain in `metadata.rs`
 //! while the registry migration proceeds in small steps.
 
-mod agent_tasks;
-mod agent_waits;
-mod artifacts;
-mod communication;
 mod diagnostics;
 mod discovery;
 mod edits;
 mod files;
 mod git;
-mod goals;
 mod hygiene;
 mod jobs;
-mod memory;
 mod patches;
-mod resource_references;
 mod runner_config;
-mod sessions;
-mod skills;
 
 use super::metadata::{
-    metadata as make_tool_metadata, ToolApprovalPolicy, ToolAuthorityPolicy, ToolEffect,
-    ToolIdempotency, ToolMetadata, ToolPathHint, ToolRisk, ToolSemanticContract, PROJECT_READ,
-    RUNTIME_READ, TOOL_PROVIDER_CONTROL, TOOL_PROVIDER_RUNNER,
+    metadata as make_tool_metadata, ToolApprovalPolicy, ToolEffect, ToolIdempotency, ToolMetadata,
+    ToolPathHint, ToolRisk, ToolSemanticContract, PROJECT_READ, RUNTIME_READ,
+    TOOL_PROVIDER_CONTROL, TOOL_PROVIDER_RUNNER,
 };
 #[cfg(any(test, feature = "root-test-support"))]
 pub use super::tool_catalog::TOOL_MANIFEST_INTENTS;
@@ -1022,10 +1013,6 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
-    pub(crate) const fn with_individual_host_review(self, rank: u16) -> Self {
-        adaptive_runtime_direct(self, rank, ToolDirectReason::HostReview)
-    }
-
     pub const fn with_discovery_keywords(mut self, keywords: &'static [&'static str]) -> Self {
         let Some(mut spec) = self.model_spec else {
             panic!("discovery keywords require a canonical model spec");
@@ -1293,32 +1280,6 @@ const fn adaptive_runtime_direct(
     }
 }
 
-const fn require_all_scopes(
-    definition: ToolDefinition,
-    scopes: &'static [&'static str],
-) -> ToolDefinition {
-    ToolDefinition {
-        metadata: ToolMetadata {
-            authority: ToolAuthorityPolicy::RequireAll(scopes),
-            ..definition.metadata
-        },
-        ..definition
-    }
-}
-
-const fn require_any_scopes(
-    definition: ToolDefinition,
-    scopes: &'static [&'static str],
-) -> ToolDefinition {
-    ToolDefinition {
-        metadata: ToolMetadata {
-            authority: ToolAuthorityPolicy::RequireAny(scopes),
-            ..definition.metadata
-        },
-        ..definition
-    }
-}
-
 macro_rules! bool_policy_modifier {
     ($function:ident, $field:ident) => {
         const fn $function(definition: ToolDefinition) -> ToolDefinition {
@@ -1332,8 +1293,6 @@ macro_rules! bool_policy_modifier {
         }
     };
 }
-
-bool_policy_modifier!(captures_validation_output, captures_validation_output);
 
 bool_policy_modifier!(change_summary_like, change_summary_like);
 
@@ -1352,16 +1311,6 @@ const fn permission_risk(
     }
 }
 
-bool_policy_modifier!(
-    requires_artifact_upload_path_binding,
-    requires_artifact_upload_path_binding
-);
-
-bool_policy_modifier!(
-    requires_explicit_business_session,
-    requires_explicit_business_session
-);
-
 use ToolPathHint::None as NoPath;
 use ToolRisk::Read;
 use ToolVisibility::ModelVisible;
@@ -1374,17 +1323,9 @@ pub fn tool_definitions() -> impl Iterator<Item = &'static ToolDefinition> {
 
 const TOOL_DEFINITION_GROUPS: &[&[ToolDefinition]] = &[
     TOOL_DEFINITION_HEAD,
-    sessions::DEFINITIONS,
-    communication::DEFINITIONS,
-    goals::DEFINITIONS,
-    agent_tasks::DEFINITIONS,
-    agent_waits::DEFINITIONS,
-    memory::DEFINITIONS,
-    skills::DEFINITIONS,
     hygiene::DEFINITIONS,
     diagnostics::DEFINITIONS,
     discovery::DEFINITIONS,
-    resource_references::DEFINITIONS,
     runner_config::DEFINITIONS,
     jobs::EXECUTION_DEFINITIONS,
     files::SEARCH_DEFINITIONS,
@@ -1394,7 +1335,6 @@ const TOOL_DEFINITION_GROUPS: &[&[ToolDefinition]] = &[
     git::DETAIL_DEFINITIONS,
     patches::DEFINITIONS,
     hygiene::CLEANUP_DEFINITIONS,
-    artifacts::DEFINITIONS,
     edits::DEFINITIONS,
 ];
 

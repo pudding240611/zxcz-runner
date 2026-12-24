@@ -34,6 +34,7 @@ impl ToolReturnTimingPolicy {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn max_handoff_secs(self) -> Option<u64> {
         self.max_handoff_secs
     }
@@ -72,9 +73,7 @@ pub(super) fn normalize_structured_handoff(call: &mut ToolCall, policy: ToolRetu
     let max_handoff_secs = policy.max_handoff_secs.unwrap_or(u64::MAX);
 
     match call {
-        ToolCall::RunProcess { sync_wait_secs, .. }
-        | ToolCall::RunShell { sync_wait_secs, .. }
-        | ToolCall::RunSkillResource { sync_wait_secs, .. } => {
+        ToolCall::RunProcess { sync_wait_secs, .. } | ToolCall::RunShell { sync_wait_secs, .. } => {
             constrain_sync_wait(sync_wait_secs, default, max_handoff_secs);
         }
         _ => {}

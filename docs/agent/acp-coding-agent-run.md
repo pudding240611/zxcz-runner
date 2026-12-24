@@ -130,11 +130,12 @@ evidence provenance; it neither owns this attempt nor supplies its fence.
 Conversation/Participant presence and typing, generic foreign-executor binding,
 and scheduling are separate contracts.
 
-The owning implementation is [the AgentTask runtime](../../src/tool_runtime/agent_task.rs)
-and [the AgentTask store](../../crates/webcodex-store/src/agent_task/operations.rs).
-The [runtime reconciliation test](../../src/tool_runtime/tests/agent_tasks.rs)
-covers a reopened database and fresh runtime with the original Run identity;
-that deterministic test is not real-model or real-Server-restart acceptance.
+The owning implementation historically lived in `src/tool_runtime/agent_task.rs`
+and `crates/webcodex-store/src/agent_task/operations.rs` (retired in
+`zxcz-runner` slimming). The historical runtime reconciliation test
+(`src/tool_runtime/tests/agent_tasks.rs`) covered a reopened database and fresh
+runtime with the original Run identity; that deterministic test is not
+real-model or real-Server-restart acceptance.
 
 ## 1. Product model
 

@@ -1,4 +1,5 @@
 use crate::runner_protocol::{RAW_SHELL_COMMAND_MAX_BYTES, RAW_SHELL_WIRE_MAX_BYTES};
+#[cfg(test)]
 use serde_json::json;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -722,18 +723,24 @@ pub(crate) const MAX_SYNC_TIMEOUT_SECS: u64 = 120;
 /// of the command, independent of how long the tool call itself blocks. The
 /// command runs once; a long validation continues as a Job and returns a
 /// `job_id` instead of being killed at the sync wait boundary.
+#[cfg(test)]
 pub(crate) const MIN_VALIDATION_TIMEOUT_SECS: u64 = 1;
+#[cfg(test)]
 pub(crate) const MAX_VALIDATION_TIMEOUT_SECS: u64 = 3600;
 /// Default total runtime budget per structured validation tool when the caller
 /// omits `timeout_secs`.
+#[cfg(test)]
 pub(crate) const DEFAULT_CARGO_CHECK_TIMEOUT_SECS: u64 = 600;
+#[cfg(test)]
 pub(crate) const DEFAULT_CARGO_TEST_TIMEOUT_SECS: u64 = 1800;
+#[cfg(test)]
 pub(crate) const DEFAULT_CARGO_FMT_TIMEOUT_SECS: u64 = 120;
 
 /// Resolve a synchronous command timeout. Zero remains invalid, while an
 /// oversized caller preference is clamped to the largest wait this path can
 /// actually honor so the model does not need a second decision just to retry
 /// with the documented ceiling.
+#[cfg(test)]
 pub(crate) fn resolve_sync_timeout_secs(
     timeout_secs: Option<u64>,
     default: u64,
@@ -751,6 +758,7 @@ pub(crate) fn resolve_sync_timeout_secs(
 /// Structured pre-execution rejection for an out-of-range synchronous timeout.
 /// Messages name the calling tool and never leak the underlying shell request
 /// implementation (`runShell` / `run_shell`).
+#[cfg(test)]
 pub(crate) fn sync_timeout_out_of_range_result(
     tool_name: &str,
     default: u64,

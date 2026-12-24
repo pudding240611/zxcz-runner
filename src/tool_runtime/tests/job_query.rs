@@ -11,29 +11,19 @@ async fn typed_job_query_matches_inventory_order_bounds_and_does_not_select_fore
     register_job_agent_for_auth(&runtime, "typed-other", "demo", &auth).await;
     register_job_agent_for_auth(&runtime, "typed-foreign", "demo", &foreign).await;
     let project = "agent:typed-own:demo";
-    let session = runtime.sessions.start_session(Some(project.into()), None);
+    let session_id = "wc_sess_typedquery000001".to_string();
     for _ in 0..3 {
-        start_agent_runtime_job_in_session(
-            &runtime,
-            "typed-own",
-            "demo",
-            Some(&session.session_id),
-            &auth,
-        )
-        .await;
+        start_agent_runtime_job_in_session(&runtime, "typed-own", "demo", Some(&session_id), &auth)
+            .await;
     }
     start_agent_runtime_job_in_session(&runtime, "typed-foreign", "demo", None, &foreign).await;
     start_agent_runtime_job_in_session(&runtime, "typed-other", "demo", None, &auth).await;
-    let before = runtime
-        .sessions
-        .summary(&session.session_id, Some(200))
-        .unwrap();
     let page = runtime
         .query_job_inventory_for_auth(
             Some(2),
             None,
             Some(project),
-            Some(&session.session_id),
+            Some(&session_id),
             None,
             Some(&auth),
         )
@@ -47,7 +37,7 @@ async fn typed_job_query_matches_inventory_order_bounds_and_does_not_select_fore
             Some(2),
             None,
             Some(project.into()),
-            Some(session.session_id.clone()),
+            Some(session_id.clone()),
             Some(&auth),
         )
         .await;
@@ -70,7 +60,7 @@ async fn typed_job_query_matches_inventory_order_bounds_and_does_not_select_fore
         .jobs
         .iter()
         .all(|job| job.project_id.as_deref() == Some(project)
-            && job.session_id.as_deref() == Some(session.session_id.as_str())));
+            && job.session_id.as_deref() == Some(session_id.as_str())));
     let runner_page = runtime
         .query_job_inventory_for_auth(Some(1), None, None, None, Some("typed-other"), Some(&auth))
         .await
@@ -96,14 +86,6 @@ async fn typed_job_query_matches_inventory_order_bounds_and_does_not_select_fore
     assert!(denied.jobs.is_empty());
     assert_eq!(denied.matched_count, 0);
     assert!(!denied.truncated());
-    let after = runtime
-        .sessions
-        .summary(&session.session_id, Some(200))
-        .unwrap();
-    assert_eq!(
-        before.events_total, after.events_total,
-        "queries do not become Session evidence"
-    );
 }
 
 #[tokio::test]

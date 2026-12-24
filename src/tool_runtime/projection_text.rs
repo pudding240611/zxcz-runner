@@ -1,8 +1,10 @@
 //! Shared JSON-wire accounting for instruction and startup projections.
 //! These helpers neither observe data nor choose a domain's truncation priority.
+#[cfg(test)]
 use serde_json::Value;
 
 /// Bound by serialized payload cost, including escaping, without splitting UTF-8.
+#[cfg(test)]
 pub(super) fn bounded_json_string(value: &str, max_payload_bytes: usize) -> (String, bool) {
     let mut output = String::new();
     let mut used = 0usize;
@@ -19,12 +21,14 @@ pub(super) fn bounded_json_string(value: &str, max_payload_bytes: usize) -> (Str
     (output, false)
 }
 
+#[cfg(test)]
 pub(super) fn json_string_payload_len(value: &str) -> usize {
     serde_json::to_string(value)
         .map(|encoded| encoded.len().saturating_sub(2))
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 pub(super) fn serialized_len(value: &Value) -> usize {
     crate::json_measurement::serialized_json_len(value).unwrap_or(usize::MAX)
 }

@@ -29,58 +29,6 @@ fn tool_specs_input_schema_fields_are_declared_and_safe() {
 }
 
 #[test]
-fn tool_specs_expose_only_safe_validation_assertion_metadata() {
-    use crate::tool_runtime::sessions::{
-        MAX_MODEL_VALIDATION_ASSERTION_NAME_CHARS, TOOL_ACCEPTED_EXIT_CODES_FIELD,
-        TOOL_ASSERTION_NAME_FIELD, TOOL_CALL_EXPECTATION_METADATA_FIELDS,
-        TOOL_RESULT_EXPECTATION_FIELD,
-    };
-
-    for spec in registered_tool_specs() {
-        let props = spec.input_schema["properties"]
-            .as_object()
-            .unwrap_or_else(|| panic!("{} input schema properties", spec.name));
-        for &field in TOOL_CALL_EXPECTATION_METADATA_FIELDS {
-            let exposed = props.contains_key(field);
-            let expected = match field {
-                TOOL_ASSERTION_NAME_FIELD => supports_model_facing_validation_assertion(&spec.name),
-                TOOL_RESULT_EXPECTATION_FIELD => {
-                    supports_model_facing_result_expectation(&spec.name)
-                }
-                TOOL_ACCEPTED_EXIT_CODES_FIELD => spec.name == "run_process",
-                _ => false,
-            };
-            assert_eq!(exposed, expected, "{} {field}", spec.name);
-        }
-        if supports_model_facing_validation_assertion(&spec.name) {
-            let assertion = &props[TOOL_ASSERTION_NAME_FIELD];
-            assert_eq!(assertion["type"], "string", "{}", spec.name);
-            assert_eq!(assertion["minLength"], 1, "{}", spec.name);
-            assert_eq!(
-                assertion["maxLength"], MAX_MODEL_VALIDATION_ASSERTION_NAME_CHARS,
-                "{}",
-                spec.name
-            );
-        }
-        if supports_model_facing_result_expectation(&spec.name) {
-            assert_eq!(
-                props[TOOL_RESULT_EXPECTATION_FIELD]["enum"],
-                json!(["success", "failure", "observe"]),
-                "{}",
-                spec.name
-            );
-        }
-        if spec.name == "run_process" {
-            let accepted = &props[TOOL_ACCEPTED_EXIT_CODES_FIELD];
-            assert_eq!(accepted["type"], "array");
-            assert_eq!(accepted["minItems"], 1);
-            assert_eq!(accepted["maxItems"], 32);
-            assert_eq!(accepted["items"]["type"], "integer");
-        }
-    }
-}
-
-#[test]
 fn tool_specs_required_fields_match_deserialization() {
     for spec in registered_tool_specs() {
         let required: Vec<String> = spec.input_schema["required"]
@@ -158,20 +106,6 @@ fn assert_schema_property_names_are_safe(tool_name: &str, schema: &Value, path: 
                 "{tool_name} {path}.{field}"
             );
             assert!(!field.starts_with("test_"), "{tool_name} {path}.{field}");
-            let expectation_field_allowed = match field.as_str() {
-                crate::tool_runtime::sessions::TOOL_ASSERTION_NAME_FIELD => {
-                    path == "input_schema" && supports_model_facing_validation_assertion(tool_name)
-                }
-                crate::tool_runtime::sessions::TOOL_RESULT_EXPECTATION_FIELD => {
-                    path == "input_schema" && supports_model_facing_result_expectation(tool_name)
-                }
-                crate::tool_runtime::sessions::TOOL_ACCEPTED_EXIT_CODES_FIELD => {
-                    path == "input_schema" && tool_name == "run_process"
-                }
-                _ => !crate::tool_runtime::sessions::TOOL_CALL_EXPECTATION_METADATA_FIELDS
-                    .contains(&field.as_str()),
-            };
-            assert!(expectation_field_allowed, "{tool_name} {path}.{field}");
             let nested_path = format!("{path}.properties.{field}");
             assert_schema_property_names_are_safe(tool_name, property_schema, &nested_path);
         }

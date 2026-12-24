@@ -8,11 +8,10 @@
 pub enum ToolCall {
     /// List registered tool runtime tools.
     ListTools {
-        /// Optional read_tool_manifest category filter such as artifact, edit, session, git, or runtime.
+        /// Optional read_tool_manifest category filter such as edit, file, git, or runtime.
         #[serde(default)]
         category: Option<String>,
-        /// Optional loose feature filter such as artifact_upload, upload, read, edit, session, git, or
-        /// validation.
+        /// Optional loose feature filter such as read, edit, git, or execution.
         #[serde(default)]
         features: Option<String>,
         /// When true, omit full input/output schemas and return compact tool summaries.
@@ -23,585 +22,12 @@ pub enum ToolCall {
         limit: Option<usize>,
     },
 
-    /// Create a bounded task tracking session and return an explicit opaque
-    /// session id. Later callers should pass that id explicitly (for example as
-    /// REST `recording_session_id` wrapper metadata, tool-specific
-    /// `session_id`, or MCP `_session_id`) or bind it as current separately.
-    StartSession {
-        #[serde(default)]
-        project: Option<String>,
-        #[serde(default)]
-        title: Option<String>,
-        #[serde(default)]
-        mode: SessionMode,
-        #[serde(default)]
-        deny_write_tools: bool,
-        #[serde(default)]
-        deny_shell_tools: bool,
-        #[serde(default)]
-        execution_context: Option<SessionExecutionContext>,
-    },
-
-    /// Start a normal coding workflow with practical defaults, or continue one
-    /// by `session_id`. This is the canonical coding entry and returns only a
-    /// compact startup projection.
-    /// `session_id` is explicit business input for the exact Workflow Session
-    /// to continue; omission always creates a fresh Session.
-    WorkOnProject {
-        /// Existing Runtime Project selector. Prefer a Server-issued project_ref from prior bootstrap or
-        /// discovery; canonical agent:<client_id>:<project_id>, client_id:project_id, and existing human
-        /// convenience forms remain accepted. Required for fresh work unless client_id + path is supplied.
-        /// May be omitted for exact checkout resume with session_id; the authorized Session supplies its
-        /// bound Project, which is reauthorized. An explicit Project must still match. Do not combine with client_id/path.
-        #[schemars(length(min = 1))]
-        #[serde(default)]
-        project: String,
-        /// Runner client_id for the path form. Use client_id + path + instruction together; do not combine
-        /// with project.
-        #[schemars(length(min = 1))]
-        #[serde(default)]
-        client_id: Option<String>,
-        /// Runner-owned absolute directory path for the path form. In checkout mode it is the working
-        /// checkout to resolve/register; in worktree mode it is the source Git checkout. Use with client_id
-        /// + instruction; do not combine with project. Runner filesystem authority remains authoritative.
-        #[schemars(length(min = 1))]
-        #[serde(default)]
-        path: Option<String>,
-        #[schemars(extend("default" = "checkout"))]
-        #[schemars(with = "Option<WorkOnProjectMode>")]
-        /// Optional bootstrap mode. Omitted or checkout permits exact session-only resume. worktree always
-        /// requires an explicit source Project or client_id + path; a Session never supplies that source. With an
-        /// existing registered Project, worktree is the canonical model-facing path: the Server reauthorizes
-        /// that Project and derives the authoritative Runner/source checkout before asking the Runner to create
-        /// an isolated managed detached worktree. client_id + path remains a compatibility/bootstrap form and
-        /// keeps ordinary path authority checks. The managed destination is always Runner-owned and is never
-        /// supplied by the caller. The new worktree is registered as an ordinary Project before its fresh
-        /// Workflow Session starts.
-        #[serde(default)]
-        mode: Option<String>,
-        /// Optional Git ref only for mode=worktree. The Runner resolves it inside the source repository to
-        /// an exact commit SHA before creating the detached worktree. On a fresh bootstrap omission means
-        /// the source checkout's current HEAD; on exact session resume omission keeps the registered
-        /// managed worktree's stored exact base. The Server never interprets this ref.
-        #[schemars(length(min = 1, max = 1024))]
-        #[serde(default)]
-        base_ref: Option<String>,
-        /// Required current user instruction. On a new task it becomes the root task title; when session_id
-        /// is provided it is appended to the existing Workflow Session ledger and never overwrites the root
-        /// title.
-        #[schemars(length(min = 1, max = 4000))]
-        instruction: String,
-        /// Model guidance only. An explicit direct, host_code_mode, or feature-gated code_mode
-        /// always wins. When omitted on MCP, the configured MCP Host profile supplies the default;
-        /// omission on non-MCP/internal calls falls back to direct. No tool admission, authority,
-        /// effects, or Session state changes; explicit resume may choose again. On MCP, request
-        /// `_wc.context=["webcodex.workflow"]` when the current model context needs that guidance.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_coding_guidance_profile",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "CodingGuidanceProfile")]
-        guidance_profile: Option<CodingGuidanceProfile>,
-        #[schemars(extend("default" = true))]
-        /// Include the bounded Skills/Plugins catalog. keep true/default in fresh model/ClientWindow context
-        /// and on First entry to another Project; the catalog is Project-scoped. Set false only while that
-        /// Project's complete/sufficient catalog is retained; Workflow Session/ClientWindow alone is insufficient.
-        /// Refresh after compaction/context loss, changed catalog revision/runtime, truncated/missing metadata,
-        /// or explicit user request. This is request-local advice and grants no authority.
-        #[serde(default = "default_true")]
-        include_extension_catalog: bool,
-        /// Optional explicit Workflow Session to continue exactly: canonical wc_sess_* or server-issued
-        /// principal-scoped session_ref (~sN). In checkout mode, session_id + instruction is sufficient:
-        /// the active accessible Session supplies its exact bound Project, with current Project authorization.
-        /// An explicit Project must match; refs grant no authority. Creating a managed worktree from an existing source Project is
-        /// a fresh-Session transition: omit session_id, then continue using the returned managed Project/ref
-        /// and its Session. A source Session is never retargeted to the new Project. The legacy client_id +
-        /// path worktree form may re-observe an already registered managed Project on exact resume. Failure
-        /// never guesses or creates a replacement Session. Supplying session_id does not prove this
-        /// model context still retains project instructions, workflow guidance, or extension metadata.
-        /// Obtain missing context through this surface's advertised route. This business input is
-        /// distinct from invocation recorder provenance and does not select a recorder.
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Return deterministic finish context for an explicit task session:
-    /// changes, workspace hygiene, session/handoff summaries, and bounded
-    /// validation-like ledger events. Never calls an LLM.
-    FinishCodingTask {
-        /// Required runtime project id. Use the same project used to start the task.
-        project: String,
-        /// Required explicit wc_sess_* business Session id for the current coding task, obtained from its
-        /// compatible Session bootstrap.
-        session_id: String,
-        /// Optional 1..16 regular output files (up to 256 MiB each) to observe independently through the Runner.
-        /// Paths are project-relative, unique, at most 512 UTF-8 bytes, and must not be sensitive.
-        /// Observations retain size/SHA/MIME, not content. Missing/unavailable outputs block closeout;
-        /// existing files do not prove task-specific counts, content or format correctness.
-        #[schemars(length(max = 16))]
-        #[schemars(inner(length(min = 1, max = 512)))]
-        #[serde(default)]
-        outputs: Vec<String>,
-        /// When true, return the minimal decision-complete closeout only: workspace cleanliness/conflicts,
-        /// hygiene state, bounded Job counts, final validation state/counts, tool-failure actionability
-        /// counts, canonical task_outcome, evidence_integrity, warnings, and suggested_next_actions. Omits
-        /// project/session identity, permissions, review/work/change/handoff provenance, facts/evidence
-        /// history/informational notes, command text, stdout/stderr, event history, tails, excerpts, and
-        /// detailed validation history.
-        #[serde(default)]
-        summary_only: bool,
-        /// Include bounded diff hunks in the full closeout read_workspace_changes payload. Defaults to true for
-        /// full closeout. summary_only never returns raw change provenance and therefore omits diff
-        /// generation regardless of this field.
-        #[serde(default)]
-        include_diff: Option<bool>,
-        /// Defaults to true. When include_handoff=true, controls whether the nested handoff summary
-        /// includes its workspace block; the top-level finish workspace/read_workspace_changes check remains
-        /// unchanged.
-        #[serde(default)]
-        include_workspace: Option<bool>,
-        /// Include check_workspace_hygiene output. Defaults to true.
-        #[serde(default)]
-        include_hygiene: Option<bool>,
-        /// Include read_session_handoff output. Defaults to true.
-        #[serde(default)]
-        include_handoff: Option<bool>,
-        /// Include deterministic validation-like session ledger event summary when available. Defaults to
-        /// true; minimal diagnostics require bounded tails or safe result metadata.
-        #[serde(default)]
-        include_validation_summary: Option<bool>,
-    },
-
-    /// Explicitly present one persistent card for the current client Window.
-    /// Project authority is re-checked on every refresh; Workflow Session linkage is optional evidence.
-    PresentWorkResult {
-        /// Required exact runtime Project input. It is independently resolved and authorized on every call.
-        #[schemars(length(min = 1, max = 512))]
-        project: String,
-        /// Optional exact project-scoped Workflow Session (canonical wc_sess_* or server-issued ~sN)
-        /// for authorized Server Job state.
-        /// Omit it when the Window has not created or resumed a Workflow Session.
-        #[serde(default)]
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: Option<String>,
-    },
-
-    /// App-only read of the same Window card projection. Optional Session identity
-    /// selects authorized Server Job state and is deliberately excluded from generic recording.
-    #[serde(rename = "get_work_result_state")]
-    WorkResultState {
-        project: String,
-        // App timer polls may reuse a recent workspace observation. Missing/false
-        // forces a fresh observation; never affects authorization or sealed Changes.
-        // The bundled App owns this option; keep its implementation note out of
-        // the outer tools/list schema description budget.
-        #[serde(default)]
-        automatic: bool,
-        #[serde(default)]
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: Option<String>,
-        /// Explicit inventory, lazy diff, UTF-8 content or PDF page; omission keeps lightweight card state.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        files: Option<WorkResultFilesRequest>,
-        /// Read a bounded older conversation page without refreshing workspace state.
-        /// Mutually exclusive with files; cursor never changes the Host Window.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        collaboration: Option<WorkResultCollaborationRequest>,
-    },
-
-    /// Work Result App-only lazy read of one completed call in the current
-    /// canonical Host Window. The Window identity is supplied only by Host sideband.
-    #[serde(rename = "read_work_result_activity_detail")]
-    WorkResultActivityDetail {
-        project: String,
-        #[schemars(length(min = 1, max = 128))]
-        server_trace_id: String,
-    },
-
-    /// Work Result App-only collaboration write. An explicit intent remains
-    /// conversational metadata, never a task assignment or execution approval.
-    /// The exact payload and key must survive uncertain Host delivery.
-    #[serde(rename = "send_work_result_message")]
-    WorkResultSendMessage {
-        project: String,
-        /// Optional exact work context explicitly linked to the current Window; never the recipient.
-        #[serde(default)]
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: Option<String>,
-        #[schemars(length(min = 1, max = 8000))]
-        message: String,
-        #[schemars(length(min = 1, max = 128))]
-        delivery_key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        kind: Option<SessionMessageKind>,
-        /// Optional conversational priority; defaults to normal and never gates execution.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        priority: Option<SessionMessagePriority>,
-    },
-
-    /// Work Result App-only lazy read from one opaque frozen final-changes snapshot.
-    /// Business session identity is deliberately excluded from generic Session
-    /// recording so user expansion clicks cannot become Session work events.
-    #[serde(rename = "read_changed_file_diff")]
-    ChangesFileDiff {
-        project: String,
-        session_id: String,
-        snapshot_id: String,
-        path: String,
-    },
-
-    /// Discover retained caller-authorized Workflow Sessions in one exact Project.
-    /// Discovery never selects, resumes, creates, or records into a Session implicitly.
-    ListSessions {
-        #[schemars(length(min = 1))]
-        project: String,
-        /// Omit to list both active and retained closed Sessions.
-        #[serde(default)]
-        lifecycle: Option<SessionLifecycleInput>,
-        /// Inventory offset; concurrent Session changes can change page membership.
-        #[serde(default)]
-        offset: Option<usize>,
-        /// Defaults to 10; the Server normalizes values to 1..20.
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Return a bounded structured summary of recorded session ledger data for
-    /// an explicit session id.
-    #[serde(rename = "read_session_summary")]
-    SessionSummary {
-        /// Required explicit wc_sess_* Workflow Session id from a compatible Session bootstrap.
-        session_id: String,
-        /// Maximum recent events to return, capped by the runtime.
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Replace the complete execution defaults of one known active Workflow
-    /// Session after resolving and authorizing its exact project. The
-    /// in-memory context/event commit is atomic; ledger persistence is queued.
-    UpdateSessionContext {
-        /// Required complete runtime project id or unambiguous project input. The caller must be authorized
-        /// for the resolved project, and it must exactly match the Session project.
-        #[schemars(length(min = 1))]
-        project: String,
-        /// Required explicit active, project-scoped Workflow Session id. Unknown ids fail without creating
-        /// a Session.
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: String,
-        /// Complete replacement execution context. `{}` clears all defaults. The context cannot store
-        /// environment variables, credentials, SSH host/configuration, keys, passwords, connections, or
-        /// arbitrary options.
-        execution_context: SessionExecutionContext,
-    },
-
-    /// Explicitly close a workflow session (`Active → Closed`). Requires an
-    /// explicit `session_id`. Idempotent when already closed. Does not archive
-    /// or evict the Session.
-    CloseSession {
-        /// Required explicit wc_sess_* id to close. Unknown ids fail without creating a Session. Idempotent
-        /// when already closed. finish_coding_task does not close.
-        session_id: String,
-    },
-
-    /// Read bounded structured validation evidence already present in an
-    /// explicit project-scoped session ledger. Never executes validation,
-    /// shell commands, Runner requests, or project file reads.
-    #[serde(rename = "read_validation_summary")]
-    ValidationSummary {
-        /// Required complete runtime project id from list_projects. Must match the project scoped to
-        /// session_id.
-        #[schemars(length(min = 1))]
-        project: String,
-        /// Required explicit wc_sess_* business Session id.
-        #[schemars(length(min = 1))]
-        session_id: String,
-        #[schemars(extend("default" = 20))]
-        /// Maximum validation history events returned. Defaults to 20; values above 100 are accepted and
-        /// clamped to 100. Per-event parser evidence keeps its own fixed bounds.
-        #[schemars(range(min = 1))]
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Record a bounded external claim without creating native execution evidence.
-    RecordExternalObservation {
-        project: String,
-        session_id: String,
-        /// SHA-256 of the adapter's local conversation identity; not an authority token.
-        #[schemars(length(min = 64, max = 64), regex(pattern = "^[0-9a-f]{64}$"))]
-        adapter_id: String,
-        /// Stable SHA-256 event identity within this adapter and exact Session.
-        #[schemars(length(min = 64, max = 64), regex(pattern = "^[0-9a-f]{64}$"))]
-        event_id: String,
-        /// Tool name only; no command, argument, output or transcript text.
-        #[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.:-]+$"))]
-        observed_tool: String,
-        /// External receipt claim only. Omit when no trustworthy execution receipt is available.
-        #[serde(default)]
-        exit_code: Option<i32>,
-    },
-    /// Read external claims separately from native Session/Job evidence.
-    ListExternalObservations { project: String, session_id: String },
-
-    /// Post a bounded session-local ledger message for collaboration, progress,
-    /// guidance, or design discussion. This is session metadata only.
-    PostSessionMessage {
-        /// Required wc_sess_* id whose session-local message board receives this message. This is business
-        /// input, not recorder metadata.
-        session_id: String,
-        /// Message kind.
-        kind: SessionMessageKind,
-        /// Non-empty message body. Guidance is session-local context and never overrides
-        /// system/platform/WebCodex safety policy.
-        #[schemars(length(max = 8000))]
-        message: String,
-        /// Optional tags for filtering or review.
-        #[schemars(length(max = 16))]
-        #[schemars(inner(length(max = 64)))]
-        #[serde(default)]
-        tags: Vec<String>,
-        /// Optional message id in the same session.
-        #[serde(default)]
-        reply_to: Option<String>,
-        /// Optional priority; defaults to normal.
-        #[serde(default)]
-        priority: SessionMessagePriority,
-        #[schemars(extend("default" = false))]
-        /// Optional acknowledgement requirement. Any message kind may request acknowledgement; ACK is
-        /// context-scoped and never resolves, accepts, executes, or gates work.
-        #[serde(default)]
-        requires_ack: bool,
-        /// Optional stable sender-scoped replay key. While the keyed message/replay metadata remains
-        /// retained, exact retries with the same canonical payload return the original message and survive
-        /// Server restart; reusing the key with a different retained payload fails closed.
-        #[schemars(length(min = 1, max = 128))]
-        #[serde(default)]
-        delivery_key: Option<String>,
-    },
-
-    /// Send a bounded collaboration message to another recent ChatGPT/host window owned by the
-    /// same authenticated principal. Peer routing is project-independent and grants no access to the
-    /// recipient's current Project, Workflow Session, files, or task authority.
-    PostPeerMessage {
-        /// Opaque principal-scoped peer identity discovered through peer_awareness.
-        #[schemars(regex(pattern = "^wc_peer_[0-9a-f]{32}$"))]
-        peer_id: String,
-        /// Communication kind. A peer todo is only a request message; it does not create a fenced
-        /// Workflow Session assignment.
-        kind: SessionMessageKind,
-        /// Non-empty bounded message body.
-        #[schemars(length(max = 8000))]
-        message: String,
-        /// Optional tags for filtering and later analysis.
-        #[schemars(length(max = 16))]
-        #[schemars(inner(length(max = 64)))]
-        #[serde(default)]
-        tags: Vec<String>,
-        /// Optional priority; defaults to normal.
-        #[serde(default)]
-        priority: SessionMessagePriority,
-        #[schemars(extend("default" = false))]
-        /// When false, WebCodex attempts one ambient projection on the recipient's next model-facing
-        /// tool result. When true, omission of the request-scoped ACK causes the message to be projected
-        /// again. ACK never grants authority, resolves the message, or requires a reply.
-        #[serde(default)]
-        requires_ack: bool,
-        /// Optional stable sender-window-scoped replay key. While the keyed peer message remains
-        /// retained, exact retries return the original message and survive Server restart; reusing the key
-        /// with a different retained payload fails closed.
-        #[schemars(length(min = 1, max = 128))]
-        #[serde(default)]
-        delivery_key: Option<String>,
-    },
-
-    /// List session-local ledger messages in stable newest-first order.
-    ListSessionMessages {
-        /// Required wc_sess_* id whose session-local message board is listed.
-        session_id: String,
-        /// Optional kind filter.
-        #[serde(default)]
-        kind: Option<SessionMessageKind>,
-        /// Optional status filter.
-        #[serde(default)]
-        status: Option<SessionMessageStatus>,
-        /// Optional exact wc_msg_* filter. Combined with kind/status/reply_to using deterministic AND
-        /// semantics; returns exact 0/1 when this filter is supplied.
-        #[serde(default)]
-        message_id: Option<String>,
-        /// Optional exact reply_to wc_msg_* filter, useful for finding replies to one todo. Combined with
-        /// all other filters using AND semantics.
-        #[serde(default)]
-        reply_to: Option<String>,
-        /// Maximum messages to return. Defaults to 50; values above 100 are accepted and clamped to 100.
-        /// Results are newest-first by created_at.
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Read one exact open todo plus every retained direct reply under one
-    /// Session-store snapshot and return an opaque assignment fence.
-    GetSessionAssignment {
-        /// Required coordinator/business Workflow Session containing the exact todo.
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: String,
-        /// Required exact open todo id. No implicit or recent-message inference is used.
-        #[schemars(regex(pattern = "^wc_msg_([A-Za-z0-9_-]{16}|[0-9a-f]{32})$"))]
-        message_id: String,
-    },
-
-    /// Observe only message-state changes after an opaque Session-bound durable
-    /// cursor. Without a token this establishes a current baseline and returns
-    /// no history. Optional waiting is one bounded wait, never a subscription.
-    ObserveSessionMessages {
-        /// Required explicit Workflow Session whose message-state delta is observed.
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: String,
-        /// Optional opaque Session-bound durable observation token returned by an earlier
-        /// observe_session_messages call.
-        #[schemars(length(max = 192))]
-        #[serde(default, deserialize_with = "deserialize_optional_observation_token")]
-        after_observation_token: Option<String>,
-        /// Optional one-shot bounded wait in seconds. Positive values above 60 are accepted and clamped to
-        /// 60. Allowed only with after_observation_token; never creates a subscription or stream.
-        #[schemars(range(min = 1))]
-        #[serde(default)]
-        wait_secs: Option<u64>,
-        /// Maximum retained current-state message changes returned. Defaults to 50; values above 100 are
-        /// accepted and clamped to 100.
-        #[schemars(range(min = 1))]
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Mark a session-local message resolved. Idempotent for already resolved
-    /// messages.
-    ResolveSessionMessage {
-        /// Required wc_sess_* id containing the message.
-        session_id: String,
-        /// wc_msg_* id returned by post_session_message.
-        message_id: String,
-        /// Optional resolution note.
-        #[schemars(length(max = 8000))]
-        #[serde(default)]
-        resolution: Option<String>,
-    },
-
-    /// Atomically answer and resolve one exact open todo. A bounded caller key
-    /// makes uncertain-result retries return the original completion.
-    CompleteSessionMessage {
-        /// Required coordinator/business wc_sess_* id containing the exact open todo.
-        session_id: String,
-        /// Exact open todo wc_msg_* id to answer and resolve atomically.
-        message_id: String,
-        /// Bounded answer body stored once as a kind=answer message replying to the todo.
-        #[schemars(length(min = 1, max = 8000))]
-        answer: String,
-        /// Caller-generated idempotency key for this exact completion. Same key and same answer returns the
-        /// original result; conflicting reuse fails closed.
-        #[schemars(length(min = 1, max = 128))]
-        completion_key: String,
-        /// Required semantic snapshot fence returned by get_session_assignment for this exact Session/todo.
-        /// Pass it unchanged; assignment-local semantic changes fail closed before completion.
-        #[schemars(length(min = 27, max = 27))]
-        #[schemars(regex(pattern = "^wsa2_[A-Za-z0-9_-]{22}$"))]
-        expected_assignment_fence: String,
-        /// Optional tags on the created answer.
-        #[schemars(length(max = 16))]
-        #[schemars(inner(length(max = 64)))]
-        #[serde(default)]
-        tags: Vec<String>,
-        /// Optional answer priority; defaults to normal.
-        #[serde(default)]
-        priority: SessionMessagePriority,
-        /// Kernel-injected trusted provenance. Never accepted from public JSON.
-        #[serde(skip)]
-        trusted_recording_session_id: Option<String>,
-    },
-
-    /// Return a bounded structured aggregate of session-local ledger discussion.
-    #[serde(rename = "read_session_discussion_summary")]
-    SessionDiscussionSummary {
-        /// Required wc_sess_* id whose message board should be summarized.
-        session_id: String,
-        /// Maximum recent progress/decision messages to return. Defaults to 50; values above 100 are
-        /// accepted and clamped to 100.
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Return a bounded structured handoff summary for an explicit session id:
-    /// session ledger info, message-board state, recent progress/decisions,
-    /// open todos/risks/questions/guidance, recent failed tool calls, and
-    /// optional workspace, checkpoint, and ledger-derived validation metadata.
-    /// Read-only; never calls an LLM or generates natural-language summaries.
-    /// Model/API exposure is derived from the canonical ToolDefinition surface.
-    #[serde(rename = "read_session_handoff")]
-    SessionHandoffSummary {
-        /// Required explicit wc_sess_* business Session id to summarize.
-        session_id: String,
-        /// Optional runtime project id. Omission uses the exact authorized Session Project.
-        #[serde(default)]
-        project: Option<String>,
-        /// Include a bounded workspace (git status) summary. Defaults to true when the Session
-        /// has an authorized Project or an explicit project is supplied.
-        #[serde(default)]
-        include_workspace: Option<bool>,
-        /// Include bounded checkpoint candidates when supported; accepted and ignored otherwise.
-        #[serde(default)]
-        include_checkpoints: Option<bool>,
-        /// Include ledger-derived validation summary. Defaults to true. Minimal diagnostics require bounded
-        /// tails or safe result metadata; parser.available remains false when session ledger events lack
-        /// those fields.
-        #[serde(default)]
-        include_validation: Option<bool>,
-        /// Include detailed ledger and closeout evidence. Defaults to false: the response
-        /// contains only identity and the deterministic handoff_brief (at most 8 KiB).
-        #[serde(default)]
-        diagnostic: bool,
-        /// Maximum items per bounded section. Defaults to 20; values above 100 are accepted and clamped to
-        /// 100.
-        #[schemars(range(min = 1))]
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Adapter/API-only exact recovery read. Uses the canonical handoff projection
-    /// without exposing the business Session through generic recorder semantics.
-    #[serde(rename = "get_session_handoff_state")]
-    SessionHandoffState {
-        /// Required exact runtime Project; must match the authorized Session Project.
-        project: String,
-        /// Required exact business Workflow Session id.
-        session_id: String,
-    },
-
     /// Execute native argv using bounded synchronous handoff.
     RunProcess {
         /// Configured project id.
         project: String,
         /// Executable name or path, resolved through the Runner execution environment. Native executables
-        /// use literal argv. Windows .cmd/.bat shims use Runner-owned cmd.exe conversion with AutoRun and
-        /// delayed expansion disabled; no model shell string. Batch paths/arguments reject quotes, %, !, ^,
-        /// control characters and trailing backslashes before spawn; use a native runtime for these values.
-        /// Batch command lines are limited to 8000 UTF-16 units and require a local drive cwd; UNC cwd is
-        /// rejected before spawn.
+        /// use literal argv.
         #[schemars(length(min = 1, max = 1024))]
         executable: String,
         /// Ordered argv values passed literally to the child process. Defaults to an empty array. Runtime
@@ -615,9 +41,7 @@ pub enum ToolCall {
         #[schemars(schema_with = "nullable_stdin_schema")]
         #[serde(default)]
         stdin: Option<String>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         /// Total process execution lifetime in seconds (minimum 1, default 60). Values above 604800
@@ -660,29 +84,25 @@ pub enum ToolCall {
     RunShell {
         /// Configured project id.
         project: String,
-        /// Shell command to run. At most 65536 UTF-8 bytes; use stdin/files/artifacts for large data.
+        /// Shell command to run. At most 65536 UTF-8 bytes; use stdin/files for large data.
         #[schemars(length(max = 65536))]
         command: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         #[schemars(extend("default" = 60))]
         /// Total lifetime seconds (default 60, min 1); values above the shared structured-execution
-        /// ceiling of 3600 seconds are accepted and clamped to 3600; named SSH keeps the direct ceiling.
+        /// ceiling of 3600 seconds are accepted and clamped to 3600.
         #[schemars(range(min = 1))]
         #[serde(default)]
         timeout_secs: Option<u64>,
         /// Seconds to wait before returning the same background Job. Omit for the connection default
         /// (CLI: up to 50s). Smaller values return earlier; Server limits and timeout_secs still apply.
-        /// This never changes command lifetime or re-executes it; Session SSH does not support handoff.
+        /// This never changes command lifetime or re-executes it.
         #[schemars(range(min = 1))]
         #[serde(default)]
         sync_wait_secs: Option<u64>,
-        /// Working directory contract: without a Session SSH resource, omit, empty string, or '.' selects
-        /// the project root and any other value is project-relative. With a named Session SSH resource, cwd
-        /// is a remote path checked by the remote shell instead of the Runner project-root policy.
+        /// Project-relative working directory. Omit, empty string, or '.' for the project root.
         #[serde(default)]
         cwd: Option<String>,
         /// Optional caller-declared evidence intent. Set it only when the execution has a real
@@ -690,9 +110,8 @@ pub enum ToolCall {
         /// command, authorization, or execution authority.
         #[serde(default)]
         purpose: Option<ExecutionPurpose>,
-        /// Optional explicit command language: sh or bash. When omitted, local run_shell uses sh, a
-        /// Runner-backed run_shell uses that Runner's configured shell, and a named Session SSH resource
-        /// uses the remote login shell. The response always records the actual selection.
+        /// Optional explicit command language: sh or bash. When omitted, a Runner-backed run_shell uses
+        /// that Runner's configured shell. The response always records the actual selection.
         #[serde(default)]
         shell: Option<ExecutionShell>,
         /// Bash login mode. `true` requires `shell="bash"` and executes exactly
@@ -735,9 +154,7 @@ pub enum ToolCall {
         /// selects the first eligible candidate in the highest-priority tier.
         #[serde(default)]
         matching_mode: Option<ApplyPatchMatchingMode>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
@@ -748,9 +165,7 @@ pub enum ToolCall {
         project: String,
         /// Project-relative file paths to delete.
         paths: Vec<String>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
@@ -762,9 +177,7 @@ pub enum ToolCall {
         project: String,
         /// Project-relative tracked paths to restore.
         paths: Vec<String>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
@@ -775,9 +188,7 @@ pub enum ToolCall {
         project: String,
         /// Project-relative untracked paths to remove.
         paths: Vec<String>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
@@ -787,9 +198,7 @@ pub enum ToolCall {
     GitStatus {
         /// Configured project id.
         project: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
@@ -814,9 +223,7 @@ pub enum ToolCall {
         /// When true, follow only the first parent commit upon seeing a merge commit (`git log --first-parent`).
         #[serde(default)]
         first_parent: Option<bool>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
@@ -853,7 +260,7 @@ pub enum ToolCall {
         project: String,
         /// Closed review scope. Continuation calls must repeat this exact scope.
         scope: GitReviewScopeInput,
-        /// Optional explicit wc_sess_* Workflow Session id. Snapshot reuse is fenced to this identity.
+        /// Optional explicit session correlation id. Snapshot reuse is fenced to this identity.
         #[serde(default)]
         session_id: Option<String>,
         /// Patch paths only; workspace identity/metadata remain repository-wide.
@@ -883,9 +290,7 @@ pub enum ToolCall {
         #[schemars(length(min = 1, max = 8))]
         #[serde(deserialize_with = "deserialize_read_files_items")]
         items: Vec<ReadFilesItem>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         /// When true, every successful item returns numbered text instead of plain text.
@@ -897,1100 +302,10 @@ pub enum ToolCall {
         /// inspection bounds; raise the effective budget only for explicit broad/deep reads. If the current
         /// budget cannot return any part of the first remaining item, the result supplies a bounded
         /// increase_result_budget suggested call; otherwise batch continuation reuses the current effective
-        /// budget. Independently bounded Session/continuity protocol overlays are preserved outside this
         /// budget.
         #[schemars(range(min = 0))]
         #[serde(default)]
         max_result_bytes: Option<usize>,
-    },
-
-    /// Load one Skill definition by unique exact Unicode case-folded name.
-    #[serde(rename = "load_skill")]
-    SkillLoad {
-        /// Required authorized runtime Project id.
-        #[schemars(length(min = 1))]
-        project: String,
-        /// Exact Skill name to load. Matching uses Unicode case folding; substring and fuzzy matching are
-        /// not used.
-        #[schemars(length(min = 1, max = 96))]
-        name: String,
-        /// Optional explicit Workflow Session for this tool call. No implicit current-Session fallback is
-        /// used.
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Execute one trusted Runner Skill script through the dedicated Runner Skill execution contract.
-    /// The Runner resolves the trusted package again at execution under the supplied revision/digest
-    /// fences, preserves package-relative script identity while keeping the requested Project cwd, and
-    /// receives only caller-provided script arguments; source bytes and Runner-native package paths are
-    /// never model inputs.
-    RunSkillResource {
-        /// Configured project id.
-        project: String,
-        /// Opaque Runner Skill identity returned by load_skill or list_skills.
-        #[schemars(regex(pattern = "^wc_skill_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        skill_id: String,
-        /// Skill-package-relative script path under scripts/. Absolute paths and traversal are rejected.
-        #[schemars(length(min = 9, max = 512))]
-        #[schemars(regex(pattern = "^scripts/.+$"))]
-        path: String,
-        /// Required SKILL.md definition digest fence. For configured live Skills this fences the definition
-        /// only; script resource bytes are read live at execution. Managed installed Skills additionally
-        /// use expected_package_revision to fence the immutable package.
-        #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-        expected_definition_revision: String,
-        /// Required for operator-installed Skills and forbidden for configured live Skills. Pins the
-        /// immutable installed package revision.
-        #[schemars(regex(pattern = "^wc_skillpkg_[A-Za-z0-9_-]{43}$"))]
-        #[serde(default)]
-        expected_package_revision: Option<String>,
-        /// Ordered literal script arguments. WebCodex selects the interpreter from the trusted Skill
-        /// resource extension and preserves the selected package/script execution identity while keeping
-        /// the requested Project cwd. The Skill script body and Runner-native package path are never model
-        /// arguments.
-        #[schemars(length(max = 256))]
-        #[schemars(inner(length(max = 8192)))]
-        #[serde(default)]
-        args: Vec<String>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-        #[schemars(extend("default" = 60))]
-        /// Total process runtime budget in seconds (minimum 1, default 60). Values above 3600 are accepted
-        /// and clamped to 3600. Short work returns synchronously; longer work keeps the same execution and
-        /// returns job_id when durable structured execution is available.
-        #[schemars(range(min = 1))]
-        #[serde(default)]
-        timeout_secs: Option<u64>,
-        /// Legacy caller override for same-execution Job handoff grace. The field remains accepted for
-        /// compatibility but is hidden from model discovery; Server transport policy and timeout_secs bound
-        /// the effective wait. It never extends command lifetime or reruns work.
-        #[schemars(skip)]
-        #[serde(default)]
-        sync_wait_secs: Option<u64>,
-        /// Project-relative working directory. Omit, empty string, or '.' for the project root. Skill
-        /// package resolution remains Runner-owned and does not change the requested business cwd.
-        #[schemars(length(max = 1024))]
-        #[serde(default)]
-        cwd: Option<String>,
-        /// Optional caller-declared evidence intent. Set it only when the execution has a real
-        /// validation/test/build/format/release/diagnostic/operation classification; it never changes the
-        /// command, authorization, or execution authority.
-        #[serde(default)]
-        purpose: Option<ExecutionPurpose>,
-    },
-
-    /// Fresh bounded discovery of project-scoped Agent Skills. This tool is
-    /// model-hidden globally and exposed only by capable Stateless MCP Full
-    /// Operator surfaces.
-    #[serde(rename = "list_skills")]
-    SkillList {
-        /// Required authorized runtime Project id.
-        #[schemars(length(min = 1))]
-        project: String,
-        /// Optional bounded case-insensitive substring filter over Skill name and description only.
-        #[schemars(length(max = 200))]
-        #[serde(default)]
-        query: Option<String>,
-        #[schemars(range(min = 0))]
-        #[serde(default)]
-        offset: Option<usize>,
-        #[schemars(range(min = 1, max = 64))]
-        #[serde(default)]
-        limit: Option<usize>,
-        /// Optional catalog revision guard. If current discovery differs, fail instead of continuing an old offset.
-        #[schemars(regex(pattern = "^wc_skillcat_[A-Za-z0-9_-]{43}$"))]
-        #[serde(default)]
-        expected_catalog_revision: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Read one bounded UTF-8 text resource from a selected Skill package.
-    #[serde(rename = "read_skill_file")]
-    SkillReadFile {
-        #[schemars(length(min = 1))]
-        project: String,
-        #[schemars(regex(pattern = "^wc_skill_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        skill_id: String,
-        #[schemars(length(min = 1, max = 512))]
-        #[serde(default)]
-        path: Option<String>,
-        #[schemars(range(min = 1))]
-        #[serde(default)]
-        start_line: Option<usize>,
-        #[schemars(range(min = 1, max = 400))]
-        #[serde(default)]
-        limit: Option<usize>,
-        #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-        #[serde(default)]
-        expected_definition_revision: Option<String>,
-        #[schemars(regex(pattern = "^wc_skillpkg_[A-Za-z0-9_-]{43}$"))]
-        #[serde(default)]
-        expected_package_revision: Option<String>,
-        /// Optional full resource SHA-256 guard for safe cross-page continuation.
-        #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-        #[serde(default)]
-        expected_resource_sha256: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    #[serde(rename = "list_skill_versions")]
-    SkillVersions {
-        #[schemars(length(min = 1))]
-        project: String,
-        #[schemars(length(min = 1, max = 96))]
-        #[schemars(regex(pattern = "^[A-Za-z0-9._-]+$"))]
-        skill_key: String,
-        #[schemars(range(min = 0))]
-        #[serde(default)]
-        offset: Option<usize>,
-        #[schemars(range(min = 1, max = 64))]
-        #[serde(default)]
-        limit: Option<usize>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    #[serde(rename = "install_skill")]
-    SkillInstall {
-        #[schemars(length(min = 1))]
-        project: String,
-        #[schemars(length(min = 1, max = 96))]
-        #[schemars(regex(pattern = "^[A-Za-z0-9._-]+$"))]
-        skill_key: String,
-        #[schemars(length(min = 1, max = 1024))]
-        artifact_path: String,
-        #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-        expected_artifact_sha256: String,
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-        #[schemars(extend("default" = false))]
-        #[serde(default)]
-        activate: Option<bool>,
-        #[schemars(regex(pattern = "^wc_skillstate_[A-Za-z0-9_-]{43}$"))]
-        #[serde(default)]
-        expected_state_revision: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    #[serde(rename = "activate_skill")]
-    SkillActivate {
-        #[schemars(length(min = 1))]
-        project: String,
-        #[schemars(length(min = 1, max = 96))]
-        #[schemars(regex(pattern = "^[A-Za-z0-9._-]+$"))]
-        skill_key: String,
-        #[schemars(regex(pattern = "^wc_skillpkg_[A-Za-z0-9_-]{43}$"))]
-        package_revision: String,
-        #[schemars(regex(pattern = "^wc_skillstate_[A-Za-z0-9_-]{43}$"))]
-        expected_state_revision: String,
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    #[serde(rename = "remove_skill_revision")]
-    SkillRemoveRevision {
-        #[schemars(length(min = 1))]
-        project: String,
-        #[schemars(length(min = 1, max = 96))]
-        #[schemars(regex(pattern = "^[A-Za-z0-9._-]+$"))]
-        skill_key: String,
-        #[schemars(regex(pattern = "^wc_skillpkg_[A-Za-z0-9_-]{43}$"))]
-        package_revision: String,
-        #[schemars(regex(pattern = "^wc_skillstate_[A-Za-z0-9_-]{43}$"))]
-        expected_state_revision: String,
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Atomically admit one new durable Goal with one exact Workflow Session correlation.
-    /// This is Runtime/Store workflow composition only; it does not establish any Host carrier.
-    PrepareGoalWorkflow {
-        /// Exact Workflow Session independently re-authorized before durable admission.
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: String,
-        /// Durable completion intent, editable with update_goal; the Server does not evaluate natural-language conditions.
-        /// At most 8 conditions, each additionally bounded to 512 UTF-8 bytes.
-        #[serde(default)]
-        #[schemars(schema_with = "goal_conditions_schema")]
-        completion_conditions: Vec<String>,
-        /// Initial bounded plan. Stable ids are unique; all steps start pending.
-        #[serde(default)]
-        #[schemars(length(max = 32))]
-        steps: Vec<GoalStepInputCall>,
-        /// Bounded human-readable Goal title.
-        #[schemars(length(min = 1, max = 200))]
-        title: String,
-        /// Bounded authoritative high-level objective/instruction.
-        #[schemars(length(min = 1, max = 8192))]
-        objective: String,
-        /// Optional exact owned durable Agent used only as Goal attention-routing identity.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        controller_agent_id: Option<String>,
-        /// Caller-generated composition key. Exact replay returns the same admitted Goal;
-        /// changed reuse fails closed.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Create explicit high-level durable intent/control state without execution authority.
-    CreateGoal {
-        /// Durable completion intent, editable with update_goal; the Server does not evaluate natural-language conditions.
-        /// At most 8 conditions, each additionally bounded to 512 UTF-8 bytes.
-        #[serde(default)]
-        #[schemars(schema_with = "goal_conditions_schema")]
-        completion_conditions: Vec<String>,
-        /// Initial bounded plan. Stable ids are unique; all steps start pending. Use checkpoint_goal
-        /// for atomic progress at recovery-worthy milestones, not after every tool call.
-        #[serde(default)]
-        #[schemars(length(max = 32))]
-        steps: Vec<GoalStepInputCall>,
-        /// Bounded human-readable Goal title.
-        #[schemars(length(min = 1, max = 200))]
-        title: String,
-        /// Bounded authoritative high-level objective/instruction. The Server additionally enforces an
-        /// 8192-byte UTF-8 bound.
-        #[schemars(length(min = 1, max = 8192))]
-        objective: String,
-        /// Optional exact durable Agent that receives future Goal attention. This routing identity is
-        /// independently authorized and grants no Goal, Task, Project, Session, Runner, or execution authority.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        controller_agent_id: Option<String>,
-        /// Caller-generated Goal creation key. Exact retry returns the same Goal; changed reuse fails
-        /// closed.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Read one exact caller-owned durable Goal.
-    GetGoal {
-        /// Canonical durable Goal id. It is exact identity only and is never a bearer credential or
-        /// execution selector.
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-    },
-
-    /// Build the bounded read-only Goal Plan projection for one explicit App presentation.
-    PresentGoalPlan {
-        /// Canonical durable Goal id. It is exact identity only and is never a bearer credential or
-        /// execution selector.
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-    },
-
-    /// App-only effectful synchronization. The Server recomputes activity,
-    /// current Window relation, Session/Goal/Project authority and epoch dedup,
-    /// may commit one durable stall Attention/Wake, then returns the final bounded
-    /// Goal Plan projection. No caller timing or authority selectors are accepted.
-    #[serde(rename = "sync_goal_plan")]
-    GoalPlanSync {
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-    },
-
-    /// Replace the full ordered plan of one exact owned active Goal without changing progress or completion intent.
-    ReviseGoalPlan {
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-        #[schemars(range(min = 1))]
-        expected_revision: i64,
-        /// Full replacement. Completed ids/titles must remain, retained statuses are preserved, and new ids start pending.
-        #[schemars(length(max = 32))]
-        steps: Vec<GoalStepInputCall>,
-        /// Why the unfinished plan changed; additionally bounded to 2048 UTF-8 bytes.
-        #[schemars(length(min = 1, max = 2048))]
-        reason: String,
-        /// Exact replay is inert; changed reuse conflicts. Re-read get_goal after a stale revision.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Atomically checkpoint one Goal's mechanical plan and recovery summary.
-    CheckpointGoal {
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-        /// Exact current Goal revision; stale writes fail closed.
-        #[schemars(range(min = 1))]
-        expected_revision: i64,
-        /// Pending or in-progress steps to complete together. Duplicate/unknown ids fail closed.
-        #[serde(default)]
-        #[schemars(schema_with = "goal_step_ids_schema")]
-        completed_step_ids: Vec<String>,
-        /// Optional next/current step. Complete any other in-progress step in the same batch;
-        /// a completed step can never be selected as current.
-        #[serde(default)]
-        #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,32}$"))]
-        current_step_id: Option<String>,
-        /// Required bounded recovery point; additionally limited to 2048 UTF-8 bytes.
-        #[schemars(length(min = 1, max = 2048))]
-        summary: String,
-        /// Exact keyed replay does not mutate; changed reuse conflicts.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Open the readonly workbench. Empty arguments show a chooser; a Project is selected only
-    /// when explicitly supplied. Session selection never creates a recorder or execution context.
-    OpenWebcodexWorkbench {
-        /// Runner for explicit Project choices.
-        #[serde(default)]
-        #[schemars(length(min = 1, max = 128))]
-        client_id: Option<String>,
-        #[serde(default)]
-        project: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Search bounded authorized resources. File and artifact searches require an explicit project;
-    /// artifact search additionally requires an exact retained Workflow Session.
-    SearchWebcodexResources {
-        /// Project discovery only: Runner filter before paging.
-        #[serde(default)]
-        #[schemars(length(min = 1, max = 128))]
-        client_id: Option<String>,
-        kind: WebcodexResourceKind,
-        #[serde(default)]
-        #[schemars(length(max = 200))]
-        query: Option<String>,
-        #[serde(default)]
-        project: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-        #[serde(default)]
-        offset: Option<usize>,
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-    /// Read current content of one pinned resource. References grant no authority.
-    ReadWebcodexResource {
-        #[schemars(length(min = 1, max = 8192))]
-        uri: String,
-    },
-
-    /// List caller-visible durable Goals with an optional authoritative lifecycle filter.
-    ListGoals {
-        /// Literal title/objective substring, matched within the current owner only.
-        #[serde(default)]
-        #[schemars(length(max = 200))]
-        query: Option<String>,
-        /// Closed authoritative Goal lifecycle. Execution/presentation states such as implementing,
-        /// blocked, or waiting_validation are not Goal lifecycle values.
-        #[serde(default)]
-        lifecycle: Option<GoalLifecycleInput>,
-        #[schemars(extend("default" = 0))]
-        /// Bounded SQLite-compatible page offset.
-        #[schemars(range(min = 0, max = 9223372036854775807i64))]
-        #[serde(default)]
-        offset: Option<usize>,
-        #[schemars(extend("default" = 50))]
-        /// Maximum number of caller-visible Goal summaries returned.
-        #[schemars(range(min = 1, max = 100))]
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// CAS-update bounded Goal metadata or its closed lifecycle.
-    UpdateGoal {
-        /// Canonical durable Goal id. It is exact identity only and is never a bearer credential or
-        /// execution selector.
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-        /// Exact observed Goal revision. Stale mutation fails closed and returns the current revision only.
-        #[schemars(range(min = 1))]
-        expected_revision: i64,
-        /// Optional replacement Goal title.
-        #[schemars(length(min = 1, max = 200))]
-        #[serde(default)]
-        title: Option<String>,
-        /// Optional replacement objective. The Server additionally enforces an 8192-byte UTF-8 bound.
-        #[schemars(length(min = 1, max = 8192))]
-        #[serde(default)]
-        objective: Option<String>,
-        /// Optional replacement completion intent. Omission preserves it; an empty list clears it.
-        /// At most 8 nonempty trimmed conditions, each bounded to 512 UTF-8 bytes by the Server.
-        /// Existing steps and progress are preserved; conditions are never evaluated automatically.
-        #[serde(default)]
-        #[schemars(schema_with = "goal_conditions_schema")]
-        completion_conditions: Option<Vec<String>>,
-        /// Optional replacement durable Goal controller Agent. Omission preserves the current routing identity;
-        /// setting it re-authorizes the exact Agent and never inherits authority from prior routing.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        controller_agent_id: Option<String>,
-        /// Closed authoritative Goal lifecycle. Execution/presentation states such as implementing,
-        /// blocked, or waiting_validation are not Goal lifecycle values.
-        #[serde(default)]
-        lifecycle: Option<GoalLifecycleInput>,
-        /// Optional bounded terminal reason; valid only with an explicit completed or cancelled transition.
-        #[schemars(length(min = 1, max = 4096))]
-        #[serde(default)]
-        terminal_reason: Option<String>,
-        /// Caller-generated Goal update key. Exact retry replays; changed reuse fails closed.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Explicitly correlate an owned Goal with an independently authorized AgentTask.
-    AssociateGoalAgentTask {
-        /// Canonical durable Goal id. It is exact identity only and is never a bearer credential or
-        /// execution selector.
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-        /// Exact durable AgentTask id. Association is correlation only and never grants TaskAttempt,
-        /// Project, Runner, or execution authority.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        task_id: String,
-        /// Caller-generated Goal-to-AgentTask association key. Exact retry replays; changed reuse fails
-        /// closed.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Explicitly correlate an owned Goal with an independently authorized Workflow Session.
-    AssociateGoalWorkflowSession {
-        /// Canonical durable Goal id. It is exact identity only and is never a bearer credential or
-        /// execution selector.
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: String,
-        /// Exact Workflow Session id. The target Session is independently re-authorized before association;
-        /// the correlation never grants Session or Project authority.
-        #[schemars(regex(
-            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
-        ))]
-        session_id: String,
-        /// Caller-generated Goal-to-Workflow-Session association key. Exact retry replays; changed reuse
-        /// fails closed.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Create one explicit durable one-shot interest in future AgentTask terminal facts.
-    WaitForAgentEvents {
-        /// Exact caller-owned durable Agent that will resume when this one-shot Wait triggers. Agent
-        /// identity grants no source-domain authority.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        /// Exact current Agent Endpoint used only as the Host presentation/carrier selector at Wait
-        /// creation time; it is not persisted as Wait execution ownership.
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        /// Exact current Endpoint controller generation. Stale generations fail closed.
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        /// Closed bounded rendezvous mode. Omission is exactly equivalent to `any`; `all` triggers only
-        /// after every registered exact source Task is terminal.
-        #[serde(default)]
-        #[schemars(schema_with = "agent_wait_mode_schema")]
-        mode: AgentWaitModeCall,
-        /// Optional exact Goal correlation context. When present, the Goal must be active, owned by the
-        /// same principal, have `agent_id` as its explicit controller, and every selected source Task must
-        /// already be explicitly correlated to this exact Goal and still be non-terminal. This reference
-        /// grants no Goal, Task, Project, Session, or execution authority.
-        #[serde(default)]
-        #[schemars(regex(pattern = "^wc_goal_[A-Za-z0-9_-]{16}$"))]
-        goal_id: Option<String>,
-        /// One to eight exact AgentTask terminal selectors. Matching facts are recorded durably; under
-        /// `any` the first match triggers, while under `all` only the final required match triggers.
-        #[schemars(length(min = 1, max = 8))]
-        events: Vec<AgentWaitEventSelectorCall>,
-        /// Caller-generated Wait creation key. Exact replay returns the same Wait; changed reuse conflicts.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Read one exact caller-owned durable AgentWait.
-    ReadAgentWait {
-        /// Exact caller-owned durable AgentWait id. Identity alone grants no authority over its source
-        /// Tasks.
-        #[schemars(regex(pattern = "^wc_agent_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-    },
-
-    /// Cancel one exact AgentWait before the durable Host-dispatch fence.
-    CancelAgentWait {
-        /// Exact caller-owned durable AgentWait to cancel before Host dispatch preparation.
-        #[schemars(regex(pattern = "^wc_agent_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-        /// Caller-generated cancellation key. Exact retry replays; changed reuse conflicts.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// App-only exact read of one caller-owned AgentWait.
-    #[serde(rename = "get_agent_wait_state")]
-    AgentWaitState { wait_id: String },
-
-    /// Create explicit durable Agent work independent from communication messages and execution backends.
-    CreateAgentTask {
-        /// Bounded AgentTask title.
-        #[schemars(length(min = 1, max = 200))]
-        title: String,
-        /// Bounded execution instruction owned by the AgentTask. Conversation Message bodies are not copied
-        /// implicitly; the Server enforces an 8192-byte UTF-8 bound.
-        #[schemars(length(min = 1, max = 8192))]
-        instruction: String,
-        /// Optional explicit current assignee. Omit to create an unassigned Task; an unassigned Task cannot
-        /// start an Attempt.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        assignee_agent_id: Option<String>,
-        /// Optional authorized Conversation correlation only. Conversation participation does not grant
-        /// AgentTask execution authority.
-        #[schemars(regex(pattern = "^wc_conv_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        source_conversation_id: Option<String>,
-        /// Optional exact Message correlation inside source_conversation_id. The Message does not become or
-        /// control the Task.
-        #[schemars(regex(pattern = "^wc_cmsg_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        source_message_id: Option<String>,
-        /// Optional intended Project correlation only. AgentTask authorization never grants Project,
-        /// Runner, filesystem, Job, or CodingAgent authority.
-        #[schemars(length(min = 1, max = 256))]
-        #[serde(default)]
-        referenced_project_id: Option<String>,
-        /// Caller-generated AgentTask creation key. Exact retry returns the same Task; changed reuse
-        /// conflicts.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// List durable AgentTasks owned by the current communication principal.
-    ListAgentTasks {
-        /// Optional assignee filter within Tasks visible to the current owner principal.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        assignee_agent_id: Option<String>,
-        #[schemars(extend("default" = 0))]
-        #[schemars(range(min = 0))]
-        #[serde(default)]
-        offset: Option<usize>,
-        #[schemars(extend("default" = 50))]
-        /// Maximum AgentTasks returned. Values above 100 are accepted and clamped to 100.
-        #[schemars(range(min = 1))]
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Read one exact owned durable AgentTask and latest Attempt metadata.
-    ReadAgentTask {
-        /// Canonical durable AgentTask id. It is not a credential or Connector Task id.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        task_id: String,
-    },
-
-    /// Explicitly assign or reassign an AgentTask to an owned durable Agent.
-    AssignAgentTask {
-        /// Canonical durable AgentTask id. It is not a credential or Connector Task id.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        task_id: String,
-        /// Explicit current durable Agent assignee. Agent identity does not grant Project or executor
-        /// authority.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        assignee_agent_id: String,
-    },
-
-    /// Atomically create one fenced leased Attempt for the current assignee.
-    StartAgentTaskAttempt {
-        /// Canonical durable AgentTask id. It is not a credential or Connector Task id.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        task_id: String,
-        /// Explicit current durable Agent assignee. Agent identity does not grant Project or executor
-        /// authority.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        assignee_agent_id: String,
-        /// Caller-generated Attempt-start key. Exact retry returns the same attempt_id, attempt_fence,
-        /// and attempt_ref, even if that Attempt later becomes stale.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-
-    /// Select the concrete Agent Endpoint continuation backend for one exact live Attempt.
-    StartAgentTaskEndpointContinuation {
-        /// Server-issued ~ta selector for one exact task, attempt, assignee, fence, and generation.
-        /// Not a credential. Omit it when passing the explicit tuple.
-        #[schemars(regex(pattern = "^~ta[1-9][0-9]{0,18}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_ref: Option<String>,
-        /// Canonical durable AgentTask id. Required with the explicit tuple. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        task_id: Option<String>,
-        /// Exact durable AgentTaskAttempt id. Required with the explicit tuple. Omit it with attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_attempt_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_id: Option<String>,
-        /// Explicit current assignee. Required with the explicit tuple. Agent identity grants no executor
-        /// authority. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assignee_agent_id: Option<String>,
-        /// Opaque freshness fence from start_agent_task_attempt. Required with the explicit tuple. Not a
-        /// bearer credential. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_fence_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_fence: Option<String>,
-        /// Exact Attempt-local controller generation. Required with the explicit tuple. Stale generations
-        /// fail closed. Omit it when using attempt_ref.
-        #[schemars(range(min = 1))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_controller_generation: Option<i64>,
-    },
-
-    /// Explicitly dispatch the exact latest fenced AgentTaskAttempt to one durable CodingAgentRun.
-    StartAgentTaskCodingRun {
-        /// Exact registered Project id. It must equal AgentTask.referenced_project_id, which remains
-        /// correlation only; this execution call independently re-authorizes Project write and
-        /// CodingAgentRun authority.
-        #[schemars(length(min = 1))]
-        project: String,
-        /// Server-issued ~ta selector for one exact task, attempt, assignee, fence, and generation.
-        /// Not authority. Omit it when passing the explicit tuple; Project and provider remain explicit.
-        #[schemars(regex(pattern = "^~ta[1-9][0-9]{0,18}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_ref: Option<String>,
-        /// Canonical durable AgentTask id. Required with the explicit tuple; omit with attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        task_id: Option<String>,
-        /// Exact durable AgentTaskAttempt id. Required with the explicit tuple; omit with attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_attempt_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_id: Option<String>,
-        /// Exact current Agent assignee. Required with the explicit tuple; omit with attempt_ref.
-        /// Agent identity does not grant Project or executor authority.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assignee_agent_id: Option<String>,
-        /// Exact Attempt fence. Required with the explicit tuple; omit with attempt_ref.
-        /// Not a bearer credential or idempotency key.
-        #[schemars(regex(pattern = "^wc_agent_task_fence_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_fence: Option<String>,
-        /// Exact Attempt controller generation. Required with the explicit tuple; omit with attempt_ref.
-        /// Stale selectors never select a newer controller or Attempt.
-        #[schemars(range(min = 1))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_controller_generation: Option<i64>,
-        /// Logical Runner-advertised CodingAgent provider. The Server binds its exact provider instance;
-        /// callers cannot supply provider_instance_id.
-        #[schemars(length(min = 1, max = 64))]
-        provider_id: String,
-        /// Optional run-level CodingAgent config. It participates in the immutable Attempt binding intent;
-        /// changing it after binding conflicts rather than creating a second Run.
-        #[serde(default)]
-        config: Option<BTreeMap<String, webcodex_core::coding_agent::CodingAgentConfigValue>>,
-        #[schemars(extend("default" = 300))]
-        /// Total CodingAgentRun budget. It participates in immutable binding intent.
-        #[schemars(range(min = 1, max = 3600))]
-        #[serde(default)]
-        timeout_secs: Option<u64>,
-    },
-
-    /// Reconcile the exact durable CodingAgentRun already bound to one AgentTaskAttempt.
-    ReconcileAgentTaskCodingRun {
-        /// Canonical durable AgentTask id. It is not a credential or Connector Task id.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        task_id: String,
-        /// Exact durable AgentTaskAttempt whose already-bound CodingAgentRun must be reconciled. No old
-        /// attempt fence is required because this operation can only consume authoritative backend truth.
-        #[schemars(regex(pattern = "^wc_agent_task_attempt_[A-Za-z0-9_-]{16}$"))]
-        attempt_id: String,
-    },
-
-    /// Renew only the exact latest unexpired fenced AgentTaskAttempt.
-    HeartbeatAgentTaskAttempt {
-        /// Server-issued ~ta selector for one exact task, attempt, assignee, fence, and generation.
-        /// Not a credential. Omit it when passing the explicit tuple.
-        #[schemars(regex(pattern = "^~ta[1-9][0-9]{0,18}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_ref: Option<String>,
-        /// Canonical durable AgentTask id. Required with the explicit tuple. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        task_id: Option<String>,
-        /// Exact durable AgentTaskAttempt id. Required with the explicit tuple. Omit it with attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_attempt_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_id: Option<String>,
-        /// Explicit current durable Agent assignee. Required with the explicit tuple. Agent identity does
-        /// not grant Project or executor authority. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assignee_agent_id: Option<String>,
-        /// Opaque exact-Attempt freshness fence returned by start_agent_task_attempt. Required with the
-        /// explicit tuple. Not a bearer credential. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_fence_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_fence: Option<String>,
-        /// Exact current Attempt-local controller generation. Required with the explicit tuple. Stale
-        /// generations fail closed. Omit it when using attempt_ref.
-        #[schemars(range(min = 1))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_controller_generation: Option<i64>,
-        /// Optional exact consumed A4b agent_task_attempt Wake proving this model-turn lineage. It grants
-        /// no Task, Project, Runner, Goal, Session, or Endpoint authority and must be paired with
-        /// active_turn_consume_token.
-        #[schemars(regex(pattern = "^wc_wake_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        active_turn_wake_id: Option<String>,
-        /// Optional opaque consume token for active_turn_wake_id. The Server verifies its durable hash
-        /// together with normal Task authority and exact Attempt fences; it is never a standalone
-        /// credential.
-        #[schemars(regex(pattern = "^wc_wake_consume_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        #[serde(default)]
-        active_turn_consume_token: Option<String>,
-    },
-
-    /// Commit exact fenced terminal AgentTaskAttempt truth with independent keyed replay.
-    CompleteAgentTaskAttempt {
-        /// Server-issued ~ta selector for one exact task, attempt, assignee, fence, and generation.
-        /// Not a credential. Omit it when passing the explicit tuple.
-        #[schemars(regex(pattern = "^~ta[1-9][0-9]{0,18}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_ref: Option<String>,
-        /// Canonical durable AgentTask id. Required with the explicit tuple. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        task_id: Option<String>,
-        /// Exact durable AgentTaskAttempt id. Required with the explicit tuple. Omit it with attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_attempt_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_id: Option<String>,
-        /// Explicit current durable Agent assignee. Required with the explicit tuple. Agent identity does
-        /// not grant Project or executor authority. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assignee_agent_id: Option<String>,
-        /// Opaque exact-Attempt freshness fence returned by start_agent_task_attempt. Required with the
-        /// explicit tuple. Not a bearer credential. Omit it when using attempt_ref.
-        #[schemars(regex(pattern = "^wc_agent_task_fence_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_fence: Option<String>,
-        /// Exact current Attempt-local controller generation. Required with the explicit tuple. Stale
-        /// generations fail closed. Omit it when using attempt_ref.
-        #[schemars(range(min = 1))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt_controller_generation: Option<i64>,
-        /// Terminal AgentTask outcome. In A3, failed completion is terminal; only lease expiry before
-        /// completion permits a later Attempt.
-        outcome: String,
-        /// Optional bounded terminal result metadata; full Conversation bodies or execution logs do not
-        /// belong here.
-        #[schemars(length(min = 1, max = 4096))]
-        #[serde(default)]
-        terminal_result: Option<String>,
-        /// Optional bounded terminal reason metadata.
-        #[schemars(length(min = 1, max = 4096))]
-        #[serde(default)]
-        terminal_reason: Option<String>,
-        /// Caller-generated terminal completion key. Same key and same intent replay exactly; changed reuse
-        /// conflicts. attempt_fence is never used as this key.
-        #[schemars(length(min = 1, max = 128))]
-        completion_key: String,
-    },
-
-    /// Create a durable Server-owned Agent identity and mutable self-description card.
-    CreateAgentIdentity(CreateAgentIdentityInput),
-
-    /// List Agent identities owned by the current communication principal.
-    ListAgentIdentities(ListAgentIdentitiesInput),
-
-    /// CAS-update mutable Agent Card metadata without changing canonical identity.
-    UpdateAgentIdentity(UpdateAgentIdentityInput),
-
-    /// Rotate the server-local continuation Endpoint/controller generation for a durable Agent.
-    RotateAgentContinuationEndpoint(RotateAgentContinuationEndpointInput),
-
-    /// Present one exact Agent/Endpoint continuation controller card. Never infers a target.
-    /// Pass agent_continuation_ref, or the explicit tuple. Do not pass both.
-    PresentAgentContinuation {
-        /// Server-issued ~ac selector for one exact Agent, Endpoint, and generation. Not a credential.
-        /// Omit it when passing the explicit tuple.
-        #[schemars(regex(pattern = "^~ac[1-9][0-9]{0,18}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_continuation_ref: Option<String>,
-        /// Exact durable Agent id. Required with endpoint_id and expected_controller_generation when
-        /// agent_continuation_ref is omitted. No current or recent Agent fallback.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_id: Option<String>,
-        /// Exact Agent Endpoint id. Required with the explicit tuple. Omit it when using
-        /// agent_continuation_ref.
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        endpoint_id: Option<String>,
-        /// Exact Server-assigned Endpoint generation. Required with the explicit tuple. Stale
-        /// generations fail closed and the selector never follows a newer generation.
-        #[schemars(range(min = 1))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expected_controller_generation: Option<i64>,
-    },
-
-    /// App-only bind of one live Host View to an exact freshly attached Endpoint generation.
-    #[serde(rename = "bind_agent_continuation")]
-    AgentContinuationBind {
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// App-only same-Window recovery for one exact naturally expired Endpoint.
-    #[serde(rename = "recover_agent_continuation_endpoint")]
-    AgentContinuationRecoverEndpoint {
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// App-only exact Host heartbeat plus bounded authoritative state refresh.
-    #[serde(rename = "get_agent_continuation_state")]
-    AgentContinuationState {
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// App-only pre-fence acquire through the durable Wake claim state machine.
-    #[serde(rename = "acquire_agent_continuation_wake")]
-    AgentContinuationWakeAcquire {
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// App-only crossing of the existing durable dispatch fence immediately before ui/message.
-    #[serde(rename = "prepare_agent_continuation_wake")]
-    AgentContinuationWakePrepare {
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-        #[schemars(regex(pattern = "^wc_wake_[A-Za-z0-9_-]{16}$"))]
-        wake_id: String,
-        #[schemars(regex(pattern = "^wc_wake_attempt_[A-Za-z0-9_-]{16}$"))]
-        attempt_id: String,
-    },
-
-    /// App-only record of Host dispatch acceptance or conservative post-fence uncertainty.
-    #[serde(rename = "finish_agent_continuation_wake")]
-    AgentContinuationWakeFinish {
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-        #[schemars(regex(pattern = "^wc_wake_[A-Za-z0-9_-]{16}$"))]
-        wake_id: String,
-        #[schemars(regex(pattern = "^wc_wake_attempt_[A-Za-z0-9_-]{16}$"))]
-        attempt_id: String,
-        outcome: String,
-    },
-
-    /// App-only best-effort withdrawal of one exact process-local Host View binding.
-    #[serde(rename = "unbind_agent_continuation")]
-    AgentContinuationUnbind {
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// Detach an Endpoint while preserving the durable Agent.
-    DetachAgentEndpoint(DetachAgentEndpointInput),
-
-    /// Create a durable Conversation with the current Human principal and Agents.
-    CreateConversation(CreateConversationInput),
-
-    /// List Conversations for a Human view or an explicitly attached Agent view.
-    ListConversations(ListConversationsInput),
-
-    /// Read an ordered append-only Conversation transcript page.
-    ReadConversation(ReadConversationInput),
-
-    /// Atomically append a Message and recipient-specific Agent deliveries.
-    PostConversationMessage(PostConversationMessageInput),
-
-    /// List queued deliveries for an Agent proven by an active Endpoint.
-    ListAgentInbox(ListAgentInboxInput),
-
-    /// Mark exact recipient-specific Agent deliveries consumed.
-    ConsumeAgentDeliveries(ConsumeAgentDeliveriesInput),
-
-    /// Verify one exact Agent/Endpoint activation and return bounded current
-    /// Conversation, Inbox, Wake, Host-binding, and reply-replay context.
-    BootstrapAgentConversation {
-        /// Exact durable Agent this active turn acts for.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        /// Exact current Host Endpoint carrying this activation.
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        /// Exact Server-assigned current Endpoint generation. Stale generations fail closed.
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        /// Optional explicit current Conversation. When omitted, an exact Wake may select its latest
-        /// Conversation; no hidden Host selection is inferred.
-        #[schemars(regex(pattern = "^wc_conv_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        conversation_id: Option<String>,
-        /// Optional exact Wake identity from a continuation envelope or explicit pending-work activation.
-        #[schemars(regex(pattern = "^wc_wake_[A-Za-z0-9_-]{16}$"))]
-        #[serde(default)]
-        wake_id: Option<String>,
-        /// Caller-generated key used only to accept/replay an eligible pending Inbox-style Wake through
-        /// explicit activation into this already-active model turn. OMIT this field for agent_task_attempt,
-        /// attention_event, and agent_wait_events continuations already dispatched by an Endpoint carrier;
-        /// bootstrap those exact Wakes directly instead of converting them to explicit activation.
-        #[schemars(length(min = 1, max = 128))]
-        #[serde(default)]
-        activation_idempotency_key: Option<String>,
-    },
-
-    /// Consume one exact durable Agent Wake continuation without consuming Inbox deliveries.
-    ConsumeAgentWake {
-        /// Exact target Agent named by the durable Wake Intent.
-        #[schemars(regex(pattern = "^wc_dagent_[A-Za-z0-9_-]{16}$"))]
-        agent_id: String,
-        /// Exact current Endpoint bound to this continuation. Host-adapter continuations require it to
-        /// remain wake-capable; explicit_activation continuations do not.
-        #[schemars(regex(pattern = "^wc_endpoint_[A-Za-z0-9_-]{16}$"))]
-        endpoint_id: String,
-        /// Server-assigned Endpoint generation carried by this exact continuation. Stale generations fail
-        /// closed.
-        #[schemars(range(min = 1))]
-        expected_controller_generation: i64,
-        /// Exact durable Wake Intent to consume. This is not a caller-generated retry key.
-        #[schemars(regex(pattern = "^wc_wake_[A-Za-z0-9_-]{16}$"))]
-        wake_id: String,
-        /// Opaque exact-continuation token delivered by the Host adapter. It is bound to wake_id, target
-        /// Agent, Endpoint, and generation; never substitute a new token or retry key.
-        #[schemars(regex(pattern = "^wc_wake_consume_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        consume_token: String,
-    },
-
-    /// Search/list explicit durable project Memory. Model-hidden globally and
-    /// exposed only when Stateless MCP 2026 admits the Memory protocol capability.
-    #[serde(rename = "search_memory")]
-    MemorySearch {
-        project: String,
-        #[serde(default)]
-        query: Option<String>,
-        #[serde(default)]
-        tags: Option<Vec<String>>,
-        #[serde(default)]
-        offset: Option<usize>,
-        #[serde(default)]
-        limit: Option<usize>,
-        #[serde(default)]
-        expected_catalog_revision: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Read one explicit durable project Memory body.
-    #[serde(rename = "read_memory")]
-    MemoryRead {
-        project: String,
-        memory_key: String,
-        #[serde(default)]
-        expected_revision: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Create or CAS-update explicit durable project Memory guidance.
-    #[serde(rename = "set_memory")]
-    MemorySet {
-        project: String,
-        memory_key: String,
-        summary: String,
-        #[serde(default)]
-        body: Option<String>,
-        #[serde(default)]
-        priority: Option<String>,
-        #[serde(default)]
-        bootstrap: Option<bool>,
-        #[serde(default)]
-        tags: Option<Vec<String>>,
-        #[serde(default)]
-        expected_revision: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// CAS-delete explicit durable project Memory guidance.
-    #[serde(rename = "delete_memory")]
-    MemoryDelete {
-        project: String,
-        memory_key: String,
-        expected_revision: String,
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Admin-only paginated inventory of durable project Memory scopes.
-    #[serde(rename = "list_memory_scopes")]
-    MemoryScopeList {
-        #[serde(default)]
-        offset: Option<usize>,
-        #[serde(default)]
-        limit: Option<usize>,
-    },
-
-    /// Admin-only explicit purge of one non-current durable Memory scope.
-    #[serde(rename = "purge_memory_scope")]
-    MemoryScopePurge {
-        memory_scope_id: String,
-        expected_catalog_revision: String,
-        #[serde(default)]
-        confirm: bool,
     },
 
     /// Stop a bounded runtime Job. Calling this tool expresses cancellation intent.
@@ -1999,9 +314,7 @@ pub enum ToolCall {
         project: String,
         /// Existing runtime Job id to stop.
         job_id: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         /// Must be true to stop or no-op an already-finished job; false returns confirmation_required.
@@ -2061,60 +374,6 @@ pub enum ToolCall {
         summary_only: bool,
     },
 
-    /// Present one exact caller-owned Job terminal continuation App card.
-    PresentJobTerminalContinuation {
-        #[schemars(regex(pattern = "^wc_job_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-    },
-
-    /// App-only bind of one live Host View to one exact Job terminal wait.
-    #[serde(rename = "bind_job_terminal_continuation")]
-    JobTerminalContinuationBind {
-        #[schemars(regex(pattern = "^wc_job_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// App-only sparse state read for one exact current Job terminal binding.
-    #[serde(rename = "get_job_terminal_continuation_state")]
-    JobTerminalContinuationState {
-        #[schemars(regex(pattern = "^wc_job_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// App-only crossing of the existing durable Job terminal delivery fence.
-    #[serde(rename = "prepare_job_terminal_continuation")]
-    JobTerminalContinuationPrepare {
-        #[schemars(regex(pattern = "^wc_job_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
-    /// App-only record of Host ui/message acceptance or conservative uncertainty.
-    #[serde(rename = "finish_job_terminal_continuation")]
-    JobTerminalContinuationFinish {
-        #[schemars(regex(pattern = "^wc_job_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-        #[schemars(regex(pattern = "^wc_job_delivery_[A-Za-z0-9_-]{16}$"))]
-        attempt_id: String,
-        outcome: String,
-    },
-
-    /// App-only best-effort withdrawal of one exact process-local Job View binding.
-    #[serde(rename = "unbind_job_terminal_continuation")]
-    JobTerminalContinuationUnbind {
-        #[schemars(regex(pattern = "^wc_job_wait_[A-Za-z0-9_-]{16}$"))]
-        wait_id: String,
-        #[schemars(regex(pattern = "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"))]
-        binding_id: String,
-    },
-
     /// List files in a Runner-registered project directory (bounded, read-only).
     /// Returns project-relative paths plus a file/dir kind. Routed to the
     /// owning registered Runner via the `file_list` op; the server never reads
@@ -2122,9 +381,7 @@ pub enum ToolCall {
     ListProjectFiles {
         /// Runner-registered project id.
         project: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         /// Optional project-relative directory to list (default: project root).
@@ -2148,9 +405,7 @@ pub enum ToolCall {
     ProjectOverview {
         /// Full Runner runtime project id (legacy agent:<client_id>:<project_id> identity).
         project: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         /// Optional project-relative directory scope (default: project root).
@@ -2167,7 +422,7 @@ pub enum ToolCall {
     },
 
     /// Run up to eight independent bounded project-text searches under one
-    /// project authorization and outer Session event.
+    /// project authorization.
     SearchProjectTexts {
         /// Runner-registered project id.
         project: String,
@@ -2175,9 +430,7 @@ pub enum ToolCall {
         #[schemars(length(min = 1, max = 8))]
         #[serde(deserialize_with = "deserialize_search_project_texts_queries")]
         queries: Vec<SearchProjectTextsQuery>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         #[schemars(extend("default" = 65536))]
@@ -2187,7 +440,6 @@ pub enum ToolCall {
         /// when that complete suffix call fits the bounded model result; otherwise no raw cursor or
         /// oversized fake call is exposed. If the first remaining query cannot fit, Runtime may raise this
         /// budget, while hard-cap zero progress requires narrowing that query's limit/context/path.
-        /// Independently bounded Session/continuity overlays remain outside this budget.
         #[schemars(range(min = 0))]
         #[serde(default)]
         max_result_bytes: Option<usize>,
@@ -2201,9 +453,7 @@ pub enum ToolCall {
     ShowChanges {
         /// Runner-registered project id.
         project: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         /// Include bounded diff hunks (default false).
@@ -2238,7 +488,7 @@ pub enum ToolCall {
         #[schemars(length(min = 1, max = 512))]
         #[serde(default)]
         project: Option<String>,
-        /// Optional exact Workflow Session id; filters only already caller-visible Jobs.
+        /// Optional exact session correlation id; filters only already caller-visible Jobs.
         #[schemars(length(min = 1, max = 128))]
         #[serde(default)]
         session_id: Option<String>,
@@ -2255,35 +505,6 @@ pub enum ToolCall {
         items: Vec<ExecutionFenceItem>,
     },
 
-    /// Read bounded, sanitized persisted activity for the current Host Window.
-    /// Window identity is accepted only from the adapter's ToolCallContext.
-    #[serde(rename = "read_current_window_activity")]
-    CurrentWindowActivity {
-        /// Maximum returned events, clamped to 1..50 (default 20).
-        #[serde(default)]
-        limit: Option<usize>,
-        /// Include support/diagnostic events in the event list (default false).
-        #[serde(default)]
-        include_nonmeaningful: bool,
-    },
-
-    /// Return bounded stdout/stderr tails for a job. Defaults to a bounded tail
-    /// so the console never reads full logs by default. When `after_observation_token`
-    /// and `wait_secs` are both supplied, this is a single bounded wait (up to
-    /// `wait_secs`, 1..=60) until the current opaque Job observation token
-    /// differs or the Job becomes terminal; it is never a subscription or streaming
-    /// connection.
-    #[serde(rename = "read_job_tail")]
-    JobTail {
-        job_id: String,
-        #[serde(default)]
-        tail_lines: Option<usize>,
-        #[serde(default)]
-        after_observation_token: Option<String>,
-        #[serde(default)]
-        wait_secs: Option<u64>,
-    },
-
     /// Write a UTF-8 file in a project via the owning Runner. Creates new files
     /// and, with `overwrite=true` plus the current `expected_read_revision`,
     /// replaces existing ones without a stale read clobbering concurrent work.
@@ -2296,9 +517,7 @@ pub enum ToolCall {
         path: String,
         /// UTF-8 file content (no NUL).
         content: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
         /// Allow intentional replacement of an existing file (default false); true requires
@@ -2311,262 +530,6 @@ pub enum ToolCall {
         #[schemars(range(min = 1, max = 9007199254740991u64))]
         #[serde(default)]
         expected_read_revision: Option<u64>,
-    },
-
-    /// Write a binary artifact in a project via the owning Runner. The payload is
-    /// base64-encoded and decoded by the Runner's native artifact file-op path.
-    SaveProjectArtifact {
-        /// Runner-registered project id.
-        project: String,
-        /// Project-relative output path.
-        path: String,
-        /// Base64-encoded binary content.
-        content_base64: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// Optional MIME type.
-        #[serde(default)]
-        mime_type: Option<String>,
-        /// Allow overwriting an existing file (default false).
-        #[serde(default)]
-        overwrite: Option<bool>,
-    },
-
-    /// Import host-provided ChatGPT conversation attachments without routing
-    /// temporary OpenAI download URLs or raw attachment bytes to the model or Runner.
-    #[serde(rename = "import_host_files")]
-    ImportConversationFilesToProject {
-        /// Runner-registered project id.
-        project: String,
-        #[schemars(length(min = 1, max = 10))]
-        #[serde(rename = "openaiFileIdRefs")]
-        openai_file_id_refs: Vec<OpenAiHostFileRef>,
-        /// Optional project-relative output directory; defaults to artifacts/imports.
-        #[serde(default)]
-        output_dir: Option<String>,
-        /// Optional per-file output filenames, in attachment order.
-        #[serde(default)]
-        targets: Option<Vec<String>>,
-        /// Allow overwriting existing files (default false).
-        #[serde(default)]
-        overwrite: Option<bool>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// Internal host-file provenance set only by a trusted protocol
-        /// adapter. Never deserialized from model/caller arguments and never
-        /// serialized back out.
-        #[serde(skip)]
-        host_file_import_provenance: HostFileImportProvenance,
-    },
-
-    /// Stream one exact source artifact snapshot directly from one Project to
-    /// another through Control, without Host attachments or model-facing base64.
-    TransferProjectArtifact {
-        /// Exact or resolvable source Runtime Project.
-        source_project: String,
-        /// Project-relative source artifact path.
-        source_path: String,
-        /// Exact or resolvable destination Runtime Project.
-        destination_project: String,
-        /// Project-relative destination artifact path.
-        destination_path: String,
-        /// Allow replacing an existing destination artifact (default false).
-        #[serde(default)]
-        overwrite: Option<bool>,
-    },
-
-    /// Accept one exact `ArtifactHandoffGrant` as the destination principal and
-    /// import its frozen source snapshot through the existing Control↔Runner
-    /// artifact transfer path.
-    #[serde(rename = "import_artifact_handoff")]
-    AcceptArtifactHandoff {
-        /// Opaque durable grant id created by the source authority.
-        #[schemars(length(min = 1, max = 128))]
-        grant_id: String,
-        /// Exact or resolvable destination Runtime Project.
-        destination_project: String,
-        /// Project-relative destination artifact path.
-        #[schemars(length(min = 1, max = 4096))]
-        destination_path: String,
-        /// Allow replacing an existing destination artifact (default false).
-        #[serde(default)]
-        overwrite: Option<bool>,
-        /// Stable caller-selected key for the complete logical import request.
-        #[schemars(length(min = 1, max = 128))]
-        idempotency_key: String,
-    },
-    /// Preferred unified read-side facade for Project artifacts. Physical
-    /// dispatch remains action-specific: Runner-backed metadata/inspection and
-    /// MCP presentation/authority for native images and complete export.
-    #[serde(rename = "inspect_project_artifact")]
-    ProjectArtifact {
-        /// Runner-registered project id.
-        project: String,
-        /// Project-relative artifact path.
-        path: String,
-        /// metadata, inspect, image, or export.
-        action: ProjectArtifactAction,
-        /// Optional compatible wc_sess_* Workflow Session id.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// metadata only; missing => exists=false.
-        #[serde(default)]
-        allow_missing: Option<bool>,
-        /// inspect only; byte offset (default 0).
-        #[serde(default)]
-        offset: Option<usize>,
-        /// inspect only; bytes (default 32768, max 65536).
-        #[schemars(range(min = 1, max = 65536))]
-        #[serde(default)]
-        length: Option<usize>,
-        /// inspect only; 64-char lowercase SHA-256 fence.
-        #[schemars(length(min = 64, max = 64))]
-        #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-        #[serde(default)]
-        expected_sha256: Option<String>,
-    },
-
-    /// Read metadata for a project artifact up to 256 MiB using bounded streaming hashing.
-    /// Zip files are counted but never extracted.
-    ReadProjectArtifactMetadata {
-        /// Runner-registered project id.
-        project: String,
-        /// Project-relative artifact path.
-        path: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// When true, a missing artifact returns exists=false instead of an error.
-        #[serde(default)]
-        allow_missing: Option<bool>,
-    },
-
-    /// Read one bounded binary content segment for a project artifact. Returns
-    /// base64 for the requested chunk plus full-file sha256 and MIME metadata.
-    /// MCP callers may request one complete, size-limited PNG/JPEG/WebP for
-    /// native image content framing; that transport-only option is deliberately
-    /// not part of the generic REST schema.
-    #[serde(rename = "read_project_artifact_chunk")]
-    ReadProjectArtifact {
-        /// Runner-registered project id.
-        project: String,
-        /// Project-relative artifact path.
-        path: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// Optional encoding; only base64 is supported (default base64).
-        #[serde(default)]
-        encoding: Option<String>,
-        /// Optional byte offset to start reading from; defaults to 0.
-        #[serde(default)]
-        offset: Option<usize>,
-        /// Optional chunk length in bytes; defaults to 32768 and cannot exceed 65536.
-        #[schemars(range(min = 1, max = 65536))]
-        #[serde(default)]
-        length: Option<usize>,
-        /// Optional exact full-file snapshot fence. Normally do not invent or manually transfer it: Runtime
-        /// carries the observed sha256 in parser-ready ranged-read continuation. If current content no
-        /// longer matches, the read fails closed before changed bytes are returned.
-        #[schemars(length(min = 64, max = 64))]
-        #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-        #[serde(default)]
-        expected_sha256: Option<String>,
-        #[schemars(skip)]
-        #[serde(default)]
-        as_image: Option<bool>,
-    },
-
-    /// Begin a chunked binary artifact upload bounded to 256 MiB. The agent
-    /// creates a project-local temporary upload file and returns an opaque id.
-    #[serde(rename = "begin_artifact_upload")]
-    ArtifactUploadBegin {
-        /// Runner-registered project id.
-        project: String,
-        /// Project-relative output path.
-        path: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// Optional final byte count guard; cannot exceed 268435456 bytes (256 MiB).
-        #[serde(default)]
-        expected_bytes: Option<usize>,
-        /// Optional final sha256 guard.
-        #[serde(default)]
-        expected_sha256: Option<String>,
-        /// Optional MIME type.
-        #[serde(default)]
-        mime_type: Option<String>,
-        /// Allow overwriting an existing file at finish (default false).
-        #[serde(default)]
-        overwrite: Option<bool>,
-    },
-
-    /// Append one base64-encoded chunk, at most 1 MiB decoded, to an upload.
-    #[serde(rename = "upload_artifact_chunk")]
-    ArtifactUploadChunk {
-        /// Runner-registered project id.
-        project: String,
-        /// Required project-relative path; must exactly match the path used in begin_artifact_upload to
-        /// bind upload_id to the target.
-        path: String,
-        /// Opaque wc_upload_* id from begin_artifact_upload.
-        upload_id: String,
-        /// Expected current upload byte offset.
-        offset: usize,
-        /// Base64-encoded chunk; decoded chunk max is 1048576 bytes (1 MiB).
-        content_base64: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Verify and atomically commit a bounded artifact upload.
-    #[serde(rename = "finish_artifact_upload")]
-    ArtifactUploadFinish {
-        /// Runner-registered project id.
-        project: String,
-        /// Required project-relative path; must exactly match the path used in begin_artifact_upload to
-        /// bind upload_id to the target.
-        path: String,
-        /// Opaque wc_upload_* id from begin_artifact_upload.
-        upload_id: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
-    },
-
-    /// Abort a bounded artifact upload and remove its temporary files.
-    #[serde(rename = "abort_artifact_upload")]
-    ArtifactUploadAbort {
-        /// Runner-registered project id.
-        project: String,
-        /// Required project-relative path; must exactly match the path used in begin_artifact_upload to
-        /// bind upload_id to the target.
-        path: String,
-        /// Opaque wc_upload_* id from begin_artifact_upload.
-        upload_id: String,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
-        #[serde(default)]
-        session_id: Option<String>,
     },
 
     /// Apply a bounded transactional batch of edit/create/delete/rename file
@@ -2585,9 +548,7 @@ pub enum ToolCall {
         /// If true, compute the plan without writing.
         #[serde(default)]
         dry_run: Option<bool>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
@@ -2612,14 +573,12 @@ pub enum ToolCall {
         /// and the dirty-worktree summary are reported. Never reads file contents.
         #[serde(default)]
         include_tracked: Option<bool>,
-        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap. When
-        /// provided, this tool call is recorded in that exact Session ledger; omission leaves the call
-        /// unlinked to Workflow Session state.
+        /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
     },
 
-    /// Locate an already registered workspace without creating a Session or registration.
+    /// Locate an already registered workspace without creating a registration.
     /// Exactly one selector is required: an exact registered path or a non-empty literal query.
     ResolveWorkspace {
         /// Exact caller-visible Runner; never fall through to another machine.
@@ -2881,7 +840,7 @@ pub enum ToolCall {
         /// Canonical category; distinct from cross-category task intent.
         #[serde(default)]
         category: Option<String>,
-        /// Task view: maintenance, resources, coding, audit, exploration, file_transfer, release or discovery.
+        /// Task view: maintenance, coding, audit, exploration, release or discovery.
         #[serde(default)]
         intent: Option<String>,
         /// Omitted: false for exact tool_name/query, true for category/intent/broad discovery.

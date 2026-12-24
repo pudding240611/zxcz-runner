@@ -58,7 +58,7 @@ fn fixture() -> (tempfile::TempDir, Arc<crate::Database>, ToolRuntime) {
         .unwrap();
         db.insert_action_event(&record).unwrap();
     }
-    let runtime = ToolRuntime::new_for_tests().with_window_activity_database(db.clone());
+    let runtime = ToolRuntime::new_for_tests().with_project_reference_database(db.clone());
     (tmp, db, runtime)
 }
 

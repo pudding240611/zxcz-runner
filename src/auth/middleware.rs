@@ -77,57 +77,15 @@ mod query_token_tests {
     }
 }
 
-pub(crate) fn oauth_insufficient_scope_body(description: impl Into<String>) -> serde_json::Value {
-    serde_json::json!({
-        "error": "insufficient_scope",
-        "error_description": description.into(),
-    })
-}
-
-pub(crate) fn oauth_insufficient_scope_challenge(required_scope: Option<&str>) -> String {
-    match required_scope {
-        Some(scope) => format!("Bearer error=\"insufficient_scope\", scope=\"{}\"", scope),
-        None => "Bearer error=\"insufficient_scope\"".to_string(),
-    }
-}
-
-pub(crate) fn render_oauth_insufficient_scope(
-    res: &mut Response,
-    required_scope: Option<&str>,
-    description: impl Into<String>,
-) {
-    res.status_code(StatusCode::FORBIDDEN);
-    let challenge = oauth_insufficient_scope_challenge(required_scope);
-    if let Ok(val) = salvo::http::HeaderValue::from_str(&challenge) {
-        res.headers_mut().insert("www-authenticate", val);
-    }
-    res.render(Json(oauth_insufficient_scope_body(description)));
-}
-
-/// Only advertise reauthorization when a non-admin scope can be delegated.
-/// None retains the unqualified challenge used for alternative-scope denials.
-pub(crate) fn oauth_scope_denial_is_delegable(required_scope: Option<&str>) -> bool {
-    required_scope.is_none_or(|scope| {
-        scope != super::SCOPE_ADMIN && super::scopes::KNOWN_SCOPES.contains(&scope)
-    })
-}
-
 pub(crate) fn scope_forbidden_body(
-    auth: Option<&AuthContext>,
-    required_scope: Option<&str>,
+    _auth: Option<&AuthContext>,
+    _required_scope: Option<&str>,
     description: impl Into<String>,
 ) -> serde_json::Value {
-    let description = description.into();
-    if auth.is_some_and(AuthContext::is_oauth_token)
-        && oauth_scope_denial_is_delegable(required_scope)
-    {
-        oauth_insufficient_scope_body(description)
-    } else {
-        serde_json::json!({
-            "status": StatusCode::FORBIDDEN.as_u16(),
-            "error": description,
-        })
-    }
+    serde_json::json!({
+        "status": StatusCode::FORBIDDEN.as_u16(),
+        "error": description.into(),
+    })
 }
 
 pub(crate) fn render_scope_forbidden(
@@ -136,13 +94,6 @@ pub(crate) fn render_scope_forbidden(
     required_scope: Option<&str>,
     description: impl Into<String>,
 ) {
-    let description = description.into();
-    if auth.is_some_and(AuthContext::is_oauth_token)
-        && oauth_scope_denial_is_delegable(required_scope)
-    {
-        render_oauth_insufficient_scope(res, required_scope, description);
-        return;
-    }
     res.status_code(StatusCode::FORBIDDEN);
     res.render(Json(scope_forbidden_body(
         auth,
@@ -193,14 +144,9 @@ pub(crate) fn enforce_token_surface(
     ctx: &AuthContext,
     path: &str,
 ) -> Result<(), (StatusCode, &'static str)> {
-    // Lightweight principals, project credentials, and project/lightweight
-    // OAuth subjects must never reach account-control management surfaces.
-    if (ctx.is_lightweight()
-        || ctx.is_project_credential()
-        || ctx.is_oauth_shared_key_subject()
-        || ctx.is_oauth_project_subject())
-        && is_account_control_path(path)
-    {
+    // Lightweight principals and project credentials must never reach
+    // account-control management surfaces.
+    if (ctx.is_lightweight() || ctx.is_project_credential()) && is_account_control_path(path) {
         return Err((
             StatusCode::FORBIDDEN,
             "shared-key principals are not allowed on account control endpoints",
@@ -216,15 +162,6 @@ pub(crate) fn enforce_token_surface(
         return Err((
             StatusCode::FORBIDDEN,
             "account credentials may only access account control endpoints",
-        ));
-    }
-    // OAuth2 access tokens are not permitted on Runner transport endpoints,
-    // including the shared-key OAuth bridge. Only a direct bearer shared key
-    // may pair a lightweight Runner.
-    if ctx.is_oauth_token() && is_runner_transport_path(path) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "OAuth2 tokens are not allowed on Runner transport endpoints",
         ));
     }
     if is_runner_transport_path(path)

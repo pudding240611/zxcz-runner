@@ -27,7 +27,6 @@ use webcodex_core::runner_protocol::{
     RunnerJobUpdateRequest, RunnerRequest, ShellCommandExecutionState, ShellJobActivity,
     ShellJobActivityPhase, ShellJobActivitySource, ShellJobInfo, ShellProcessArgv,
 };
-use webcodex_core::runner_skill::RunnerSkillExecutionRequest;
 use webcodex_core::workflow_session_contract::ExecutionShell;
 
 mod start;

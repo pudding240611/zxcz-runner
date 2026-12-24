@@ -39,6 +39,7 @@ pub(crate) struct ProjectCommandOutput {
     pub(crate) stderr: String,
     pub(crate) stdout_truncated: bool,
     pub(crate) stderr_truncated: bool,
+    #[allow(dead_code)]
     pub(crate) duration_ms: u64,
     pub(crate) error: Option<String>,
     pub(crate) execution_state: ShellCommandExecutionState,
@@ -701,7 +702,8 @@ impl ToolRuntime {
                     return result;
                 }
             };
-            let key_lock = self.execution_admission_key_lock(&principal_partition, &project, req_id);
+            let key_lock =
+                self.execution_admission_key_lock(&principal_partition, &project, req_id);
             let lock_guard = key_lock.lock_owned().await;
             let fingerprint = compute_execution_request_fingerprint(
                 "run_shell",
@@ -746,17 +748,19 @@ impl ToolRuntime {
             None
         };
         if async_handoff_available {
-            let codex_meta = client_request_id.as_ref().map(|req_id| ShellJobCodexMetadata {
-                project: Some(project.clone()),
-                goal_id: None,
-                client_request_id: Some(req_id.clone()),
-                command: None,
-                kind: None,
-                suite: None,
-                script_path: None,
-                reason: None,
-                max_runtime_secs: None,
-            });
+            let codex_meta = client_request_id
+                .as_ref()
+                .map(|req_id| ShellJobCodexMetadata {
+                    project: Some(project.clone()),
+                    goal_id: None,
+                    client_request_id: Some(req_id.clone()),
+                    command: None,
+                    kind: None,
+                    suite: None,
+                    script_path: None,
+                    reason: None,
+                    max_runtime_secs: None,
+                });
             let job = self
                 .runner_registry
                 .start_job(
@@ -850,13 +854,13 @@ impl ToolRuntime {
                     return result;
                 }
             };
-            let sync_terminal_without_promotion =
-                result.output.get("promoted_to_job") != Some(&json!(true))
-                    && result.output.get("terminal") == Some(&json!(true))
-                    && result
-                        .output
-                        .get("job_id")
-                        .is_none_or(serde_json::Value::is_null);
+            let sync_terminal_without_promotion = result.output.get("promoted_to_job")
+                != Some(&json!(true))
+                && result.output.get("terminal") == Some(&json!(true))
+                && result
+                    .output
+                    .get("job_id")
+                    .is_none_or(serde_json::Value::is_null);
             if sync_terminal_without_promotion {
                 if let Some((ref principal, ref req_id, _)) = admission_context {
                     self.record_execution_admission_completed_sync_durable(

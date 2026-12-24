@@ -5,102 +5,8 @@ use salvo::test::{ResponseExt, TestClient};
 use salvo::Service;
 use std::time::Duration;
 
-#[path = "runtime_http/tests/import_http_tests.rs"]
-mod import_http_tests;
 #[path = "runtime_http/tests/model_ergonomics_tests.rs"]
 mod model_ergonomics_tests;
-
-#[test]
-fn computer_action_audit_projection_omits_sensitive_observation_payloads() {
-    let targets_output = serde_json::json!({
-        "targets": [{
-            "client_id": "private-runner",
-            "display_name": "Private Desktop",
-            "connected": true,
-            "capabilities": {
-                "computer_observe": true,
-                "computer_accessibility_observe": true
-            }
-        }],
-        "count": 1,
-        "total_count": 1,
-        "truncated": false
-    });
-    let targets_audit = action_audit_output_for_tool("observe_computer", &targets_output);
-    assert_eq!(
-        targets_audit,
-        serde_json::json!({"count": 1, "total_count": 1, "truncated": false})
-    );
-    let targets_serialized = serde_json::to_string(&targets_audit).unwrap();
-    assert!(!targets_serialized.contains("private-runner"));
-    assert!(!targets_serialized.contains("Private Desktop"));
-
-    let list_output = serde_json::json!({
-        "windows": [{
-            "surface_id": "surface_secret",
-            "application": "Private App",
-            "title": "Confidential Window Title",
-            "width": 1200,
-            "height": 800,
-            "focused": true,
-            "active": true
-        }],
-        "count": 1,
-        "truncated": false
-    });
-    let list_audit = action_audit_output_for_tool("observe_computer", &list_output);
-    assert_eq!(
-        list_audit,
-        serde_json::json!({"count": 1, "truncated": false})
-    );
-    let list_serialized = serde_json::to_string(&list_audit).unwrap();
-    assert!(!list_serialized.contains("Confidential"));
-    assert!(!list_serialized.contains("Private App"));
-    assert!(!list_serialized.contains("surface_secret"));
-
-    let snapshot_output = serde_json::json!({
-        "surface": {
-            "surface_id": "surface_safe",
-            "application": "Private App",
-            "title": "Confidential Window Title",
-            "width": 1200,
-            "height": 800,
-            "focused": null,
-            "active": null
-        },
-        "width": 900,
-        "height": 600,
-        "mime_type": "image/jpeg",
-        "file_bytes": 12345,
-        "content_base64": "SUPER_SECRET_SCREENSHOT_BYTES"
-    });
-    let snapshot_audit = action_audit_output_for_tool("observe_computer", &snapshot_output);
-    let snapshot_serialized = serde_json::to_string(&snapshot_audit).unwrap();
-    assert_eq!(snapshot_audit["surface_id"], "surface_safe");
-    assert_eq!(snapshot_audit["width"], 900);
-    assert_eq!(snapshot_audit["height"], 600);
-    assert_eq!(snapshot_audit["file_bytes"], 12345);
-    assert!(!snapshot_serialized.contains("SUPER_SECRET"));
-    assert!(!snapshot_serialized.contains("Confidential"));
-    assert!(!snapshot_serialized.contains("Private App"));
-
-    let text_output = serde_json::json!({
-        "platform": "macos",
-        "surface_id": "surface_safe",
-        "element_id": "element_safe",
-        "text_bytes": 12,
-        "success": true,
-        "text": "REST_AUDIT_SECRET",
-        "value": "REST_AUDIT_SECRET"
-    });
-    let text_audit = action_audit_output_for_tool("control_computer", &text_output);
-    let text_serialized = serde_json::to_string(&text_audit).unwrap();
-    assert_eq!(text_audit["surface_id"], "surface_safe");
-    assert_eq!(text_audit["element_id"], "element_safe");
-    assert_eq!(text_audit["text_bytes"], 12);
-    assert_eq!(text_audit["success"], true);
-    assert!(!text_serialized.contains("REST_AUDIT_SECRET"));
-}
 
 /// Build a ToolRuntime without any server-side project configuration.
 fn runtime_with_local_project(root: &std::path::Path, project_id: &str) -> ToolRuntime {
@@ -801,7 +707,7 @@ async fn tool_manifest_exact_name_uses_explicit_params() {
     let (tool, params) = extract_tool_call(&json!({
         "tool": "read_tool_manifest",
         "params": {
-            "tool_name": "cargo_test",
+            "tool_name": "run_shell",
             "include_recommended_flows": false,
             "include_risk_summary": false
         },
@@ -814,8 +720,8 @@ async fn tool_manifest_exact_name_uses_explicit_params() {
     let result = runtime.dispatch(call).await;
 
     assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["tool_name"], "cargo_test");
-    assert_eq!(result.output["contract"]["name"], "cargo_test");
+    assert_eq!(result.output["tool_name"], "run_shell");
+    assert_eq!(result.output["contract"]["name"], "run_shell");
     assert_eq!(result.output["contract"]["input_schema"]["type"], "object");
     assert!(result.output["contract"].get("output_schema").is_none());
 }
@@ -898,69 +804,6 @@ fn extract_tool_call_rejects_retired_arguments_envelope() {
 }
 
 #[test]
-fn extract_tool_call_keeps_recording_session_id_out_of_explicit_params() {
-    let body = json!({
-        "tool": "get_git_status",
-        "params": {
-            "project": "agent:oe:webcodex",
-            "session_id": "wc_sess_tool_arg"
-        },
-        TOOL_CALL_RECORDING_SESSION_ID_FIELD: "wc_sess_recorder",
-    });
-    let (tool, params) = extract_tool_call(&body).unwrap();
-
-    assert_eq!(tool, "get_git_status");
-    assert_eq!(
-        params,
-        json!({"project": "agent:oe:webcodex", "session_id": "wc_sess_tool_arg"})
-    );
-    assert_eq!(
-        extract_recording_session_id(&body),
-        Some("wc_sess_recorder".to_string())
-    );
-}
-
-#[test]
-fn extract_tool_call_accepts_explicit_session_handoff_params() {
-    let body = json!({
-        "tool": "read_session_handoff",
-        "params": {
-            "project": "agent:special:test-mcp",
-            "session_id": "wc_sess_test",
-            "include_validation": true,
-            "include_workspace": true,
-            "include_checkpoints": true,
-            "limit": 20
-        },
-        TOOL_CALL_RECORDING_SESSION_ID_FIELD: "wc_sess_recorder"
-    });
-    let (tool, params) = extract_tool_call(&body).unwrap();
-
-    assert_eq!(tool, "read_session_handoff");
-    assert_eq!(
-        params,
-        json!({
-            "project": "agent:special:test-mcp",
-            "session_id": "wc_sess_test",
-            "include_validation": true,
-            "include_workspace": true,
-            "include_checkpoints": true,
-            "limit": 20
-        })
-    );
-    assert!(
-        params
-            .as_object()
-            .is_some_and(|m| !m.contains_key(TOOL_CALL_RECORDING_SESSION_ID_FIELD)),
-        "recording_session_id must not leak into concrete params"
-    );
-    assert_eq!(
-        extract_recording_session_id(&body),
-        Some("wc_sess_recorder".to_string())
-    );
-}
-
-#[test]
 fn extract_tool_call_accepts_explicit_write_project_file_params() {
     let (tool, params) = extract_tool_call(&json!({
         "tool": "write_project_file",
@@ -1036,9 +879,15 @@ async fn http_tools_list_returns_names_and_count() {
     assert!(names.iter().any(|n| n == "list_tools"));
     assert!(names.iter().any(|n| n == "read_git_log"));
     assert!(names.iter().any(|n| n == "read_workspace_changes"));
-    assert!(names.iter().any(|n| n == "read_git_diff_hunks"));
+    assert!(names.iter().any(|n| n == "review_changes"));
     assert!(names.iter().any(|n| n == "observe_jobs"));
-    for retired in ["git_diff", "git_diff_summary", "job_status", "job_log"] {
+    for retired in [
+        "git_diff",
+        "git_diff_summary",
+        "read_git_diff_hunks",
+        "job_status",
+        "job_log",
+    ] {
         assert!(
             !names.iter().any(|name| name == retired),
             "retired tool {retired} must stay absent from /api/tools/list"
@@ -1074,8 +923,7 @@ async fn http_tools_list_supports_bounded_summary_request() {
     let mut resp = TestClient::post("http://localhost/api/tools/list")
         .bearer_auth("secret")
         .json(&json!({
-            "category": "artifact",
-            "features": "artifact_upload",
+            "category": "git",
             "summary_only": true,
             "limit": 10
         }))
@@ -1084,16 +932,16 @@ async fn http_tools_list_supports_bounded_summary_request() {
     assert_eq!(effective_status(&resp), StatusCode::OK);
     let body: Value = resp.take_json().await.unwrap();
     assert_eq!(body["success"], true);
-    assert_eq!(body["category"], "artifact");
-    assert_eq!(body["features"], "artifact_upload");
+    assert_eq!(body["category"], "git");
     assert_eq!(body["truncated"], false);
     assert_eq!(body["total_count"], full_body["total_count"]);
     let names = body["names"].as_array().unwrap();
     for tool in [
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
+        "review_changes",
+        "read_workspace_changes",
+        "read_git_log",
+        "read_git_blob",
+        "get_git_status",
     ] {
         assert!(names.iter().any(|name| name == tool), "missing {tool}");
     }
@@ -1200,503 +1048,6 @@ async fn http_tools_call_accepts_omitted_and_null_params_but_rejects_arguments_a
 }
 
 #[tokio::test]
-async fn start_session_returns_session_id() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let tmp_proj = tempfile::tempdir().unwrap();
-    let (runtime, _registry) = register_import_agent(tmp_proj.path()).await;
-    let service = Service::new(build_projects_router(config, db, runtime));
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "start_session",
-            "params": {
-                "project": "demo",
-                "title": "implement read_workspace_changes follow-up"
-            }
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["success"], true);
-    assert_eq!(body["output"]["success"], true);
-    assert!(body["output"]["session_id"]
-        .as_str()
-        .is_some_and(|id| id.starts_with("wc_sess_")));
-    assert_eq!(body["output"]["project"], "agent:importer:demo");
-    assert_eq!(body["output"]["project_input"], "demo");
-    assert_eq!(body["output"]["resolved_project"], "agent:importer:demo");
-    assert_eq!(
-        body["output"]["title"],
-        "implement read_workspace_changes follow-up"
-    );
-    assert!(body["output"]["created_at"].is_i64());
-}
-
-#[tokio::test]
-async fn session_summary_empty_session() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session", "params": {"title": "empty"}}))
-        .send(&service)
-        .await;
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"].as_str().unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "read_session_summary",
-            "params": {
-                "session_id": session_id,
-                "limit": 50
-            }
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["session_id"], session_id);
-    assert_eq!(body["output"]["counts"]["tool_calls"], 0);
-    assert_eq!(body["output"]["counts"]["succeeded"], 0);
-    assert_eq!(body["output"]["counts"]["failed"], 0);
-    assert!(body["output"]["events"].as_array().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn start_session_read_only_summary_returns_guard_config() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "start_session",
-            "params": {"title": "readonly", "mode": "read_only"}
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"].as_str().unwrap();
-    assert_eq!(start_body["output"]["mode"], "read_only");
-    assert_eq!(start_body["output"]["guards"]["deny_write_tools"], true);
-    assert_eq!(start_body["output"]["guards"]["deny_shell_tools"], true);
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "read_session_summary", "params": {"session_id": session_id}}))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["session_id"], session_id);
-    assert_eq!(body["output"]["mode"], "read_only");
-    assert_eq!(body["output"]["guards"]["deny_write_tools"], true);
-    assert_eq!(body["output"]["guards"]["deny_shell_tools"], true);
-}
-
-#[tokio::test]
-async fn api_tools_call_records_success_event_with_session_id() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session", "params": {"title": "tracking"}}))
-        .send(&service)
-        .await;
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"].as_str().unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "list_projects",
-            TOOL_CALL_RECORDING_SESSION_ID_FIELD: session_id,
-            "params": {}
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let _: Value = resp.take_json().await.unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "read_session_summary", "params": {"session_id": session_id}}))
-        .send(&service)
-        .await;
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["counts"]["tool_calls"], 1);
-    assert_eq!(body["output"]["counts"]["succeeded"], 1);
-    assert_eq!(body["output"]["counts"]["failed"], 0);
-    let events = body["output"]["events"].as_array().unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["kind"], "tool_call_started");
-    assert_eq!(events[1]["kind"], "tool_call_finished");
-    assert_eq!(events[1]["transport"], "api");
-    assert_eq!(events[1]["tool_name"], "list_projects");
-    assert_eq!(events[1]["risk_class"], "read_only");
-    assert_eq!(events[1]["status"], "succeeded");
-    assert!(events[1]["duration_ms"].is_u64());
-}
-
-#[tokio::test]
-async fn api_tools_call_accepts_hidden_testing_metadata_and_records_expectation() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session", "params": {"title": "tracking"}}))
-        .send(&service)
-        .await;
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"].as_str().unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "job_status",
-            "params": {
-                "job_id": "missing-job",
-                "expected_failure": true,
-                "expected_failure_kind": "invalid_arguments",
-                "assertion_name": "api hidden metadata compatibility"
-            },
-            TOOL_CALL_RECORDING_SESSION_ID_FIELD: session_id
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::BAD_REQUEST);
-    let _: Value = resp.take_json().await.unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "read_session_summary", "params": {"session_id": session_id}}))
-        .send(&service)
-        .await;
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["counts"]["tool_calls"], 1);
-    assert_eq!(body["output"]["counts"]["failed"], 1);
-    let event = &body["output"]["events"].as_array().unwrap()[1];
-    assert_eq!(event["tool_name"], "job_status");
-    assert_eq!(event["status"], "failed");
-    assert_eq!(event["expected_failure"], true);
-    assert_eq!(event["expected_failure_kind"], "invalid_arguments");
-    assert_eq!(event["assertion_name"], "api hidden metadata compatibility");
-    assert_eq!(event["actual_failure_kind"], "invalid_arguments");
-    assert_eq!(
-        event["failure_expectation_result"],
-        "matched_expected_failure"
-    );
-}
-
-#[tokio::test]
-async fn api_hidden_handoff_state_reads_exact_session_without_recording_it() {
-    let config = test_config(Some("secret"));
-    let (_db_tmp, db) = test_db();
-    let project_tmp = tempfile::tempdir().unwrap();
-    std::fs::write(project_tmp.path().join("README.md"), "hello\n").unwrap();
-    let (runtime, registry) = register_import_agent_with_capabilities(
-        project_tmp.path(),
-        Some(crate::runner_protocol::RunnerCapabilities {
-            shell: true,
-            git: true,
-            ..Default::default()
-        }),
-    )
-    .await;
-    let executor = spawn_startup_agent_executor(registry);
-    let service = Service::new(build_projects_router(config, db, runtime.clone()));
-    let project = "agent:importer:demo";
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "start_session",
-            "params": {"project": project, "title": "local handoff target"}
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"]
-        .as_str()
-        .expect("start_session id")
-        .to_string();
-    let before = runtime
-        .sessions
-        .summary(&session_id, None)
-        .expect("business Session before hidden handoff read");
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "get_session_handoff_state",
-            "params": {"project": project, "session_id": session_id}
-        }))
-        .send(&service)
-        .await;
-    let status = effective_status(&resp);
-    let body: Value = resp.take_json().await.unwrap();
-    executor.abort();
-
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["success"], true, "{body}");
-    assert_eq!(body["output"]["project"], project);
-    assert_eq!(body["output"]["session_id"], session_id);
-    assert_eq!(
-        body["output"]["handoff_brief"]["session"]["session_id"],
-        session_id
-    );
-    assert_eq!(
-        body["output"]["handoff_brief"]["external_observations"]["provenance"],
-        "external_report"
-    );
-    let after = runtime
-        .sessions
-        .summary(&session_id, None)
-        .expect("business Session after hidden handoff read");
-    assert_eq!(after.events_total, before.events_total);
-    assert_eq!(after.updated_at, before.updated_at);
-}
-
-#[tokio::test]
-async fn api_tools_call_uses_recording_session_id_for_recorder_metadata() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session", "params": {"title": "tracking"}}))
-        .send(&service)
-        .await;
-    let tracking_body: Value = resp.take_json().await.unwrap();
-    let tracking_session_id = tracking_body["output"]["session_id"].as_str().unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session", "params": {"title": "business"}}))
-        .send(&service)
-        .await;
-    let business_body: Value = resp.take_json().await.unwrap();
-    let business_session_id = business_body["output"]["session_id"].as_str().unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "read_session_summary",
-            "params": {"session_id": business_session_id},
-            TOOL_CALL_RECORDING_SESSION_ID_FIELD: tracking_session_id
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["session_id"], business_session_id);
-    assert_eq!(body["output"]["title"], "business");
-    assert!(body["output"].get("session_recorded").is_none());
-    assert!(body["output"].get("session_event_id").is_none());
-    assert!(body["output"].get("session_context_revision").is_none());
-    assert!(body["output"].get("session_continuity").is_none());
-    assert!(body["output"].get("session_recovery").is_none());
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "read_session_summary",
-            "params": {"session_id": tracking_session_id}
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let tracking_summary: Value = resp.take_json().await.unwrap();
-    assert_eq!(
-        tracking_summary["output"]["events"][0]["tool_name"],
-        "read_session_summary"
-    );
-    assert_eq!(
-        tracking_summary["output"]["events"][0]["input_summary"]["session_id"],
-        business_session_id
-    );
-    let finished = tracking_summary["output"]["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|event| event["kind"] == "tool_call_finished")
-        .expect("recorded REST model-facing result");
-    assert!(finished.get("context_revision").is_none());
-}
-
-#[tokio::test]
-async fn api_tools_call_message_tool_keeps_business_session_id_with_recording_session_id() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session", "params": {"title": "tracking"}}))
-        .send(&service)
-        .await;
-    let tracking_body: Value = resp.take_json().await.unwrap();
-    let tracking_session_id = tracking_body["output"]["session_id"].as_str().unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session", "params": {"title": "business"}}))
-        .send(&service)
-        .await;
-    let business_body: Value = resp.take_json().await.unwrap();
-    let business_session_id = business_body["output"]["session_id"].as_str().unwrap();
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "post_session_message",
-            "params": {
-                "session_id": business_session_id,
-                "kind": "guidance",
-                "message": "Keep this behind call_runtime_tool.",
-                "tags": ["openapi", "constraint"],
-                "priority": "normal"
-            },
-            TOOL_CALL_RECORDING_SESSION_ID_FIELD: tracking_session_id
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["session_id"], business_session_id);
-    assert!(body["output"]["message_id"]
-        .as_str()
-        .is_some_and(|id| id.starts_with("wc_msg_")));
-    assert!(body["output"].get("session_recorded").is_none());
-    assert!(body["output"].get("session_event_id").is_none());
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "list_session_messages",
-            "params": {
-                "session_id": business_session_id,
-                "kind": "guidance"
-            }
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let business_messages: Value = resp.take_json().await.unwrap();
-    assert_eq!(
-        business_messages["output"]["session_id"],
-        business_session_id
-    );
-    assert_eq!(
-        business_messages["output"]["messages"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "read_session_summary",
-            "params": {"session_id": tracking_session_id}
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let tracking_summary: Value = resp.take_json().await.unwrap();
-    assert_eq!(
-        tracking_summary["output"]["events"][0]["tool_name"],
-        "post_session_message"
-    );
-    assert_eq!(
-        tracking_summary["output"]["events"][0]["input_summary"]["session_id"],
-        business_session_id
-    );
-}
-
-#[tokio::test]
-async fn read_only_session_allows_post_session_message_metadata() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "start_session",
-            "params": {
-                "title": "readonly message board",
-                "mode": "read_only"
-            }
-        }))
-        .send(&service)
-        .await;
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"].as_str().unwrap();
-    assert_eq!(start_body["output"]["mode"], "read_only");
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "post_session_message",
-            "params": {
-                "session_id": session_id,
-                "kind": "progress",
-                "message": "Read-only sessions may still record collaboration metadata."
-            }
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["message"]["kind"], "progress");
-    assert!(body["output"].get("changed_paths").is_none());
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "read_session_summary", "params": {"session_id": session_id}}))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let summary: Value = resp.take_json().await.unwrap();
-    assert_eq!(summary["output"]["messages"]["total"], 1);
-    assert_eq!(summary["output"]["counts"]["tool_calls"], 0);
-}
-
-#[tokio::test]
-async fn session_summary_bounds_event_limit() {
-    let (_tmp, service) = phase2_service();
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({"tool": "start_session"}))
-        .send(&service)
-        .await;
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"].as_str().unwrap();
-
-    for _ in 0..3 {
-        let mut resp = TestClient::post("http://localhost/api/tools/call")
-            .bearer_auth("secret")
-            .json(&json!({
-                "tool": "list_projects",
-                TOOL_CALL_RECORDING_SESSION_ID_FIELD: session_id,
-                "params": {}
-            }))
-            .send(&service)
-            .await;
-        let _: Value = resp.take_json().await.unwrap();
-    }
-
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "read_session_summary",
-            "params": {"session_id": session_id, "limit": 1}
-        }))
-        .send(&service)
-        .await;
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["output"]["counts"]["tool_calls"], 3);
-    let events = body["output"]["events"].as_array().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["kind"], "tool_call_finished");
-}
-
-#[tokio::test]
 async fn http_tools_call_rejects_arguments_even_when_params_are_present() {
     let (_tmp, service) = phase2_service();
     let (status, body) = http_tool_call(
@@ -1714,36 +1065,6 @@ async fn http_tools_call_rejects_arguments_even_when_params_are_present() {
     assert!(error.contains("no longer supported"), "{error}");
     assert!(!error.contains("agent:canonical:p"), "{error}");
     assert!(!error.contains("agent:retired:p"), "{error}");
-}
-
-#[tokio::test]
-async fn http_tools_call_rejects_app_only_work_result_operations() {
-    let (_tmp, service) = phase2_service();
-    for (tool, params) in [
-        (
-            "get_work_result_state",
-            json!({
-                "project": "agent:canonical:p",
-                "session_id": format!("wc_sess_{}", "1".repeat(32))
-            }),
-        ),
-        (
-            "send_work_result_message",
-            json!({
-                "project": "agent:canonical:p",
-                "session_id": format!("wc_sess_{}", "1".repeat(32)),
-                "message": "hello",
-                "delivery_key": "http-must-not-call-app-tool"
-            }),
-        ),
-    ] {
-        let (status, body) =
-            http_tool_call(&service, json!({"tool": tool, "params": params})).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{tool}: {body}");
-        assert!(body["error"].as_str().is_some_and(|error| {
-            error.contains("Work Result App") && error.contains("Stateless MCP 2026")
-        }));
-    }
 }
 
 #[tokio::test]
@@ -1766,119 +1087,6 @@ async fn http_tools_call_generic_path_dispatches_representative_project_tools() 
             .as_str()
             .is_some_and(|error| !error.is_empty()));
     }
-}
-
-#[tokio::test]
-async fn api_show_changes_with_session_id() {
-    use crate::runner_protocol::{RunnerCapabilities, RunnerPollRequest, RunnerResultRequest};
-
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let tmp_proj = tempfile::tempdir().unwrap();
-    let (runtime, registry) = register_import_agent_with_capabilities(
-        tmp_proj.path(),
-        Some(RunnerCapabilities {
-            shell: true,
-            git: true,
-            internal_posix_script: true,
-            ..Default::default()
-        }),
-    )
-    .await;
-    let service = Service::new(build_projects_router(config, db, runtime));
-    let mut resp = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .json(&json!({
-            "tool": "start_session",
-            "params": {"project": "agent:importer:demo", "title": "api show changes"}
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let start_body: Value = resp.take_json().await.unwrap();
-    let session_id = start_body["output"]["session_id"].as_str().unwrap();
-
-    let request = async {
-        TestClient::post("http://localhost/api/tools/call")
-            .bearer_auth("secret")
-            .json(&json!({
-                "tool": "read_workspace_changes",
-                "params": {
-                    "project": "agent:importer:demo",
-                    "session_id": session_id,
-                    "include_diff": false,
-                    "session_event_limit": 10
-                }
-            }))
-            .send(&service)
-            .await
-    };
-    let complete = async {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let req = loop {
-            let req = registry
-                .poll(RunnerPollRequest {
-                    client_id: "importer".to_string(),
-                    runner_instance_id: "inst-import".to_string(),
-                })
-                .await
-                .unwrap();
-            if let Some(req) = req {
-                break req;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "read_workspace_changes did not enqueue an agent request within 10 seconds"
-            );
-            tokio::task::yield_now().await;
-        };
-        let stdout = format!(
-            "{}{}{}{}",
-            crate::tool_runtime::framed_show_changes_test_block(
-                'S',
-                "## main\n?? README.md\n",
-                "status_exit=0\nrepository_probe=inside_worktree\nrepository_probe_exit=0\nfiles_total=1\nfiles_returned=1\nfiles_truncated=0\nfiles_limit=200\nmodified=0\nadded=0\ndeleted=0\nrenamed=0\ncopied=0\nuntracked=1\nconflicted=0\nstaged=0\nunstaged=0\nstatus_trunc_count=0\nstatus_trunc_bytes=0\nstatus_trunc_path=0\nstatus_bytes=20\n"
-            ),
-            crate::tool_runtime::framed_show_changes_test_block(
-                'H',
-                "commit=abc123\nshort=abc123\nsummary=test head\n",
-                "head_exit=0\nhead_truncated=0\nhead_bytes=44\n"
-            ),
-            crate::tool_runtime::framed_show_changes_test_block(
-                'T',
-                "",
-                "diff_stat_exit=0\ndiff_stat_truncated=0\ndiff_stat_bytes=0\n"
-            ),
-            crate::tool_runtime::framed_show_changes_test_block(
-                'N',
-                "",
-                "numstat_exit=0\nnumstat_truncated=0\nnumstat_bytes=0\n"
-            )
-        );
-        registry
-            .complete(RunnerResultRequest {
-                client_id: "importer".to_string(),
-                runner_instance_id: "inst-import".to_string(),
-                request_id: req.request_id,
-                exit_code: Some(0),
-                stdout: Some(stdout),
-                stderr: Some(String::new()),
-                stdout_truncated: false,
-                stderr_truncated: false,
-                duration_ms: Some(1),
-                error: None,
-            })
-            .await
-            .unwrap();
-    };
-    let (mut resp, _) = tokio::join!(request, complete);
-    assert_eq!(effective_status(&resp), StatusCode::OK);
-    let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["success"], true);
-    assert_eq!(body["output"]["project"], "agent:importer:demo");
-    assert_eq!(body["output"]["session"]["found"], true);
-    assert_eq!(body["output"]["session"]["session_id"], session_id);
-    assert_eq!(body["output"]["session"]["title"], "api show changes");
 }
 
 #[tokio::test]

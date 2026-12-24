@@ -193,14 +193,8 @@ pub fn sample_tool_args_for_spec(spec: &ToolSpec) -> Value {
         return value;
     }
 
-    let mut value = generate(&spec.input_schema, 0, &mut 256, true)
-        .unwrap_or_else(|error| panic!("{}: {error}", spec.name));
-    let args = value.as_object_mut().expect("tool object sample");
-    // Conditional Project source: use the Project form for accessor tests.
-    if spec.name == "work_on_project" {
-        args.insert("project".into(), json!("agent:oe:private-drop"));
-    }
-    value
+    generate(&spec.input_schema, 0, &mut 256, true)
+        .unwrap_or_else(|error| panic!("{}: {error}", spec.name))
 }
 
 fn generate_field(
@@ -218,49 +212,9 @@ fn generate_field(
             .any(|key| schema.get(key).is_some())
     {
         let value = match field {
-            "project" | "source_project" | "destination_project" => {
-                Some(json!("agent:oe:private-drop"))
-            }
+            "project" => Some(json!("agent:oe:private-drop")),
             "path" => Some(json!("src/lib.rs")),
-            "handle" => Some(json!("reviewer")),
             "session_id" => Some(json!(format!("wc_sess_{}", "1".repeat(32)))),
-            "message_id" => Some(json!(format!("wc_msg_{}", "1".repeat(32)))),
-            "peer_id" => Some(json!(format!("wc_peer_{}", "a".repeat(32)))),
-            "expected_assignment_fence" => Some(json!(format!("wsa2_{}", "A".repeat(22)))),
-            "agent_id" | "assignee_agent_id" => Some(json!("wc_dagent_qqqqqqqqqqqqqqqq")),
-            "agent_ids" => Some(json!(["wc_dagent_qqqqqqqqqqqqqqqq"])),
-            "task_id" => Some(json!("wc_agent_task_ERERERERERERERER")),
-            "wait_id" if schema["pattern"] == "^wc_job_wait_[A-Za-z0-9_-]{16}$" => {
-                Some(json!("wc_job_wait_ZmZmZmZmZmZmZmZm"))
-            }
-            "wait_id" => Some(json!("wc_agent_wait_ZmZmZmZmZmZmZmZm")),
-            "goal_id" => Some(json!("wc_goal_AAAAAAAAAAAAAAAA")),
-            "attempt_id" if schema["pattern"] == "^wc_wake_attempt_[A-Za-z0-9_-]{16}$" => {
-                Some(json!("wc_wake_attempt_IiIiIiIiIiIiIiIi"))
-            }
-            "attempt_id" if schema["pattern"] == "^wc_job_delivery_[A-Za-z0-9_-]{16}$" => {
-                Some(json!("wc_job_delivery_IiIiIiIiIiIiIiIi"))
-            }
-            "attempt_id" => Some(json!("wc_agent_task_attempt_IiIiIiIiIiIiIiIi")),
-            "attempt_fence" => Some(json!("wc_agent_task_fence_MzMzMzMzMzMzMzMzMzMzMw")),
-            "endpoint_id" => Some(json!("wc_endpoint_u7u7u7u7u7u7u7u7")),
-            "conversation_id" => Some(json!("wc_conv_zMzMzMzMzMzMzMzM")),
-            "delivery_ids" => Some(json!(["wc_delivery_3d3d3d3d3d3d3d3d"])),
-            "wake_id" => Some(json!("wc_wake_7u7u7u7u7u7u7u7u")),
-            "consume_token" => Some(json!("wc_wake_consume______________________w")),
-            "run_id" => Some(json!("wc_agent_run_sample_1234")),
-            "skill_id" => Some(json!("wc_skill_EREREREREREREREREREREQ")),
-            // App-only and operator-only identities need fixtures too. These
-            // values are test data, not live bindings or an admission registry.
-            "binding_id" => Some(json!(format!("wc_host_binding_{}A", "a".repeat(21)))),
-            "skill_key" => Some(json!("sample-skill")),
-            "package_revision" => Some(json!(format!("wc_skillpkg_{}", "a".repeat(43)))),
-            "expected_state_revision" => Some(json!(format!("wc_skillstate_{}", "a".repeat(43)))),
-            "sha256" | "expected_artifact_sha256" | "adapter_id" | "event_id" => {
-                Some(json!("a".repeat(64)))
-            }
-            "observed_tool" => Some(json!("sample_tool")),
-            "expected_definition_revision" => Some(json!("a".repeat(64))),
             "expected_revision"
                 if schema.get("type").and_then(Value::as_str) == Some("string")
                     && schema.get("pattern").and_then(Value::as_str)
@@ -268,7 +222,7 @@ fn generate_field(
             {
                 Some(json!(format!("sha256:{}", "a".repeat(64))))
             }
-            "base_commit" | "head_commit" | "expected_head" | "commit" => Some(json!("a".repeat(40))),
+            "base_commit" | "head_commit" | "commit" => Some(json!("a".repeat(40))),
             "client_request_id" => Some(json!("req-1")),
             "sent_after_seq" => Some(json!(0)),
             _ => None,

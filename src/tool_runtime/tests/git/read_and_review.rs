@@ -308,21 +308,6 @@ async fn git_review_summary_maps_exact_committed_range_without_raw_diff() {
     assert!(!serialized.contains("RAW_SECRET_BODY_MARKER_OLD"));
     assert!(!serialized.contains("RAW_SECRET_BODY_MARKER_NEW"));
     assert!(!serialized.contains("@@ -"));
-
-    let audit = crate::tool_runtime::audit_safe_result_for_tool("read_git_review_summary", output);
-    assert!(
-        audit.get("files").is_none(),
-        "audit must not persist paths/symbols: {audit}"
-    );
-    assert!(
-        audit.get("signals").is_none(),
-        "audit must not persist signal paths: {audit}"
-    );
-    assert_eq!(
-        audit["scope"]["requested_base"],
-        output["scope"]["requested_base"]
-    );
-    assert_eq!(audit["stats"], output["stats"]);
 }
 
 #[tokio::test]
@@ -1343,7 +1328,7 @@ fn assert_show_changes_envelope_matches_schema(label: &str, result: &ToolResult)
         "output": result.output,
         "error": result.error,
     });
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&envelope, &schema)
+    crate::test_support::validate_schema_instance_for_test(&envelope, &schema)
         .unwrap_or_else(|error| {
             panic!("{label} read_workspace_changes schema mismatch: {error}\n{envelope}")
         });
@@ -1358,7 +1343,7 @@ fn assert_show_changes_envelope_value_matches_schema(output: &Value, label: &str
         "output": output,
         "error": Value::Null,
     });
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&envelope, &schema)
+    crate::test_support::validate_schema_instance_for_test(&envelope, &schema)
         .unwrap_or_else(|error| {
             panic!("{label} read_workspace_changes schema mismatch: {error}\n{envelope}")
         });
@@ -1540,55 +1525,6 @@ async fn show_changes_degrades_gracefully_for_non_git_project() {
         })
     );
     assert_show_changes_envelope_matches_schema("non-git", &result);
-}
-
-#[tokio::test]
-async fn show_changes_non_git_project_still_returns_session_summary() {
-    let tmp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project = register_runner_project_at_path(&runtime, "ngs", "demo", tmp.path()).await;
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("task".to_string()));
-    let args = json!({"project": project, "path": "src/foo.rs"});
-    let start = runtime.sessions.record_tool_call_started(
-        Some(&session.session_id),
-        crate::tool_runtime::sessions::SessionTransport::Api,
-        "write_project_file",
-        &args,
-        crate::tool_runtime::sessions::session_tool_contract("write_project_file"),
-    );
-    runtime
-        .sessions
-        .record_tool_call_finished(start, true, &json!({}), None, None);
-
-    let result = run_show_changes_via_agent(
-        &runtime,
-        "ngs",
-        project,
-        Some(session.session_id.clone()),
-        false,
-    )
-    .await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["non_git_project"], true);
-    assert_eq!(result.output["git_available"], false);
-    assert_eq!(result.output["session"]["found"], true);
-    assert_eq!(result.output["session"]["session_id"], session.session_id);
-    assert!(result.output["session"].get("recent_events").is_none());
-    assert_eq!(result.output["session"]["signals"]["write_like"], true);
-    assert_eq!(
-        result.output["session"]["changed_paths"],
-        json!(["src/foo.rs"])
-    );
-    // Session-signal suggestions are layered on top of the git-unavailable hint.
-    let actions = result.output["suggested_next_actions"].as_array().unwrap();
-    assert!(actions
-        .iter()
-        .any(|a| a.as_str().unwrap().contains("unavailable")));
-    assert!(actions
-        .iter()
-        .any(|a| a.as_str().unwrap().contains("review changed paths")));
 }
 
 #[tokio::test]
@@ -1954,10 +1890,11 @@ fn show_changes_long_path_diff_budgets_complete_preambles_and_bytes() {
     assert!(!reasons.iter().any(|r| r == "diff_hunk_line_limit"));
 
     assert_eq!(output["hunks_truncated"], true);
-    assert_git_diff_hunks_recovery_call_parses(&output["diff_review_handoff"]["next_call"]);
+    assert!(output.get("diff_review_handoff").is_none());
     let actions = output["suggested_next_actions"].as_array().unwrap();
-    assert!(actions.iter().any(|action| action
-        == "follow read_git_diff_hunks recovery.later_hunks.next_call while has_more=true"));
+    assert!(actions
+        .iter()
+        .any(|action| action == "follow review_changes continuation while diff.has_more=true"));
     assert_show_changes_envelope_value_matches_schema(&output, "diff byte handoff");
 
     let mut rejected_seen = false;
@@ -2512,7 +2449,7 @@ fn show_changes_single_overlong_diff_line_stays_within_budget() {
         "expected a diff line/byte budget reason: {reasons:?}"
     );
     assert!(reasons.iter().any(|r| r == "diff_hunk_byte_budget"));
-    assert_git_diff_hunks_recovery_call_parses(&output["diff_review_handoff"]["next_call"]);
+    assert!(output.get("diff_review_handoff").is_none());
     assert_show_changes_envelope_value_matches_schema(&output, "overlong diff line");
     // The giant line must not appear in full in the structured output.
     let serialized = serde_json::to_string(&output).unwrap();

@@ -99,7 +99,8 @@ async fn fixed_scope_fixture() -> ScopeFixture {
     let runtime_only_pat = mint_fixed_scope_pat(&db, &user, "runtime:read");
     let project_only_pat = mint_fixed_scope_pat(&db, &user, "project:read");
     let runtime = Arc::new(
-        test_runtime_with_mcp_snapshot(true, true, false).with_window_activity_database(db.clone()),
+        test_runtime_with_mcp_snapshot(true, true, false)
+            .with_project_reference_database(db.clone()),
     );
     scope_fixture_runner(&runtime, "scope-alice", Some("scope-alice-owner"), None).await;
     scope_fixture_runner(&runtime, "scope-bob", Some("scope-bob-owner"), None).await;
@@ -348,13 +349,23 @@ async fn fixed_credential_scope_canonical_http_matrix_preserves_failure() {
     }
 
     // tools/list stays HTTP 403 for a valid PAT lacking runtime:read.
-    let (status, body, challenge) = oauth_mcp_request(
-        &fixture.service,
-        &fixture.project_only_pat,
-        "tools/list",
-        json!({}),
-    )
-    .await;
+    let mut list_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&fixture.project_only_pat)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/list",
+            "params": {},
+        }))
+        .send(&fixture.service)
+        .await;
+    let status = effective_status(&list_resp);
+    let challenge = list_resp
+        .headers()
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body: Value = list_resp.take_json().await.unwrap();
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(challenge.is_none());
     assert_ne!(body["error"], "insufficient_scope");
@@ -380,53 +391,5 @@ async fn fixed_credential_scope_canonical_http_matrix_preserves_failure() {
         .as_str()
         .unwrap()
         .contains(crate::auth::SCOPE_JOB_RUN));
-    assert_scope_fixture_did_not_dispatch(&fixture).await;
-}
-
-#[allow(clippy::await_holding_lock)]
-#[tokio::test]
-async fn fixed_credential_scope_specialized_and_shared_key_paths_fail_before_effects() {
-    let env = crate::auth::AuthEnvGuard::auth_required();
-    env.enable_direct_shared_key();
-    let fixture = fixed_scope_fixture().await;
-
-    // An empty Window still needs project:read, exactly as get_work_result_state does.
-    // Fixed Shared Key grants already include it, so use a genuinely limited PAT.
-    let (status, body, challenge) = fixed_scope_request(
-        &fixture.service,
-        fixture.runtime_only_pat.as_str(),
-        "direct",
-        true,
-        "openai-mcp",
-        "fixed-scope-empty-pat",
-        json!({"name":"work_result_thread_panel","arguments":{}}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(challenge.is_none());
-    assert_fixed_scope_failure(
-        &body,
-        crate::auth::SCOPE_PROJECT_READ,
-        false,
-        "fixed token",
-    );
-    // Keep standard stateless metadata; denial must not attach App state.
-    let meta = &body["result"]["_meta"];
-    assert_eq!(
-        meta["io.modelcontextprotocol/serverInfo"]["name"],
-        "webcodex"
-    );
-    for forbidden in [
-        "ui",
-        "ui/resourceUri",
-        "mcp/www_authenticate",
-        crate::mcp::tools::WORK_RESULT_APP_RESULT_META_KEY,
-        crate::mcp::tools::WORK_RESULT_THREAD_CONTEXT_META_KEY,
-    ] {
-        assert!(
-            meta.get(forbidden).is_none(),
-            "unexpected {forbidden}: {meta}"
-        );
-    }
     assert_scope_fixture_did_not_dispatch(&fixture).await;
 }

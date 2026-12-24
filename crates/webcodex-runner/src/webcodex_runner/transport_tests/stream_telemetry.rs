@@ -242,7 +242,6 @@ fn test_runner_config(server_url: String) -> RunnerConfig {
             crate::webcodex_runner::default_websocket_connect_timeout_secs(),
         quic: None,
         shell: ShellConfig::default(),
-        skills: super::super::config::SkillsConfig::default(),
         instructions: super::super::config::InstructionsConfig::default(),
     }
 }

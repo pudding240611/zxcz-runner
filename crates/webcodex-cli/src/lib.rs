@@ -38,23 +38,22 @@ use webcodex_cli::{
     client_profile_runner_token_file, client_profile_runner_token_file_for_scope,
     client_profile_user_token_file, client_profile_user_token_file_for_scope, controller_usage,
     current_user_home, default_device_name, default_server_paths, discover_internal_binary,
-    is_effective_root, login_usage, logout_usage, ops_diagnose_provider_usage, ops_projects_usage,
-    ops_runner_usage, ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage,
-    ops_windows_usage, pairing_create_usage, pairing_usage, project_activate_usage,
-    project_register_usage, read_env_file_value, render_token_generate, run_controller_command,
-    run_internal_binary, run_login, run_logout, run_ops_command, run_pairing_create,
-    run_project_activate, run_project_register, run_runner_install_service, run_runner_service,
-    run_runner_status, run_runner_token_create_local, run_server_init, run_server_install_service,
-    run_server_service, run_server_status, run_status, run_token_create_local,
-    runner_config_for_scope, runner_init_usage, runner_install_service_usage,
-    runner_service_file_for_scope, runner_status_usage, runner_usage, server_init_usage,
-    server_install_service_usage, server_status_usage, server_usage, service_unit_name,
-    status_usage, system_user_home, system_user_is_root, usage, validate_client_profile,
-    validate_service_file_scope, ControllerCommand, LoginOptions, LogoutOptions, OpsCommand,
-    OpsCommonOptions, OpsDiagnoseProviderOptions, OpsRunnerOptions, OpsSmokePreflightOptions,
-    OpsWindowsOptions, ProjectActivateOptions, ProjectRegisterOptions, ServerStatusOptions,
-    ServiceControl, StatusOptions, DEFAULT_LOG_LINES, RUNNER_SERVICE_UNIT, SERVER_SERVICE_FILE,
-    SERVER_SERVICE_UNIT,
+    is_effective_root, login_usage, logout_usage, ops_projects_usage, ops_runner_usage,
+    ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
+    pairing_create_usage, pairing_usage, project_activate_usage, project_register_usage,
+    read_env_file_value, render_token_generate, run_controller_command, run_internal_binary,
+    run_login, run_logout, run_ops_command, run_pairing_create, run_project_activate,
+    run_project_register, run_runner_install_service, run_runner_service, run_runner_status,
+    run_runner_token_create_local, run_server_init, run_server_install_service, run_server_service,
+    run_server_status, run_status, run_token_create_local, runner_config_for_scope,
+    runner_init_usage, runner_install_service_usage, runner_service_file_for_scope,
+    runner_status_usage, runner_usage, server_init_usage, server_install_service_usage,
+    server_status_usage, server_usage, service_unit_name, status_usage, system_user_home,
+    system_user_is_root, usage, validate_client_profile, validate_service_file_scope,
+    ControllerCommand, LoginOptions, LogoutOptions, OpsCommand, OpsCommonOptions, OpsRunnerOptions,
+    OpsSmokePreflightOptions, OpsWindowsOptions, ProjectActivateOptions, ProjectRegisterOptions,
+    ServerStatusOptions, ServiceControl, StatusOptions, DEFAULT_LOG_LINES, RUNNER_SERVICE_UNIT,
+    SERVER_SERVICE_FILE, SERVER_SERVICE_UNIT,
 };
 const SETUP_GPT_SCOPES: &[&str] = &[
     "runtime:read",
@@ -1092,11 +1091,6 @@ fn parse_ops_subcommand(args: &[String]) -> CliAction {
         "windows" => parse_ops_action(&args[1..], ops_windows_usage(), |args| {
             parse_ops_windows(args).map(OpsCommand::Windows)
         }),
-        "diagnose-provider" => {
-            parse_ops_action(&args[1..], ops_diagnose_provider_usage(), |args| {
-                parse_ops_diagnose_provider(args).map(OpsCommand::DiagnoseProvider)
-            })
-        }
         "smoke-preflight" => parse_ops_action(&args[1..], ops_smoke_preflight_usage(), |args| {
             parse_ops_smoke_preflight(args).map(OpsCommand::SmokePreflight)
         }),
@@ -1252,37 +1246,6 @@ fn parse_ops_windows(args: &[String]) -> Result<OpsWindowsOptions, String> {
         common,
         project,
         limit,
-    })
-}
-
-fn parse_ops_diagnose_provider(args: &[String]) -> Result<OpsDiagnoseProviderOptions, String> {
-    let mut common = default_ops_common_options();
-    let mut project = String::new();
-    let mut provider = String::new();
-    let mut include_live_acp = false;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--project" => project = next_value(&mut iter, arg)?,
-            "--provider" => provider = next_value(&mut iter, arg)?,
-            "--include-live-acp" => include_live_acp = true,
-            other => parse_ops_common_flag(&mut common, "diagnose-provider", other, &mut iter)?,
-        }
-    }
-    validate_ops_common(&common)?;
-    let project = project.trim().to_string();
-    if project.is_empty() {
-        return Err("--project is required".to_string());
-    }
-    let provider = provider.trim().to_string();
-    if provider.is_empty() {
-        return Err("--provider is required".to_string());
-    }
-    Ok(OpsDiagnoseProviderOptions {
-        common,
-        project,
-        provider,
-        include_live_acp,
     })
 }
 

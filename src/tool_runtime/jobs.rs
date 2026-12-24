@@ -3,7 +3,6 @@ use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle;
 use webcodex_core::runtime_contract::{
     DEFAULT_JOB_CONTINUATION_WAIT_SECS, MAX_JOB_OBSERVATION_WAIT_SECS,
 };
-use webcodex_core::workflow_session_contract::is_validation_like_execution_purpose;
 
 use super::helpers::is_safe_job_id;
 use super::tool_result::{RecoveryKind, SuggestedToolCall, ToolResult};
@@ -44,6 +43,7 @@ pub(crate) fn orthogonal_job_lifecycle_fields(
     (lifecycle, terminal, server_recovery_state)
 }
 
+#[cfg(test)]
 pub(crate) fn detected_job_summary(
     command_summary: Option<&str>,
     purpose: Option<&str>,
@@ -113,7 +113,7 @@ pub(crate) fn detected_job_summary_with_activity(
     exit_code: Option<i64>,
     stdout: &str,
     stderr: &str,
-    analysis_truncated: bool,
+    _analysis_truncated: bool,
     activity: Option<&ShellJobActivity>,
 ) -> Value {
     let normalized = command_summary
@@ -354,7 +354,7 @@ pub(crate) fn agent_job_summary_value(job: &ShellJobInfo) -> Value {
         .codex
         .as_ref()
         .and_then(|codex| codex.client_request_id.as_deref());
-    let mut summary = json!({
+    json!({
         "job_id": job.job_id,
         "kind": job.kind,
         "status": job.status,
@@ -385,8 +385,7 @@ pub(crate) fn agent_job_summary_value(job: &ShellJobInfo) -> Value {
             job.recovery_state.as_deref(),
             job.recovery_reason_code.as_deref(),
         ),
-    });
-    summary
+    })
 }
 
 impl ToolRuntime {
@@ -764,34 +763,6 @@ fn stop_job_output(
     output
 }
 
-fn active_job_brief(summary: &Value) -> Value {
-    let mut brief = json!({
-        "job_id": summary.get("job_id").cloned().unwrap_or(Value::Null),
-        "kind": summary.get("kind").cloned().unwrap_or_else(|| json!("shell")),
-        "status": summary.get("status").cloned().unwrap_or(Value::Null),
-        "project": summary.get("project").cloned().unwrap_or(Value::Null),
-        "started_at": summary.get("started_at").cloned().unwrap_or(Value::Null),
-        "created_at": summary.get("created_at").cloned().unwrap_or(Value::Null),
-        "executor": summary.get("executor").cloned().unwrap_or(Value::Null),
-    });
-    if let Some(validation) = summary.get("validation") {
-        brief["validation"] = validation.clone();
-    }
-    brief
-}
-
-fn active_job_continuation_brief(summary: &Value) -> Value {
-    let mut brief = json!({
-        "job_id": summary.get("job_id").cloned().unwrap_or(Value::Null),
-        "status": summary.get("status").cloned().unwrap_or(Value::Null),
-        "kind": summary.get("kind").cloned().unwrap_or_else(|| json!("shell")),
-    });
-    if let Some(validation) = summary.get("validation") {
-        brief["validation"] = validation.clone();
-    }
-    brief
-}
-
 impl ToolRuntime {
     #[cfg(test)]
     pub(crate) async fn job_log(
@@ -819,6 +790,7 @@ impl ToolRuntime {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn job_log_for_auth(
         &self,
         job_id: String,
@@ -1067,26 +1039,6 @@ impl ToolRuntime {
         }))
     }
 
-    pub(crate) async fn job_tail_for_auth(
-        &self,
-        job_id: String,
-        tail_lines: Option<usize>,
-        auth: Option<&AuthContext>,
-        after_observation_token: Option<String>,
-        wait_secs: Option<u64>,
-    ) -> ToolResult {
-        let tail = tail_lines.unwrap_or(200).clamp(1, 500);
-        self.job_log_for_auth(
-            job_id,
-            None,
-            Some(tail),
-            auth,
-            after_observation_token,
-            wait_secs,
-        )
-        .await
-    }
-
     /// Model-facing `stop_job`: requires confirm=true, verifies project/session
     /// ownership, and never exposes stdout/stderr.
     pub(crate) async fn stop_job_model_facing(
@@ -1206,157 +1158,6 @@ impl ToolRuntime {
             ownership_basis,
             warnings,
         ))
-    }
-
-    /// Project-wide facts are counted before the display limit; only continuation
-    /// selection is scoped to the caller's Session.
-    pub(crate) async fn active_jobs_snapshot(
-        &self,
-        project: Option<&str>,
-        continuation_session_id: Option<&str>,
-        auth: Option<&AuthContext>,
-        limit: usize,
-    ) -> ActiveJobsSummary {
-        let mut jobs = self
-            .runner_registry
-            .list_jobs_for_auth_filtered(
-                crate::runner_http::runner_access_from_auth(auth).as_ref(),
-                None,
-                project,
-                None,
-            )
-            .await;
-        jobs.retain(|job| webcodex_runner_registry::job_status_is_active(&job.status));
-        jobs.sort_by_key(|job| std::cmp::Reverse(job.created_at));
-        let facts = super::closeout_facts::JobFacts {
-            blocking_active_count: jobs
-                .iter()
-                .filter(|job| is_blocking_active_job_status(&job.status))
-                .count() as u64,
-            terminal_pending_count: jobs
-                .iter()
-                .filter(|job| is_stop_pending_job_status(&job.status))
-                .count() as u64,
-        };
-        let mut candidates = jobs.iter().filter(|job| {
-            continuation_session_id.is_some()
-                && job.session_id.as_deref() == continuation_session_id
-        });
-        let active_job = match (candidates.next(), candidates.next()) {
-            (Some(job), None) => Some(active_job_continuation_brief(
-                &self.model_job_summary_value(job),
-            )),
-            _ => None,
-        };
-        let recent_limit = limit.clamp(1, 20);
-        ActiveJobsSummary {
-            facts,
-            latest_job_status: jobs
-                .first()
-                .map_or("not_observed", |job| job.status.as_str())
-                .to_owned(),
-            recovering_count: jobs.iter().filter(|job| job.status == "recovering").count() as u64,
-            recent: jobs
-                .iter()
-                .take(recent_limit)
-                .map(|job| active_job_brief(&self.model_job_summary_value(job)))
-                .collect(),
-            recent_limit,
-            active_job,
-        }
-    }
-
-    /// Bounded display summary. Never returns output, tails, or command text.
-    pub(crate) async fn active_jobs_summary(
-        &self,
-        project: Option<&str>,
-        continuation_session_id: Option<&str>,
-        auth: Option<&AuthContext>,
-        limit: usize,
-    ) -> Value {
-        self.active_jobs_snapshot(project, continuation_session_id, auth, limit)
-            .await
-            .to_value()
-    }
-}
-
-/// Authoritative Job facts and their bounded presentation come from one inventory.
-pub(crate) struct ActiveJobsSummary {
-    facts: super::closeout_facts::JobFacts,
-    recovering_count: u64,
-    latest_job_status: String,
-    recent: Vec<Value>,
-    recent_limit: usize,
-    active_job: Option<Value>,
-}
-
-impl ActiveJobsSummary {
-    pub(crate) fn facts(&self) -> super::closeout_facts::JobFacts {
-        self.facts.clone()
-    }
-
-    pub(crate) fn continuation_snapshot(
-        &self,
-    ) -> webcodex_workflow_session::ContinuationJobSnapshot {
-        let active_count = self.facts.blocking_active_count + self.facts.terminal_pending_count;
-        webcodex_workflow_session::ContinuationJobSnapshot {
-            active_count,
-            running_count: self.facts.blocking_active_count,
-            recovering_count: self.recovering_count,
-            terminal_pending_count: self.facts.terminal_pending_count,
-            recent_truncated: active_count > self.recent_limit as u64,
-            latest_job_status: self.latest_job_status.clone(),
-        }
-    }
-
-    pub(crate) fn to_value(&self) -> Value {
-        let blocking_active_count = self.facts.blocking_active_count;
-        let terminal_pending_count = self.facts.terminal_pending_count;
-        let active_count = blocking_active_count + terminal_pending_count;
-        let mut warnings = Vec::new();
-        if blocking_active_count > 0 {
-            warnings.push(json!({
-                "kind": "active_jobs_present",
-                "blocking": true,
-                "active_count": active_count,
-                "blocking_active_count": blocking_active_count,
-                "message": format!(
-                    "{} blocking active job{} still running",
-                    blocking_active_count,
-                    if blocking_active_count == 1 { "" } else { "s" }
-                ),
-            }));
-        }
-        if terminal_pending_count > 0 {
-            warnings.push(json!({
-                "kind": "jobs_terminal_pending",
-                "blocking": false,
-                "stop_requested_count": terminal_pending_count,
-                "terminal_pending_count": terminal_pending_count,
-                "message": format!(
-                    "{} job{} stop_requested and waiting for terminal status",
-                    terminal_pending_count,
-                    if terminal_pending_count == 1 { " is" } else { "s are" }
-                ),
-            }));
-        }
-        let mut output = json!({
-            "active_count": active_count,
-            "running_count": blocking_active_count,
-            "recovering_count": self.recovering_count,
-            "stop_requested_count": terminal_pending_count,
-            "terminal_pending_count": terminal_pending_count,
-            "blocking_active_count": blocking_active_count,
-            "nonblocking_active_count": terminal_pending_count,
-            "recent": self.recent,
-            "recent_limit": self.recent_limit,
-            "truncated": active_count > self.recent_limit as u64,
-            "warnings": warnings,
-        });
-        if let Some(job) = &self.active_job {
-            output["active_job"] = job.clone();
-        }
-        output
     }
 }
 

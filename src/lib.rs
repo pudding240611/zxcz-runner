@@ -14,9 +14,6 @@ mod action_audit;
 mod action_audit_sessions;
 mod admin_http;
 mod admin_project_lifecycle;
-#[cfg(test)]
-mod agent_continuation_tests;
-mod agent_wake;
 mod audit_http;
 mod auth;
 mod client_window;
@@ -25,14 +22,12 @@ mod config;
 mod db;
 pub(crate) use webcodex_core::job_observation;
 mod job_receipts;
-mod job_terminal_attention;
 mod json_digest;
 mod json_measurement;
 mod management_http;
 mod mcp;
 mod mcp_host;
 mod model_surface;
-mod model_workflow;
 pub(crate) use webcodex_store::models;
 
 mod pairing_http;
@@ -60,9 +55,9 @@ mod workspace_activity_store;
 pub(crate) use webcodex_admin as admin_cli;
 pub(crate) use webcodex_build_info as build_info;
 pub(crate) use webcodex_core::{
-    apply_edits_shared, apply_patch_shared, artifact_policy, lsp_bridge, runner_protocol,
-    sensitive_paths,
+    apply_edits_shared, apply_patch_shared, lsp_bridge, runner_protocol, sensitive_paths,
 };
+#[cfg(test)]
 pub(crate) use webcodex_runner_config as runner_config;
 pub(crate) use webcodex_workspace::project_overview;
 
@@ -71,9 +66,9 @@ pub(crate) use config::load_startup_env_files;
 #[cfg(test)]
 pub(crate) use config::parse_env_file_line;
 pub use config::Config;
-pub use config::OAuth2Config;
-pub use db::{Database, RotateResult};
+pub use db::Database;
 
+#[cfg(test)]
 pub(crate) use runner_http::RunnerRegistry;
 pub use webcodex_store::models::{ActionEventRecord, ActionSessionRecord};
 
@@ -256,8 +251,6 @@ pub async fn run_server_with_shutdown(
     let mcp_host_policy = mcp_host::McpHostConfig::from_env()
         .runtime_policy()
         .with_timing_overrides(mcp_host_timing);
-    let model_workflow_policy =
-        model_workflow::ModelWorkflowPolicy::from_env().map_err(std::io::Error::other)?;
 
     let (acceptor, listener_mode, listener_addr) = server_listener::server_acceptor(&config.addr)
         .await
@@ -294,16 +287,7 @@ explicitly allow remote shared-key auth."
     );
     std::fs::create_dir_all(&config.data_dir)?;
     let db = Database::open(&config.db_path())?;
-    let server_instance_guard = ServerInstanceGuard::acquire(&db)?;
-    db.recover_agent_wakes_for_server_takeover(
-        &server_instance_guard,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .map_err(anyhow::Error::from)?;
-    // Any E3 delivery that crossed its durable dispatch fence in the old
-    // process has an unknowable Host outcome; never retry it silently.
-    db.recover_job_terminal_deliveries_after_restart(chrono::Utc::now().timestamp())
-        .map_err(anyhow::Error::from)?;
+    let _server_instance_guard = ServerInstanceGuard::acquire(&db)?;
     tracing::info!("Database initialized at {:?}", config.db_path());
 
     // Set max payload size to 2MB for text messages
@@ -312,13 +296,7 @@ explicitly allow remote shared-key auth."
     let cors = Cors::permissive();
     let config = Arc::new(config);
     let db = Arc::new(db);
-    let job_terminal_continuations =
-        job_terminal_attention::JobTerminalContinuationController::new(db.clone());
-    let mut registry = job_receipts::production_registry_with_terminal_attention(
-        db.clone(),
-        job_terminal_continuations.clone(),
-    )
-    .await;
+    let mut registry = job_receipts::production_registry(db.clone()).await;
     registry
         .attach_maintenance_store(Arc::new(
             upgrade_maintenance_store::FileMaintenanceStore::new(&config.data_dir)
@@ -340,13 +318,7 @@ explicitly allow remote shared-key auth."
     let mut tool_runtime_builder =
         tool_runtime::ToolRuntime::new(runner_registry.clone(), runtime_info.clone())
             .with_mcp_host_policy(mcp_host_policy)
-            .with_model_workflow_policy(model_workflow_policy)
-            .with_window_activity_database(db.clone())
-            .with_memory_database(db.clone())
-            .with_project_reference_database(db.clone())
-            .with_communication_database(db.clone())
-            .with_job_terminal_attention(db.clone(), job_terminal_continuations)
-            .with_session_database(config.db_path(), &config.session_ledger_path())?;
+            .with_project_reference_database(db.clone());
     if let Some(activity_store) = db::WorkspaceActivityStore::from_env(db.clone()) {
         tool_runtime_builder =
             tool_runtime_builder.with_activity_recorder(Arc::new(activity_store));
@@ -788,7 +760,6 @@ mod tests {
             data_dir: PathBuf::from("./data"),
             token: Some("secret123".to_string()),
             max_text_size: 2 * 1024 * 1024,
-            oauth2: crate::OAuth2Config::default(),
         };
         assert!(config.is_auth_enabled());
         assert!(config.validate_token("secret123"));
@@ -803,7 +774,6 @@ mod tests {
             data_dir: PathBuf::from("./data"),
             token: None,
             max_text_size: 2 * 1024 * 1024,
-            oauth2: crate::OAuth2Config::default(),
         };
         assert!(!config.is_auth_enabled());
         // When no token is set, validation always returns false

@@ -25,10 +25,9 @@ mod managed_worktree;
 mod registration;
 
 pub(crate) use catalog::load_runner_project_metadata;
-pub(crate) use catalog::{
-    find_project_shell_context, find_project_shell_context_by_id,
-    load_runner_project_summaries_from_dir, project_root_fingerprint,
-};
+#[cfg(test)]
+pub(crate) use catalog::load_runner_project_summaries_from_dir;
+pub(crate) use catalog::{find_project_shell_context, project_root_fingerprint};
 #[cfg(test)]
 pub(crate) use catalog::{parse_runner_project_toml, runner_project_summary};
 
@@ -143,8 +142,6 @@ pub(crate) struct RunnerProjectCache {
 pub(crate) struct RunnerProjectShellContext {
     pub(crate) id: String,
     pub(crate) path: String,
-    /// Current registry write authority; avoids Git/status probes on tool admission.
-    pub(crate) allow_patch: bool,
     pub(crate) shell_profile: Option<String>,
 }
 

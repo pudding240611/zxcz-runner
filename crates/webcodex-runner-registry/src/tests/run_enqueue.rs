@@ -29,7 +29,11 @@ async fn bash_login_requires_additive_capability_before_enqueue() {
     };
     registry.register(registration(false)).await.unwrap();
     let error = registry
-        .enqueue_run_typed(request.clone(), "test".to_string(), Some(ExecutionShell::Bash))
+        .enqueue_run_typed(
+            request.clone(),
+            "test".to_string(),
+            Some(ExecutionShell::Bash),
+        )
         .await
         .unwrap_err()
         .to_string();
@@ -44,7 +48,11 @@ async fn bash_login_requires_additive_capability_before_enqueue() {
         .is_none());
     registry.register(registration(true)).await.unwrap();
     let (_id, _rx) = registry
-        .enqueue_run_typed(request.clone(), "test".to_string(), Some(ExecutionShell::Bash))
+        .enqueue_run_typed(
+            request.clone(),
+            "test".to_string(),
+            Some(ExecutionShell::Bash),
+        )
         .await
         .unwrap();
     let wire = registry

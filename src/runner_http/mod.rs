@@ -18,10 +18,10 @@ pub(crate) use telemetry::{
     observe_server_stream_writer_send, tool_request_trace_telemetry, RunnerStreamMetricOutcome,
 };
 pub(crate) use webcodex_runner_registry::{
-    command_preview, process_preview, recovery_timeout_sweep, EnqueueRunnerSkillError,
-    JobShellTarget, JobStartContext, JobStartExecution, JobStartRequest, JobValidationCorrelation,
-    RunnerFeature, RunnerFeatureSet, RunnerRegistry, RunnerSemanticView, RunnerTransport,
-    ShellJobVisibility, RECOVERY_SWEEP_INTERVAL_SECS, RUNNER_ONLINE_WINDOW_SECS,
+    command_preview, process_preview, recovery_timeout_sweep, JobShellTarget, JobStartContext,
+    JobStartExecution, JobStartRequest, JobValidationCorrelation, RunnerFeature, RunnerRegistry,
+    RunnerSemanticView, RunnerTransport, ShellJobVisibility, RECOVERY_SWEEP_INTERVAL_SECS,
+    RUNNER_ONLINE_WINDOW_SECS,
 };
 
 /// Mounted below the authenticated `/api` router. Keep Runner transport

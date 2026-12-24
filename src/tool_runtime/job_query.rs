@@ -6,6 +6,7 @@
 //! Registry visibility is applied before filters, ordering and limits.
 use crate::auth::AuthContext;
 use webcodex_core::runner_protocol::ShellJobInfo;
+#[cfg(test)]
 use webcodex_core::workflow_session_contract::is_validation_like_execution_purpose;
 
 use super::{ToolResult, ToolRuntime};
@@ -46,10 +47,12 @@ fn normalize_filter<'a>(
 
 /// Not serializable: callers project their own allowlist instead of exposing
 /// private Job metadata.
+#[cfg(test)]
 pub(super) struct JobStatusObservation {
     pub(super) job: ShellJobInfo,
 }
 
+#[cfg(test)]
 impl ToolRuntime {
     /// Refresh the same caller-visible Job.
     pub(super) async fn query_job_status_for_auth(
@@ -116,7 +119,9 @@ impl ToolRuntime {
         }
         grouped
     }
+}
 
+impl ToolRuntime {
     pub(crate) async fn query_job_inventory_for_auth(
         &self,
         limit: Option<usize>,

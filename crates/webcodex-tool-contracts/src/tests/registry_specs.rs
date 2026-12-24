@@ -45,18 +45,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
         &specs,
         &[
             (
-                &["work_on_project"],
-                &[
-                    "session_id",
-                    "reauthorizes",
-                    "must match",
-                    "project authority",
-                    "uncertainty",
-                    "never replay effects",
-                ],
-                &[],
-            ),
-            (
                 &["read_files"],
                 &[
                     "batch/snapshot-aware project inspect",
@@ -105,74 +93,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                     "adaptive runtime preferred batch-capable project-text search",
                     "including when only one query is needed",
                 ],
-            ),
-            (
-                &["save_project_artifact"],
-                &[
-                    "already holds the bounded binary/base64 content",
-                    "do not read a current chatgpt/host attachment",
-                    "import_host_files",
-                ],
-                &[],
-            ),
-            (
-                &["import_host_files"],
-                &[
-                    "preferred host-native attachment-to-project transfer path",
-                    "do not base64-transfer files",
-                    "active authenticated oauth client",
-                    "openai file hosts",
-                    "arbitrary public https",
-                    "up to 256 mib per file",
-                    "batch is not atomic",
-                    "partial_success=true",
-                ],
-                &[],
-            ),
-            (
-                &["transfer_project_artifact"],
-                &[
-                    "source project:read",
-                    "destination project:write",
-                    "independently resolved and authorized",
-                    "exact source bytes/sha-256/mime snapshot",
-                    "do not pass through host attachments or model text",
-                ],
-                &[],
-            ),
-            (
-                &["inspect_project_artifact"],
-                &[
-                    "metadata=facts",
-                    "inspect=fenced segment",
-                    "image=mcp image",
-                    "export=mcp resourcelink",
-                    "not repeated inspect calls",
-                    "import_host_files",
-                ],
-                &[],
-            ),
-            (
-                &["read_project_artifact_chunk"],
-                &[
-                    "bounded chunk inspection api",
-                    "parser-ready suggested_call",
-                    "expected_sha256",
-                    "snapshot_changed",
-                    "do not manually translate",
-                    "do not loop over base64 chunks",
-                    "inspect_project_artifact(action=export)",
-                ],
-                &[],
-            ),
-            (
-                &["begin_artifact_upload"],
-                &[
-                    "low-level chunked binary artifact upload",
-                    "not the preferred path for a current chatgpt/host attachment",
-                    "import_host_files",
-                ],
-                &[],
             ),
             (
                 &["read_git_log"],
@@ -224,11 +144,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
             (
                 &["check_workspace_hygiene"],
                 &["pre-final", "workspace hygiene", "read-only"],
-                &[],
-            ),
-            (
-                &["read_session_handoff"],
-                &["handoff", "missing task context", "read-only"],
                 &[],
             ),
             (
@@ -344,18 +259,8 @@ fn model_preference_upper_bounds_are_clamped_by_runtime_not_rejected_by_schema()
         ("run_shell", &["timeout_secs"]),
         ("observe_jobs", &["tail_lines", "wait_secs"]),
         ("list_jobs", &["limit"]),
-        ("read_session_discussion_summary", &["limit"]),
         ("check_workspace_hygiene", &["max_findings"]),
         ("list_projects", &["limit"]),
-        ("list_session_messages", &["limit"]),
-        ("observe_session_messages", &["wait_secs", "limit"]),
-        ("read_validation_summary", &["limit"]),
-        ("read_session_handoff", &["limit"]),
-        ("list_agent_tasks", &["limit"]),
-        ("list_agent_identities", &["limit"]),
-        ("list_conversations", &["limit"]),
-        ("read_conversation", &["limit"]),
-        ("list_agent_inbox", &["limit"]),
     ];
 
     for (tool_name, fields) in cases {
@@ -542,102 +447,11 @@ fn edit_tool_surface_keeps_one_primary_editor_and_exact_specialists_stable() {
     assert!(patch_spec.description.contains("Transactional"));
     assert!(patch_spec.description.contains("matching_mode_rejected"));
     assert!(patch_spec.description.contains("weakening the guard"));
-    let write_file =
-        &spec_named(&specs, "write_project_file").input_schema["properties"];
+    let write_file = &spec_named(&specs, "write_project_file").input_schema["properties"];
     for field in ["project", "path", "content"] {
         assert!(
             write_file.get(field).is_some(),
             "write_project_file must keep field {field}"
-        );
-    }
-}
-
-#[test]
-fn session_tool_specs_describe_explicit_targeting() {
-    let specs = registered_tool_specs();
-
-    let desc = |name: &str| spec_named(&specs, name).description.to_lowercase();
-
-    let summary_desc = desc("read_session_summary");
-    for phrase in ["session ledger", "explicit session_id"] {
-        assert!(
-            summary_desc.contains(phrase),
-            "read_session_summary description should mention {phrase}: {summary_desc}"
-        );
-    }
-
-    let update = spec_named(&specs, "update_session_context");
-    assert_eq!(
-        update.input_schema["required"],
-        json!(["project", "session_id", "execution_context"])
-    );
-    assert_eq!(update.input_schema["additionalProperties"], false);
-    assert_eq!(
-        update.input_schema["properties"]["execution_context"]["additionalProperties"],
-        false
-    );
-    assert!(
-        update.input_schema["properties"]["execution_context"]["properties"]
-            .get("resource")
-            .is_some(),
-        "update_session_context must expose the named SSH resource field"
-    );
-
-    let work = spec_named(&specs, "work_on_project");
-    let session_id_description = work.input_schema["properties"]["session_id"]["description"]
-        .as_str()
-        .expect("work_on_project session_id description")
-        .to_lowercase();
-    assert!(session_id_description.contains("does not prove"));
-    assert!(session_id_description.contains("does not select a recorder"));
-    let work_schema_text = serde_json::to_string(&work.input_schema).unwrap();
-    for legacy in ["context_request", "recording_session_id"] {
-        assert!(
-            !work_schema_text.contains(legacy),
-            "work_on_project model-facing schema prose leaked legacy wrapper {legacy}: {work_schema_text}"
-        );
-    }
-    assert!(!work.description.contains("context_request"));
-    let update_desc = update.description.to_lowercase();
-    for phrase in [
-        "authorized project",
-        "exact session project",
-        "cross-project escape is not supported",
-        "store lock",
-        "background writer",
-        "success does not mean",
-        "never falls back",
-        "never creates",
-    ] {
-        assert!(
-            update_desc.contains(phrase),
-            "update_session_context description should mention {phrase}: {update_desc}"
-        );
-    }
-
-    let handoff_desc = desc("read_session_handoff");
-    for phrase in [
-        "exact session_id",
-        "handoff_brief",
-        "8 kib",
-        "diagnostic=true",
-        "basis incomplete",
-    ] {
-        assert!(
-            handoff_desc.contains(phrase),
-            "read_session_handoff description should mention {phrase}: {handoff_desc}"
-        );
-    }
-
-    let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
-    for removed in [
-        "bind_current_session",
-        "current_session",
-        "unbind_current_session",
-    ] {
-        assert!(
-            !names.contains(&removed),
-            "removed Session tool leaked into specs: {removed}"
         );
     }
 }
@@ -700,22 +514,5 @@ fn observe_jobs_wake_policy_schema_is_closed_and_compatible() {
             &spec.input_schema,
         )
         .unwrap();
-    }
-}
-
-#[test]
-fn extension_descriptions_distinguish_catalog_body_and_binding_reuse() {
-    let specs = registered_tool_specs();
-    let skill = &spec_named(&specs, "load_skill").description;
-    for phrase in [
-        "same Project",
-        "new task/Session alone",
-        "changed revisions",
-        "missing/truncated body",
-        "context loss/uncertainty",
-        "Catalog metadata is not the Skill body",
-        "Guidance grants no authority",
-    ] {
-        assert!(skill.contains(phrase), "load_skill missing {phrase}");
     }
 }

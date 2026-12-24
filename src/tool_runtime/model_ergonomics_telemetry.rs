@@ -15,80 +15,23 @@ use super::edit_tool_telemetry::{edit_tool_surface, EditToolSurface};
 use super::tool_definition::model_visible_tool_definitions;
 use super::{ToolResult, RECOVERY_KIND_VALUES};
 use crate::json_measurement::serialized_json_len;
-use crate::mcp_host::McpHostRuntimePolicy;
 use serde::Serialize;
 use serde_json::Value;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
-use webcodex_tool_contracts::tool_inputs::CodingGuidanceProfile;
 use webcodex_tool_contracts::ToolInputNormalizationCode;
 
 const MAX_STRUCTURED_KIND_BYTES: usize = 64;
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WorkOnProjectSource {
-    Project,
-    Path,
-    Invalid,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WorkOnProjectMode {
-    Checkout,
-    Worktree,
-    Invalid,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WorkOnProjectGuidanceProfile {
-    Direct,
-    Invalid,
-}
-
-impl WorkOnProjectGuidanceProfile {
-    fn explicit_request(self) -> Option<CodingGuidanceProfile> {
-        match self {
-            Self::Direct => Some(CodingGuidanceProfile::Direct),
-            Self::Invalid => None,
-        }
-    }
-
-    fn from_effective(profile: CodingGuidanceProfile) -> Self {
-        match profile {
-            CodingGuidanceProfile::Direct => Self::Direct,
-            _ => Self::Direct,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct WorkOnProjectErgonomicsFacts {
-    resume_requested: bool,
-    source: WorkOnProjectSource,
-    mode: WorkOnProjectMode,
-    mode_explicit: bool,
-    base_ref_present: bool,
-    guidance_profile: WorkOnProjectGuidanceProfile,
-    guidance_profile_explicit: bool,
-    include_extension_catalog: Option<bool>,
-    include_extension_catalog_explicit: bool,
-}
 
 #[derive(Debug)]
 pub(crate) struct ModelErgonomicsTimer {
     tool_name: &'static str,
     tool_category: &'static str,
     started: Instant,
-    finish_summary_only: Option<bool>,
-    work_on_project: Option<WorkOnProjectErgonomicsFacts>,
     pub(crate) invocation: invocation::InvocationFacts,
     pub(crate) instruction_read: Option<invocation::InstructionReadFacts>,
     bulk_exact_requested: bool,
-    readiness_requested_jobs: Option<usize>,
-    readiness: Option<JobReadinessTelemetry>,
     edit: Option<EditFacts>,
     canonical_execution_state: Option<String>,
     input_normalization_code: Option<ToolInputNormalizationCode>,
@@ -100,13 +43,9 @@ pub(crate) struct ModelErgonomicsCompletion {
     tool_name: &'static str,
     tool_category: &'static str,
     duration_ms: u64,
-    finish_summary_only: Option<bool>,
-    work_on_project: Option<WorkOnProjectErgonomicsFacts>,
     pub(crate) invocation: invocation::InvocationFacts,
     pub(crate) instruction_read: Option<invocation::InstructionReadFacts>,
     bulk_exact_requested: bool,
-    readiness_requested_jobs: Option<usize>,
-    readiness: Option<JobReadinessTelemetry>,
     edit: Option<EditFacts>,
     canonical_execution_state: Option<String>,
     input_normalization_code: Option<ToolInputNormalizationCode>,
@@ -138,8 +77,6 @@ pub(crate) struct ModelErgonomicsRecord {
     pub(crate) input_normalization_code: Option<ToolInputNormalizationCode>,
     pub(crate) execution_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) finish_summary_only: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) edit_surface: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) edit_outcome: Option<String>,
@@ -150,43 +87,7 @@ pub(crate) struct ModelErgonomicsRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bulk_exact_match_total: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) work_on_project: Option<WorkOnProjectErgonomicsFacts>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) job_convergence: Option<job_convergence::JobConvergenceRecord>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    readiness: Option<JobReadinessTelemetry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct JobReadinessTelemetry {
-    mode: String,
-    requested_jobs: usize,
-    unique_jobs: usize,
-    waited_ms: u64,
-    wait_state: String,
-    ready_count: usize,
-    pending_count: usize,
-}
-
-fn readiness_telemetry(
-    requested_jobs: Option<usize>,
-    success: bool,
-    output: &Value,
-) -> Option<JobReadinessTelemetry> {
-    if !success {
-        return None;
-    }
-    let ready_count = output.get("ready")?.as_array()?.len();
-    let pending_count = output.get("pending_job_ids")?.as_array()?.len();
-    Some(JobReadinessTelemetry {
-        requested_jobs: requested_jobs?,
-        unique_jobs: ready_count + pending_count,
-        mode: output.get("mode")?.as_str()?.to_string(),
-        waited_ms: output.get("waited_ms")?.as_u64()?,
-        wait_state: output.get("wait_state")?.as_str()?.to_string(),
-        ready_count,
-        pending_count,
-    })
 }
 
 impl ModelErgonomicsRecord {
@@ -201,44 +102,9 @@ impl ModelErgonomicsRecord {
             "failure"
         }
     }
-
-    pub(crate) fn complete_instruction_bootstrap(&self) -> bool {
-        self.tool_name == "work_on_project"
-            && self.success
-            && self
-                .bootstrap
-                .as_ref()
-                .is_some_and(invocation::BootstrapFacts::complete_instruction_body)
-    }
-
-    pub(crate) fn instruction_read_target(&self) -> Option<invocation::InstructionReadTarget> {
-        self.instruction_read
-            .as_ref()
-            .and_then(invocation::InstructionReadFacts::target)
-    }
 }
 
 impl ModelErgonomicsTimer {
-    pub(crate) fn resolve_work_on_project_guidance_profile(
-        &mut self,
-        policy: McpHostRuntimePolicy,
-        mcp_transport: bool,
-    ) {
-        let Some(facts) = self.work_on_project.as_mut() else {
-            return;
-        };
-        if facts.guidance_profile == WorkOnProjectGuidanceProfile::Invalid {
-            return;
-        }
-        let requested = facts
-            .guidance_profile_explicit
-            .then(|| facts.guidance_profile.explicit_request())
-            .flatten();
-        facts.guidance_profile = WorkOnProjectGuidanceProfile::from_effective(
-            policy.effective_guidance_profile(requested, mcp_transport),
-        );
-    }
-
     #[cfg(test)]
     pub(crate) fn start(tool_name: &str) -> Option<Self> {
         Self::start_with_arguments(tool_name, &Value::Null)
@@ -247,13 +113,6 @@ impl ModelErgonomicsTimer {
     pub(crate) fn start_with_arguments(tool_name: &str, arguments: &Value) -> Option<Self> {
         let definition =
             model_visible_tool_definitions().find(|definition| definition.name == tool_name)?;
-        let finish_summary_only = (tool_name == "finish_coding_task").then(|| {
-            arguments
-                .get("summary_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        });
-        let work_on_project = work_on_project_facts(tool_name, arguments);
         let bulk_exact_requested = tool_name == "edit_project_files"
             && arguments
                 .get("changes")
@@ -274,27 +133,15 @@ impl ModelErgonomicsTimer {
             tool_name: definition.name,
             tool_category: definition.category,
             started: Instant::now(),
-
-            finish_summary_only,
-            work_on_project,
             invocation: invocation::InvocationFacts::from_arguments(arguments),
             instruction_read: invocation::InstructionReadFacts::from_arguments(
                 tool_name, arguments,
             ),
             bulk_exact_requested,
-            readiness: None,
             edit: None,
             canonical_execution_state: None,
             input_normalization_code: None,
             native_batch: None,
-            readiness_requested_jobs: (tool_name == "wait_for_job_readiness")
-                .then(|| {
-                    arguments
-                        .get("job_ids")
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                })
-                .flatten(),
         })
     }
 
@@ -310,11 +157,6 @@ impl ModelErgonomicsTimer {
     pub(crate) fn capture_canonical_result(&mut self, result: &ToolResult) {
         self.canonical_execution_state = execution_state(&result.output);
         self.input_normalization_code = input_normalization_code(result.success, &result.output);
-        self.readiness = readiness_telemetry(
-            self.readiness_requested_jobs,
-            result.success,
-            &result.output,
-        );
         if self.tool_name == "edit_project_files" && result.success {
             self.edit = Some(edit_facts(self.tool_name, result.success, &result.output));
         }
@@ -326,14 +168,9 @@ impl ModelErgonomicsTimer {
             tool_name: self.tool_name,
             tool_category: self.tool_category,
             duration_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
-
-            finish_summary_only: self.finish_summary_only,
-            work_on_project: self.work_on_project,
             invocation: self.invocation.clone(),
             instruction_read: self.instruction_read.clone(),
             bulk_exact_requested: self.bulk_exact_requested,
-            readiness_requested_jobs: self.readiness_requested_jobs,
-            readiness: self.readiness,
             edit: self.edit,
             canonical_execution_state: self.canonical_execution_state,
             input_normalization_code: self.input_normalization_code,
@@ -348,14 +185,9 @@ impl ModelErgonomicsTimer {
             tool_name: self.tool_name,
             tool_category: self.tool_category,
             duration_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
-
-            finish_summary_only: self.finish_summary_only,
-            work_on_project: self.work_on_project,
             invocation: self.invocation.clone(),
             instruction_read: self.instruction_read.clone(),
             bulk_exact_requested: self.bulk_exact_requested,
-            readiness_requested_jobs: self.readiness_requested_jobs,
-            readiness: self.readiness,
             edit: self.edit,
             canonical_execution_state: self.canonical_execution_state,
             input_normalization_code: self.input_normalization_code,
@@ -445,17 +277,9 @@ impl ModelErgonomicsCompletion {
         let edit_uncertain = edit.outcome.as_deref() == Some("uncertain");
         ModelErgonomicsRecord {
             schema_version: 13,
-            readiness: if success {
-                self.readiness
-                    .clone()
-                    .or_else(|| readiness_telemetry(self.readiness_requested_jobs, success, output))
-            } else {
-                None
-            },
             invocation: self.invocation.clone(),
             instruction_read: self.instruction_read.clone(),
-            bootstrap: (self.tool_name == "work_on_project")
-                .then(|| invocation::BootstrapFacts::from_output(output)),
+            bootstrap: None,
             tool_name: self.tool_name,
             tool_category: self.tool_category,
             success,
@@ -479,7 +303,6 @@ impl ModelErgonomicsCompletion {
                 .canonical_execution_state
                 .clone()
                 .or(edit.execution_state),
-            finish_summary_only: self.finish_summary_only,
             edit_surface: edit.surface,
             edit_outcome: edit.outcome,
             edit_conflict_kind: edit.conflict_kind,
@@ -528,16 +351,9 @@ impl ModelErgonomicsCompletion {
             } else {
                 None
             },
-            work_on_project: self.work_on_project,
             job_convergence: self.job_convergence.clone().or_else(|| {
-                matches!(self.tool_name, "wait_for_job_terminal" | "observe_jobs").then(|| {
-                    job_convergence::JobConvergenceRecord {
-                        wait_for_job_terminal_count: u8::from(
-                            self.tool_name == "wait_for_job_terminal",
-                        ),
-                        ..Default::default()
-                    }
-                })
+                (self.tool_name == "observe_jobs")
+                    .then(job_convergence::JobConvergenceRecord::default)
             }),
         }
     }
@@ -549,67 +365,6 @@ fn input_normalization_code(success: bool, output: &Value) -> Option<ToolInputNo
         return None;
     }
     ToolInputNormalizationCode::from_wire(output.get("input_normalization")?.get("code")?.as_str()?)
-}
-
-fn work_on_project_facts(
-    tool_name: &str,
-    arguments: &Value,
-) -> Option<WorkOnProjectErgonomicsFacts> {
-    if tool_name != "work_on_project" {
-        return None;
-    }
-    let object = arguments.as_object()?;
-    let source = match (
-        object.get("project"),
-        object.get("client_id"),
-        object.get("path"),
-    ) {
-        (Some(Value::String(project)), None, None) if !project.is_empty() => {
-            WorkOnProjectSource::Project
-        }
-        (None, Some(Value::String(client_id)), Some(Value::String(path)))
-            if !client_id.is_empty() && !path.is_empty() =>
-        {
-            WorkOnProjectSource::Path
-        }
-        _ => WorkOnProjectSource::Invalid,
-    };
-    let mode_explicit = object.contains_key("mode");
-    let mode = match object.get("mode") {
-        None => WorkOnProjectMode::Checkout,
-        Some(Value::String(mode)) if mode == "checkout" => WorkOnProjectMode::Checkout,
-        Some(Value::String(mode)) if mode == "worktree" => WorkOnProjectMode::Worktree,
-        _ => WorkOnProjectMode::Invalid,
-    };
-    let guidance_profile_explicit = object.contains_key("guidance_profile");
-    let guidance_profile = match object.get("guidance_profile") {
-        None => WorkOnProjectGuidanceProfile::Direct,
-        Some(Value::String(profile)) if profile == "direct" => WorkOnProjectGuidanceProfile::Direct,
-        _ => WorkOnProjectGuidanceProfile::Invalid,
-    };
-    let (include_extension_catalog, include_extension_catalog_explicit) =
-        effective_default_true_boolean(object, "include_extension_catalog");
-    Some(WorkOnProjectErgonomicsFacts {
-        resume_requested: object.contains_key("session_id"),
-        source,
-        mode,
-        mode_explicit,
-        base_ref_present: object.contains_key("base_ref"),
-        guidance_profile,
-        guidance_profile_explicit,
-        include_extension_catalog,
-        include_extension_catalog_explicit,
-    })
-}
-
-fn effective_default_true_boolean(
-    object: &serde_json::Map<String, Value>,
-    field: &str,
-) -> (Option<bool>, bool) {
-    match object.get(field) {
-        None => (Some(true), false),
-        Some(value) => (value.as_bool(), true),
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -771,31 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn readiness_telemetry_counts_duplicates_without_retaining_ids_or_logs() {
-        let completion = ModelErgonomicsTimer::start_with_arguments("wait_for_job_readiness",
-            &json!({"job_ids":["secret-id-a","secret-id-a","secret-id-b"],"mode":"all","wait_secs":12})).unwrap().finish();
-        let record = completion
-            .record_for_tool_result(&ToolResult::ok(json!({
-                "mode":"all","wait_state":"deadline","waited_ms":12000,
-                "ready":[{"job_id":"secret-id-a","status":"completed","outcome":"succeeded"}],
-                "pending_job_ids":["secret-id-b"]
-            })))
-            .unwrap();
-        let value = serde_json::to_value(record).unwrap();
-        assert_eq!(
-            value["readiness"],
-            json!({"mode":"all","wait_state":"deadline","waited_ms":12000,
-            "requested_jobs":3,"unique_jobs":2,"ready_count":1,"pending_count":1})
-        );
-        assert!(!value.to_string().contains("secret-id"));
-        assert!(completion
-            .record_for_tool_result(&ToolResult::err("unavailable"))
-            .unwrap()
-            .readiness
-            .is_none());
-    }
-
-    #[test]
     fn bulk_exact_metrics_record_only_bounded_counts_and_outcomes() {
         let args = json!({"changes":[{"path":"private.rs","edits":[{"kind":"replace_exact","old_text":"SECRET_OLD","new_text":"SECRET_NEW","expected_match_count":2}]}]});
         let completion = ModelErgonomicsTimer::start_with_arguments("edit_project_files", &args)
@@ -823,34 +553,6 @@ mod tests {
         assert!(!serialized.contains("private.rs"));
     }
 
-    fn work_on_project_record(arguments: Value) -> ModelErgonomicsRecord {
-        ModelErgonomicsTimer::start_with_arguments("work_on_project", &arguments)
-            .expect("work_on_project telemetry")
-            .finish_after(Duration::ZERO)
-            .record_for_tool_result(&ToolResult::ok(json!({})))
-            .expect("serializable telemetry")
-    }
-
-    #[test]
-    fn omitted_work_on_project_profile_records_effective_mcp_host_profile() {
-        let mut timer = ModelErgonomicsTimer::start_with_arguments(
-            "work_on_project",
-            &json!({"project":"agent:private:project","instruction":"private instruction"}),
-        )
-        .unwrap();
-        timer.resolve_work_on_project_guidance_profile(
-            crate::mcp_host::McpHostConfig::default().runtime_policy(),
-            true,
-        );
-        let record = timer
-            .finish_after(Duration::ZERO)
-            .record_for_tool_result(&ToolResult::ok(json!({})))
-            .unwrap();
-        let facts = record.work_on_project.unwrap();
-        assert_eq!(facts.guidance_profile, WorkOnProjectGuidanceProfile::Direct);
-        assert!(!facts.guidance_profile_explicit);
-    }
-
     #[test]
     fn success_record_uses_exact_utf8_tool_result_bytes() {
         let result = ToolResult::ok(json!({"text": "中文", "count": 2}));
@@ -874,136 +576,6 @@ mod tests {
     }
 
     #[test]
-    fn non_work_on_project_omits_bootstrap_preference_facts() {
-        let record = completion("read_tool_manifest", 0)
-            .record_for_tool_result(&ToolResult::ok(json!({})))
-            .unwrap();
-        assert_eq!(record.schema_version, 13);
-        assert_eq!(record.work_on_project, None);
-        assert!(!serde_json::to_string(&record)
-            .unwrap()
-            .contains("work_on_project"));
-    }
-
-    #[test]
-    fn work_on_project_fresh_defaults_are_queryable_without_raw_values() {
-        let record = work_on_project_record(json!({
-            "project": "agent:private:project",
-            "instruction": "private instruction"
-        }));
-        let facts = record.work_on_project.expect("work_on_project facts");
-        assert!(!facts.resume_requested);
-        assert_eq!(facts.source, WorkOnProjectSource::Project);
-        assert_eq!(facts.mode, WorkOnProjectMode::Checkout);
-        assert!(!facts.mode_explicit);
-        assert!(!facts.base_ref_present);
-        assert_eq!(facts.guidance_profile, WorkOnProjectGuidanceProfile::Direct);
-        assert!(!facts.guidance_profile_explicit);
-        assert_eq!(facts.include_extension_catalog, Some(true));
-        assert!(!facts.include_extension_catalog_explicit);
-    }
-
-    #[test]
-    fn work_on_project_explicit_resume_and_remaining_preferences_are_queryable() {
-        let record = work_on_project_record(json!({
-            "project": "agent:private:project",
-            "instruction": "private instruction",
-            "session_id": "wc_sess_private",
-            "guidance_profile": "direct",
-            "include_extension_catalog": false
-        }));
-        let facts = record.work_on_project.expect("work_on_project facts");
-        assert!(facts.resume_requested);
-        assert_eq!(facts.guidance_profile, WorkOnProjectGuidanceProfile::Direct);
-        assert!(facts.guidance_profile_explicit);
-        assert_eq!(facts.include_extension_catalog, Some(false));
-        assert!(facts.include_extension_catalog_explicit);
-    }
-
-    #[test]
-    fn work_on_project_code_mode_profile_telemetry_marks_retired_profiles_invalid() {
-        let record = work_on_project_record(json!({
-            "project": "agent:private:project",
-            "instruction": "private instruction",
-            "guidance_profile": "code_mode"
-        }));
-        let facts = record.work_on_project.expect("work_on_project facts");
-        assert_eq!(facts.guidance_profile, WorkOnProjectGuidanceProfile::Invalid);
-        assert!(facts.guidance_profile_explicit);
-    }
-
-    #[test]
-    fn work_on_project_path_worktree_records_only_closed_preferences() {
-        let record = work_on_project_record(json!({
-            "client_id": "private-client",
-            "path": "/private/path",
-            "mode": "worktree",
-            "base_ref": "private/base-ref",
-            "instruction": "private instruction"
-        }));
-        let facts = record.work_on_project.expect("work_on_project facts");
-        assert_eq!(facts.source, WorkOnProjectSource::Path);
-        assert_eq!(facts.mode, WorkOnProjectMode::Worktree);
-        assert!(facts.mode_explicit);
-        assert!(facts.base_ref_present);
-    }
-
-    #[test]
-    fn work_on_project_malformed_values_fail_closed_without_guessing_effective_booleans() {
-        let record = work_on_project_record(json!({
-            "project": 42,
-            "instruction": "private instruction",
-            "session_id": 7,
-            "mode": 9,
-            "base_ref": {"private": true},
-            "guidance_profile": {"invalid": true},
-            "include_extension_catalog": []
-        }));
-        let facts = record.work_on_project.expect("work_on_project facts");
-        assert!(facts.resume_requested);
-        assert_eq!(facts.source, WorkOnProjectSource::Invalid);
-        assert_eq!(facts.mode, WorkOnProjectMode::Invalid);
-        assert!(facts.mode_explicit);
-        assert!(facts.base_ref_present);
-        assert_eq!(
-            facts.guidance_profile,
-            WorkOnProjectGuidanceProfile::Invalid
-        );
-        assert!(facts.guidance_profile_explicit);
-        assert_eq!(facts.include_extension_catalog, None);
-        assert!(facts.include_extension_catalog_explicit);
-    }
-
-    #[test]
-    fn work_on_project_telemetry_never_serializes_private_request_bodies() {
-        let sentinels = [
-            "PRIVATE_INSTRUCTION_SENTINEL",
-            "PRIVATE_PROJECT_SENTINEL",
-            "PRIVATE_CLIENT_SENTINEL",
-            "PRIVATE_PATH_SENTINEL",
-            "PRIVATE_SESSION_SENTINEL",
-            "PRIVATE_BASE_REF_SENTINEL",
-        ];
-        let record = work_on_project_record(json!({
-            "instruction": sentinels[0],
-            "project": sentinels[1],
-            "client_id": sentinels[2],
-            "path": sentinels[3],
-            "session_id": sentinels[4],
-            "base_ref": sentinels[5],
-            "mode": "worktree",
-            "include_extension_catalog": false
-        }));
-        let serialized = serde_json::to_string(&record).unwrap();
-        for sentinel in sentinels {
-            assert!(
-                !serialized.contains(sentinel),
-                "work_on_project telemetry leaked {sentinel}: {serialized}"
-            );
-        }
-    }
-
-    #[test]
     fn failure_record_consumes_only_structured_recovery_fields() {
         let private = "PRIVATE error prose /tmp/secret.rs token=abc search needle";
         let result = ToolResult::err_with_output(
@@ -1019,7 +591,7 @@ mod tests {
                 "message": private
             }),
         );
-        let record = completion("control_computer", 3)
+        let record = completion("run_process", 3)
             .record_for_tool_result(&result)
             .unwrap();
         assert!(!record.success);
@@ -1203,32 +775,11 @@ mod tests {
     }
 
     #[test]
-    fn finish_summary_only_is_taken_from_request_metadata_without_body_capture() {
-        for (arguments, expected) in [(json!({"summary_only": true}), true), (json!({}), false)] {
-            let record =
-                ModelErgonomicsTimer::start_with_arguments("finish_coding_task", &arguments)
-                    .unwrap()
-                    .finish_after(Duration::ZERO)
-                    .record_for_tool_result(&ToolResult::ok(json!({"private_body": "do-not-copy"})))
-                    .unwrap();
-            assert_eq!(record.schema_version, 13);
-            assert_eq!(record.finish_summary_only, Some(expected));
-            assert!(record.serialized_result_bytes.is_some());
-            let serialized = serde_json::to_string(&record).unwrap();
-            assert!(!serialized.contains("do-not-copy"));
-            assert!(!serialized.contains("session_id"));
-            assert!(!serialized.contains("ack_session_context_revision"));
-        }
-    }
-
-    #[test]
     fn retired_internal_and_exact_specialist_tools_do_not_start_generic_model_usage_telemetry() {
         for tool in [
             "start_coding_task",
             "definitely_internal_helper",
-            "apply_patch",
             "apply_unified_diff",
-            "write_project_file",
         ] {
             assert!(ModelErgonomicsTimer::start(tool).is_none(), "{tool}");
         }
@@ -1249,7 +800,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/invocation_ergonomics.rs"]
-mod invocation_tests;

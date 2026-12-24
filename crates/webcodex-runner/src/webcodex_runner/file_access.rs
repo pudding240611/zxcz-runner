@@ -1,59 +1,11 @@
 //! Pinned non-symlink file reads shared by configured instructions and format planning.
 
-use super::configured_skills::metadata_is_link_like;
 use std::fs::File;
 use std::io;
 use std::path::Path;
 
-/// Stable native object identity, retained only as a bounded digest in plans.
-pub(crate) fn file_identity(file: &File) -> io::Result<Vec<u8>> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = file.metadata()?;
-        Ok([metadata.dev().to_be_bytes(), metadata.ino().to_be_bytes()].concat())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "file identity unavailable",
-        ))
-    }
-}
-
-/// Return the number of hard links to the file referenced by the handle.
-pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = file.metadata()?;
-        Ok(metadata.nlink())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "file link count unavailable",
-        ))
-    }
-}
-
-pub(crate) fn directory_identity(path: &Path) -> io::Result<Vec<u8>> {
-    #[cfg(unix)]
-    {
-        file_identity(&File::from(open_unix_directory(path)?))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "directory identity unavailable",
-        ))
-    }
+fn metadata_is_link_like(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 // File authority names ordinary files, not redirectable filesystem
@@ -63,18 +15,6 @@ pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         open_regular_file_unix(path, || {})
-    }
-    #[cfg(not(unix))]
-    {
-        unsupported_regular_file_open(path)
-    }
-}
-
-/// Open the same pinned ordinary object for compare-and-write, without truncation.
-pub(crate) fn open_regular_file_for_write(path: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        open_regular_file_unix_access(path, true, || {})
     }
     #[cfg(not(unix))]
     {
@@ -92,15 +32,6 @@ pub(crate) fn unsupported_regular_file_open(_path: &Path) -> io::Result<File> {
 
 #[cfg(unix)]
 pub(crate) fn open_regular_file_unix(path: &Path, before_leaf: impl FnOnce()) -> io::Result<File> {
-    open_regular_file_unix_access(path, false, before_leaf)
-}
-
-#[cfg(unix)]
-fn open_regular_file_unix_access(
-    path: &Path,
-    writable: bool,
-    before_leaf: impl FnOnce(),
-) -> io::Result<File> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
 
@@ -126,13 +57,7 @@ fn open_regular_file_unix_access(
         libc::openat(
             parent.as_raw_fd(),
             leaf.as_ptr(),
-            (if writable {
-                libc::O_RDWR
-            } else {
-                libc::O_RDONLY
-            }) | libc::O_NOFOLLOW
-                | libc::O_NONBLOCK
-                | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {

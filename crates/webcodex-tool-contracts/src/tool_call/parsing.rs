@@ -1,156 +1,3 @@
-fn coding_project_source_error(tool_name: &str, reason: &str) -> String {
-    format!(
-        "invalid arguments for tool '{tool_name}': {reason}. This is an input-selection error, not evidence that a Runner is offline or a Workflow Session must already exist. For a registered Project use its canonical project id or issued project_ref, without client_id/path. If its selector is unknown, use authorized list_projects discovery first; the path form requires both client_id and an absolute path."
-    )
-}
-
-fn validate_coding_project_source_shape(tool_name: &str, arguments: &Value) -> Result<(), String> {
-    let Some(arguments) = arguments.as_object() else {
-        return Ok(());
-    };
-    let project = arguments.contains_key("project");
-    let client_id = arguments.contains_key("client_id");
-    let path = arguments.contains_key("path");
-    for field in ["project", "client_id", "path"] {
-        if arguments
-            .get(field)
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.trim().is_empty())
-        {
-            return Err(coding_project_source_error(
-                tool_name,
-                &format!("{field} must not be empty"),
-            ));
-        }
-    }
-    if let Some(path) = arguments.get("path").and_then(Value::as_str) {
-        if let Err(error) = validate_project_op_path(path) {
-            return Err(coding_project_source_error(tool_name, &error));
-        }
-    }
-    if project {
-        let mut conflicts = Vec::new();
-        if client_id {
-            conflicts.push("client_id");
-        }
-        if path {
-            conflicts.push("path");
-        }
-        return if conflicts.is_empty() {
-            Ok(())
-        } else {
-            Err(coding_project_source_error(
-                tool_name,
-                &format!("conflicting fields project and {}", conflicts.join(", ")),
-            ))
-        };
-    }
-    if path {
-        return if client_id {
-            Ok(())
-        } else {
-            Err(coding_project_source_error(
-                tool_name,
-                "missing client_id required with path",
-            ))
-        };
-    }
-    if client_id {
-        return Err(coding_project_source_error(
-            tool_name,
-            "missing path required with client_id",
-        ));
-    }
-    // A Session is an exact continuation selector, not a worktree source or
-    // permission to infer a current Project. The runtime authorizes its binding.
-    if arguments
-        .get("session_id")
-        .and_then(Value::as_str)
-        .is_some_and(|session_id| !session_id.trim().is_empty())
-        && arguments
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("checkout")
-            == "checkout"
-        && !arguments
-            .get("base_ref")
-            .is_some_and(|value| !value.is_null())
-    {
-        return Ok(());
-    }
-    Err(coding_project_source_error(tool_name, "missing project source; expected project or client_id + path, or session_id for exact checkout resume"))
-}
-
-fn validate_project_artifact_arguments(name: &str, arguments: &Value) -> Result<(), String> {
-    if name != "inspect_project_artifact" {
-        return Ok(());
-    }
-    let Some(object) = arguments.as_object() else {
-        return Ok(()); // serde reports the canonical object-shape error below.
-    };
-    let action = object
-        .get("action")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            "invalid arguments for tool 'inspect_project_artifact': action is required".to_string()
-        })?;
-    let action_fields: &[&str] = match action {
-        "metadata" => &["allow_missing"],
-        "inspect" => &["offset", "length", "expected_sha256"],
-        "image" | "export" => &[],
-        _ => {
-            return Err(format!(
-                "invalid arguments for tool 'inspect_project_artifact': unsupported action '{action}'; expected metadata, inspect, image, or export"
-            ))
-        }
-    };
-    let common = ["project", "path", "action", "session_id"];
-    let invalid = object
-        .keys()
-        .map(String::as_str)
-        .filter(|key| !common.contains(key) && !action_fields.contains(key))
-        .collect::<Vec<_>>();
-    if invalid.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "invalid arguments for tool 'inspect_project_artifact': action={action} does not accept field(s) {}",
-            invalid.join(", ")
-        ))
-    }
-}
-
-fn validate_read_project_artifact_expected_sha256(
-    name: &str,
-    arguments: &Value,
-) -> Result<(), String> {
-    if !matches!(
-        name,
-        "read_project_artifact_chunk" | "inspect_project_artifact"
-    ) {
-        return Ok(());
-    }
-    let Some(object) = arguments.as_object() else {
-        return Ok(());
-    };
-    let Some(value) = object.get("expected_sha256") else {
-        return Ok(());
-    };
-    let valid = value.as_str().is_some_and(|value| {
-        value.len() == 64
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    });
-    if valid {
-        Ok(())
-    } else {
-        Err(format!(
-            "invalid arguments for tool '{name}': expected_sha256 must be exactly 64 lowercase hexadecimal characters"
-        ))
-    }
-}
-
 /// Only explicitly documented, lossless model-input spellings belong here.
 /// Business ToolCall variants and Runner payloads retain `args` alone.
 fn canonicalize_process_argv_alias(name: &str, arguments: &mut Value) -> Result<bool, String> {
@@ -220,7 +67,7 @@ impl ToolCall {
         // every accepted tool and points the caller at canonical discovery. This
         // avoids leaking a raw serde "unknown variant" error and gives model/API
         // callers an actionable discovery hint.
-        let definition = lookup_tool_definition(name).ok_or_else(|| {
+        let _definition = lookup_tool_definition(name).ok_or_else(|| {
             format!(
                 "unknown tool '{}'. Available tools: {}. Call read_tool_manifest with \
                  an exact tool_name (or use its category/intent views) to discover \
@@ -229,8 +76,6 @@ impl ToolCall {
                 model_visible_tool_names_csv()
             )
         })?;
-        validate_project_artifact_arguments(name, &arguments)?;
-        validate_read_project_artifact_expected_sha256(name, &arguments)?;
         if name == "apply_patch"
             && arguments
                 .as_object()
@@ -257,16 +102,6 @@ impl ToolCall {
                 }
             }
         }
-        if name == "read_project_artifact_chunk"
-            && arguments
-                .as_object()
-                .is_some_and(|object| object.contains_key("max_bytes"))
-        {
-            return Err(
-                "invalid arguments for tool 'read_project_artifact_chunk': field 'max_bytes' is no longer supported; use 'length'"
-                    .to_string(),
-            );
-        }
         if name == "write_project_file"
             && arguments
                 .as_object()
@@ -277,27 +112,9 @@ impl ToolCall {
                     .to_string(),
             );
         }
-        if name == "work_on_project" {
-            validate_coding_project_source_shape(name, &arguments)?;
-        }
         // Tag before content avoids adjacent-tag buffering, which otherwise
         // discards the nested deserializer's error path. No JSON round-trip.
         let mut wrapped = vec![(TOOL_CALL_TOOL_FIELD, Value::String(name.to_string()))];
-        if definition.requires_artifact_upload_path_binding() {
-            let missing_path = arguments
-                .as_object()
-                .and_then(|obj| obj.get("path"))
-                .and_then(Value::as_str)
-                .map(str::is_empty)
-                .unwrap_or(true);
-            if missing_path {
-                return Err(format!(
-                    "invalid arguments for tool '{}': path is required and must match the path \
-                     used by begin_artifact_upload to bind upload_id to the requested target path",
-                    name
-                ));
-            }
-        }
         // Every ToolCall has object params. Optional-only variants (such as
         // list_jobs) accept null as {}; required-field validation still applies.
         let params = if arguments.is_null() {
@@ -331,31 +148,6 @@ impl ToolCall {
     pub fn tool_name(&self) -> &'static str {
         match self {
             Self::ListTools { .. } => "list_tools",
-            Self::StartSession { .. } => "start_session",
-            Self::WorkOnProject { .. } => "work_on_project",
-            Self::FinishCodingTask { .. } => "finish_coding_task",
-            Self::PresentWorkResult { .. } => "present_work_result",
-            Self::WorkResultState { .. } => "get_work_result_state",
-            Self::WorkResultActivityDetail { .. } => "read_work_result_activity_detail",
-            Self::WorkResultSendMessage { .. } => "send_work_result_message",
-            Self::ChangesFileDiff { .. } => "read_changed_file_diff",
-            Self::ListSessions { .. } => "list_sessions",
-            Self::SessionSummary { .. } => "read_session_summary",
-            Self::UpdateSessionContext { .. } => "update_session_context",
-            Self::CloseSession { .. } => "close_session",
-            Self::ValidationSummary { .. } => "read_validation_summary",
-            Self::RecordExternalObservation { .. } => "record_external_observation",
-            Self::ListExternalObservations { .. } => "list_external_observations",
-            Self::PostSessionMessage { .. } => "post_session_message",
-            Self::PostPeerMessage { .. } => "post_peer_message",
-            Self::ListSessionMessages { .. } => "list_session_messages",
-            Self::GetSessionAssignment { .. } => "get_session_assignment",
-            Self::ObserveSessionMessages { .. } => "observe_session_messages",
-            Self::ResolveSessionMessage { .. } => "resolve_session_message",
-            Self::CompleteSessionMessage { .. } => "complete_session_message",
-            Self::SessionDiscussionSummary { .. } => "read_session_discussion_summary",
-            Self::SessionHandoffSummary { .. } => "read_session_handoff",
-            Self::SessionHandoffState { .. } => "get_session_handoff_state",
             Self::RunProcess { .. } => "run_process",
             Self::RunShell { .. } => "run_shell",
             Self::ApplyPatch { .. } => "apply_patch",
@@ -367,80 +159,8 @@ impl ToolCall {
             Self::GitLog { .. } => "read_git_log",
             Self::ReadGitBlob { .. } => "read_git_blob",
             Self::ReadFiles { .. } => "read_files",
-            Self::SkillLoad { .. } => "load_skill",
-            Self::RunSkillResource { .. } => "run_skill_resource",
-            Self::SkillList { .. } => "list_skills",
-            Self::SkillReadFile { .. } => "read_skill_file",
-            Self::SkillVersions { .. } => "list_skill_versions",
-            Self::SkillInstall { .. } => "install_skill",
-            Self::SkillActivate { .. } => "activate_skill",
-            Self::SkillRemoveRevision { .. } => "remove_skill_revision",
-            Self::PrepareGoalWorkflow { .. } => "prepare_goal_workflow",
-            Self::CreateGoal { .. } => "create_goal",
-            Self::GetGoal { .. } => "get_goal",
-            Self::PresentGoalPlan { .. } => "present_goal_plan",
-            Self::GoalPlanSync { .. } => "sync_goal_plan",
-            Self::CheckpointGoal { .. } => "checkpoint_goal",
-            Self::ReviseGoalPlan { .. } => "revise_goal_plan",
-            Self::OpenWebcodexWorkbench { .. } => "open_webcodex_workbench",
-            Self::SearchWebcodexResources { .. } => "search_webcodex_resources",
-            Self::ReadWebcodexResource { .. } => "read_webcodex_resource",
-            Self::ListGoals { .. } => "list_goals",
-            Self::UpdateGoal { .. } => "update_goal",
-            Self::AssociateGoalAgentTask { .. } => "associate_goal_agent_task",
-            Self::AssociateGoalWorkflowSession { .. } => "associate_goal_workflow_session",
-            Self::WaitForAgentEvents { .. } => "wait_for_agent_events",
-            Self::ReadAgentWait { .. } => "read_agent_wait",
-            Self::CancelAgentWait { .. } => "cancel_agent_wait",
-            Self::AgentWaitState { .. } => "get_agent_wait_state",
-            Self::CreateAgentTask { .. } => "create_agent_task",
-            Self::ListAgentTasks { .. } => "list_agent_tasks",
-            Self::ReadAgentTask { .. } => "read_agent_task",
-            Self::AssignAgentTask { .. } => "assign_agent_task",
-            Self::StartAgentTaskAttempt { .. } => "start_agent_task_attempt",
-            Self::StartAgentTaskEndpointContinuation { .. } => {
-                "start_agent_task_endpoint_continuation"
-            }
-            Self::StartAgentTaskCodingRun { .. } => "start_agent_task_coding_run",
-            Self::ReconcileAgentTaskCodingRun { .. } => "reconcile_agent_task_coding_run",
-            Self::HeartbeatAgentTaskAttempt { .. } => "heartbeat_agent_task_attempt",
-            Self::CompleteAgentTaskAttempt { .. } => "complete_agent_task_attempt",
-            Self::CreateAgentIdentity(_) => "create_agent_identity",
-            Self::ListAgentIdentities(_) => "list_agent_identities",
-            Self::UpdateAgentIdentity(_) => "update_agent_identity",
-            Self::RotateAgentContinuationEndpoint(_) => "rotate_agent_continuation_endpoint",
-
-            Self::PresentAgentContinuation { .. } => "present_agent_continuation",
-            Self::AgentContinuationBind { .. } => "bind_agent_continuation",
-            Self::AgentContinuationRecoverEndpoint { .. } => "recover_agent_continuation_endpoint",
-            Self::AgentContinuationState { .. } => "get_agent_continuation_state",
-            Self::AgentContinuationWakeAcquire { .. } => "acquire_agent_continuation_wake",
-            Self::AgentContinuationWakePrepare { .. } => "prepare_agent_continuation_wake",
-            Self::AgentContinuationWakeFinish { .. } => "finish_agent_continuation_wake",
-            Self::AgentContinuationUnbind { .. } => "unbind_agent_continuation",
-            Self::DetachAgentEndpoint(_) => "detach_agent_endpoint",
-            Self::CreateConversation(_) => "create_conversation",
-            Self::ListConversations(_) => "list_conversations",
-            Self::ReadConversation(_) => "read_conversation",
-            Self::PostConversationMessage(_) => "post_conversation_message",
-            Self::ListAgentInbox(_) => "list_agent_inbox",
-            Self::ConsumeAgentDeliveries(_) => "consume_agent_deliveries",
-            Self::BootstrapAgentConversation { .. } => "bootstrap_agent_conversation",
-            Self::ConsumeAgentWake { .. } => "consume_agent_wake",
-            Self::MemorySearch { .. } => "search_memory",
-            Self::MemoryRead { .. } => "read_memory",
-            Self::MemorySet { .. } => "set_memory",
-            Self::MemoryDelete { .. } => "delete_memory",
-            Self::MemoryScopeList { .. } => "list_memory_scopes",
-            Self::MemoryScopePurge { .. } => "purge_memory_scope",
             Self::StopJob { .. } => "stop_job",
             Self::ObserveJobs { .. } => "observe_jobs",
-            Self::PresentJobTerminalContinuation { .. } => "present_job_terminal_continuation",
-            Self::JobTerminalContinuationBind { .. } => "bind_job_terminal_continuation",
-            Self::JobTerminalContinuationState { .. } => "get_job_terminal_continuation_state",
-            Self::JobTerminalContinuationPrepare { .. } => "prepare_job_terminal_continuation",
-            Self::JobTerminalContinuationFinish { .. } => "finish_job_terminal_continuation",
-            Self::JobTerminalContinuationUnbind { .. } => "unbind_job_terminal_continuation",
             Self::ListProjectFiles { .. } => "list_project_files",
             Self::ProjectOverview { .. } => "read_project_overview",
             Self::SearchProjectTexts { .. } => "search_project_texts",
@@ -448,20 +168,7 @@ impl ToolCall {
             Self::WorkspaceHygieneCheck { .. } => "check_workspace_hygiene",
             Self::ListJobs { .. } => "list_jobs",
             Self::FenceExecutionRequests { .. } => "fence_execution_requests",
-            Self::CurrentWindowActivity { .. } => "read_current_window_activity",
-            Self::JobTail { .. } => "read_job_tail",
             Self::WriteProjectFile { .. } => "write_project_file",
-            Self::SaveProjectArtifact { .. } => "save_project_artifact",
-            Self::ImportConversationFilesToProject { .. } => "import_host_files",
-            Self::TransferProjectArtifact { .. } => "transfer_project_artifact",
-            Self::AcceptArtifactHandoff { .. } => "import_artifact_handoff",
-            Self::ProjectArtifact { .. } => "inspect_project_artifact",
-            Self::ReadProjectArtifactMetadata { .. } => "read_project_artifact_metadata",
-            Self::ReadProjectArtifact { .. } => "read_project_artifact_chunk",
-            Self::ArtifactUploadBegin { .. } => "begin_artifact_upload",
-            Self::ArtifactUploadChunk { .. } => "upload_artifact_chunk",
-            Self::ArtifactUploadFinish { .. } => "finish_artifact_upload",
-            Self::ArtifactUploadAbort { .. } => "abort_artifact_upload",
             Self::ApplyTextEdits { .. } => "edit_project_files",
             Self::ResolveWorkspace { .. } => "resolve_workspace",
             Self::UnregisterProjects { .. } => "unregister_projects",
@@ -480,11 +187,6 @@ impl ToolCall {
 
     pub fn session_id(&self) -> Option<&str> {
         match self {
-            // External-observation ingress/read carries an exact business Session
-            // that is independently re-authorized by the runtime method. Keep it
-            // out of this generic recorder projection so adapter traffic cannot
-            // become native Session evidence or consume the bounded event tail.
-            Self::RecordExternalObservation { .. } | Self::ListExternalObservations { .. } => None,
             Self::RunProcess { session_id, .. }
             | Self::RunShell { session_id, .. }
             | Self::ApplyPatch { session_id, .. }
@@ -495,85 +197,21 @@ impl ToolCall {
             | Self::ReviewChanges { session_id, .. }
             | Self::GitLog { session_id, .. }
             | Self::ReadFiles { session_id, .. }
-            | Self::SkillLoad { session_id, .. }
-            | Self::RunSkillResource { session_id, .. }
-            | Self::SkillList { session_id, .. }
-            | Self::SkillReadFile { session_id, .. }
-            | Self::SkillVersions { session_id, .. }
-            | Self::SkillInstall { session_id, .. }
-            | Self::SkillActivate { session_id, .. }
-            | Self::SkillRemoveRevision { session_id, .. }
-            | Self::MemorySearch { session_id, .. }
-            | Self::MemoryRead { session_id, .. }
-            | Self::MemorySet { session_id, .. }
-            | Self::MemoryDelete { session_id, .. }
             | Self::StopJob { session_id, .. }
             | Self::ListProjectFiles { session_id, .. }
             | Self::ProjectOverview { session_id, .. }
             | Self::SearchProjectTexts { session_id, .. }
             | Self::ShowChanges { session_id, .. }
             | Self::WriteProjectFile { session_id, .. }
-            | Self::SaveProjectArtifact { session_id, .. }
-            | Self::ProjectArtifact { session_id, .. }
-            | Self::ReadProjectArtifactMetadata { session_id, .. }
-            | Self::ReadProjectArtifact { session_id, .. }
-            | Self::ArtifactUploadBegin { session_id, .. }
-            | Self::ArtifactUploadChunk { session_id, .. }
-            | Self::ArtifactUploadFinish { session_id, .. }
-            | Self::ArtifactUploadAbort { session_id, .. }
             | Self::ApplyTextEdits { session_id, .. }
             | Self::WorkspaceHygieneCheck { session_id, .. } => session_id.as_deref(),
-            Self::SessionHandoffSummary { session_id, .. }
-            | Self::FinishCodingTask { session_id, .. } => Some(session_id.as_str()), // Window-card presentation/refresh never becomes generic Session recorder
-            // evidence. An optional Session selector is association evidence only.
-            Self::PresentWorkResult { .. }
-            | Self::WorkResultState { .. }
-            | Self::WorkResultActivityDetail { .. }
-            | Self::WorkResultSendMessage { .. }
-            | Self::ChangesFileDiff { .. }
-            | Self::SessionHandoffState { .. } => None,
-            Self::ImportConversationFilesToProject { session_id, .. } => session_id.as_deref(),
-            Self::WorkOnProject { session_id, .. } => session_id.as_deref(),
             _ => None,
         }
     }
 
-    /// Apply project-matched Session defaults without overwriting explicit
-    /// per-call arguments.
-    pub fn with_session_execution_context(
-        mut self,
-        execution_context: &SessionExecutionContext,
-    ) -> Self {
-        match &mut self {
-            Self::RunProcess { cwd, .. } | Self::RunSkillResource { cwd, .. }
-                if cwd.is_none() =>
-            {
-                *cwd = execution_context.default_cwd.clone();
-            }
-            Self::RunShell { cwd, shell, .. } => {
-                if cwd.is_none() {
-                    *cwd = execution_context.default_cwd.clone();
-                }
-                if shell.is_none() {
-                    *shell = execution_context.default_shell;
-                }
-            }
-            _ => {}
-        }
-        self
-    }
-
     pub fn project(&self) -> Option<&str> {
         match self {
-            Self::ListSessions { project, .. }
-            | Self::RecordExternalObservation { project, .. }
-            | Self::ListExternalObservations { project, .. } => Some(project),
-            Self::AcceptArtifactHandoff {
-                destination_project,
-                ..
-            } => Some(destination_project.as_str()),
             Self::RunProcess { project, .. }
-            | Self::StartAgentTaskCodingRun { project, .. }
             | Self::RunShell { project, .. }
             | Self::ApplyPatch { project, .. }
             | Self::DeleteProjectFiles { project, .. }
@@ -585,48 +223,14 @@ impl ToolCall {
             | Self::ReadGitBlob { project, .. }
             | Self::FenceExecutionRequests { project, .. }
             | Self::ReadFiles { project, .. }
-            | Self::SkillLoad { project, .. }
-            | Self::RunSkillResource { project, .. }
-            | Self::SkillList { project, .. }
-            | Self::SkillReadFile { project, .. }
-            | Self::SkillVersions { project, .. }
-            | Self::SkillInstall { project, .. }
-            | Self::SkillActivate { project, .. }
-            | Self::SkillRemoveRevision { project, .. }
-            | Self::MemorySearch { project, .. }
-            | Self::MemoryRead { project, .. }
-            | Self::MemorySet { project, .. }
-            | Self::MemoryDelete { project, .. }
             | Self::StopJob { project, .. }
             | Self::ListProjectFiles { project, .. }
             | Self::ProjectOverview { project, .. }
             | Self::SearchProjectTexts { project, .. }
             | Self::ShowChanges { project, .. }
             | Self::WriteProjectFile { project, .. }
-            | Self::SaveProjectArtifact { project, .. }
-            | Self::ImportConversationFilesToProject { project, .. }
-            | Self::ProjectArtifact { project, .. }
-            | Self::ReadProjectArtifactMetadata { project, .. }
-            | Self::ReadProjectArtifact { project, .. }
-            | Self::ArtifactUploadBegin { project, .. }
-            | Self::ArtifactUploadChunk { project, .. }
-            | Self::ArtifactUploadFinish { project, .. }
-            | Self::ArtifactUploadAbort { project, .. }
             | Self::ApplyTextEdits { project, .. }
             | Self::WorkspaceHygieneCheck { project, .. } => Some(project.as_str()),
-            Self::WorkOnProject { project, .. } if !project.trim().is_empty() => {
-                Some(project.as_str())
-            }
-            Self::FinishCodingTask { project, .. }
-            | Self::PresentWorkResult { project, .. }
-            | Self::WorkResultState { project, .. }
-            | Self::WorkResultActivityDetail { project, .. }
-            | Self::WorkResultSendMessage { project, .. }
-            | Self::ChangesFileDiff { project, .. } => Some(project.as_str()),
-            Self::UpdateSessionContext { project, .. }
-            | Self::ValidationSummary { project, .. } => Some(project.as_str()),
-            Self::SessionHandoffSummary { project, .. } => project.as_deref(),
-            Self::SessionHandoffState { project, .. } => Some(project.as_str()),
             _ => None,
         }
     }

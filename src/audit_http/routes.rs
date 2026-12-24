@@ -220,16 +220,7 @@ pub async fn audit_stats(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
     }
 
-    let mut attribution = compute_attribution_stats(&records);
-    for client in &mut attribution.by_oauth_client {
-        client.name = match db.get_oauth_client_name_by_client_id(&client.client_id) {
-            Ok(name) => name,
-            Err(e) => {
-                query_failed(res, &e.to_string());
-                return;
-            }
-        };
-    }
+    let attribution = compute_attribution_stats(&records);
     let views: Vec<ActionEventView> = records
         .into_iter()
         .map(decode_event)

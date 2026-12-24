@@ -1149,12 +1149,11 @@ impl ToolRuntime {
         let requested_count = items.len();
         let original_items = items.clone();
         let has_ref_selector = items.iter().any(|item| item.observation_ref.is_some());
-        let principal_key =
-            match crate::tool_runtime::session_context::runtime_observation_principal(auth) {
-                Ok((kind, id)) => Some(format!("{kind}:{id}")),
-                Err(error) if has_ref_selector => return ToolResult::err(error),
-                Err(_) => None,
-            };
+        let principal_key = match crate::tool_runtime::runtime_observation_principal(auth) {
+            Ok((kind, id)) => Some(format!("{kind}:{id}")),
+            Err(error) if has_ref_selector => return ToolResult::err(error),
+            Err(_) => None,
+        };
 
         let mut resolved = Vec::with_capacity(items.len());
         let mut unresolved_refs = Vec::new();

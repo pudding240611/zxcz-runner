@@ -122,9 +122,7 @@ pub(crate) fn handle_file_operation_with_artifact_store(
         | RunnerFileOperation::List(_)
         | RunnerFileOperation::ListPage(_)
         | RunnerFileOperation::ProjectOverview(_)
-        | RunnerFileOperation::DeleteProjectFiles(_)
-        | RunnerFileOperation::SkillListPackages(_)
-        | RunnerFileOperation::SkillReadFile(_) => {
+        | RunnerFileOperation::DeleteProjectFiles(_) => {
             handle_basic_file_request(policy, operation, &resolved, start)
         }
     }

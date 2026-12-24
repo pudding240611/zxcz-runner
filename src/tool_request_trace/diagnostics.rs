@@ -11,32 +11,18 @@ const MAX_NODES: usize = 128;
 pub(super) fn selected(tool: &str) -> bool {
     matches!(
         tool,
-        "work_on_project"
-            | "read_files"
+        "read_files"
             | "search_project_texts"
-            | "search_file_context"
             | "run_process"
-            | "write_job_input"
             | "run_shell"
-            | "run_script"
-            | "run_detached_process"
             | "edit_project_files"
-            | "apply_text_edits"
             | "apply_patch"
             | "write_project_file"
-            | "cargo_check"
-            | "cargo_test"
-            | "cargo_fmt"
-            | "project_validate"
             | "observe_jobs"
-            | "wait_for_job_readiness"
-            | "wait_for_job_terminal"
-            | "commit_git_paths"
             | "restore_git_paths"
             | "review_changes"
             | "list_projects"
             | "list_project_files"
-            | "list_project_tracked_files"
     )
 }
 
@@ -84,6 +70,7 @@ impl Budget {
         if matches!(
             key.as_str(),
             "content"
+                | "command"
                 | "text"
                 | "script"
                 | "stdin"

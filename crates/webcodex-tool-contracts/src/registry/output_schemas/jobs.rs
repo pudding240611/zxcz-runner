@@ -30,35 +30,6 @@ fn validation_job_projection_schema() -> Value {
     })
 }
 
-fn job_terminal_continuation_projection_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "version": {"type": "integer", "const": 1},
-            "wait_id": {"type": "string", "pattern": "^wc_job_wait_[A-Za-z0-9_-]{16}$"},
-            "job_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "state": {"type": "string", "enum": ["waiting", "triggered"]},
-            "delivery_state": {"type": "string", "enum": ["not_ready", "pending", "prepared", "delivered", "delivery_unknown"]},
-            "terminal_status": nullable_schema("string", "Sparse canonical terminal Job status."),
-            "terminal_outcome": nullable_schema("string", "Sparse canonical terminal Job outcome."),
-            "automatic_resume_available": {"type": "boolean"},
-            "expires_at": {"type": "integer"},
-            "fallback_tool": {"type": "string", "const": "observe_jobs"}
-        },
-        "required": ["version", "wait_id", "job_id", "state", "delivery_state", "terminal_status", "terminal_outcome", "automatic_resume_available", "expires_at", "fallback_tool"]
-    })
-}
-
-fn job_terminal_host_binding_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {"bound": {"type": "boolean"}},
-        "required": ["bound"]
-    })
-}
-
 fn process_execution_state_schema() -> Value {
     json!({
         "type": "string",
@@ -215,10 +186,27 @@ fn structured_execution_lifecycle_constraints(execution_source: &str) -> Value {
         execution_state_constraint("outcome_unknown", json!({
             "properties": {
                 "command_started": {"const": true},
-                "command_completed": {"const": false},
-                "terminal": {"const": false}
+                "command_completed": {"const": false}
             },
-            "required": ["command_started", "command_completed"]
+            "required": ["command_started", "command_completed"],
+            "allOf": [{
+                "if": {
+                    "properties": {"lifecycle": {"const": "lost"}},
+                    "required": ["lifecycle"]
+                },
+                "then": {
+                    "properties": {
+                        "terminal": {"const": true},
+                        "server_recovery_state": {"const": "none"}
+                    },
+                    "required": ["terminal", "server_recovery_state"]
+                },
+                "else": {
+                    "properties": {
+                        "terminal": {"const": false}
+                    }
+                }
+            }]
         })),
         execution_state_constraint("completed", json!({
             "properties": {
@@ -271,7 +259,7 @@ fn structured_execution_lifecycle_constraints(execution_source: &str) -> Value {
                     "job_status": {"type": "string", "minLength": 1},
                     "continuation": observe_job_continuation_schema(),
                     "observation_token": {"type": "string", "minLength": 1},
-                    "terminal": {"const": false},
+                    "terminal": {"type": "boolean"},
                     "command_completed": {"const": false},
                     "async_handoff_available": {"const": true},
                     "execution_state": {
@@ -284,13 +272,39 @@ fn structured_execution_lifecycle_constraints(execution_source: &str) -> Value {
                     "terminal",
                     "command_completed",
                 ],
-                "allOf": [{
-                    "if": {
-                        "properties": {"execution_state": {"enum": ["queued", "running"]}},
-                        "required": ["execution_state"]
+                "allOf": [
+                    {
+                        "if": {
+                            "properties": {"execution_state": {"enum": ["queued", "running"]}},
+                            "required": ["execution_state"]
+                        },
+                        "then": {"properties": {"continuation": continuation}}
                     },
-                    "then": {"properties": {"continuation": continuation}}
-                }]
+                    {
+                        "if": {
+                            "properties": {"job_status": {"const": "lost"}},
+                            "required": ["job_status"]
+                        },
+                        "then": {
+                            "properties": {
+                                "terminal": {"const": true},
+                                "lifecycle": {"const": "lost"},
+                                "server_recovery_state": {"const": "none"},
+                                "execution_state": {"const": "outcome_unknown"}
+                            },
+                            "required": [
+                                "terminal",
+                                "lifecycle",
+                                "server_recovery_state",
+                                "execution_state"
+                            ]
+                        },
+                        "else": {
+                            "properties": {"terminal": {"const": false}},
+                            "required": ["terminal"]
+                        }
+                    }
+                ]
             }
         },
         {
@@ -311,24 +325,6 @@ fn structured_execution_lifecycle_constraints(execution_source: &str) -> Value {
             }
         }
     ])
-}
-
-fn require_success_output_field(schema: &mut Value, field: &str) {
-    schema["allOf"]
-        .as_array_mut()
-        .expect("wrapped output schema allOf")
-        .push(json!({
-            "if": {
-                "properties": {"success": {"const": true}},
-                "required": ["success"]
-            },
-            "then": {
-                "required": ["output"],
-                "properties": {
-                    "output": {"required": [field]}
-                }
-            }
-        }));
 }
 
 fn structured_execution_output_properties() -> Vec<(&'static str, Value)> {
@@ -968,64 +964,6 @@ fn observe_jobs_output_schema() -> Value {
 
 pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
     match name {
-        "run_skill_resource" => {
-            let mut schema = output_schema_for_tool("run_process")
-                .expect("run_process output schema must exist");
-            let properties = schema["properties"]["output"]["properties"]
-                .as_object_mut()
-                .expect("run_process output properties");
-            properties.remove("suggested_call");
-            properties.insert("skill_id".to_string(), schema_type("string", "Opaque Runner Skill identity that supplied the executed script."));
-            properties.insert("skill_name".to_string(), schema_type("string", "Selected trusted Runner Skill name."));
-            properties.insert("skill_path".to_string(), schema_type("string", "Executed package-relative scripts/ resource path."));
-            properties.insert("skill_sha256".to_string(), schema_type("string", "SHA-256 of the actual script bytes executed."));
-            properties.insert("skill_trust".to_string(), json!({"type":"string","enum":["operator_configured_guidance","operator_installed_guidance"]}));
-            properties.insert("skill_definition_revision".to_string(), schema_type("string", "Validated SKILL.md definition revision for this execution; configured script resource bytes remain live until execution."));
-            properties.insert("skill_package_revision".to_string(), nullable_schema("string", "Immutable package revision for installed Skills; null for configured live Skills."));
-            properties.insert("state_changed".to_string(), schema_type("boolean", "False on pre-start Skill validation failures."));
-            if let Some(execution_source) = properties.get_mut("execution_source") {
-                execution_source["const"] = json!("run_skill_resource");
-                execution_source["description"] = json!("Canonical source is run_skill_resource. Diagnostic telemetry may be omitted on ordinary synchronous terminal success.");
-            }
-            schema["allOf"]
-                .as_array_mut()
-                .expect("run_skill_resource inherits structured execution constraints")
-                .push(json!({
-                    "if": {"properties": {"success": {"const": true}}, "required": ["success"]},
-                    "then": {"properties": {"output": {"not": {"required": ["suggested_call"]}}}}
-                }));
-            for field in [
-                "skill_id",
-                "skill_path",
-                "skill_sha256",
-                "skill_trust",
-                "skill_definition_revision",
-                "skill_package_revision",
-            ] {
-                schema["allOf"]
-                    .as_array_mut()
-                    .expect("run_skill_resource top-level constraints")
-                    .push(json!({
-                        "if": {
-                            "properties": {
-                                "success": {"const": true},
-                                "output": {
-                                    "properties": {
-                                        "execution_state": {"not": {"const": "pending"}}
-                                    }
-                                }
-                            },
-                            "required": ["success", "output"]
-                        },
-                        "then": {
-                            "properties": {
-                                "output": {"required": [field]}
-                            }
-                        }
-                    }));
-            }
-            Some(schema)
-        }
         "run_process" => {
             let mut properties = vec![
                 (
@@ -1385,225 +1323,7 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                 schema_type("string", "Ownership basis: project_and_session or unknown_session_project_only."),
             ),
         ])),
-        "present_job_terminal_continuation" => Some(wrapped_output_schema(vec![
-            ("job_terminal_continuation", job_terminal_continuation_projection_schema()),
-        ])),
-        "bind_job_terminal_continuation" | "unbind_job_terminal_continuation" => Some(wrapped_output_schema(vec![
-            ("job_terminal_continuation", job_terminal_continuation_projection_schema()),
-            ("host_binding", job_terminal_host_binding_schema()),
-            ("state_changed", schema_type("boolean", "Whether the process-local Host binding changed.")),
-        ])),
-        "get_job_terminal_continuation_state" => Some(wrapped_output_schema(vec![
-            ("job_terminal_continuation", job_terminal_continuation_projection_schema()),
-            ("host_binding", job_terminal_host_binding_schema()),
-            ("app_protocol", json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "prepared_attempt_id": nullable_schema("string", "App-private exact prepared attempt identity, present only after the durable dispatch fence.")
-                },
-                "required": ["prepared_attempt_id"]
-            })),
-        ])),
-        "prepare_job_terminal_continuation" => Some(wrapped_output_schema(vec![
-            ("wait_id", schema_type("string", "Exact Job terminal wait identity.")),
-            ("job_id", schema_type("string", "Exact Job execution identity.")),
-            ("delivery_state", schema_type("string", "Prepared delivery state.")),
-            ("attempt_id", schema_type("string", "Exact durable Job terminal delivery attempt identity.")),
-            ("dispatch_observation", schema_type("string", "dispatch_prepared after the durable prepare fence.")),
-            ("state_changed", schema_type("boolean", "True when this call crosses pending to prepared.")),
-            ("app_protocol", json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {"automatic_message": {"type": "string", "maxLength": 1024}},
-                "required": ["automatic_message"]
-            })),
-        ])),
-        "finish_job_terminal_continuation" => Some(wrapped_output_schema(vec![
-            ("wait_id", schema_type("string", "Exact Job terminal wait identity.")),
-            ("job_id", schema_type("string", "Exact Job execution identity.")),
-            ("attempt_id", schema_type("string", "Exact durable delivery attempt identity.")),
-            ("delivery_state", schema_type("string", "delivered or delivery_unknown.")),
-            ("dispatch_observation", schema_type("string", "dispatch_accepted or delivery_unknown.")),
-            ("state_changed", schema_type("boolean", "True when prepared delivery is finalized.")),
-        ])),
         "observe_jobs" => Some(observe_jobs_output_schema()),
-        "read_job_tail" => {
-            let mut schema = wrapped_output_schema(vec![
-            ("job_id", schema_type("string", "Runtime job id.")),
-            ("error", schema_type("string", "Non-empty Runner-reported execution failure reason; successful observation does not imply successful execution.")),
-            ("suggested_call", list_jobs_recovery_call_schema(false)),
-            (
-                "session_id",
-                nullable_schema("string", "Workflow Session that owns this job, when recorded."),
-            ),
-            (
-                "ssh_resource",
-                nullable_schema(
-                    "string",
-                    "Named Runner-local SSH resource used for this job, when any.",
-                ),
-            ),
-            (
-                "wait_outcome",
-                schema_type(
-                    "string",
-                    "Bounded wait outcome: immediate (no wait or state already available), updated (non-terminal update after waiting), terminal (job terminal), or timeout (wait elapsed with no observable change; a normal result, not an error).",
-                ),
-            ),
-            (
-                "waited_ms",
-                schema_type("integer", "Milliseconds actually spent waiting, when a bounded wait was requested."),
-            ),
-            (
-                "changed",
-                schema_type("boolean", "Whether the lifecycle revision or Server epoch differs from the supplied token. Token format upgrades alone do not set changed."),
-            ),
-            (
-                "terminal",
-                schema_type("boolean", "Whether the job is in a terminal state per the canonical job terminal definition."),
-            ),
-            (
-                "exit_code",
-                nullable_schema("integer", "Process exit code, when available."),
-            ),
-            (
-                "command_execution_state",
-                job_command_execution_state_schema(),
-            ),
-            (
-                "structured_execution",
-                job_structured_execution_metadata_schema(),
-            ),
-            ("activity", job_activity_schema()),
-            (
-                "stdout_tail",
-                schema_type("string", "Bounded stdout baseline, automatic delta, conservative partial-line replay, explicit cursor segment, or reset-recovery tail. An unterminated final line may repeat until its line boundary is observed."),
-            ),
-            (
-                "stderr_tail",
-                schema_type("string", "Bounded stderr baseline, automatic delta, conservative partial-line replay, explicit cursor segment, or reset-recovery tail. An unterminated final line may repeat until its line boundary is observed."),
-            ),
-            (
-                "stdout_lines",
-                schema_type("integer", "Total observed stdout line count."),
-            ),
-            (
-                "stderr_lines",
-                schema_type("integer", "Total observed stderr line count."),
-            ),
-            (
-                "stdout_truncated",
-                schema_type("boolean", "Whether the requested stdout baseline/delta/reset projection was bounded or unavailable."),
-            ),
-            (
-                "stderr_truncated",
-                schema_type("boolean", "Whether the requested stderr baseline/delta/reset projection was bounded or unavailable."),
-            ),
-            (
-                "log_delta_status",
-                json!({
-                    "type": "string",
-                    "enum": ["baseline", "delta", "unchanged", "reset"],
-                    "description": "baseline is a bounded non-delta selection (first observation or explicit pagination); delta contains newly observable output and may conservatively replay an unterminated final line; unchanged has no model-facing output; reset is a bounded recovery tail because exact continuity could not be proved."
-                }),
-            ),
-            (
-                "stdout_delta_reset",
-                schema_type("boolean", "Whether stdout automatic delta continuity was reset for this observation."),
-            ),
-            (
-                "stderr_delta_reset",
-                schema_type("boolean", "Whether stderr automatic delta continuity was reset for this observation."),
-            ),
-            (
-                "stdout_retained_from_line",
-                nullable_schema("integer", "First retained absolute stdout line."),
-            ),
-            (
-                "stderr_retained_from_line",
-                nullable_schema("integer", "First retained absolute stderr line."),
-            ),
-            (
-                "earlier_stdout_unavailable",
-                schema_type("boolean", "True when earlier stdout is outside the bounded retained tail."),
-            ),
-            (
-                "earlier_stderr_unavailable",
-                schema_type("boolean", "True when earlier stderr is outside the bounded retained tail."),
-            ),
-            (
-                "recovery_state",
-                nullable_schema("string", "Bounded recovery state such as recovering or reconciled."),
-            ),
-            (
-                "recovery_reason_code",
-                nullable_schema("string", "Structured bounded recovery reason code."),
-            ),
-            (
-                "observation_token",
-                json!({
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": webcodex_core::job_observation::MAX_JOB_OBSERVATION_TOKEN_LEN,
-                    "description": "Opaque Job-bound lifecycle/log-delta token for the returned status and frozen log snapshot. Return it unchanged."
-                }),
-            ),
-            (
-                "last_update_seq",
-                nullable_schema("integer", "Runner protocol diagnostic sequence; not a bounded-wait token."),
-            ),
-            ("validation", validation_job_projection_schema()),
-            (
-                "cursor",
-                super::common::open_object_schema(
-                    "Next 1-based stdout/stderr cursors for bounded continuation; an unterminated final line remains pending until its boundary is observed.",
-                ),
-            ),
-            (
-                "status",
-                schema_type("string", "Job status observed with the log."),
-            ),
-            (
-                "executor",
-                json!({
-                    "type": "string",
-                    "const": "agent",
-                    "description": "Runner-backed Job executor."
-                }),
-            ),
-            (
-                "cwd",
-                nullable_schema(
-                    "string",
-                    "Resolved project-relative cwd or remote SSH cwd, when recorded.",
-                ),
-            ),
-            (
-                "shell",
-                nullable_schema(
-                    "string",
-                    "Selected shell, configured executor shell, or remote SSH executor.",
-                ),
-            ),
-            (
-                "purpose",
-                nullable_schema("string", "Declared execution purpose, when recorded."),
-            ),
-            (
-                "command_summary",
-                nullable_schema("string", "Bounded first-line command summary, when recorded."),
-            ),
-            (
-                "detected_summary",
-                super::common::open_object_schema(
-                    "Compact detected operation/build/check/test summary from bounded evidence.",
-                ),
-            ),
-            ]);
-            require_success_output_field(&mut schema, "activity");
-            Some(schema)
-        }
         _ => None,
     }
 }
@@ -1644,7 +1364,6 @@ fn job_summary_schema() -> Value {
                 "type": "object",
                 "description": "Compact validation metadata for this Job.",
                 "properties": {
-                    "action": typed_host_schema::<webcodex_core::project_validation::ProjectValidationAction>(),
                     "source_state": super::common::validation_source_state_schema()
                 },
                 "required": ["source_state"],

@@ -1,8 +1,7 @@
-//! Structured native process, script and Skill Job execution.
+//! Structured native process and script Job execution.
 
 use super::lifecycle::process_running_activity;
 use super::*;
-use crate::webcodex_runner::runner_skills::run_skill_resource;
 use crate::webcodex_runner::shell::ShellExecutionContext;
 
 impl JobManager {
@@ -11,9 +10,6 @@ impl JobManager {
             generation,
             policy,
             shell,
-            skills,
-            client_id,
-            server_url,
             project_registry_dir,
             operation,
             ..
@@ -21,9 +17,7 @@ impl JobManager {
         let job_id = operation.job_id().to_string();
         if !matches!(
             operation,
-            RunnerJobOperation::StartProcess(_)
-                | RunnerJobOperation::StartScript(_)
-                | RunnerJobOperation::StartSkillResource(_)
+            RunnerJobOperation::StartProcess(_) | RunnerJobOperation::StartScript(_)
         ) {
             self.fail_job(&operation, "operation_removed_in_zxcz_runner".to_string());
             return;
@@ -89,14 +83,6 @@ impl JobManager {
                         Some(&on_started),
                     )
                 }
-                RunnerJobOperation::StartSkillResource(request) => run_skill_resource(
-                    &context(request.cwd.as_deref(), request.timeout_secs),
-                    &skills,
-                    &client_id,
-                    &server_url,
-                    &request.request,
-                    Some(&on_started),
-                ),
                 _ => {
                     manager.fail_job(&operation, "operation_removed_in_zxcz_runner".to_string());
                     return;

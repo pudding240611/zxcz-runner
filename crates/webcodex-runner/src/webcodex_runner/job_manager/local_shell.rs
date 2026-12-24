@@ -26,7 +26,10 @@ impl JobManager {
         let context = request.context.clone();
 
         if login && explicit_shell != Some(ExecutionShell::Bash) {
-            self.fail_job(&operation, "bash login mode requires shell=bash".to_string());
+            self.fail_job(
+                &operation,
+                "bash login mode requires shell=bash".to_string(),
+            );
             return;
         }
         if !policy.allow_raw_shell {

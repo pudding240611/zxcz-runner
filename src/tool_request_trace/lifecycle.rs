@@ -301,6 +301,7 @@ impl ToolRequestLifecycle {
     /// Attach one bounded App-generated correlation id for diagnostics only.
     /// The MCP adapter validates and strips this field before ToolRuntime parsing;
     /// it is never authority and never contains Agent, Endpoint, Wake, or binding ids.
+    #[cfg(test)]
     pub(crate) fn set_app_call_id(&mut self, app_call_id: Option<String>) {
         self.app_call_id = app_call_id;
     }
@@ -309,6 +310,7 @@ impl ToolRequestLifecycle {
         self.started.elapsed().as_millis() as u64
     }
 
+    #[cfg(test)]
     pub(crate) fn request_observed_at_ms(&self) -> i64 {
         self.request_observed_at_ms
     }
@@ -532,6 +534,7 @@ impl Drop for ToolRequestLifecycle {
 }
 
 /// Producer-owned bounded timing facts; never copied into tool results.
+#[cfg(test)]
 pub(crate) fn record_goal_timing(
     reason: &'static str,
     observation_age_ms: Option<i64>,
@@ -565,6 +568,7 @@ pub(crate) fn record_continuation_ids(output: &Value) {
     record_continuation_ids_for_trace(&trace_id, output);
 }
 
+#[cfg(test)]
 impl ToolRequestLifecycle {
     pub(crate) fn capture_continuation_ids(&self, output: &Value) {
         if self.enabled() {

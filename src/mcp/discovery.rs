@@ -3,92 +3,26 @@
 
 use serde_json::Value;
 
-use super::tools::RECORDING_SESSION_SELECTOR_SCHEMA_PATTERN;
-
 // MCP discovery targets, independent of execution semantics. Keep
 // purpose, the nearest selection boundary, and essential continuation guidance.
 pub(super) const TOOL_DESCRIPTION_MAX_CHARS: usize = 420;
 pub(super) const INPUT_DESCRIPTION_MAX_CHARS: usize = 180;
 
-/// Keep the operational bootstrap facts in ToolDefinition. Only the route for
-/// obtaining model context changes with the advertised MCP envelope.
-pub(super) fn bootstrap_description(context_sidecars: bool) -> String {
-    let canonical = webcodex_tool_contracts::lookup_tool_definition("work_on_project")
-        .expect("registered bootstrap")
-        .model_spec
-        .expect("model-visible bootstrap")
-        .description;
-    let context = if context_sidecars {
-        "Fresh/uncertain context: request _wc.context=[\"project.instructions\",\"webcodex.workflow\"]. project.instructions includes AGENTS.md/CLAUDE.md; reuse complete current context."
-    } else {
-        "Read applicable AGENTS.md/CLAUDE.md with read_files and follow this surface's workflow instructions."
-    };
-    format!("{canonical} {context}")
-}
-
 pub(super) fn compact_tool(tool: &mut Value) {
     let name = tool["name"].as_str().unwrap_or_default().to_string();
-    let workbench_app_only = tool.pointer("/_meta/ui/visibility")
-        == Some(&serde_json::json!(["app"]))
-        && super::workbench::CANONICAL_TOOLS.contains(&name.as_str());
     if let Some(description) = tool["description"].as_str() {
         let selection = match name.as_str() {
-            "list_runners" if workbench_app_only => "List authorized Runner status and capabilities. Inventory is observation, not execution authority.",
-            "list_project_files" if workbench_app_only => "List authorized project paths with bounded paging; file contents require exact resource reads.",
-            "get_goal" if workbench_app_only => "Read one owned Goal, revision, completion criteria and associated work.",
-            "create_goal" if workbench_app_only => "Create a caller-owned Goal with bounded completion criteria. Reuse the same key and unchanged input on uncertain results.",
-            "update_goal" if workbench_app_only => "Edit an owned nonterminal Goal using its expected revision. Conflicts preserve the draft; reread before changing the revision. Replay only the same keyed input.",
-            "read_agent_task" if workbench_app_only => "Read an owned canonical Task and its attempts; observation never authorizes redispatch.",
-            "observe_coding_agent" if workbench_app_only => "Observe an authorized exact coding run. Uncertain execution requires observation, not redispatch.",
-            "cancel_coding_agent" if workbench_app_only => "Request cancellation of an authorized exact run. Request acceptance is not terminal cancellation; observe the same run.",
-            "get_session_assignment" if workbench_app_only => "Read an authorized exact Session todo and current assignment fence; no implicit Session selection.",
-            "complete_session_message" if workbench_app_only => "Complete an exact authorized todo with the current assignment fence. Reuse the same completion key and answer after uncertainty; stale fences fail closed.",
-            "reconcile_agent_task_coding_run" if workbench_app_only => "Reconcile an owned exact Task/Attempt with its original coding run. Never starts or retries execution.",
-            "present_pdf" => "View one authorized project PDF in a dedicated reader. Use for PDF viewing, present_work_result for coding progress. Supply project and relative path; unchanged/untracked files supported, no Git/Session required. Pins size/SHA (20 MiB max); private App reads fail on version changes. Explicitly reopen to select a new version. Requires MCP Apps Host.",
-            "get_work_result_state" => "App-only Work Result read; reauthorizes exact Project/Session; no attention, Session recording or snapshot mutation. files: advertised immutable paths; diff, UTF-8 (32 KiB/page, 256 KiB/file), or PDF (128 KiB/page, 20 MiB/file). PDF bytes use private App metadata.",
-            "plugin_tool" => "Use Runner-owned Plugins via opaque bindings. Catalog selects; describe when schema/binding is missing. Reuse retained exact binding for the same Project; reconcile unknown outcomes.",
-            "call_runtime_tool" => "Call one admitted runtime tool with exact arguments; read_tool_manifest supplies its contract and allowed route. Individually reviewed tools cannot use this gateway, even if unloaded or refused by the Host. MCP App presentation needs its direct callable while Apps are enabled. Ordinary fallback retains target validation and authority checks.",
-            "create_agent_identity" => "Store one caller-owned durable Agent metadata record on this Server. Starts no model/process; creates no Endpoint, credential or Host binding. First continuation setup step; then rotate_agent_continuation_endpoint and present_agent_continuation. Same key+input replays the original identity; changed reuse conflicts. Requires its own Host-reviewed callable; no gateway fallback.",
-            "rotate_agent_continuation_endpoint" => "Create/replace an owned Agent's server-local Endpoint and advance its controller generation; older generations become stale. Exact keyed replay retains the same Endpoint. Use its pinned ref for present_agent_continuation. No Host binding or readiness is established. Requires its own Host-reviewed callable; no gateway fallback.",
-            "list_agent_identities" => "Read owned Agent cards or one exact Agent. production_auto_resume_available reflects the exact live Endpoint/Host binding, not scheduling or execution authority. A pinned continuation ref grants no authority. Requires its own Host-reviewed callable; no gateway fallback.",
-            "prepare_goal_workflow" => "Atomically create a durable Goal correlated to one independently authorized exact Workflow Session and optional owned controller Agent. Keyed replay returns the same Goal. Host-neutral: no Endpoint, binding, Wake or readiness is created. Present the Goal separately. Requires its own Host-reviewed callable; no gateway fallback.",
-            "get_goal" => "Read one exact caller-owned durable Goal and optional controller identity. Unauthorized and missing ids are existence-hidden. Correlations grant no Project, Session or execution authority. Requires its own Host-reviewed callable; no gateway fallback.",
-            "checkpoint_goal" => "Checkpoint an exact owned active Goal with current revision and idempotency key: complete selected stable steps, select at most one current step, record a bounded summary. Validate atomically; completed progress never regresses. Same keyed input replays; changed reuse conflicts. Requires its own Host-reviewed callable; no gateway fallback.",
-            "update_goal" => "Update an owned Goal's bounded metadata/controller or explicitly complete/cancel it using exact revision and idempotency key. Authorize the exact replacement controller independently. Finish all plan steps and verify evidence before completion; terminal state is immutable. Requires its own Host-reviewed callable; no gateway fallback.",
-            "bootstrap_agent_conversation" => "Verify exact Agent/Endpoint generation; return bounded turn context without Message bodies. Only an explicit activation_idempotency_key activates an eligible pending Inbox Wake in this turn; omit it for already-dispatched Task/attention/wait Wakes. Never requests a new turn or consumes a Wake. Requires its own Host-reviewed callable; no gateway fallback.",
-            "consume_agent_wake" => "Consume one exact durable Wake after accepting its resumed model turn. Match wake_id, consume_token, endpoint_id and controller generation; stale attachments fail. Exact replay returns already_consumed without another effect. No Inbox deliveries or execution authority are consumed/granted. Requires its own Host-reviewed callable; no gateway fallback.",
+            "call_runtime_tool" => "Call one admitted runtime tool with exact arguments; read_tool_manifest supplies its contract and allowed route. Individually reviewed tools cannot use this gateway, even if unloaded or refused by the Host. Ordinary fallback retains target validation and authority checks.",
             "edit_project_files" => "Edit Project-relative or in-root absolute paths; one change per file. Default edit/replace_exact. Unique exact replace/delete can omit revision; write/delete/rename and positional/bulk edits need expected_read_revision from read_files. Supplied revisions reject stale content. Batch preflight; Runner rechecks source. Ambiguity fails closed. Stale: read_files recovery. Unknown effects: inspect before writing.",
-            "project_validate" => "Validate Rust/Go/Python/Node; no installs. Rust scope.exclude_packages needs all_packages=true, 1–8 exact Cargo members and project_workspace_exclusions_v1. Lint requires scripts.lint (no fallback); Vitest/Jest need project_validation_node_json_v1. Structured evidence proves counts. Scripts may write/network. Pending same Job; observe_jobs, never retry. Other scope/filter/policy: read_tool_manifest.",
-            "project_build" => "Build Rust/Go/Python/Node; no installs. Rust profile/targets/artifact_policy=observe: no creation/correctness/freshness proof. Rust scope.exclude_packages needs all_packages=true + project_workspace_exclusions_v1. Rust dependency_resolution_policy=offline: Cargo only, not OS sandbox. Other scope/policy: read_tool_manifest. Scripts may write/network. Pending same Job: observe_jobs, never retry/redispatch.",
-            "wait_for_job_terminal" => "Optional durable terminal attention for an explicitly selected continuation workflow. Not a blocking wait and does not start a model turn. Ordinary work uses wait_for_job_readiness in the current turn and observe_jobs for results. Reuse exact keyed waits; never redispatch the Job.",
-            "present_docx" => "View one authorized project DOCX in a dedicated read-only reader. Supply project and relative path; unchanged/untracked files supported, no Git/Session required. Pins size/SHA (10 MiB max); private App reads fail on version changes. Common styles only; automatic Word pagination/editing unsupported. Rendering requires MCP Apps Host. Reopen to select a new version.",
-            "present_agent_continuation" => "Present one exact Agent/Endpoint MCP App card directly. Setup: create_agent_identity -> rotate_agent_continuation_endpoint -> this tool. Give a normal final assistant response; card/tool result alone does not finalize the turn. Presentation is not wake readiness; later check list_agent_identities.production_auto_resume_available.",
-            "present_job_terminal_continuation" => "Present an exact owned waiting wait_id as an MCP App card after independent work. Give a normal final assistant response; card/tool result alone does not finalize the turn. Reauthorizes wait/Job; never starts or retries execution. Triggered waits stay in this turn; auto-resume needs a verified unattended Host and exact binding.",
-            "start_agent_task_attempt" => "Create one leased fenced Attempt for the explicit current assignee. Returns attempt_id, attempt_fence, and attempt_ref. Exact keyed retry returns that same Attempt. Does not dispatch CodingAgent, Job, Wake, or Endpoint work.",
-            "start_agent_task_endpoint_continuation" => "Select the Endpoint continuation for one exact live AgentTaskAttempt. Pass attempt_ref or task, attempt, assignee, fence, and controller generation. Does not choose an Endpoint or grant CodingAgent authority. A stale ref fails closed and is not rewritten onto a later attempt or generation.",
             _ => description,
         };
-        // Bootstrap carries Project/Session authority and uncertain-startup
-        // recovery. Keep its canonical operational contract intact on discovery;
-        // surface-specific context/defaults are projected separately.
-        tool["description"] = Value::String(if name == "work_on_project" {
-            selection.to_owned()
-        } else {
-            bound_description(selection, TOOL_DESCRIPTION_MAX_CHARS)
-        });
+        tool["description"] =
+            Value::String(bound_description(selection, TOOL_DESCRIPTION_MAX_CHARS));
     }
     if let Some(schema) = tool.get_mut("inputSchema") {
         compact_input_descriptions(schema);
-        compact_invocation_envelope(schema);
         if name == "edit_project_files" {
             compact_primary_editor_schema(schema);
-        }
-        if name == "get_work_result_state" {
-            // The App consumes the canonical file contract. Discovery retains
-            // its exact inline fields and constraints without repeating prose.
-            if let Some(files) = schema.pointer_mut("/properties/files") {
-                strip_schema_descriptions(files);
-            }
         }
         if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
             for (field, property) in properties {
@@ -105,13 +39,6 @@ pub(super) fn compact_tool(tool: &mut Value) {
             envelope["description"] = Value::String(
                 "Optional invocation sidecars; omit when unused. Never grants authority.".into(),
             );
-        }
-        compact_discovery_validation_annotations(schema);
-        if workbench_app_only {
-            // These exact schemas are consumed by the bundled controller, not
-            // model selection. Keep every validation constraint without repeating
-            // canonical field prose in the Host discovery transport.
-            strip_schema_descriptions(schema);
         }
     }
 }
@@ -191,87 +118,17 @@ fn strip_wrapper_descriptions(schema: &mut Value) {
     }
 }
 
-fn compact_invocation_envelope(schema: &mut Value) {
-    let Some(envelope) = schema
-        .pointer_mut("/properties/_wc")
-        .filter(|value| value.is_object())
-    else {
-        return;
-    };
-    strip_wrapper_descriptions(envelope);
-    if let Some(properties) = envelope
-        .get_mut("properties")
-        .and_then(Value::as_object_mut)
-    {
-        if properties.contains_key("reply") {
-            properties.insert("reply".to_string(), serde_json::json!({"type": "object"}));
-        }
-        if properties.contains_key("control") {
-            properties.insert("control".to_string(), serde_json::json!({"type": "object"}));
-        }
-    }
-}
-
-fn compact_discovery_validation_annotations(schema: &mut Value) {
-    // Only copied opaque IDs in protocol wrappers, at these exact schema
-    // positions and with these exact patterns. Business IDs, fences, resource
-    // paths and all bounds stay intact. Full discovery and runtime validation
-    // use their original schemas/parsers, never this owned presentation copy.
-    for (pointer, pattern) in [
-        (
-            "/properties/_wc/properties/record",
-            RECORDING_SESSION_SELECTOR_SCHEMA_PATTERN,
-        ),
-        (
-            "/properties/_wc/properties/ack/items",
-            "^wc_msg_([A-Za-z0-9_-]{16}|[0-9a-f]{32})$",
-        ),
-        (
-            "/properties/_wc/properties/resolve/properties/message_id",
-            "^wc_msg_([A-Za-z0-9_-]{16}|[0-9a-f]{32})$",
-        ),
-    ] {
-        if let Some(property) = schema.pointer_mut(pointer).and_then(Value::as_object_mut) {
-            if property.get("type").and_then(Value::as_str) == Some("string")
-                && property.get("pattern").and_then(Value::as_str) == Some(pattern)
-            {
-                property.remove("pattern");
-            }
-        }
-    }
-}
-
 fn common_input_description(tool: &str, field: &str) -> Option<&'static str> {
-    // Root arguments only, in audited groups with the same semantics. In
-    // particular run_shell cwd/timeouts can refer to a named SSH resource;
-    // project, client_id and idempotency_key also differ between direct tools.
     Some(match (tool, field) {
-        ("run_process", "cwd") =>
-            "Project-relative cwd; omit, empty or '.' for root. No named Session SSH resources.",
-        ("run_skill_resource", "cwd") =>
-            "Project-relative cwd; omit, empty or '.' for root. Skill resolution does not change cwd.",
-        ("run_process", "timeout_secs") =>
-            "Total runtime seconds; default 60, clamped to 604800 (7 days).",
-        ("run_skill_resource", "timeout_secs") =>
-            "Total runtime seconds; default 60, clamped to 3600.",
-        ("cargo_check" | "cargo_test", "timeout_secs") =>
-            "Total validation runtime seconds, clamped to 3600. Defaults vary per tool.",
-        ("run_process" | "run_shell", "assertion_name") =>
-            "Validation label; reuse after a fix to correlate evidence. Inert unless execution is validation-like.",
-        ("work_on_project", "guidance_profile") =>
-            "Guidance only; explicit value wins; no authority.",
-        ("work_on_project", "include_extension_catalog") =>
-            "Catalog true fresh/first Project; false only with its complete/sufficient retained catalog.",
-        ("work_on_project", "session_id") =>
-            "Omit fresh; exact active id/ref resumes its bound Project.",
-        ("present_agent_continuation", "agent_continuation_ref") =>
-            "Server ~ac ref pins Agent/Endpoint/generation, never authority. Use ref or full tuple, never both.",
-        ("present_agent_continuation", "agent_id") =>
-            "Exact Agent id, with endpoint_id and expected_controller_generation; omit with ref. No fallback.",
-        ("present_agent_continuation", "endpoint_id") =>
-            "Exact Endpoint id in the tuple; omit with ref. Rechecks ownership.",
-        ("present_agent_continuation", "expected_controller_generation") =>
-            "Exact Endpoint generation in tuple; omit with ref. Stale input fails closed; never follows rotation.",
+        ("run_process", "cwd") => {
+            "Project-relative cwd; omit, empty or '.' for root."
+        }
+        ("run_process", "timeout_secs") => {
+            "Total runtime seconds; default 60, clamped to 604800 (7 days)."
+        }
+        ("run_process" | "run_shell", "assertion_name") => {
+            "Validation label; reuse after a fix to correlate evidence. Inert unless execution is validation-like."
+        }
         _ => return None,
     })
 }

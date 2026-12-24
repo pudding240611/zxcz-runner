@@ -196,8 +196,6 @@ struct RunnerStatusConfig {
     #[serde(default)]
     server_url: String,
     #[serde(default)]
-    token: String,
-    #[serde(default)]
     client_id: String,
     #[serde(default)]
     owner: Option<String>,
@@ -227,7 +225,6 @@ struct RunnerConfigMetadata {
     project_registry_dir: PathBuf,
     allowed_roots: Vec<PathBuf>,
     server_url: String,
-    token: String,
 }
 
 fn read_runner_config_metadata(path: &Path) -> Result<RunnerConfigMetadata, String> {
@@ -258,7 +255,6 @@ fn read_runner_config_metadata(path: &Path) -> Result<RunnerConfigMetadata, Stri
         project_registry_dir,
         allowed_roots: cfg.policy.allowed_roots,
         server_url: cfg.server_url,
-        token: cfg.token,
     })
 }
 fn allowed_roots_summary(roots: &[PathBuf]) -> String {

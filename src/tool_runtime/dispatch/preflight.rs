@@ -8,12 +8,8 @@ pub(super) enum CanonicalProjectOutput {
     Requested,
 }
 
-/// Select only inner adapters that still perform an auth-less legacy Project
-/// lookup. The outer dispatcher has already resolved and authorized the caller's
-/// selector under the current principal; these adapters need that canonical id
-/// for execution. The output mode is decided in the same match so adding another
-/// legacy adapter cannot silently change whether its `project` field echoes the
-/// caller selector or the canonical execution target.
+/// Select inner adapters that perform Project lookups using the already-resolved
+/// canonical project id from outer governance.
 pub(super) fn canonical_execution_project_binding(
     call: &mut ToolCall,
 ) -> Option<(&mut String, CanonicalProjectOutput)> {
@@ -23,8 +19,7 @@ pub(super) fn canonical_execution_project_binding(
         | ToolCall::WorkspaceHygieneCheck { project, .. } => {
             Some((project, CanonicalProjectOutput::Requested))
         }
-        ToolCall::StartAgentTaskCodingRun { project, .. }
-        | ToolCall::ApplyPatch { project, .. }
+        ToolCall::ApplyPatch { project, .. }
         | ToolCall::DeleteProjectFiles { project, .. }
         | ToolCall::GitRestorePaths { project, .. }
         | ToolCall::DiscardUntracked { project, .. }
@@ -34,14 +29,6 @@ pub(super) fn canonical_execution_project_binding(
         | ToolCall::ListProjectFiles { project, .. }
         | ToolCall::ProjectOverview { project, .. }
         | ToolCall::WriteProjectFile { project, .. }
-        | ToolCall::SaveProjectArtifact { project, .. }
-        | ToolCall::ProjectArtifact { project, .. }
-        | ToolCall::ReadProjectArtifactMetadata { project, .. }
-        | ToolCall::ReadProjectArtifact { project, .. }
-        | ToolCall::ArtifactUploadBegin { project, .. }
-        | ToolCall::ArtifactUploadChunk { project, .. }
-        | ToolCall::ArtifactUploadFinish { project, .. }
-        | ToolCall::ArtifactUploadAbort { project, .. }
         | ToolCall::ApplyTextEdits { project, .. } => {
             Some((project, CanonicalProjectOutput::Canonical))
         }
@@ -49,7 +36,7 @@ pub(super) fn canonical_execution_project_binding(
     }
 }
 
-/// Add the Phase A lifecycle tuple to a definite pre-execution structured
+/// Add the lifecycle tuple to a definite pre-execution structured
 /// execution denial without changing generic denial helpers used by unrelated
 /// tools.
 pub(in crate::tool_runtime) fn decorate_structured_execution_prestart_denial(
@@ -57,10 +44,7 @@ pub(in crate::tool_runtime) fn decorate_structured_execution_prestart_denial(
     result: &mut ToolResult,
     fallback_failure_kind: &'static str,
 ) {
-    let structured_execution = matches!(
-        tool_name,
-        "run_process" | "run_detached_process" | "run_script" | "run_skill_resource"
-    );
+    let structured_execution = matches!(tool_name, "run_process" | "run_shell");
     let structured_mutation = tool_name == "edit_project_files";
     if !structured_execution && !structured_mutation {
         return;
@@ -87,8 +71,6 @@ pub(in crate::tool_runtime) fn decorate_structured_execution_prestart_denial(
     output.insert("failure_kind".to_string(), Value::String(failure_kind));
     output.insert("tool_failure".to_string(), Value::Bool(true));
     if structured_mutation {
-        // These Runtime gates precede business mutation dispatch, so the
-        // canonical mutation result can authoritatively prove no state changed.
         output.insert("state_changed".to_string(), Value::Bool(false));
     } else {
         output.insert("command_started".to_string(), Value::Bool(false));

@@ -124,9 +124,7 @@ fn native_batch_bounds_fail_closed_for_parsed_and_typed_calls() {
 
 #[tokio::test]
 async fn native_batch_kernel_captures_only_after_canonical_admission() {
-    use crate::tool_runtime::kernel::{
-        HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolTransport,
-    };
+    use crate::tool_runtime::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
     let runtime = ToolRuntime::new_for_tests();
     for tool in ["read_files", "search_project_texts"] {
         for count in [0, 1, 2, 9] {
@@ -138,11 +136,8 @@ async fn native_batch_kernel_captures_only_after_canonical_admission() {
                     },
                     ToolCallContext {
                         transport: ToolTransport::Api,
-                        session_id: None,
                         auth: None,
                         window: None,
-                        record_oauth_scope_denials: false,
-                        host_file_import_trust: HostFileImportTrust::default(),
                     },
                 )
                 .await;

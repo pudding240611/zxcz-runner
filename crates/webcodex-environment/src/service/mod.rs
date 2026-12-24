@@ -255,12 +255,6 @@ impl ServiceManager {
         Self::inspect(spec)
     }
 
-    pub(crate) fn inspect_with_pid_for_control(
-        spec: &ServiceSpec,
-    ) -> Result<(ServiceStatus, Option<u32>), ServiceError> {
-        Self::inspect_with_pid(spec)
-    }
-
     /// Observe the owner and its live action PID.
     pub fn inspect_with_pid(
         spec: &ServiceSpec,

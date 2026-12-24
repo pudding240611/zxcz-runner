@@ -36,6 +36,7 @@ pub(crate) struct ProjectResolverCandidate {
     pub(crate) last_seen: i64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectKnowledgeUnavailableReason {
     RunnerUnavailable,
@@ -45,6 +46,7 @@ pub(crate) enum ProjectKnowledgeUnavailableReason {
     Unauthorized,
 }
 
+#[cfg(test)]
 impl ProjectKnowledgeUnavailableReason {
     fn as_str(self) -> &'static str {
         match self {
@@ -57,12 +59,14 @@ impl ProjectKnowledgeUnavailableReason {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct AuthorizedProjectKnowledgeSource {
     pub(crate) source: ResolvedProject,
     pub(crate) base_sha: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) enum ProjectKnowledgeSourceResolution {
     NotAssociated,
@@ -73,6 +77,7 @@ pub(crate) enum ProjectKnowledgeSourceResolution {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedProject {
+    #[allow(dead_code)]
     pub(crate) input: String,
     pub(crate) resolved_id: String,
     pub(crate) config: ProjectConfig,
@@ -87,9 +92,11 @@ pub(crate) struct ResolvedProject {
     pub(crate) runner_connected: bool,
     /// Descriptive Runner-owned lineage only. It never changes execution cwd,
     /// ProjectConfig, Session authority, Plugin placement, or tool permission.
+    #[allow(dead_code)]
     pub(crate) knowledge_association: Option<RunnerProjectLineage>,
 }
 
+#[cfg(test)]
 impl ResolvedProject {
     // Only a stored Session binding may be compared with this historical pin.
     // Execution and first binding require a fingerprint supplied by the Runner.
@@ -384,16 +391,19 @@ fn format_project_reference(ref_index: u64) -> String {
 }
 
 fn project_reference_principal_key(auth: Option<&AuthContext>) -> Option<String> {
-    super::session_context::project_reference_principal_fingerprint(auth).ok()
+    super::project_reference_principal_fingerprint(auth).ok()
 }
 
+#[cfg(test)]
 static CONSOLE_PROJECT_REFERENCE_READ: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
 
+#[cfg(test)]
 const CONSOLE_PROJECT_REFERENCE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// One absolute budget covers queue admission and the blocking result. A timed
 /// out caller does not release a running worker's permit or replay its writes.
+#[cfg(test)]
 async fn run_console_reference_lookup<T: Send + 'static>(
     lane: std::sync::Arc<tokio::sync::Semaphore>,
     budget: std::time::Duration,
@@ -443,6 +453,7 @@ impl ToolRuntime {
     /// workers or create an unbounded queue of detached blocking work. Queue
     /// admission and lookup share a one-second budget; optional refs may be
     /// absent while the authorized canonical Project page remains available.
+    #[cfg(test)]
     pub(crate) async fn project_references_for_console(
         &self,
         identities: Vec<(String, Option<String>)>,
@@ -484,6 +495,7 @@ impl ToolRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn project_reference_for_resolved(
         &self,
         project: &ResolvedProject,
@@ -719,6 +731,7 @@ impl ToolRuntime {
         Ok(resolved)
     }
 
+    #[cfg(test)]
     pub(crate) async fn resolve_project_metadata_for_auth(
         &self,
         project: &str,
@@ -915,6 +928,7 @@ impl ToolRuntime {
     /// Re-observe and reauthorize a managed-worktree repository knowledge source.
     /// Association identity is descriptive only; every call consults the current
     /// exact Runner inventory and ordinary Project authorization again.
+    #[cfg(test)]
     pub(crate) async fn resolve_project_knowledge_source_for_auth(
         &self,
         target: &ResolvedProject,
@@ -1007,6 +1021,7 @@ impl ToolRuntime {
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn project_knowledge_association_diagnostic(
         &self,
         target: &ResolvedProject,

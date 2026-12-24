@@ -478,11 +478,3 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
         _ => None,
     }
 }
-
-pub(super) fn show_changes_output_value_schema() -> Value {
-    output_schema_for_tool("read_workspace_changes")
-        .expect("read_workspace_changes output schema")
-        .pointer("/properties/output")
-        .cloned()
-        .expect("read_workspace_changes wrapped output value schema")
-}

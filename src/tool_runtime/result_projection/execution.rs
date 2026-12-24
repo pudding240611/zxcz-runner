@@ -81,9 +81,7 @@ pub(super) struct ExecutionProjection {
 pub(super) fn capture(call: &ToolCall) -> Option<CapturedProjection> {
     if !matches!(
         call,
-        ToolCall::RunProcess { .. }
-            | ToolCall::RunSkillResource { .. }
-            | ToolCall::RunShell { .. }
+        ToolCall::RunProcess { .. } | ToolCall::RunShell { .. }
     ) {
         return None;
     }

@@ -17,7 +17,7 @@ use super::super::helpers::{
 };
 use super::super::shell::{command_execution_state_name, ProjectCommandOutput};
 use super::super::tool_result::ToolResult;
-use super::super::{SuggestedToolCall, ToolRuntime};
+use super::super::ToolRuntime;
 use super::shared::{
     is_git_object_hex, parse_optional_bool, parse_optional_usize, parse_status_result_field,
     strip_wire_lf, take_wire_block,
@@ -731,6 +731,14 @@ fn git_diff_hunks_exact_truncated_paths(files: &[Value]) -> Option<Vec<String>> 
     saw_truncated_hunk.then_some(paths)
 }
 
+fn internal_diff_hunks_next_call(arguments: Value) -> Value {
+    json!({
+        "follow_up_kind": "mechanically_followable",
+        "tool": "read_git_diff_hunks",
+        "arguments": arguments,
+    })
+}
+
 fn git_diff_hunks_recovery_value(
     project: &str,
     paths: &[String],
@@ -756,20 +764,16 @@ fn git_diff_hunks_recovery_value(
     }
 
     let continuation_call = next_continuation.map(|continuation| {
-        SuggestedToolCall::mechanically_followable(
-            "read_git_diff_hunks",
-            git_diff_hunks_call_arguments(
-                project,
-                paths,
-                cached,
-                committed_scope,
-                max_hunks,
-                max_hunk_lines,
-                max_page_bytes,
-                Some(continuation),
-            ),
-        )
-        .to_value()
+        internal_diff_hunks_next_call(git_diff_hunks_call_arguments(
+            project,
+            paths,
+            cached,
+            committed_scope,
+            max_hunks,
+            max_hunk_lines,
+            max_page_bytes,
+            Some(continuation),
+        ))
     });
 
     let (omitted_line_paths, path_provenance) = if omitted_lines_present {
@@ -824,36 +828,28 @@ fn git_diff_hunks_recovery_value(
         json!("bounded_recovery_unavailable")
     };
     let refinement_call = refinement_recoverable.then(|| {
-        SuggestedToolCall::mechanically_followable(
-            "read_git_diff_hunks",
-            git_diff_hunks_call_arguments(
-                project,
-                &omitted_line_paths,
-                cached,
-                committed_scope,
-                max_hunks,
-                MAX_MAX_HUNK_LINES,
-                max_page_bytes,
-                None,
-            ),
-        )
-        .to_value()
+        internal_diff_hunks_next_call(git_diff_hunks_call_arguments(
+            project,
+            &omitted_line_paths,
+            cached,
+            committed_scope,
+            max_hunks,
+            MAX_MAX_HUNK_LINES,
+            max_page_bytes,
+            None,
+        ))
     });
     let fragment_call = fragment_recoverable.then(|| {
-        SuggestedToolCall::mechanically_followable(
-            "read_git_diff_hunks",
-            git_diff_hunks_call_arguments(
-                project,
-                paths,
-                cached,
-                committed_scope,
-                max_hunks,
-                max_hunk_lines,
-                max_page_bytes,
-                hunk_fragment_continuation,
-            ),
-        )
-        .to_value()
+        internal_diff_hunks_next_call(git_diff_hunks_call_arguments(
+            project,
+            paths,
+            cached,
+            committed_scope,
+            max_hunks,
+            max_hunk_lines,
+            max_page_bytes,
+            hunk_fragment_continuation,
+        ))
     });
     let omitted_lines_call = refinement_call.as_ref().or(fragment_call.as_ref());
     let mut recovery = serde_json::Map::new();
@@ -1805,6 +1801,7 @@ impl ToolRuntime {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn git_diff_hunks_continued_with_range_and_page_bytes(
         &self,
         project: String,

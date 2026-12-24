@@ -196,12 +196,12 @@ mod tests {
 
     #[tokio::test]
     async fn maintenance_http_requires_first_party_authority_and_exact_token() {
-        let mut delegated = AuthContext::new(AuthKind::OAuth2Token);
-        delegated.scopes = vec![SCOPE_RUNNER_MANAGE.to_string()];
-        let delegated_service = service(delegated);
+        let mut shared = AuthContext::new(AuthKind::SharedKey);
+        shared.scopes = vec![SCOPE_RUNNER_MANAGE.to_string()];
+        let shared_service = service(shared);
         assert_eq!(
             call(
-                &delegated_service,
+                &shared_service,
                 json!({"action":"begin","operation_nonce":"a".repeat(64)})
             )
             .await

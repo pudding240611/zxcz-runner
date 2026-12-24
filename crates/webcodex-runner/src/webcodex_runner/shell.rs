@@ -55,6 +55,7 @@ pub(crate) struct PreparedShellProfile {
 /// profile machinery. It contains only the prepared environment snapshot and
 /// resolves the final executable through that snapshot's PATH; no shell layer
 /// is inserted around the child process.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedExecutionEnvironment {
     env_snapshot: HashMap<String, String>,
@@ -127,24 +128,27 @@ mod profiles;
 mod run;
 mod scripts;
 
+#[cfg(test)]
+pub(crate) use commands::shell_quote;
 pub(crate) use commands::{
     configured_explicit_shell_command, configured_prepared_shell_job_command,
-    configured_shell_job_command, explicit_shell_available, shell_quote,
+    configured_shell_job_command, explicit_shell_available,
 };
 use commands::{
     configured_prepared_shell_command, configured_process_command, configured_process_path,
-    configured_shell_command, resolve_process_program,
+    configured_shell_command,
 };
 #[cfg(test)]
 use commands::{powershell_command_text, powershell_init_command_text, POWERSHELL_UTF8_PREAMBLE};
 #[cfg(test)]
 use drains::terminate_and_read_pipes;
 use drains::{terminate_and_collect_pipes, ContinuousPipeDrain};
+#[cfg(test)]
+use environment::is_sensitive_env_key;
 use environment::{
-    apply_env_snapshot, apply_shell_environment, env_lookup, remove_sensitive_env, resolve_dialect,
-    resolved_shell_program, should_inherit_env_key,
+    apply_env_snapshot, apply_shell_environment, base_shell_env, env_lookup, remove_sensitive_env,
+    resolve_dialect, resolved_shell_program, should_inherit_env_key,
 };
-pub(crate) use environment::{base_shell_env, env_keys_equal, is_sensitive_env_key};
 use execution::execute_configured_command;
 #[cfg(test)]
 use execution::spawned_output_failure;

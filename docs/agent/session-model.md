@@ -643,8 +643,8 @@ a selected Plugin still requires `plugin_tool describe` before `call`.
 Session selection uses the explicit selectors in `work_on_project`; a ClientWindow
 or ActionAudit correlation never silently restores a current Workflow Session.
 The retired `durable_current_bindings` ledger member is not a compatibility
-projection: strict import rejects it, as covered by
-[`current_ledger_rejects_retired_top_level_binding_member`](../../crates/webcodex-workflow-session/src/session_lifecycle_tests.rs).
+projection: strict import rejects it, as covered historically by
+`legacy current_ledger_rejects_retired_top_level_binding_member` (`crates/webcodex-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
 
 ### Current lifecycle contract
 
@@ -1198,7 +1198,7 @@ renamed without an explicit compatibility migration:
   values `normal` / `read_only`. A pre-0.4 persisted v2 row containing
   `mode = "inspect"` is malformed under the current enum. The one-time legacy
   import fails atomically; it neither drops only that row nor reinterprets it as
-  `normal`. See [`legacy_inspect_v2_row_rejects_atomic_import`](../../crates/webcodex-workflow-session/src/session_lifecycle_tests.rs).
+  `normal`. See historical `legacy_inspect_v2_row_rejects_atomic_import` (`crates/webcodex-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
 - Error kinds such as `unknown_session_id` and `session_retention_expired`
 
 ### MCP and Runtime API tool surface
@@ -1232,13 +1232,13 @@ Renaming tables, routes, or serialized field names does.
 | Learn whether an accepted command finished | Same Job; `observe_jobs` | A new execution or proof that a failed transport never dispatched |
 | Continue durable Agent work | Exact Agent/Endpoint/Wake or TaskAttempt contract | Inherited Workflow Session, Runner or filesystem access |
 
-Implementation entry points are the
-[Workflow Session crate](../../crates/webcodex-workflow-session/src/lib.rs),
-[Session database](../../crates/webcodex-workflow-session/src/persistence/database.rs),
+Implementation entry points were historically the
+Workflow Session crate (`crates/webcodex-workflow-session/src/lib.rs`, retired in `zxcz-runner` slimming),
+Session database (`crates/webcodex-workflow-session/src/persistence/database.rs`, retired),
 [ClientWindow resolver](../../src/client_window.rs), and
 [Action Audit Session adapter](../../src/action_audit_sessions.rs).
-[SQLite writer tests](../../crates/webcodex-workflow-session/src/store/writer/sqlite_tests.rs)
-and [MCP Window tests](../../src/mcp_tests/http_transport/client_window.rs) exercise
+Historical SQLite writer tests (`crates/webcodex-workflow-session/src/store/writer/sqlite_tests.rs`, retired)
+and [MCP Window tests](../../src/mcp_tests/http_transport/client_window.rs) exercised
 these storage and identity boundaries.
 
 ---

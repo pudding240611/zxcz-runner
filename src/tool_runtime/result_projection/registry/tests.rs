@@ -11,15 +11,7 @@ fn call(name: &str, args: serde_json::Value) -> ToolCall {
 
 #[test]
 fn result_projection_registry_selects_exactly_one_owner_for_each_builtin_family() {
-    let mut calls = vec![
-        call(
-            "read_agent_wait",
-            json!({"wait_id":"wc_agent_wait_1234567890abcdef"}),
-        ),
-        call(
-            "cancel_agent_wait",
-            json!({"wait_id":"wc_agent_wait_1234567890abcdef", "idempotency_key":"cancel"}),
-        ),
+    let calls = vec![
         call(
             "edit_project_files",
             json!({"project":"fixture", "changes":[{"kind":"create","path":"example.rs","content":""}]}),
@@ -27,10 +19,6 @@ fn result_projection_registry_selects_exactly_one_owner_for_each_builtin_family(
         call(
             "run_process",
             json!({"project":"fixture", "executable":"probe"}),
-        ),
-        call(
-            "run_skill_resource",
-            json!({"project":"fixture", "skill_id":"wc_skill_AAAAAAAAAAAAAAAAAAAAAA", "path":"scripts/probe.py", "expected_definition_revision":"0".repeat(64)}),
         ),
         call("run_shell", json!({"project":"fixture", "command":"true"})),
         call(
@@ -42,17 +30,6 @@ fn result_projection_registry_selects_exactly_one_owner_for_each_builtin_family(
             json!({"project":"fixture", "queries":[{"pattern":"needle"}]}),
         ),
     ];
-    // Capture is a pure pre-dispatch operation, not admission. The event payload
-    // is irrelevant here; domain authorization/validation is exercised elsewhere.
-    calls.push(ToolCall::WaitForAgentEvents {
-        agent_id: "wc_dagent_1234567890abcdef".into(),
-        endpoint_id: "wc_endpoint_1234567890abcdef".into(),
-        expected_controller_generation: 1,
-        mode: Default::default(),
-        goal_id: None,
-        events: Vec::new(),
-        idempotency_key: "wait".into(),
-    });
     for call in calls {
         let matches = BUILTIN_RESULT_PROJECTORS
             .projectors

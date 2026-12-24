@@ -36,9 +36,6 @@ pub(super) enum PendingDispatchFence {
     RunnerConfig {
         runner_instance_id: String,
     },
-    Skill {
-        runner_instance_id: String,
-    },
 }
 
 impl PendingDispatchFence {
@@ -70,9 +67,7 @@ impl PendingDispatchFence {
             }
             (Self::Unfenced, operation) => !matches!(
                 operation,
-                RunnerOperation::RunnerInstruction(_)
-                    | RunnerOperation::RunnerConfig(_)
-                    | RunnerOperation::Skill(_)
+                RunnerOperation::RunnerInstruction(_) | RunnerOperation::RunnerConfig(_)
             ),
             (Self::Project(fence), RunnerOperation::File(_)) => {
                 !fence.project_id.is_empty()
@@ -86,8 +81,7 @@ impl PendingDispatchFence {
                 Self::RunnerInstruction { runner_instance_id },
                 RunnerOperation::RunnerInstruction(_),
             )
-            | (Self::RunnerConfig { runner_instance_id }, RunnerOperation::RunnerConfig(_))
-            | (Self::Skill { runner_instance_id }, RunnerOperation::Skill(_)) => {
+            | (Self::RunnerConfig { runner_instance_id }, RunnerOperation::RunnerConfig(_)) => {
                 !runner_instance_id.is_empty()
             }
             _ => false,
@@ -107,7 +101,6 @@ impl PendingDispatchFence {
     ) -> Option<String> {
         if let Err(message) = self.validate_operation(operation) {
             let code = match operation {
-                RunnerOperation::Skill(_) => "stale_runner",
                 RunnerOperation::File(_) => "stale_project",
                 _ => "runner_replaced",
             };
@@ -146,26 +139,6 @@ impl PendingDispatchFence {
                 })
             }
             Self::Project(fence) => fence.rejection(operation, runner),
-            Self::Skill { runner_instance_id } => {
-                let Some(runner) = runner else {
-                    return Some(
-                        "stale_runner: Skill target Runner disappeared before dispatch".into(),
-                    );
-                };
-                if runner.runner_instance_id != *runner_instance_id {
-                    return Some(
-                        "stale_runner: Skill target Runner changed before dispatch".into(),
-                    );
-                }
-                let required = match operation {
-                    RunnerOperation::Skill(operation) => operation.required_capability(),
-                    _ => RunnerFeature::SkillRuntime,
-                };
-                (!runner.runner_features.supports(required)).then(|| format!(
-                    "skill_capability_unavailable: exact Runner no longer advertises {} before dispatch",
-                    required.as_wire_name()
-                ))
-            }
             Self::RunnerInstruction { runner_instance_id } => control_rejection(
                 runner,
                 runner_instance_id,

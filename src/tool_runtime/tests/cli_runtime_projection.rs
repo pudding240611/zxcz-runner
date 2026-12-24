@@ -192,7 +192,7 @@ fn assert_model_evidence_survives_cli(tool: &str, model: &Value, body: &Value) {
         body["result"]["isError"].as_bool(),
         model["success"].as_bool().map(|success| !success)
     );
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         model,
         &crate::mcp::cli_model_output_schema_for_test(tool),
     )
@@ -442,31 +442,17 @@ async fn cli_runtime_files_search_and_execution_snapshots() {
     assert!(cli_text(&details).contains("git_available:"), "{details}");
     snapshot("projects", &projects, f.root.path(), None);
     let mut directory_texts = Vec::new();
-    for (name, tool, extra) in [
-        (
-            "files",
-            "list_project_files",
-            json!({"path":".","limit":20}),
-        ),
-        (
-            "tracked_folded",
-            "list_project_tracked_files",
-            json!({"depth":1,"limit":20}),
-        ),
-        (
-            "tracked_flat",
-            "list_project_tracked_files",
-            json!({"limit":20}),
-        ),
-    ] {
+    for (name, tool, extra) in [(
+        "files",
+        "list_project_files",
+        json!({"path":".","limit":20}),
+    )] {
         let mut arguments = extra;
         arguments["project"] = json!(f.project);
         let body = f.call(tool, arguments).await;
         assert_eq!(body["result"]["isError"], false, "{body}");
         snapshot(name, &body, f.root.path(), None);
-        if name != "tracked_flat" {
-            directory_texts.push(cli_text(&body).to_owned());
-        }
+        directory_texts.push(cli_text(&body).to_owned());
     }
     let search = f
         .call(
@@ -489,22 +475,6 @@ async fn cli_runtime_files_search_and_execution_snapshots() {
         assert!(cli_text(&search).contains(evidence), "{evidence}: {search}");
     }
     snapshot("search_context", &search, f.root.path(), None);
-    let compound = f
-        .call(
-            "search_file_context",
-            json!({
-                "project":f.project,
-                "queries":[{"pattern":"needle","pattern_mode":"literal","path":"src","limit":5}],
-                "read_before":1,"read_after":1,"max_reads":2,"with_line_numbers":true
-            }),
-        )
-        .await;
-    assert_eq!(compound["result"]["isError"], false, "{compound}");
-    for evidence in ["src/sample.txt", "needle 中文", "read_revision"] {
-        assert!(cli_text(&compound).contains(evidence), "{compound}");
-    }
-    snapshot("search_file_context", &compound, f.root.path(), None);
-
     for (name, command, is_error, evidence) in [
         ("shell_success", "printf 'hello\\n'", false, "hello"),
         (
@@ -748,82 +718,6 @@ async fn update_job(
         })
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn cli_runtime_job_start_observation_and_partial_failure_snapshots() {
-    let f = Fixture::new("cli-runtime-jobs", true).await;
-    let (model, started) = crate::mcp::cli_call_with_model_for_test(
-        &f.runtime,
-        "run_job",
-        json!({"project":f.project,"command":"printf 'first\\n中文\\nlast\\n'","timeout_secs":30}),
-        &auth_context(None, true),
-    )
-    .await;
-    assert_model_evidence_survives_cli("run_job", &model, &started);
-    assert_eq!(started["result"]["isError"], false, "{started}");
-    let request = wait_for_patch_agent_request(&f.runtime, f.client).await;
-    assert_eq!(request.kind, "start_job");
-    let job = request.job_id.as_deref().unwrap();
-    assert!(cli_text(&started).contains(job), "{started}");
-    let calls = recovery_calls(&started);
-    assert_eq!(calls.len(), 1, "{started}");
-    assert_call_parses(&calls[0]);
-    assert_eq!(calls[0]["tool"], "observe_jobs");
-    assert_eq!(calls[0]["arguments"]["items"][0]["job_id"], job);
-    snapshot("job_started", &started, f.root.path(), Some(job));
-
-    update_job(&f, &request, "running", false, None).await;
-    let baseline = f
-        .call("observe_jobs", json!({"items":[{"job_id":job}]}))
-        .await;
-    assert_eq!(baseline["result"]["isError"], false, "{baseline}");
-    assert!(cli_text(&baseline).contains("running"), "{baseline}");
-    snapshot("job_running", &baseline, f.root.path(), Some(job));
-
-    let completion = run_runner_shell_request_locally(&request);
-    assert_eq!(completion.0, 0);
-    update_job(&f, &request, "completed", true, Some(completion)).await;
-    let completed = f
-        .call(
-            "observe_jobs",
-            json!({
-                "items":[{"job_id":job}],"tail_lines":1
-            }),
-        )
-        .await;
-    assert!(cli_text(&completed).contains("last"), "{completed}");
-    assert!(
-        cli_text(&completed).contains("stdout_truncated: true"),
-        "{completed}"
-    );
-    snapshot(
-        "job_completed_truncated",
-        &completed,
-        f.root.path(),
-        Some(job),
-    );
-
-    let partial = f
-        .call(
-            "observe_jobs",
-            json!({
-                "items":[{"job_id":"missing-job"},{"job_id":job}],"tail_lines":1
-            }),
-        )
-        .await;
-    assert_eq!(partial["result"]["isError"], false, "{partial}");
-    for evidence in ["missing-job", "unknown_job", job, "completed", "last"] {
-        assert!(cli_text(&partial).contains(evidence), "{partial}");
-    }
-    snapshot("jobs_partial_unknown", &partial, f.root.path(), Some(job));
-    assert!(
-        !cli_text(&partial).lines().any(|line| line.trim() == "null"),
-        "{partial}"
-    );
-    assert!(probe_patch_agent_request(&f.runtime, f.client)
-        .await
-        .is_none());
 }
 
 #[tokio::test]

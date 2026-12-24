@@ -252,7 +252,7 @@ pub fn tool_metadata(name: &str) -> ToolMetadata {
 mod tests {
     use super::*;
     use crate::known_tool_names;
-    use webcodex_core::authority::{SCOPE_JOB_RUN, SCOPE_PROJECT_WRITE, SCOPE_RUNTIME_READ};
+    use webcodex_core::authority::{SCOPE_JOB_RUN, SCOPE_PROJECT_WRITE};
 
     #[test]
     fn tool_metadata_covers_all_known_tools() {
@@ -294,36 +294,17 @@ mod tests {
     }
 
     #[test]
-    fn tool_metadata_start_session_is_workflow_mutation_without_new_approval() {
-        let metadata = lookup_tool_metadata("start_session").unwrap();
-        assert_eq!(metadata.provider_id, TOOL_PROVIDER_CONTROL);
-        assert_eq!(metadata.effect, ToolEffect::Mutate);
-        assert_eq!(metadata.risk, ToolRisk::WorkflowManage);
-        assert_eq!(metadata.approval, ToolApprovalPolicy::None);
-        assert_eq!(metadata.idempotency, ToolIdempotency::NonIdempotent);
-        assert_eq!(
-            metadata.authority,
-            ToolAuthorityPolicy::Require(SCOPE_RUNTIME_READ)
-        );
-        assert!(!metadata.requires_project);
-    }
-
-    #[test]
     fn tool_metadata_write_tools_are_project_write() {
         for name in [
             "write_project_file",
             "edit_project_files",
             "apply_patch",
             "delete_project_files",
-            "save_project_artifact",
-            "begin_artifact_upload",
-            "upload_artifact_chunk",
-            "finish_artifact_upload",
-            "abort_artifact_upload",
             "restore_git_paths",
             "discard_untracked",
             "register_project",
             "unregister_project",
+            "unregister_projects",
             "create_project",
         ] {
             let metadata = lookup_tool_metadata(name).unwrap();

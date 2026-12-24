@@ -512,16 +512,11 @@ mod tests {
         for (tool, class) in [
             ("edit_project_files", Edit),
             ("run_shell", Shell),
-            ("import_host_files", Artifact),
             ("read_git_log", Git),
             ("read_files", Context),
             ("get_runtime_status", Report),
             ("check_workspace_hygiene", Report),
             ("run_process", Job),
-            ("load_skill", Report),
-            ("run_skill_resource", Command),
-            ("read_memory", Report),
-            ("set_memory", Command),
         ] {
             assert_eq!(audit_class_for_runtime_tool(tool), Some(class), "{tool}");
         }

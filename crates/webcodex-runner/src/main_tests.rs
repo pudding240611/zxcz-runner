@@ -137,7 +137,6 @@ fn test_config(project_registry_dir: PathBuf) -> RunnerConfig {
         max_concurrent_jobs: None,
         policy: unrestricted_test_policy(),
         shell: ShellConfig::default(),
-        skills: crate::webcodex_runner::config::SkillsConfig::default(),
         instructions: crate::webcodex_runner::config::InstructionsConfig::default(),
         transport: None,
         websocket_connect_timeout_secs: default_websocket_connect_timeout_secs(),
@@ -153,6 +152,10 @@ fn retired_phase3_capabilities_are_advertised_false() {
     assert!(!capabilities.project_format_go_v1);
     assert!(!capabilities.browser_user_handoff);
     assert!(!capabilities.computer_pointer_control);
+    assert!(!capabilities.skill_runtime);
+    assert!(!capabilities.skill_resource_metadata);
+    assert!(!capabilities.skill_resource_execution);
+    assert!(!capabilities.skill_management);
     assert!(!capabilities.lsp_read_only_navigation);
     assert!(!capabilities.persistent_shell);
     assert!(!capabilities.ssh_shell);

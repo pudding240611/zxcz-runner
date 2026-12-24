@@ -4,13 +4,11 @@ use super::super::jobs::{command_preview, process_preview};
 use super::super::validation::validate_run_request;
 use super::*;
 use crate::RunnerFeatureSet;
-use webcodex_core::runner_operation::{
-    RunnerJobProcessOperation, RunnerJobShellOperation, RunnerJobSkillResourceOperation,
-};
+use webcodex_core::runner_operation::{RunnerJobProcessOperation, RunnerJobShellOperation};
 use webcodex_core::runner_protocol::{
     validate_process_argv, ShellJobCodexMetadata, ShellJobContext, ShellRunRequest,
     PROCESS_CWD_MAX_BYTES, PROCESS_STDIN_MAX_BYTES, PROCESS_TIMEOUT_MAX_SECS,
-    STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS, STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS,
+    STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS,
 };
 
 /// An internal start request. HTTP operation DTOs are adapted at their boundary;
@@ -95,10 +93,6 @@ pub enum JobStartExecution {
         stdin: Option<String>,
         correlation: JobValidationCorrelation,
     },
-    SkillResource {
-        request: RunnerSkillExecutionRequest,
-        correlation: JobValidationCorrelation,
-    },
 }
 
 pub(super) struct JobStartPlan {
@@ -156,21 +150,6 @@ impl JobStartPlan {
                 .map_err(ExecutionAdmissionError::invalid_request)?;
                 process_preview(&process.executable, process.args.iter().map(String::as_str))
             }
-            JobStartExecution::SkillResource { request, .. } => {
-                request.validate().map_err(|error| {
-                    ExecutionAdmissionError::invalid_request(format!(
-                        "invalid Runner Skill execution request: {error}"
-                    ))
-                })?;
-                validate_structured_job_common(
-                    normalized_job_cwd.as_deref(),
-                    None,
-                    timeout_secs,
-                    STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
-                )
-                .map_err(ExecutionAdmissionError::invalid_request)?;
-                format!("trusted Skill resource {}", request.path)
-            }
         };
         Ok(Self {
             client_id,
@@ -199,7 +178,6 @@ impl JobStartPlan {
         match self.execution {
             JobStartExecution::Shell { .. } => "shell",
             JobStartExecution::Process { .. } => "run_process",
-            JobStartExecution::SkillResource { .. } => "run_skill_resource",
         }
     }
 
@@ -212,8 +190,7 @@ impl JobStartPlan {
         } = self;
         let cwd = context.cwd.clone();
         let correlation = match &execution {
-            JobStartExecution::Process { correlation, .. }
-            | JobStartExecution::SkillResource { correlation, .. } => correlation.clone(),
+            JobStartExecution::Process { correlation, .. } => correlation.clone(),
             JobStartExecution::Shell { .. } => JobValidationCorrelation::default(),
         };
         let mut operation = match execution {
@@ -235,15 +212,6 @@ impl JobStartPlan {
                     cwd,
                     process,
                     stdin,
-                    timeout_secs,
-                    context,
-                })
-            }
-            JobStartExecution::SkillResource { request, .. } => {
-                RunnerJobOperation::StartSkillResource(RunnerJobSkillResourceOperation {
-                    job_id,
-                    cwd,
-                    request,
                     timeout_secs,
                     context,
                 })
@@ -298,15 +266,6 @@ impl JobStartPlan {
                 "capability_unavailable: runner {client_id} does not support structured_execution_jobs"
             ),
         );
-        if matches!(self.execution, Execution::SkillResource { .. }) {
-            required.capability(
-                true,
-                RunnerFeature::SkillResourceExecution,
-                format!(
-                    "capability_unavailable: runner {client_id} does not support skill_resource_execution"
-                ),
-            );
-        }
         required
     }
 }

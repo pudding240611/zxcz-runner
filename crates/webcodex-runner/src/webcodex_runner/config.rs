@@ -24,8 +24,6 @@ pub(crate) const CLIENT_PROFILE_ERROR: &str =
 pub(crate) const DEFAULT_MAX_CONCURRENT_JOBS: usize = 32;
 pub(crate) const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_SECS: u64 = 5;
 
-pub(crate) const MAX_CONFIGURED_SKILL_ROOTS: usize = 16;
-pub(crate) const MAX_CONFIGURED_SKILL_ROOT_PATH_BYTES: usize = 4096;
 pub(crate) const MAX_CONFIGURED_INSTRUCTION_FILES: usize = 16;
 pub(crate) const MAX_CONFIGURED_INSTRUCTION_PATH_BYTES: usize = 4096;
 
@@ -77,11 +75,6 @@ fn validate_managed_worktree_root_config(policy: &RunnerPolicy) -> Result<(), St
     Ok(())
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-pub(crate) struct SkillsConfig {
-    #[serde(default)]
-    pub(crate) roots: Vec<PathBuf>,
-}
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RunnerConfig {
     pub(crate) server_url: String,
@@ -112,8 +105,6 @@ pub(crate) struct RunnerConfig {
     pub(crate) max_concurrent_jobs: Option<usize>,
     #[serde(default)]
     pub(crate) policy: RunnerPolicy,
-    #[serde(default)]
-    pub(crate) skills: SkillsConfig,
     #[serde(default)]
     pub(crate) instructions: InstructionsConfig,
     /// Transport selection: `"websocket"` (default), `"polling"`, `"quic"`,
@@ -321,7 +312,6 @@ pub(crate) struct HotRunnerConfig {
     pub(crate) max_concurrent_jobs: usize,
     pub(crate) policy: RunnerPolicy,
     pub(crate) shell: ShellConfig,
-    pub(crate) skills: SkillsConfig,
     pub(crate) instructions: InstructionsConfig,
     pub(crate) external_tools: Arc<ExternalToolRouter>,
     reload_status: Mutex<RunnerConfigReloadStatus>,
@@ -334,7 +324,6 @@ impl HotRunnerConfig {
             max_concurrent_jobs: max_concurrent_jobs(cfg),
             policy: cfg.policy.clone(),
             shell: cfg.shell.clone(),
-            skills: cfg.skills.clone(),
             instructions: cfg.instructions.clone(),
             external_tools: Arc::new(ExternalToolRouter::new()),
             reload_status: Mutex::new(status),
@@ -404,10 +393,7 @@ impl ReloadableRunnerConfig {
         &self.stopping
     }
 
-    pub(crate) fn client_id(&self) -> &str {
-        &self.startup.client_id
-    }
-
+    #[cfg(test)]
     pub(crate) fn server_url(&self) -> &str {
         &self.startup.server_url
     }
@@ -618,16 +604,8 @@ fn reload_error_diagnostic(
 ) {
     const OUT_OF_RANGE_FIELDS: &[(&str, RunnerConfigErrorField)] = &[
         (
-            "skills.roots may contain at most ",
-            RunnerConfigErrorField::SkillsRoots,
-        ),
-        (
             "instructions.files may contain at most ",
             RunnerConfigErrorField::InstructionsFiles,
-        ),
-        (
-            "skills.roots entries must be non-empty paths of at most ",
-            RunnerConfigErrorField::SkillsRoots,
         ),
         (
             "instructions.files entries must be non-empty paths of at most ",
@@ -644,15 +622,6 @@ fn reload_error_diagnostic(
     {
         return (
             Some(RunnerConfigErrorField::InstructionsFiles),
-            Some(RunnerConfigErrorReason::InvalidPath),
-        );
-    }
-    if error.starts_with("skills.roots entries must be absolute paths")
-        || error.starts_with("skills.roots contains an unsupported Windows path namespace")
-        || error.starts_with("skills.roots contains duplicate path identities")
-    {
-        return (
-            Some(RunnerConfigErrorField::SkillsRoots),
             Some(RunnerConfigErrorReason::InvalidPath),
         );
     }
@@ -716,7 +685,7 @@ pub(crate) fn restart_required_fields(
     macro_rules! classify {
         ($($field:ident),+ $(,)?) => {{
             let RunnerConfig {
-                server_url_override: _, max_concurrent_jobs: _, policy: _, shell: _, skills: _, instructions: _,
+                server_url_override: _, max_concurrent_jobs: _, policy: _, shell: _, instructions: _,
                 $($field: _),+
             } = candidate;
             [$((stringify!($field), startup.$field != candidate.$field)),+]
@@ -820,8 +789,7 @@ pub(crate) fn default_config_path() -> Result<PathBuf, String> {
     }
     let system_dir = PathBuf::from(DEFAULT_SYSTEM_CONFIG_DIR);
     if system_dir != user_dir {
-        if let Some(path) =
-            webcodex_runner_config::paths::existing_runner_config_path(&system_dir)?
+        if let Some(path) = webcodex_runner_config::paths::existing_runner_config_path(&system_dir)?
         {
             return Ok(path);
         }
@@ -1113,7 +1081,6 @@ pub(crate) fn load_config_with_server_url(
         return Err("websocket_connect_timeout_secs must be > 0".to_string());
     }
     validate_max_concurrent_jobs(cfg.max_concurrent_jobs)?;
-    validate_skills_config(&cfg.skills)?;
     validate_instructions_config(&cfg.instructions)?;
     if let Some(host_context) = cfg.host_context.take() {
         cfg.host_context = Some(host_context.normalized()?);
@@ -1162,7 +1129,7 @@ pub(crate) fn load_config_with_server_url(
     Ok(cfg)
 }
 
-pub(crate) fn configured_skill_root_identity(root: &Path) -> String {
+pub(crate) fn configured_path_identity(root: &Path) -> String {
     let lexical = root.components().collect::<PathBuf>();
     webcodex_runner_config::paths::normalize_path_identity(&lexical)
 }
@@ -1193,43 +1160,9 @@ fn validate_instructions_config(config: &InstructionsConfig) -> Result<(), Strin
                     .to_string(),
             );
         }
-        let identity = configured_skill_root_identity(path);
+        let identity = configured_path_identity(path);
         if !identities.insert(identity) {
             return Err("instructions.files contains duplicate path identities".to_string());
-        }
-    }
-    Ok(())
-}
-
-fn validate_skills_config(config: &SkillsConfig) -> Result<(), String> {
-    use std::collections::HashSet;
-
-    if config.roots.len() > MAX_CONFIGURED_SKILL_ROOTS {
-        return Err(format!(
-            "skills.roots may contain at most {MAX_CONFIGURED_SKILL_ROOTS} entries"
-        ));
-    }
-    let mut identities = HashSet::with_capacity(config.roots.len());
-    for root in &config.roots {
-        let text = root.to_string_lossy();
-        if text.is_empty()
-            || text.len() > MAX_CONFIGURED_SKILL_ROOT_PATH_BYTES
-            || text.contains('\0')
-        {
-            return Err(format!(
-                "skills.roots entries must be non-empty paths of at most {MAX_CONFIGURED_SKILL_ROOT_PATH_BYTES} bytes"
-            ));
-        }
-        if !root.is_absolute()
-            || webcodex_runner_config::paths::project_path_has_parent_traversal(root)
-        {
-            return Err(
-                "skills.roots entries must be absolute paths without parent traversal".to_string(),
-            );
-        }
-        let identity = configured_skill_root_identity(root);
-        if !identities.insert(identity) {
-            return Err("skills.roots contains duplicate path identities".to_string());
         }
     }
     Ok(())

@@ -1,4 +1,3 @@
-use crate::tool_runtime::sessions::{SessionEvent, SessionSummary};
 use serde_json::Value;
 
 pub(in crate::tool_runtime::tests) fn output_has_file(output: &Value, path: &str) -> bool {
@@ -22,23 +21,6 @@ pub(in crate::tool_runtime::tests) fn preview_for_path<'a>(
             panic!(
                 "missing preview for {path}: {}",
                 output["untracked_previews"]
-            )
-        })
-}
-
-pub(in crate::tool_runtime::tests) fn finished_event<'a>(
-    summary: &'a SessionSummary,
-    tool_name: &str,
-) -> &'a SessionEvent {
-    summary
-        .events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == tool_name)
-        .unwrap_or_else(|| {
-            panic!(
-                "missing finished event for {tool_name}: {:?}",
-                summary.events
             )
         })
 }

@@ -28,8 +28,7 @@ pub(super) fn job_prestart_lifecycle(
         | RunnerJobOperation::StartProcess(_)
         | RunnerJobOperation::StartInteractiveProcess(_)
         | RunnerJobOperation::StartDetachedProcess(_)
-        | RunnerJobOperation::StartScript(_)
-        | RunnerJobOperation::StartSkillResource(_) => Some(ShellCommandExecutionState::NotStarted),
+        | RunnerJobOperation::StartScript(_) => Some(ShellCommandExecutionState::NotStarted),
         RunnerJobOperation::StartValidation(_) | RunnerJobOperation::Stop { .. } => None,
     }
 }
@@ -48,7 +47,6 @@ pub(crate) fn decode_failure_prestart_lifecycle(
             | "start_interactive_process_job"
             | "start_detached_process_job"
             | "start_script_job"
-            | "start_skill_resource_job"
     )
     .then_some(ShellCommandExecutionState::NotStarted)
 }

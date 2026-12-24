@@ -6,24 +6,20 @@ use std::time::Duration;
 use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Value};
 
-use webcodex_core::runtime_contract::DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES;
-
 use super::super::helpers::{
     decode_git_quoted_path, shell_escape_simple, validate_project_relative_path,
 };
-use super::super::tool_result::{SuggestedToolCall, ToolResult};
+use super::super::tool_result::ToolResult;
 use super::super::ToolRuntime;
 use super::diff_hunks::{
     git_diff_file_hunk_count, git_diff_files_have_omitted_lines,
     git_diff_hunks_files_include_secret, parse_git_diff_hunks, sparsify_complete_diff_files,
-    DEFAULT_MAX_HUNKS, DEFAULT_MAX_HUNK_LINES, MAX_MAX_HUNK_LINES,
 };
 use super::shared::{
     parse_optional_bool, parse_optional_usize, parse_status_result_field, strip_wire_lf,
     take_wire_block,
 };
 use crate::runner_protocol::ShellRunRequest;
-use crate::tool_runtime::sessions::{SessionEvent, SessionSummary};
 
 #[cfg(test)]
 pub(crate) const SHOW_CHANGES_SENTINEL: &str = "@@WEBCODEX_SHOW_CHANGES_SEP@@";
@@ -2014,53 +2010,13 @@ fn push_unique_action(actions: &mut Vec<String>, action: &str) {
     }
 }
 
-pub(crate) fn apply_show_changes_session(
-    output: &mut Value,
-    session_id: Option<&str>,
-    summary: Option<SessionSummary>,
-    recent_events_limit: Option<usize>,
-) {
-    let Some(session_id) = session_id else {
-        output["session"] = Value::Null;
-        set_show_changes_verdict(output);
-        return;
-    };
-    let session_signals = match summary {
-        Some(summary) => {
-            let changed_paths = session_changed_paths(&summary.events);
-            let recent_events = recent_events_limit.filter(|limit| *limit > 0).map(|limit| {
-                let start = summary.events.len().saturating_sub(limit);
-                summary.events[start..]
-                    .iter()
-                    .map(show_changes_session_event)
-                    .collect::<Vec<_>>()
-            });
-            let signals = SessionActionSignals {
-                failed: summary.counts.failed > 0,
-                write_like: summary.counts.write_like > 0,
-                shell_like: summary.counts.shell_like > 0,
-            };
-            output["session"] = json!({
-                "found": true,
-                "session_id": summary.session_id,
-                "project": summary.project,
-                "title": summary.title,
-                "created_at": summary.created_at,
-                "updated_at": summary.updated_at,
-                "counts": summary.counts,
-                "changed_paths": changed_paths,
-                "signals": {
-                    "failed": signals.failed,
-                    "write_like": signals.write_like,
-                    "shell_like": signals.shell_like,
-                },
-            });
-            if let Some(recent_events) = recent_events {
-                output["session"]["recent_events"] = json!(recent_events);
-            }
-            Some(signals)
-        }
+pub(crate) fn apply_show_changes_session(output: &mut Value, session_id: Option<&str>) {
+    match session_id {
         None => {
+            output["session"] = Value::Null;
+            set_show_changes_verdict(output);
+        }
+        Some(session_id) => {
             output["session"] = json!({
                 "found": false,
                 "session_id": session_id,
@@ -2073,10 +2029,9 @@ pub(crate) fn apply_show_changes_session(
                     "message": "session not found",
                 }));
             }
-            None
+            refresh_show_changes_suggestions(output, None);
         }
-    };
-    refresh_show_changes_suggestions(output, session_signals);
+    }
 }
 
 fn refresh_show_changes_suggestions(output: &mut Value, session: Option<SessionActionSignals>) {
@@ -2229,7 +2184,7 @@ fn set_show_changes_verdict(output: &mut Value) {
         push_unique_reason(&mut warning_reasons, "diff_protected_paths_omitted");
         push_unique_action(
             &mut actions,
-            "protected or unverifiable file diffs were omitted; if further review is needed, call read_git_diff_hunks with explicitly selected ordinary paths",
+            "protected or unverifiable file diffs were omitted; if further review is needed, call review_changes with explicitly selected ordinary paths",
         );
     }
     // A whole-worktree handoff would include the refused files again. Preserve
@@ -2253,53 +2208,22 @@ fn set_show_changes_verdict(output: &mut Value) {
             .iter()
             .any(|reason| matches!(*reason, "diff_hunk_count_limit" | "diff_byte_budget"));
         let hunk_line_truncated = diff_truncation_reasons.contains(&"diff_hunk_line_limit");
-        // show_changes currently reports line truncation at the aggregate diff
-        // level, not as authoritative per-hunk provenance. Keep whole-worktree
-        // scope rather than guessing which returned path owns the omitted lines.
-        let suggested_paths: Vec<String> = Vec::new();
-        let suggested_max_hunk_lines = if hunk_line_truncated {
-            MAX_MAX_HUNK_LINES
-        } else {
-            DEFAULT_MAX_HUNK_LINES
-        };
-        let project = output
-            .get("project")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let canonical_recovery_call = SuggestedToolCall::mechanically_followable(
-            "read_git_diff_hunks",
-            json!({
-                "project": project,
-                "cached": false,
-                "paths": suggested_paths,
-                "max_hunks": DEFAULT_MAX_HUNKS,
-                "max_hunk_lines": suggested_max_hunk_lines,
-                "max_page_bytes": DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES,
-            }),
-        )
-        .to_value();
-        output["diff_review_handoff"] = json!({
-            "next_call": canonical_recovery_call,
-        });
         push_unique_reason(&mut warning_reasons, "truncated_by_limit");
         push_unique_action(
             &mut actions,
-            "continue the diff review with read_git_diff_hunks; use paths to narrow scope when useful",
+            "continue the diff review with review_changes; use paths to narrow scope when useful",
         );
         if page_truncated {
             push_unique_action(
                 &mut actions,
-                "follow read_git_diff_hunks recovery.later_hunks.next_call while has_more=true",
+                "follow review_changes continuation while diff.has_more=true",
             );
-        }
-        if hunk_line_truncated {
+        } else if hunk_line_truncated {
             push_unique_action(
                 &mut actions,
-                "follow read_git_diff_hunks recovery.current_hunk.next_call; after the fresh handoff observation it may use bounded refinement or an exact hunk-fragment continuation",
+                "call review_changes with a larger max_hunk_lines or follow its continuation while diff.has_more=true",
             );
         }
-    } else if let Some(object) = output.as_object_mut() {
-        object.remove("diff_review_handoff");
     }
 
     let untracked_previews_truncated = output
@@ -2452,47 +2376,6 @@ fn push_unique_reason(reasons: &mut Vec<&'static str>, reason: &'static str) {
     if !reasons.iter().any(|existing| existing == &reason) {
         reasons.push(reason);
     }
-}
-
-fn session_changed_paths(events: &[SessionEvent]) -> Vec<String> {
-    let mut paths = Vec::new();
-    for event in events {
-        for path in &event.changed_paths {
-            let path = path.trim();
-            if !path.is_empty() && !paths.iter().any(|existing| existing == path) {
-                paths.push(path.to_string());
-            }
-        }
-    }
-    paths
-}
-
-fn show_changes_session_event(event: &SessionEvent) -> Value {
-    json!({
-        "event_id": event.event_id,
-        "kind": event.kind,
-        "timestamp": event.timestamp,
-        "transport": event.transport,
-        "tool_name": event.tool_name,
-        "project": event.project,
-        "resolved_project": event.resolved_project,
-        "risk_class": event.risk_class,
-        "read_like": event.read_like,
-        "write_like": event.write_like,
-        "shell_like": event.shell_like,
-        "git_like": event.git_like,
-        "change_summary_like": event.change_summary_like,
-        "started_at": event.started_at,
-        "finished_at": event.finished_at,
-        "status": event.status,
-        "exit_code": event.exit_code,
-        "failure_kind": event.failure_kind,
-        "duration_ms": event.duration_ms,
-        "error_kind": event.error_kind,
-        "error_message_summary": event.error_message_summary,
-        "changed_paths": event.changed_paths,
-        "job_id": event.job_id,
-    })
 }
 
 impl ToolRuntime {
@@ -2657,6 +2540,7 @@ impl ToolRuntime {
 
     /// Passive card refresh is metadata-only; file content is explicitly lazy.
     /// Keep the shared safe configuration and do not record a Session.
+    #[cfg(test)]
     pub(in crate::tool_runtime) async fn workspace_metadata_for_presentation(
         &self,
         project: String,
@@ -2749,8 +2633,8 @@ set +e
         include_diff: bool,
         max_hunks: usize,
         max_hunk_lines: usize,
-        recent_events_limit: usize,
-        session_summary_limit: usize,
+        _recent_events_limit: usize,
+        _session_summary_limit: usize,
         output: super::super::shell::ProjectCommandOutput,
     ) -> ToolResult {
         let frames = split_show_changes_stdout(&output.stdout, include_diff);
@@ -2773,14 +2657,7 @@ set +e
                 include_diff,
                 status_observation,
             );
-            let session_summary =
-                session_id.and_then(|id| self.sessions.summary(id, Some(session_summary_limit)));
-            apply_show_changes_session(
-                &mut payload,
-                session_id,
-                session_summary,
-                (recent_events_limit > 0).then_some(recent_events_limit),
-            );
+            apply_show_changes_session(&mut payload, session_id);
             return ToolResult::ok(payload);
         }
         let status_observed = status_observation.status_observed();
@@ -2805,14 +2682,7 @@ set +e
             payload["untracked_previews"] = json!(previews);
             payload["untracked_previews_truncated"] = json!(truncated);
         }
-        let session_summary =
-            session_id.and_then(|id| self.sessions.summary(id, Some(session_summary_limit)));
-        apply_show_changes_session(
-            &mut payload,
-            session_id,
-            session_summary,
-            (recent_events_limit > 0).then_some(recent_events_limit),
-        );
+        apply_show_changes_session(&mut payload, session_id);
         // Success requires the command/result envelope, status, diff-stat, and
         // (when requested) full diff inspections all to be proven successful.
         // `transport_safe` is a legacy field name: it describes bounded

@@ -3,11 +3,11 @@ use crate::runner_protocol::{
     RunnerPolicySummary, RunnerResultPayload, ShellCommandExecutionState,
 };
 use response::{mcp_runtime_tool_result_fallback, McpToolResultPresentation};
+use std::time::Duration;
 #[path = "structured_failure/client_contract.rs"]
 mod client_contract;
 #[path = "structured_failure/diagnostics.rs"]
 mod diagnostics;
-use webcodex_core::mcp_gateway::McpGatewayProvider;
 
 fn client_meta(name: &str, version: &str) -> Value {
     json!({"io.modelcontextprotocol/clientInfo": {"name": name, "version": version}})
@@ -191,89 +191,17 @@ async fn http_openai_protocol_errors_remain_jsonrpc_errors() {
     }
 }
 
-#[test]
-fn resource_failure_fallbacks_use_canonical_presentation_policy() {
-    for policy in [
-        McpToolResultPresentation::Standard,
-        McpToolResultPresentation::OpenAiStructuredFailureCompat,
-    ] {
-        let failed = || {
-            ToolResult::err_with_output(
-                "snapshot unavailable",
-                json!({"execution_state": "outcome_unknown", "recovery": "inspect state"}),
-            )
-        };
-        let expected = mcp_runtime_tool_result_fallback(failed(), false, policy);
-        assert_eq!(
-            mcp_artifact_export_tool_result(
-                failed(),
-                McpArtifactExportCallerBinding::Bootstrap,
-                false,
-                policy
-            ),
-            expected
-        );
-        for tool in [
-            "computer_observe",
-            "observe_browser",
-            "read_project_artifact_chunk",
-        ] {
-            assert_eq!(
-                mcp_runtime_tool_result_with_snapshot_resource(
-                    tool,
-                    true,
-                    failed(),
-                    None,
-                    false,
-                    policy,
-                ),
-                expected
-            );
-            let invalid_image = mcp_runtime_tool_result_with_snapshot_resource(
-                tool,
-                true,
-                ToolResult::ok(json!({})),
-                None,
-                false,
-                policy,
-            );
-            assert_eq!(invalid_image["structuredContent"]["success"], false);
-            assert_eq!(
-                invalid_image["isError"],
-                policy == McpToolResultPresentation::Standard
-            );
-        }
-        let invalid_export = mcp_artifact_export_tool_result(
-            ToolResult::ok(json!({})),
-            McpArtifactExportCallerBinding::Bootstrap,
-            false,
-            policy,
-        );
-        assert_eq!(invalid_export["structuredContent"]["success"], false);
-        assert_eq!(
-            invalid_export["isError"],
-            policy == McpToolResultPresentation::Standard
-        );
-    }
-}
-
 #[tokio::test]
-async fn gateway_and_app_canonical_failures_use_request_presentation() {
-    let (_tmp, db) = test_db();
-    let runtime = workflow_runtime().with_communication_database(db);
+async fn gateway_canonical_failures_use_request_presentation() {
+    let runtime = test_runtime();
     let mut auth = crate::auth::AuthContext::new(crate::auth::AuthKind::Bootstrap);
     auth.is_bootstrap = true;
     for call_params in [
         adaptive_runtime_gateway_params(
-            "show_changes",
+            "read_workspace_changes",
             json!({"project": "agent:missing:missing"}),
         ),
         adaptive_runtime_gateway_params("unknown_target", json!({})),
-        json!({"name": "sync_goal_plan", "arguments": {"goal_id": "wc_goal_AAAAAAAAAAAAAAAA"}}),
-        json!({"name": "get_agent_continuation_state", "arguments": {
-            "agent_id": "wc_dagent_AAAAAAAAAAAAAAAA", "endpoint_id": "wc_endpoint_AAAAAAAAAAAAAAAA",
-            "expected_controller_generation": 1, "binding_id": "wc_host_binding_AAAAAAAAAAAAAAAAAAAAAA"
-        }}),
     ] {
         let mut baseline = None;
         for client in ["generic-test-client", "openai-mcp"] {
@@ -285,7 +213,6 @@ async fn gateway_and_app_canonical_failures_use_request_presentation() {
                 rpc("tools/call", Some(json!(1)), params),
                 Some(&auth),
                 McpProtocolEra::Stateless2026,
-                HostFileImportTrust::Untrusted,
                 None,
                 None,
                 None,
@@ -336,11 +263,6 @@ async fn register_failure_runner_with_resource_links(
                 hostname: None,
                 host_context: None,
                 policy: Some(RunnerPolicySummary {
-                    mcp_gateway_providers: Some(vec![McpGatewayProvider {
-                        provider_id: "probe-provider".into(),
-                        provider_instance_id: "provider-inst".into(),
-                        name: "Probe".into(),
-                    }]),
                     ..Default::default()
                 }),
                 capabilities: RunnerCapabilities {
@@ -622,7 +544,7 @@ async fn http_mcp_execution_compaction_keeps_sparse_serialization() {
         assert!(result["output"].get("execution_state").is_none());
         assert!(result["output"].get("command_completed").is_none());
         assert_eq!(result["output"]["stdout_tail"], "output witness");
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             result,
             &crate::tool_runtime::registry::output_schema_for_tool(tool),
         )

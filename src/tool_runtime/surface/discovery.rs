@@ -2,17 +2,22 @@
 //! This is selection metadata only: no aliases, schema expansion, or authority.
 use webcodex_tool_contracts::registry::ToolDescriptor;
 
+#[cfg(test)]
 const TASK_QUERY_MAX_CHARS: usize = 2048;
+#[cfg(test)]
 const TASK_QUERY_MAX_ASCII_TERMS: usize = 64;
+#[cfg(test)]
 const TASK_MAX_CHINESE_HITS: usize = 64;
 
 /// Bounded lexical evidence for ordering already-admitted startup catalog rows.
 /// Names take precedence over descriptions at the caller; neither grants authority.
+#[cfg(test)]
 pub(crate) struct TaskRelevance {
     query: String,
     ascii_terms: Vec<String>,
 }
 
+#[cfg(test)]
 impl TaskRelevance {
     pub(crate) fn new(instruction: &str) -> Self {
         let query = instruction
@@ -104,6 +109,7 @@ impl TaskRelevance {
     }
 }
 
+#[cfg(test)]
 fn is_han(ch: char) -> bool {
     matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
 }

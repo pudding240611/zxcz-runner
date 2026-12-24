@@ -20,25 +20,15 @@ pub fn shared_output_schema_for_tool(name: &str) -> Cow<'static, Value> {
     }
 }
 
-mod agent_tasks;
-mod agent_waits;
-mod artifacts;
-mod coding_tasks;
 mod common;
-mod communication;
 mod discovery;
 mod edits;
 mod files;
 mod git;
-mod goals;
 mod hygiene;
 mod jobs;
-mod memory;
 mod projects;
-mod resource_references;
 mod runner_config;
-mod sessions;
-mod skills;
 
 use common::default_output_schema;
 pub use common::{
@@ -46,21 +36,6 @@ pub use common::{
 };
 
 fn base_output_schema_for_tool(name: &str) -> Value {
-    if let Some(schema) = resource_references::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = agent_tasks::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = agent_waits::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = goals::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = communication::output_schema_for_tool(name) {
-        return schema;
-    }
     if let Some(schema) = jobs::output_schema_for_tool(name) {
         return schema;
     }
@@ -73,25 +48,10 @@ fn base_output_schema_for_tool(name: &str) -> Value {
     if let Some(schema) = runner_config::output_schema_for_tool(name) {
         return schema;
     }
-    if let Some(schema) = coding_tasks::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = artifacts::output_schema_for_tool(name) {
-        return schema;
-    }
     if let Some(schema) = git::output_schema_for_tool(name) {
         return schema;
     }
     if let Some(schema) = edits::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = sessions::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = memory::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = skills::output_schema_for_tool(name) {
         return schema;
     }
     if let Some(schema) = hygiene::output_schema_for_tool(name) {
@@ -114,11 +74,6 @@ fn build_output_schema_for_tool(name: &str) -> Value {
         common::add_passive_job_attention_to_envelope(&mut schema);
     }
     schema
-}
-
-#[cfg(any(test, feature = "root-test-support"))]
-pub fn coding_workflow_diagnostic_output_schema_for_test() -> Value {
-    coding_tasks::coding_workflow_diagnostic_output_schema()
 }
 
 #[cfg(test)]

@@ -217,11 +217,8 @@ fn apply_text_edits_occurrence_and_recovery_schemas_are_model_visible() {
         },
         "error": "source changed before mutation"
     });
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-        &stale_revision,
-        &spec.output_schema,
-    )
-    .unwrap_or_else(|error| panic!("compact stale recovery must match output schema: {error}"));
+    crate::test_support::validate_schema_instance_for_test(&stale_revision, &spec.output_schema)
+        .unwrap_or_else(|error| panic!("compact stale recovery must match output schema: {error}"));
 
     let scoped_conflict = serde_json::json!({
         "success": false,
@@ -238,11 +235,10 @@ fn apply_text_edits_occurrence_and_recovery_schemas_are_model_visible() {
         },
         "error": "occurrence and line_scope disagree"
     });
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-        &scoped_conflict,
-        &spec.output_schema,
-    )
-    .unwrap_or_else(|error| panic!("compact conflict evidence must match output schema: {error}"));
+    crate::test_support::validate_schema_instance_for_test(&scoped_conflict, &spec.output_schema)
+        .unwrap_or_else(|error| {
+            panic!("compact conflict evidence must match output schema: {error}")
+        });
 
     assert!(spec.description.contains("expected_read_revision"));
     assert!(spec.description.contains("preflight transactionally"));
@@ -620,7 +616,7 @@ async fn apply_text_edits_success_mints_final_revisions_and_continues_without_re
     assert_eq!(model.output["files"][2]["to_path"], "renamed.txt");
     assert_eq!(model.output["files"][3]["kind"], "delete");
     assert_eq!(model.output["files"][4]["changed"], false);
-    startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(&model).unwrap(),
         &registry::output_schema_for_tool("edit_project_files"),
     )
@@ -1271,7 +1267,7 @@ async fn apply_text_edits_overlap_projects_bounded_resolved_ranges_without_bodie
         .as_deref()
         .is_some_and(|error| error.contains("planned exact edit ranges overlap")));
     let output_schema = crate::tool_runtime::registry::output_schema_for_tool("edit_project_files");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(&result).unwrap(),
         &output_schema,
     )
@@ -1317,11 +1313,8 @@ async fn apply_text_edits_server_preflight_reports_exact_failed_edit() {
     assert!(result.output.get("retry_guidance").is_none());
     let output_schema = crate::tool_runtime::registry::output_schema_for_tool("edit_project_files");
     let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-        &serialized,
-        &output_schema,
-    )
-    .unwrap_or_else(|error| panic!("structured preflight must match output schema: {error}"));
+    crate::test_support::validate_schema_instance_for_test(&serialized, &output_schema)
+        .unwrap_or_else(|error| panic!("structured preflight must match output schema: {error}"));
     assert!(result.output.get("conflict_recovery").is_none());
     assert!(result
         .error
@@ -1569,241 +1562,6 @@ async fn apply_text_edits_scoped_request_fails_closed_before_enqueue_without_cap
         .is_none());
 }
 
-#[tokio::test]
-async fn apply_text_edits_read_only_session_rejected() {
-    let tmp = tempfile::tempdir().unwrap();
-    let runtime = runtime_with_project(tmp.path(), "demo");
-    let session = runtime.sessions.start_session_with_guards(
-        Some("demo".to_string()),
-        Some("read only".to_string()),
-        SessionMode::ReadOnly,
-        sessions::SessionGuards::default(),
-    );
-
-    let result = runtime
-        .dispatch(ToolCall::ApplyTextEdits {
-            project: "demo".to_string(),
-            changes: vec![edit_change(
-                "should-not-exist.txt",
-                &"a".repeat(64),
-                vec![text_edit(
-                    ApplyTextEditKind::ReplaceExact,
-                    Some("old"),
-                    Some("new"),
-                    None,
-                )],
-            )],
-            dry_run: None,
-            session_id: Some(session.session_id.clone()),
-        })
-        .await;
-
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "session_guard_denied");
-    assert_eq!(result.output["guard"], "deny_write_tools");
-    assert_eq!(result.output["mode"], "read_only");
-    assert!(!tmp.path().join("should-not-exist.txt").exists());
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    assert_eq!(summary.counts.failed, 1);
-    assert_eq!(summary.counts.write_like, 1);
-    let event = finished_event(&summary, "edit_project_files");
-    assert_eq!(event.status.as_deref(), Some("failed"));
-    assert_eq!(event.error_kind.as_deref(), Some("session_guard_denied"));
-}
-
-#[tokio::test]
-async fn apply_text_edits_session_event_summary() {
-    let runtime = runtime_with_agent_project("ate-sess");
-    register_agent(
-        &runtime,
-        "ate-sess",
-        None,
-        RunnerCapabilities {
-            file_write: true,
-            apply_text_edit_local_guard_without_sha: true,
-            ..Default::default()
-        },
-    )
-    .await;
-    let project = agent_test_project_id("ate-sess");
-    let revision = seed_read_revision(&runtime, &project, "src/lib.rs", &"a".repeat(64)).await;
-    let session = runtime.sessions.start_session_with_guards(
-        Some(project.clone()),
-        Some("apply_text_edits session".to_string()),
-        SessionMode::Normal,
-        sessions::SessionGuards::default(),
-    );
-
-    let bootstrap = auth_context(None, true);
-    let runtime_for_task = runtime.clone();
-    let project_for_task = project.clone();
-    let session_id = session.session_id.clone();
-    let mut session_change = edit_change(
-        "src/lib.rs",
-        &"a".repeat(64),
-        vec![text_edit(
-            ApplyTextEditKind::ReplaceExact,
-            Some("SECRET_OLD_BLOCK"),
-            Some("SECRET_NEW_BLOCK"),
-            None,
-        )],
-    );
-    session_change.expected_read_revision = Some(revision);
-    let task = tokio::spawn(async move {
-        runtime_for_task
-            .dispatch_canonical(
-                ToolCall::ApplyTextEdits {
-                    project: project_for_task,
-                    changes: vec![session_change],
-                    dry_run: None,
-                    session_id: Some(session_id),
-                },
-                DispatchContext::internal(Some(&bootstrap), sessions::SessionTransport::Api, None),
-            )
-            .await
-    });
-
-    let req = wait_for_patch_agent_request(&runtime, "ate-sess").await;
-    assert_eq!(req.kind, "file_apply_text_edits");
-    runtime
-        .runner_registry
-        .complete(RunnerResultRequest {
-            exit_code: Some(0),
-            stdout: Some(
-                serde_json::json!({
-                    "dry_run": false,
-                    "applied_count": 1,
-                    "planned_count": 1,
-                    "ignored_noop_count": 0,
-                    "change_summary": {"requested_changes":1,"changed_files":1,"logical_edits":1,"resolved_matches":1,"warnings":0},
-                    "changed": true,
-                    "would_change": true,
-                    "files": [{
-                        "index": 0, "kind": "edit", "path": "src/lib.rs", "to_path": null,
-                        "old_sha256": "a".repeat(64), "new_sha256": "b".repeat(64),
-                        "changed": true, "would_change": true, "edits": [{
-                            "index":0,"kind":"replace_exact","old_start_line":1,"old_end_line":1,
-                            "new_line_count":1,"would_change":true
-                        }]
-                    }],
-                    "changed_paths": ["src/lib.rs"]
-                })
-                .to_string(),
-            ),
-            stderr: Some(String::new()),
-            duration_ms: Some(1),
-            ..runner_result_request("ate-sess".to_string(), "inst".to_string(), req.request_id)
-        })
-        .await
-        .unwrap();
-
-    let (mut result, projection, _) = task.await.unwrap();
-    let before = serde_json::to_vec(&result).unwrap().len();
-    let mut previous_projection = serde_json::to_value(&result).unwrap();
-    for file in previous_projection["output"]["files"]
-        .as_array_mut()
-        .unwrap()
-    {
-        file.as_object_mut().unwrap().remove("old_sha256");
-        file.as_object_mut().unwrap().remove("new_sha256");
-    }
-    let previous_bytes = serde_json::to_vec(&previous_projection).unwrap().len();
-    let mut telemetry =
-        super::super::model_ergonomics_telemetry::ModelErgonomicsTimer::start_with_arguments(
-            "edit_project_files",
-            &serde_json::json!({}),
-        )
-        .unwrap();
-    telemetry.capture_canonical_result(&result);
-    let telemetry = telemetry.finish();
-    let mut canonical_metrics =
-        serde_json::to_value(telemetry.record_for_tool_result(&result).unwrap()).unwrap();
-    projection.project(&mut result);
-    let model_metrics =
-        serde_json::to_value(telemetry.record_for_tool_result(&result).unwrap()).unwrap();
-    assert_eq!(canonical_metrics["edit_outcome"], "applied");
-    assert_eq!(
-        model_metrics["edit_outcome"],
-        canonical_metrics["edit_outcome"]
-    );
-    canonical_metrics["serialized_result_bytes"] = model_metrics["serialized_result_bytes"].clone();
-    assert_eq!(canonical_metrics, model_metrics);
-    let after = serde_json::to_vec(&result).unwrap().len();
-    eprintln!("edit_success: {before} -> {after} bytes");
-    assert!(after < before);
-    eprintln!("edit_round2_incremental: {previous_bytes} -> {after} bytes");
-    assert!(after < previous_bytes);
-    assert_eq!(
-        result.output["change_summary"],
-        previous_projection["output"]["change_summary"]
-    );
-    assert_eq!(result.output["ignored_noop_count"], 0);
-    for key in [
-        "dry_run",
-        "execution_state",
-        "state_changed",
-        "would_change",
-        "applied_count",
-        "planned_count",
-    ] {
-        assert!(result.output.get(key).is_none(), "{key}");
-    }
-
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["changed"], true);
-    assert_eq!(result.output["changed_paths"][0], "src/lib.rs");
-    assert!(result.output["files"][0].get("old_sha256").is_none());
-    assert!(result.output["files"][0].get("new_sha256").is_none());
-    assert!(result.output["files"][0]["read_revision"]
-        .as_u64()
-        .is_some());
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-        &serde_json::to_value(&result).unwrap(),
-        &crate::tool_runtime::registry::output_schema_for_tool("edit_project_files"),
-    )
-    .unwrap();
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    assert_eq!(summary.counts.succeeded, 1);
-    assert_eq!(summary.counts.write_like, 1);
-    let event = finished_event(&summary, "edit_project_files");
-    assert_eq!(event.status.as_deref(), Some("succeeded"));
-    // changed_paths recorded from the input path.
-    assert!(event.changed_paths.iter().any(|p| p == "src/lib.rs"));
-    // input_summary lives on the tool_call_started event; it must NOT leak
-    // old_text/new_text contents.
-    let started = summary
-        .events
-        .iter()
-        .rev()
-        .find(|e| e.kind == "tool_call_started" && e.tool_name == "edit_project_files")
-        .expect("started event for apply_text_edits");
-    let input_summary = started
-        .input_summary
-        .as_ref()
-        .expect("input_summary present on started event");
-    let summary_str = serde_json::to_string(input_summary).unwrap();
-    assert!(summary_str.contains("change_count"));
-    assert!(summary_str.contains("src/lib.rs"));
-    assert!(
-        !summary_str.contains("SECRET_OLD_BLOCK"),
-        "input_summary must not leak old_text content: {}",
-        summary_str
-    );
-    assert!(
-        !summary_str.contains("SECRET_NEW_BLOCK"),
-        "input_summary must not leak new_text content: {}",
-        summary_str
-    );
-    assert_eq!(input_summary["expected_read_revision_count"], 1);
-}
-
 fn assert_apply_text_edits_outcome_unknown(result: &ToolResult) {
     assert!(!result.success);
     assert_eq!(result.output["execution_state"], "outcome_unknown");
@@ -1819,7 +1577,7 @@ fn assert_apply_text_edits_outcome_unknown(result: &ToolResult) {
     assert!(!error.contains("No files were modified"), "{error}");
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("edit_project_files");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(result).unwrap(),
         &schema,
     )
@@ -1983,10 +1741,7 @@ async fn apply_text_edits_host_structural_schema_accepts_but_runtime_rejects_ung
             {"kind":"edit","path":"src/lib.rs","edits":[edit]}
         ]});
         assert!(
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-                &arguments, schema
-            )
-            .is_err(),
+            crate::test_support::validate_schema_instance_for_test(&arguments, schema).is_err(),
             "existing-file mutation without expected_read_revision must be schema-invalid"
         );
         assert!(ToolCall::from_tool_name("edit_project_files", arguments).is_err());
@@ -2067,7 +1822,7 @@ async fn apply_text_edits_path_overlap_identifies_first_and_current_changes() {
         ] {
             assert!(result.output.get(absent).is_none(), "unexpected {absent}");
         }
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             &serde_json::to_value(&result).unwrap(),
             &crate::tool_runtime::registry::output_schema_for_tool("edit_project_files"),
         )
@@ -2094,7 +1849,7 @@ fn edit_project_files_projection_preserves_identity_and_nonhappy_results() {
     });
     let schema = registry::output_schema_for_tool("edit_project_files");
     let validate = |result: &ToolResult| {
-        startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             &serde_json::to_value(result).unwrap(),
             &schema,
         )

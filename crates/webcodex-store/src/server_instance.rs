@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 /// releases the lock even when normal Rust destructors do not run.
 pub struct ServerInstanceGuard {
     file: File,
+    #[cfg(test)]
     database_path: PathBuf,
 }
 
@@ -34,10 +35,12 @@ impl ServerInstanceGuard {
             .map_err(|_| anyhow!("another WebCodex Server already owns this standalone state"))?;
         Ok(Self {
             file,
+            #[cfg(test)]
             database_path,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn owns_database(&self, db: &Database) -> bool {
         self.database_path == db.state_path()
     }

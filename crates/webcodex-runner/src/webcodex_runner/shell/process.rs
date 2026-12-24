@@ -114,20 +114,24 @@ impl ShellExecutionContext<'_> {
                 })
             }
         };
-        let mut cmd =
-            match configured_process_command(shell, profile.as_deref(), executable, args, Some(&cwd_path))
-            {
-                Ok(cmd) => cmd,
-                Err(error) => {
-                    return ShellCommandResult::not_started(CommandResult {
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        duration_ms: Some(start.elapsed().as_millis() as u64),
-                        error: Some(error),
-                    })
-                }
-            };
+        let mut cmd = match configured_process_command(
+            shell,
+            profile.as_deref(),
+            executable,
+            args,
+            Some(&cwd_path),
+        ) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                return ShellCommandResult::not_started(CommandResult {
+                    exit_code: None,
+                    stdout: None,
+                    stderr: None,
+                    duration_ms: Some(start.elapsed().as_millis() as u64),
+                    error: Some(error),
+                })
+            }
+        };
         for key in env_removals {
             cmd.env_remove(key);
         }

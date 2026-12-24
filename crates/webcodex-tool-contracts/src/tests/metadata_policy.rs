@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn tool_specs_annotations_are_canonical_semantic_projections() {
-    use crate::metadata::{ToolApprovalPolicy, ToolEffect, ToolIdempotency, ToolRisk};
+    use crate::metadata::{ToolEffect, ToolIdempotency};
 
     let mut specs = registered_tool_specs();
     specs.extend(exact_manifest_specialist_tool_specs());
@@ -53,12 +53,17 @@ fn tool_specs_annotations_are_canonical_semantic_projections() {
     let cases = [
         ("read_files", ToolEffect::Observe, ToolIdempotency::PureRead),
         (
-            "close_session",
+            "stop_job",
             ToolEffect::Mutate,
             ToolIdempotency::DesiredState,
         ),
         (
-            "complete_session_message",
+            "fence_execution_requests",
+            ToolEffect::Mutate,
+            ToolIdempotency::Keyed,
+        ),
+        (
+            "reload_runner_config",
             ToolEffect::Mutate,
             ToolIdempotency::FencedReplay,
         ),
@@ -89,24 +94,9 @@ fn tool_specs_annotations_are_canonical_semantic_projections() {
         "apply_patch",
         "edit_project_files",
         "write_project_file",
-        "save_project_artifact",
-        "import_host_files",
-        "transfer_project_artifact",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
-        "assign_agent_task",
-        "reconcile_agent_task_coding_run",
-        "heartbeat_agent_task_attempt",
-        "complete_agent_task_attempt",
-        "update_agent_identity",
-        "rotate_agent_continuation_endpoint",
-        "detach_agent_endpoint",
-        "consume_agent_deliveries",
-        "consume_agent_wake",
-        "update_session_context",
-        "close_session",
-        "resolve_session_message",
-        "complete_session_message",
+        "delete_project_files",
+        "restore_git_paths",
+        "discard_untracked",
     ] {
         let metadata = lookup_tool_metadata(name).unwrap();
         assert!(metadata.destructive, "{name}");
@@ -116,29 +106,6 @@ fn tool_specs_annotations_are_canonical_semantic_projections() {
             "{name} may replace, restore, delete, or discard existing state"
         );
     }
-
-    for name in [
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
-        "start_agent_task_attempt",
-        "create_conversation",
-        "post_conversation_message",
-        "post_session_message",
-        "work_on_project",
-    ] {
-        let metadata = lookup_tool_metadata(name).unwrap();
-        assert!(!metadata.destructive, "{name}");
-        assert_eq!(
-            spec_named(&specs, name).annotations["destructiveHint"],
-            false,
-            "{name} is intentionally additive-only"
-        );
-    }
-
-    let close = lookup_tool_metadata("close_session").unwrap();
-    assert_eq!(close.approval, ToolApprovalPolicy::None);
-    assert_eq!(close.risk, ToolRisk::SessionCollaborate);
-    assert!(!runtime_tool_requires_permission("close_session"));
 
     assert_eq!(
         spec_named(&specs, "run_shell").annotations["openWorldHint"],

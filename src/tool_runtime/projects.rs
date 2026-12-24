@@ -21,7 +21,9 @@ use super::tool_result::{RecoveryKind, ToolResult};
 mod maintenance;
 
 use super::{runner_project_runtime_id, ToolRuntime};
-use crate::auth::{AuthContext, SCOPE_PROJECT_READ};
+use crate::auth::AuthContext;
+#[cfg(test)]
+use crate::auth::SCOPE_PROJECT_READ;
 use crate::runner_http::{RunnerFeature, RunnerSemanticView};
 use crate::runner_protocol::{RunnerProjectSummary, RUNNER_CAPABILITY_PROJECT_PATH_REGISTRATION};
 use maintenance::registered_git_summary;
@@ -35,6 +37,7 @@ const AUTO_REGISTERED_PROJECT_SOURCE: &str = "auto_registered";
 const LIST_PROJECTS_MAX_QUERY_CHARS: usize = 200;
 const LIST_PROJECTS_DEFAULT_RESULTS: usize = 30;
 const LIST_PROJECTS_MAX_RESULTS: usize = 100;
+#[cfg(test)]
 const RUNTIME_CONSOLE_LIST_PROJECTS_MAX_RESULTS: usize = 2_000;
 
 #[derive(Debug, Default)]
@@ -73,11 +76,13 @@ pub(crate) struct ProjectInventoryRow {
 
 /// Minimal authorized selector facts for the browser. This path deliberately
 /// omits model capabilities, active Jobs and shell-policy projections.
+#[cfg(test)]
 pub(crate) struct ConsoleProjectInventoryPage {
     pub(crate) projects: Vec<ConsoleProjectInventoryRow>,
     pub(crate) matched_count: usize,
 }
 
+#[cfg(test)]
 pub(crate) struct ConsoleProjectInventoryRow {
     pub(crate) id: String,
     pub(crate) project_ref: Option<String>,
@@ -381,6 +386,7 @@ fn resolve_or_register_op_payload(
 /// this shape is a contract: source identity and grant roots are only ever
 /// added together with their validated values, and the optional grant rides
 /// along unchanged through the indeterminate-retry re-submission.
+#[cfg(test)]
 fn managed_worktree_op_payload(
     source_path: String,
     base_ref: Option<String>,
@@ -558,6 +564,7 @@ impl ToolRuntime {
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn query_projects_for_runtime_console(
         &self,
         auth: Option<&AuthContext>,
@@ -662,6 +669,7 @@ impl ToolRuntime {
     /// Project id without dispatching a model-visible tool. This is an
     /// observability fence only: it grants no Project authority and callers
     /// must still hold `project:read` explicitly.
+    #[cfg(test)]
     pub(crate) async fn exact_project_visible_to_auth(
         &self,
         auth: &AuthContext,
@@ -949,6 +957,7 @@ impl ToolRuntime {
     /// Ask the exact Runner to prepare or re-observe one managed detached
     /// worktree and register it as an ordinary runtime Project. `operation_id`
     /// is transport/idempotency identity only and grants no Project authority.
+    #[cfg(test)]
     pub(crate) async fn prepare_managed_worktree(
         &self,
         client_id: String,
@@ -1854,8 +1863,8 @@ mod tests {
     }
 
     fn root_scoped_auth(roots: &[&std::path::Path]) -> AuthContext {
-        let mut auth = AuthContext::new(crate::auth::AuthKind::OAuth2Token);
-        auth.token_kind = Some(crate::auth::PROJECT_SHARE_OAUTH_TOKEN_KIND.to_string());
+        let mut auth = AuthContext::new(crate::auth::AuthKind::ProjectCredential);
+        auth.token_kind = Some("project".to_string());
         auth.project_grant_id = Some("wc_pgrant_test".to_string());
         auth.project_root_scopes = roots.iter().map(|root| root.to_path_buf()).collect();
         auth

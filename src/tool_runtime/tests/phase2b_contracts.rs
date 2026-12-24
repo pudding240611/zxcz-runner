@@ -105,8 +105,7 @@ async fn recovering_job_preserves_underlying_lifecycle_in_list_jobs_and_observe_
     let project = format!("agent:{client}:repo");
     register_job_agent_for_auth_with_reconciliation(&runtime, client, "repo", &auth, true).await;
 
-    let job_id =
-        start_agent_runtime_job_in_session(&runtime, client, "repo", None, &auth).await;
+    let job_id = start_agent_runtime_job_in_session(&runtime, client, "repo", None, &auth).await;
     assert_eq!(mark_next_agent_job_running(&runtime, client).await, job_id);
 
     runtime
@@ -165,7 +164,10 @@ fn read_git_log_supports_parents_and_first_parent_flag() {
     assert!(default_cmd.contains("%P"), "{default_cmd}");
 
     let first_parent_cmd = git_log_command_with_options(10, 0, true);
-    assert!(first_parent_cmd.contains("--first-parent"), "{first_parent_cmd}");
+    assert!(
+        first_parent_cmd.contains("--first-parent"),
+        "{first_parent_cmd}"
+    );
     assert!(first_parent_cmd.contains("%P"), "{first_parent_cmd}");
 
     let at_head_fp = git_log_command_at_head_with_options(&head, 10, 5, true);
@@ -252,7 +254,10 @@ fn review_changes_commit_scope_validates_root_single_and_merge_parents() {
 
     // Probe parser covers root and merge commits.
     let root_probe = format!("status=ok\ncommit={commit}\nparents_line={commit}\n");
-    assert_eq!(parse_single_commit_probe(&root_probe), Ok((commit.clone(), vec![])));
+    assert_eq!(
+        parse_single_commit_probe(&root_probe),
+        Ok((commit.clone(), vec![]))
+    );
     let merge_probe = format!("status=ok\ncommit={commit}\nparents_line={commit} {p1} {p2}\n");
     assert_eq!(
         parse_single_commit_probe(&merge_probe),
@@ -318,7 +323,10 @@ fn read_git_blob_rejects_unsafe_and_sensitive_paths_and_slices_cleanly() {
         );
     }
 
-    assert_eq!(validate_git_blob_path("src/lib.rs"), Ok("src/lib.rs".to_string()));
+    assert_eq!(
+        validate_git_blob_path("src/lib.rs"),
+        Ok("src/lib.rs".to_string())
+    );
     assert_eq!(validate_git_blob_commit("HEAD"), Ok("HEAD".to_string()));
     assert_eq!(
         validate_git_blob_commit(&"A".repeat(40)),
@@ -367,14 +375,26 @@ fn read_git_blob_rejects_unsafe_and_sensitive_paths_and_slices_cleanly() {
     assert_eq!(parsed.byte_length, 12);
     assert_eq!(parsed.total_lines, 2);
     assert_eq!(parsed.content, "hello\nworld\n");
-    assert_eq!(parse_git_blob_output("status=binary_blob\n"), Err("binary_blob"));
-    assert_eq!(parse_git_blob_output("status=blob_too_large\n"), Err("blob_too_large"));
-    assert_eq!(parse_git_blob_output("status=not_a_blob\n"), Err("path_not_a_blob"));
+    assert_eq!(
+        parse_git_blob_output("status=binary_blob\n"),
+        Err("binary_blob")
+    );
+    assert_eq!(
+        parse_git_blob_output("status=blob_too_large\n"),
+        Err("blob_too_large")
+    );
+    assert_eq!(
+        parse_git_blob_output("status=not_a_blob\n"),
+        Err("path_not_a_blob")
+    );
     assert_eq!(
         parse_git_blob_output("status=symlink_not_supported\n"),
         Err("symlink_not_supported")
     );
-    assert_eq!(parse_git_blob_output("status=invalid_utf8\n"), Err("invalid_utf8"));
+    assert_eq!(
+        parse_git_blob_output("status=invalid_utf8\n"),
+        Err("invalid_utf8")
+    );
 
     // Verify read_git_blob output schema has zero blocked response keys.
     let schema = crate::tool_runtime::registry::output_schema_for_tool("read_git_blob");
@@ -441,7 +461,10 @@ async fn fence_execution_requests_blocks_late_arriving_run_shell() {
         )
         .await;
     assert!(!late_shell.success);
-    assert_eq!(late_shell.output["failure_kind"], "execution_request_fenced");
+    assert_eq!(
+        late_shell.output["failure_kind"],
+        "execution_request_fenced"
+    );
     assert_eq!(late_shell.output["command_started"], false);
     assert_eq!(late_shell.output["client_request_id"], "late-req-1");
 }
@@ -706,7 +729,8 @@ fn review_changes_commit_scope_handles_real_root_single_and_merge_commits() {
         select_single_commit_diff_base(&merge_probe.1, None, None),
         Err("merge_commit_parent_policy_required")
     );
-    let fp_base = select_single_commit_diff_base(&merge_probe.1, Some("first_parent"), None).unwrap();
+    let fp_base =
+        select_single_commit_diff_base(&merge_probe.1, Some("first_parent"), None).unwrap();
     assert_eq!(fp_base, main_sha);
     let fp_scope = parse_committed_git_scope(&run_posix_script(
         repo,
@@ -922,10 +946,7 @@ fn read_git_blob_enforces_subdirectory_prefix_and_literal_pathspecs() {
         &git_blob_read_command("HEAD", "root_secret.txt", None, None, 65_536),
         None,
     );
-    assert_eq!(
-        parse_git_blob_output(&escape_root),
-        Err("path_not_a_blob")
-    );
+    assert_eq!(parse_git_blob_output(&escape_root), Err("path_not_a_blob"));
 
     // Must NOT expand pathspec wildcards.
     let wildcard = run_posix_script(
@@ -933,10 +954,7 @@ fn read_git_blob_enforces_subdirectory_prefix_and_literal_pathspecs() {
         &git_blob_read_command("HEAD", "*.txt", None, None, 65_536),
         None,
     );
-    assert_eq!(
-        parse_git_blob_output(&wildcard),
-        Err("path_not_a_blob")
-    );
+    assert_eq!(parse_git_blob_output(&wildcard), Err("path_not_a_blob"));
 }
 
 #[tokio::test]
@@ -1022,7 +1040,7 @@ async fn process_shell_recovery_call_preserves_sent_after_seq() {
     let suggested = runtime
         .process_shell_recovery_call(
             &call,
-            &crate::tool_runtime::sessions::ToolCallExpectation::default(),
+            &crate::tool_runtime::process::RunProcessExpectation::default(),
             None,
             Some(&resolved),
         )
@@ -1040,8 +1058,7 @@ async fn handoff_failure_preserves_underlying_lifecycle_on_recovering_job() {
     let client = "handoff-recovering-runner";
     register_job_agent_for_auth_with_reconciliation(&runtime, client, "repo", &auth, true).await;
 
-    let job_id =
-        start_agent_runtime_job_in_session(&runtime, client, "repo", None, &auth).await;
+    let job_id = start_agent_runtime_job_in_session(&runtime, client, "repo", None, &auth).await;
     assert_eq!(mark_next_agent_job_running(&runtime, client).await, job_id);
     runtime
         .runner_registry
@@ -1049,12 +1066,13 @@ async fn handoff_failure_preserves_underlying_lifecycle_on_recovering_job() {
         .await;
 
     let access = crate::runner_http::runner_access_from_auth(Some(&auth));
-    let failure = crate::tool_runtime::structured_execution::StructuredJobHandoffFailure::unresolved(
-        &runtime.runner_registry,
-        access.as_ref(),
-        &job_id,
-    )
-    .await;
+    let failure =
+        crate::tool_runtime::structured_execution::StructuredJobHandoffFailure::unresolved(
+            &runtime.runner_registry,
+            access.as_ref(),
+            &job_id,
+        )
+        .await;
     let budget =
         crate::tool_runtime::structured_execution::StructuredExecutionBudget::resolve_process(
             Some(30),
@@ -1105,6 +1123,38 @@ fn in_memory_admission_capacity_exhausted_does_not_evict_or_advance_watermark() 
         .unwrap();
     assert_eq!(inspected.min_retained_seq, 0);
     assert_eq!(inspected.items[0].status, "completed_sync");
+
+    // Trigger real eviction of done-1 (cap=2 with completed rows) then saturate with
+    // unresolved rows so stale evicted fence returns evicted_unknown with admission_seq=None.
+    let store2 = crate::tool_runtime::execution_admissions::InMemoryExecutionAdmissions::default();
+    let s1 = store2
+        .admit_with_cap("p", "proj", "evict-me", Some(0), "fp-1", 10, 2)
+        .unwrap();
+    store2.record_completed_sync("p", "proj", "evict-me", 11);
+    let s2 = store2
+        .admit_with_cap("p", "proj", "u1", Some(s1), "fp-2", 12, 2)
+        .unwrap();
+    let s3 = store2
+        .admit_with_cap("p", "proj", "u2", Some(s2), "fp-3", 13, 2)
+        .unwrap();
+    assert_eq!((s1, s2, s3), (1, 2, 3));
+
+    let stale = store2
+        .fence_with_cap("p", "proj", &[("evict-me".to_string(), 0)], 20, 2)
+        .unwrap();
+    assert_eq!(stale.current_admission_seq, 3);
+    assert_eq!(stale.min_retained_seq, 2);
+    assert_eq!(stale.items[0].status, "evicted_unknown");
+    assert_eq!(stale.items[0].admission_seq, None);
+    assert_eq!(stale.items[0].job_id, None);
+
+    let err = store2
+        .fence_with_cap("p", "proj", &[("cur-new".to_string(), 2)], 21, 2)
+        .expect_err("current-window fence must fail when unresolved slots fill cap");
+    assert!(
+        err.starts_with("execution_admission_capacity_exhausted"),
+        "unexpected error: {err}"
+    );
 }
 
 #[tokio::test]
@@ -1200,7 +1250,10 @@ async fn early_execution_and_fence_failures_always_include_current_admission_seq
         .await;
     assert!(!shell_proj_err.success);
     assert_eq!(shell_proj_err.output["current_admission_seq"], expected_seq);
-    assert_eq!(shell_proj_err.output["client_request_id"], "req-missing-proj");
+    assert_eq!(
+        shell_proj_err.output["client_request_id"],
+        "req-missing-proj"
+    );
 
     // run_process early failures: empty executable, zero timeout, unknown project.
     let target = runtime
@@ -1247,7 +1300,10 @@ async fn early_execution_and_fence_failures_always_include_current_admission_seq
         )
         .await;
     assert!(!proc_budget_err.success);
-    assert_eq!(proc_budget_err.output["current_admission_seq"], expected_seq);
+    assert_eq!(
+        proc_budget_err.output["current_admission_seq"],
+        expected_seq
+    );
 
     // fence_execution_requests failures: empty items, >32 items, bad id, negative seq, missing project.
     let fence_cases = [
@@ -1317,7 +1373,9 @@ async fn early_execution_and_fence_failures_always_include_current_admission_seq
         "store_unavailable"
     );
     for (idx, (proj, items, case_auth, expected_kind)) in fence_cases.into_iter().enumerate() {
-        let res = runtime.fence_execution_requests(proj, items, case_auth).await;
+        let res = runtime
+            .fence_execution_requests(proj, items, case_auth)
+            .await;
         assert!(!res.success, "case {idx} should fail");
         assert_eq!(
             res.output["current_admission_seq"], expected_seq,

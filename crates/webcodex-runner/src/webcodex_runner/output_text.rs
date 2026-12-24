@@ -10,7 +10,6 @@ const SHORT_TRUNCATION_MARKER: &str = "[...]\n";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputTextSource {
     LocalProcess,
-    RemoteSsh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +40,7 @@ pub(crate) struct CapturedOutputEncoding {
 impl OutputTextSource {
     fn policy(self) -> DecodePolicy {
         match self {
-            Self::LocalProcess | Self::RemoteSsh => DecodePolicy::Utf8Lossy,
+            Self::LocalProcess => DecodePolicy::Utf8Lossy,
         }
     }
 }
@@ -216,7 +215,12 @@ mod tests {
     #[test]
     fn phase_f_ascii_and_empty_output_remain_identical() {
         assert_eq!(
-            normalize_output_text(b"plain ASCII\n", false, 1024, OutputTextSource::LocalProcess),
+            normalize_output_text(
+                b"plain ASCII\n",
+                false,
+                1024,
+                OutputTextSource::LocalProcess
+            ),
             "plain ASCII\n"
         );
         assert_eq!(
@@ -228,12 +232,8 @@ mod tests {
     #[test]
     fn phase_f_valid_utf8_unicode_wins_exactly() {
         for text in ["中文", "🙂 e\u{301}"] {
-            let output = normalize_output_text(
-                text.as_bytes(),
-                false,
-                1024,
-                OutputTextSource::LocalProcess,
-            );
+            let output =
+                normalize_output_text(text.as_bytes(), false, 1024, OutputTextSource::LocalProcess);
             assert_eq!(output, text);
             assert!(!output.contains('\u{fffd}'));
         }
@@ -281,9 +281,9 @@ mod tests {
     }
 
     #[test]
-    fn phase_f_remote_and_unix_policy_keep_existing_utf8_lossy_contract() {
+    fn phase_f_unix_policy_keeps_existing_utf8_lossy_contract() {
         let bytes = b"a\r\n\xff";
-        let output = normalize_output_text(bytes, false, 1024, OutputTextSource::RemoteSsh);
+        let output = normalize_output_text(bytes, false, 1024, OutputTextSource::LocalProcess);
         assert_eq!(output, "a\r\n\u{fffd}");
     }
 

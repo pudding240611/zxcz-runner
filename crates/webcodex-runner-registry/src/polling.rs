@@ -82,6 +82,24 @@ impl RunnerRegistry {
             let Some(request_id) = request_id else {
                 return Ok(None);
             };
+            let abandoned_sync = inner.pending_by_id.get(&request_id).is_some_and(|pending| {
+                pending.job_id.is_none()
+                    && !pending.dispatched
+                    && pending
+                        .waiter
+                        .as_ref()
+                        .is_some_and(tokio::sync::oneshot::Sender::is_closed)
+            });
+            if abandoned_sync {
+                if let Some(pending) = take_pending_request_locked(&mut inner, &request_id) {
+                    super::requests::record_sync_request_cancellation(
+                        self.telemetry.as_ref(),
+                        &pending,
+                        crate::RunnerRequestCancellationReason::WaiterClosed,
+                    );
+                }
+                continue;
+            }
             let stale_request_error = inner.pending_by_id.get(&request_id).and_then(|pending| {
                 pending
                     .dispatch_fence
@@ -95,7 +113,6 @@ impl RunnerRegistry {
                     let (cwd, command_preview) = match &pending.operation {
                         RunnerOperation::RunnerInstruction(_)
                         | RunnerOperation::RunnerConfig(_) => (None, String::new()),
-                        RunnerOperation::Skill(_) => (None, request_preview(&pending.request)),
                         _ => (
                             pending.request.cwd.clone(),
                             request_preview(&pending.request),

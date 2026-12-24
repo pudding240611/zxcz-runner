@@ -4,6 +4,7 @@ use crate::mcp::request_policy::{
 };
 use crate::runner_protocol::{RunnerResultPayload, ShellCommandExecutionState};
 use salvo::http::{HeaderMap, HeaderValue};
+use std::time::Duration;
 
 const BLOCKED_RESPONSE_KEYS: &[&str] = &[
     "blob",
@@ -173,7 +174,8 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
     ];
 
     // Without default project: all extra direct tools + list_projects are present.
-    let (status, listed) = post_surface(&service, Some("zxcz-v1"), None, "tools/list", json!({})).await;
+    let (status, listed) =
+        post_surface(&service, Some("zxcz-v1"), None, "tools/list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert!(
@@ -436,8 +438,14 @@ async fn zxcz_v1_http_tools_call_retains_pre_sparsification_structured_content_w
     assert_eq!(structured["success"], true);
     assert!(structured["error"].is_null());
     let output = &structured["output"];
-    assert_eq!(output["exit_code"], 0, "exit_code must survive sparsification: {output}");
-    assert_eq!(output["terminal"], true, "terminal must survive sparsification: {output}");
+    assert_eq!(
+        output["exit_code"], 0,
+        "exit_code must survive sparsification: {output}"
+    );
+    assert_eq!(
+        output["terminal"], true,
+        "terminal must survive sparsification: {output}"
+    );
     assert_eq!(
         output["execution_state"], "completed",
         "execution_state must survive sparsification: {output}"
@@ -464,11 +472,7 @@ async fn zxcz_v1_http_tools_call_retains_pre_sparsification_structured_content_w
 async fn zxcz_v1_failure_retains_structured_content_while_cli_omits_it() {
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(
-        test_config(Some("secret")),
-        db,
-        runtime,
-    ));
+    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
 
     // Trigger a structured tool failure (missing project lookup on read_git_blob).
     let params = json!({
@@ -479,8 +483,14 @@ async fn zxcz_v1_failure_retains_structured_content_while_cli_omits_it() {
             "path": "README.md"
         }
     });
-    let (status, zxcz_body) =
-        post_surface(&service, Some("zxcz-v1"), None, "tools/call", params.clone()).await;
+    let (status, zxcz_body) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        None,
+        "tools/call",
+        params.clone(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{zxcz_body}");
     let zxcz_result = &zxcz_body["result"];
     assert_eq!(zxcz_result["isError"], true, "{zxcz_body}");
@@ -523,11 +533,7 @@ async fn zxcz_v1_failure_retains_structured_content_while_cli_omits_it() {
 async fn zxcz_v1_read_tool_manifest_returns_projected_manifest_without_blocked_keys() {
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(
-        test_config(Some("secret")),
-        db,
-        runtime,
-    ));
+    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
 
     let (status, body) = post_surface(
         &service,
@@ -556,7 +562,9 @@ async fn zxcz_v1_read_tool_manifest_returns_projected_manifest_without_blocked_k
         "{structured}"
     );
     assert!(
-        structured["output"]["contract"].get("input_schema").is_some(),
+        structured["output"]["contract"]
+            .get("input_schema")
+            .is_some(),
         "projected manifest should include input_schema: {structured}"
     );
     assert_eq!(
@@ -569,11 +577,7 @@ async fn zxcz_v1_read_tool_manifest_returns_projected_manifest_without_blocked_k
 async fn zxcz_v1_fence_failure_preserves_structured_content_with_current_admission_seq() {
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(
-        test_config(Some("secret")),
-        db,
-        runtime,
-    ));
+    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
 
     let (status, body) = post_surface(
         &service,

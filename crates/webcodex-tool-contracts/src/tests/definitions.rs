@@ -73,23 +73,6 @@ fn experimental_code_mode_is_absent_without_feature() {
 }
 
 #[test]
-fn final_changes_requires_the_typed_internal_posix_runner_capability() {
-    for name in ["present_work_result", "read_changed_file_diff"] {
-        let requirement = runtime_tool_runner_capability(name)
-            .unwrap_or_else(|| panic!("{name} must require its real Runner execution capability"));
-        assert_eq!(
-            requirement,
-            RunnerCapabilityRequirement::InternalPosixScript
-        );
-        assert_eq!(requirement.label(), "internal_posix_script");
-        assert_eq!(
-            requirement.registry_capabilities(),
-            &["internal_posix_script"]
-        );
-    }
-}
-
-#[test]
 fn tool_definitions_are_activity_semantics_ssot() {
     use ToolActivityInteraction::{Meaningful, NonMeaningful};
     use ToolActivityKind::{Edit, None as NoKind, Read, Review, Run, Search};
@@ -102,29 +85,10 @@ fn tool_definitions_are_activity_semantics_ssot() {
         ("run_process", Work, Meaningful, Run),
         ("run_shell", Work, Meaningful, Run),
         ("read_workspace_changes", Work, Meaningful, Review),
-        ("finish_coding_task", Work, Meaningful, Review),
         ("observe_jobs", Transport, Meaningful, NoKind),
         ("list_jobs", Support, Meaningful, NoKind),
-        ("read_session_handoff", Support, Meaningful, NoKind),
-        ("get_session_handoff_state", Support, NonMeaningful, NoKind),
-        ("work_on_project", Support, Meaningful, NoKind),
-        ("read_validation_summary", Support, Meaningful, NoKind),
         ("get_runtime_status", Support, NonMeaningful, NoKind),
         ("read_tool_manifest", Support, NonMeaningful, NoKind),
-        ("sync_goal_plan", Transport, NonMeaningful, NoKind),
-        (
-            "bootstrap_agent_conversation",
-            Transport,
-            NonMeaningful,
-            NoKind,
-        ),
-        ("consume_agent_wake", Transport, NonMeaningful, NoKind),
-        (
-            "get_agent_continuation_state",
-            Transport,
-            NonMeaningful,
-            NoKind,
-        ),
     ] {
         assert_eq!(
             runtime_tool_activity_semantics(name),
@@ -144,25 +108,7 @@ fn tool_definitions_are_activity_semantics_ssot() {
         "list_projects",
         "read_tool_manifest",
         "read_tool_trace",
-        "sync_goal_plan",
-        "bootstrap_agent_conversation",
-        "consume_agent_wake",
-        "get_work_result_state",
-        "send_work_result_message",
-        "get_session_handoff_state",
-        "get_agent_wait_state",
-        "bind_agent_continuation",
-        "recover_agent_continuation_endpoint",
-        "get_agent_continuation_state",
-        "acquire_agent_continuation_wake",
-        "prepare_agent_continuation_wake",
-        "finish_agent_continuation_wake",
-        "unbind_agent_continuation",
-        "bind_job_terminal_continuation",
-        "get_job_terminal_continuation_state",
-        "prepare_job_terminal_continuation",
-        "finish_job_terminal_continuation",
-        "unbind_job_terminal_continuation",
+        "fence_execution_requests",
     ] {
         assert_eq!(
             runtime_tool_activity_interaction(name),
@@ -181,11 +127,11 @@ fn tool_definitions_are_activity_semantics_ssot() {
         "unknown names must preserve the legacy conservative meaningful default"
     );
 
-    let hidden = lookup_tool_definition("read_job_tail").expect("read_job_tail definition");
+    let hidden = lookup_tool_definition("read_tool_trace").expect("read_tool_trace definition");
     assert!(hidden.visibility.is_model_hidden());
     let hidden_activity = hidden.activity_semantics();
-    assert_eq!(hidden_activity.presentation, Work);
-    assert_eq!(hidden_activity.interaction, Meaningful);
+    assert_eq!(hidden_activity.presentation, Support);
+    assert_eq!(hidden_activity.interaction, NonMeaningful);
 }
 
 #[test]
@@ -420,175 +366,18 @@ fn stop_job_preserves_one_canonical_effect() {
 }
 
 #[test]
-fn agent_continuation_setup_descriptions_are_self_guiding_and_individually_reviewable() {
-    let description = |name: &str| {
-        lookup_tool_definition(name)
-            .unwrap_or_else(|| panic!("missing ToolDefinition {name}"))
-            .model_spec
-            .expect("retained domain description")
-            .description
-    };
-    let create = description("create_agent_identity");
-    assert!(create.contains("first setup step"));
-    assert!(create.contains("rotate_agent_continuation_endpoint"));
-    assert!(create.contains("present_agent_continuation"));
-    let rotate = description("rotate_agent_continuation_endpoint");
-    assert!(rotate.contains("first-time durable continuation setup"));
-    assert!(rotate.contains("present_agent_continuation"));
-    assert!(rotate.contains("does not establish a Host binding"));
-    let present = description("present_agent_continuation");
-    assert!(present.contains(
-        "create_agent_identity -> rotate_agent_continuation_endpoint -> present_agent_continuation"
-    ));
-    assert!(present.contains("normal final assistant response"));
-    assert!(present.contains("let the current turn finalize promptly"));
-    assert!(present.contains("card/tool result alone does not end the assistant turn"));
-    assert!(present.contains("Do not wait for readiness in that presenting turn"));
-    let job = description("present_job_terminal_continuation");
-    assert!(job.contains("normal final assistant response"));
-    assert!(job.contains("card/tool result alone does not end the assistant turn"));
-    assert!(job.contains("Uncertain delivery is not permission to resend"));
-    assert!(present.contains("production_auto_resume_available"));
-    assert!(present.contains("not production auto-resume readiness"));
-
-    assert!(
-        lookup_tool_definition("create_agent_identity")
-            .unwrap()
-            .requires_individual_host_review(),
-        "identity creation exposes its own schema and effects for Host review"
-    );
-    assert_eq!(
-        lookup_tool_definition("present_agent_continuation")
-            .unwrap()
-            .adaptive_runtime_direct_reason(),
-        Some(crate::tool_definition::ToolDirectReason::Continuation)
-    );
-    assert!(lookup_tool_definition("rotate_agent_continuation_endpoint")
-        .unwrap()
-        .requires_individual_host_review());
-}
-
-#[test]
-fn individual_host_review_is_bounded_to_the_nine_goal_continuation_operations() {
-    let mut actual = crate::tool_definition::tool_definitions()
-        .filter(|definition| definition.requires_individual_host_review())
-        .map(|definition| definition.name)
-        .collect::<Vec<_>>();
-    let mut expected = vec![
-        "create_agent_identity",
-        "rotate_agent_continuation_endpoint",
-        "list_agent_identities",
-        "prepare_goal_workflow",
-        "get_goal",
-        "checkpoint_goal",
-        "update_goal",
-        "bootstrap_agent_conversation",
-        "consume_agent_wake",
-    ];
-    actual.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(actual, expected);
-    for name in expected {
-        let definition = lookup_tool_definition(name).unwrap();
-        assert!(definition.adaptive_runtime_direct_rank().is_some());
-        assert_eq!(
-            definition.adaptive_runtime_direct_reason(),
-            Some(crate::tool_definition::ToolDirectReason::HostReview)
-        );
-        assert_eq!(
-            definition.requires_permission(),
-            !definition.is_read_like(),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn retired_endpoint_name_is_absent_from_every_tool_surface() {
-    assert!(lookup_tool_definition("attach_agent_endpoint").is_none());
-    assert!(!known_tool_names().any(|name| name == "attach_agent_endpoint"));
-    assert!(!registered_tool_specs()
-        .iter()
-        .any(|spec| spec.name == "attach_agent_endpoint"));
-    let canonical = lookup_tool_definition("rotate_agent_continuation_endpoint").unwrap();
-    assert!(canonical.visibility.is_model_visible());
-    assert!(canonical.requires_individual_host_review());
-}
-
-#[test]
-fn continuation_presentations_are_direct_without_promoting_durable_waits() {
-    use crate::tool_definition::ToolDirectReason;
-    for (name, visible, category, effect) in [
-        (
-            "wait_for_agent_events",
-            true,
-            TOOL_CATEGORY_AGENT_WAIT,
-            ToolEffect::Mutate,
-        ),
-        (
-            "present_agent_continuation",
-            true,
-            TOOL_CATEGORY_COMMUNICATION,
-            ToolEffect::Observe,
-        ),
-        (
-            "present_job_terminal_continuation",
-            true,
-            TOOL_CATEGORY_JOB,
-            ToolEffect::Observe,
-        ),
-    ] {
-        let definition = lookup_tool_definition(name).expect("retained continuation definition");
-        assert_eq!(definition.visibility.is_model_visible(), visible, "{name}");
-        let presentation = name.starts_with("present_");
-        assert_eq!(
-            definition.adaptive_runtime_direct_reason(),
-            presentation.then_some(ToolDirectReason::Continuation),
-            "{name}"
-        );
-        assert_eq!(
-            definition.adaptive_runtime_direct_rank().is_some(),
-            presentation,
-            "{name}"
-        );
-        assert_eq!(definition.category, category, "{name}");
-        assert_eq!(definition.metadata.effect, effect, "{name}");
-        assert!(
-            definition.model_spec.is_some(),
-            "{name} keeps its domain specification"
-        );
-        assert_eq!(
-            registered_tool_specs().iter().any(|spec| spec.name == name),
-            visible,
-            "{name}"
-        );
-        assert_eq!(
-            definition.metadata.idempotency,
-            if presentation {
-                ToolIdempotency::PureRead
-            } else {
-                ToolIdempotency::Keyed
-            },
-            "{name}"
-        );
-    }
-}
-
-#[test]
 fn adaptive_direct_reason_is_independent_of_domain_and_authority() {
     use crate::tool_definition::{ToolAdaptiveDirectPolicy, ToolDirectReason};
 
     for (name, reason) in [
         ("read_files", ToolDirectReason::CoreWorkflow),
-        ("inspect_project_artifact", ToolDirectReason::CoreWorkflow),
-        ("import_host_files", ToolDirectReason::HostIntegration),
-        ("present_work_result", ToolDirectReason::Presentation),
-        ("present_goal_plan", ToolDirectReason::Presentation),
-        ("present_agent_continuation", ToolDirectReason::Continuation),
-        (
-            "present_job_terminal_continuation",
-            ToolDirectReason::Continuation,
-        ),
+        ("search_project_texts", ToolDirectReason::CoreWorkflow),
+        ("edit_project_files", ToolDirectReason::CoreWorkflow),
+        ("run_process", ToolDirectReason::CoreWorkflow),
+        ("run_shell", ToolDirectReason::CoreWorkflow),
+        ("observe_jobs", ToolDirectReason::CoreWorkflow),
+        ("list_jobs", ToolDirectReason::CoreWorkflow),
+        ("review_changes", ToolDirectReason::CoreWorkflow),
     ] {
         let definition = lookup_tool_definition(name).unwrap();
         assert_eq!(
@@ -597,14 +386,6 @@ fn adaptive_direct_reason_is_independent_of_domain_and_authority() {
             "{name}"
         );
     }
-    assert_eq!(
-        lookup_tool_definition("inspect_project_artifact")
-            .unwrap()
-            .category,
-        lookup_tool_definition("import_host_files")
-            .unwrap()
-            .category
-    );
     for original in tool_definitions() {
         for reason in [
             ToolDirectReason::CoreWorkflow,
@@ -695,11 +476,10 @@ fn adaptive_runtime_direct_declarations_are_visible_ranked_and_unique() {
     );
 
     for (name, expected_rank) in [
-        ("import_host_files", 55),
-        ("inspect_project_artifact", 56),
         ("run_shell", 75),
         ("list_jobs", 79),
         ("observe_jobs", 80),
+        ("review_changes", 120),
     ] {
         let definition = derived
             .iter()
@@ -714,20 +494,10 @@ fn adaptive_runtime_direct_declarations_are_visible_ranked_and_unique() {
 
     for name in [
         "read_workspace_changes",
-        "read_session_handoff",
-        "run_skill_resource",
         "stop_job",
-        "transfer_project_artifact",
         "check_workspace_hygiene",
-        "finish_coding_task",
         "check_runner_config",
         "reload_runner_config",
-        "save_project_artifact",
-        "read_project_artifact_chunk",
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
     ] {
         let definition = lookup_tool_definition(name).expect("model-visible long-tail definition");
         assert!(definition.visibility.is_model_visible(), "{name}");
@@ -738,28 +508,23 @@ fn adaptive_runtime_direct_declarations_are_visible_ranked_and_unique() {
         );
     }
 
-    for (name, expected_rank, expected_authority) in [
-        ("read_session_discussion_summary", 15, RUNTIME_READ),
-        ("review_changes", 120, PROJECT_READ),
-    ] {
-        let definition = derived
-            .iter()
-            .copied()
-            .find(|definition| definition.name == name)
-            .unwrap_or_else(|| panic!("{name} must be adaptive-direct"));
-        assert_eq!(
-            definition.adaptive_runtime_direct_rank(),
-            Some(expected_rank)
-        );
-        assert_eq!(definition.metadata.effect, ToolEffect::Observe);
-        assert_eq!(definition.metadata.risk, ToolRisk::Read);
-        assert_eq!(definition.metadata.approval, ToolApprovalPolicy::None);
-        assert_eq!(definition.metadata.idempotency, ToolIdempotency::PureRead);
-        assert_eq!(
-            definition.metadata.authority,
-            ToolAuthorityPolicy::Require(expected_authority)
-        );
-    }
+    let review_changes = derived
+        .iter()
+        .copied()
+        .find(|definition| definition.name == "review_changes")
+        .expect("review_changes must be adaptive-direct");
+    assert_eq!(review_changes.adaptive_runtime_direct_rank(), Some(120));
+    assert_eq!(review_changes.metadata.effect, ToolEffect::Observe);
+    assert_eq!(review_changes.metadata.risk, ToolRisk::Read);
+    assert_eq!(review_changes.metadata.approval, ToolApprovalPolicy::None);
+    assert_eq!(
+        review_changes.metadata.idempotency,
+        ToolIdempotency::PureRead
+    );
+    assert_eq!(
+        review_changes.metadata.authority,
+        ToolAuthorityPolicy::Require(PROJECT_READ)
+    );
 
     let observe_jobs = registered_tool_specs()
         .into_iter()
@@ -885,62 +650,22 @@ fn tool_definitions_drive_metadata_visibility_and_categories() {
 
 #[test]
 fn operator_extension_families_are_definition_owned_and_registry_derived() {
-    use ToolOperatorExtensionFamily::{
-        MemoryManagement, MemoryRuntime, SkillManagement, SkillRuntime, TraceDiagnostics,
-    };
+    use ToolOperatorExtensionFamily::TraceDiagnostics;
 
-    let cases: &[(ToolOperatorExtensionFamily, &[&str])] = &[
-        (SkillRuntime, &["list_skills", "read_skill_file"]),
-        (
-            SkillManagement,
-            &[
-                "list_skill_versions",
-                "install_skill",
-                "activate_skill",
-                "remove_skill_revision",
-            ],
-        ),
-        (MemoryRuntime, &["search_memory", "read_memory"]),
-        (
-            MemoryManagement,
-            &[
-                "set_memory",
-                "delete_memory",
-                "list_memory_scopes",
-                "purge_memory_scope",
-            ],
-        ),
-        (TraceDiagnostics, &["read_tool_trace"]),
-    ];
-
-    for (family, expected_names) in cases {
-        for name in *expected_names {
-            assert_eq!(runtime_tool_operator_extension_family(name), Some(*family));
-            assert_eq!(
-                lookup_tool_definition(name)
-                    .and_then(|definition| definition.operator_extension_family),
-                Some(*family)
-            );
-        }
-
-        let actual_names = match family {
-            SkillRuntime => skill_runtime_tool_specs(),
-            SkillManagement => skill_management_tool_specs(),
-            MemoryRuntime => memory_runtime_tool_specs(),
-            MemoryManagement => memory_management_tool_specs(),
-            TraceDiagnostics => operator_diagnostic_tool_specs(),
-        }
+    assert_eq!(
+        runtime_tool_operator_extension_family("read_tool_trace"),
+        Some(TraceDiagnostics)
+    );
+    assert_eq!(
+        lookup_tool_definition("read_tool_trace")
+            .and_then(|definition| definition.operator_extension_family),
+        Some(TraceDiagnostics)
+    );
+    let actual_names = operator_diagnostic_tool_specs()
         .into_iter()
         .map(|spec| spec.name)
         .collect::<Vec<_>>();
-        assert_eq!(
-            actual_names,
-            expected_names
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<_>>()
-        );
-    }
+    assert_eq!(actual_names, vec!["read_tool_trace".to_string()]);
 
     for definition in
         tool_definitions().filter(|definition| definition.operator_extension_family.is_some())
@@ -968,62 +693,4 @@ fn operator_extension_families_are_definition_owned_and_registry_derived() {
 
     assert_eq!(runtime_tool_operator_extension_family("run_shell"), None);
     assert_eq!(runtime_tool_operator_extension_family("unknown_tool"), None);
-}
-
-#[test]
-fn run_skill_resource_contract_distinguishes_live_configured_and_managed_fences() {
-    let specs = registered_tool_specs();
-    let run_spec = spec_named(&specs, "run_skill_resource")
-        .description
-        .to_ascii_lowercase();
-    for phrase in [
-        "configured skills are live resources",
-        "expected_definition_revision",
-        "resource bytes are read at execution",
-        "expected_package_revision",
-        "immutable package",
-        "package-relative helpers",
-        "__file__",
-        "requested project cwd",
-    ] {
-        assert!(
-            run_spec.contains(phrase),
-            "run_skill_resource ToolSpec must describe {phrase:?}: {run_spec}"
-        );
-    }
-    assert!(
-        !run_spec.contains("revision-fenced script"),
-        "configured resources must not be described as pre-pinned immutable scripts: {run_spec}"
-    );
-
-    let extension_specs = stateless_operator_extension_tool_specs();
-    let list_spec = spec_named(&extension_specs, "list_skills")
-        .description
-        .to_ascii_lowercase();
-    assert!(list_spec.contains("webcodex does not modify configured skill roots"));
-    assert!(list_spec.contains("run_skill_resource"));
-    assert!(!list_spec.contains("configured live read-only skills"));
-
-    let definition =
-        lookup_tool_definition("run_skill_resource").expect("run_skill_resource definition");
-    let model_description = definition
-        .model_spec
-        .expect("run_skill_resource model spec")
-        .description
-        .to_ascii_lowercase();
-    for phrase in [
-        "configured skills are live resources",
-        "expected_definition_revision",
-        "resource bytes are read at execution",
-        "expected_package_revision",
-        "immutable package",
-        "package-relative helpers",
-        "__file__",
-        "requested project cwd",
-    ] {
-        assert!(
-            model_description.contains(phrase),
-            "run_skill_resource ToolDefinition must describe {phrase:?}: {model_description}"
-        );
-    }
 }

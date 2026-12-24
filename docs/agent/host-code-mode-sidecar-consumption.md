@@ -159,8 +159,8 @@ consumer test or evidence of automatic model ACK.
 ## Enforcement limits
 
 This recipe does not add a new MCP field, runtime queue, ACK persistence or
-ToolRuntime authority. The Server's built-in guidance is owned by
-[`guidance/contributors.rs`](../../src/tool_runtime/guidance/contributors.rs);
+ToolRuntime authority. The Server's built-in guidance was historically owned by
+`src/tool_runtime/guidance/contributors.rs` (retired in `zxcz-runner` slimming);
 changing a Markdown recipe alone does not change the guidance served by a running
 Server. Live Host compliance is best-effort unless the Host implements an enforced
 forwarding boundary. A successful local fixture or Server projection cannot prove

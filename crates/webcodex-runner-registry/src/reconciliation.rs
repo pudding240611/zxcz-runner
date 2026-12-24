@@ -254,9 +254,7 @@ fn validate_snapshot(
         if activity.source != ShellJobActivitySource::RunnerExecution
             || activity.phase != ShellJobActivityPhase::ProcessRunning
         {
-            return Err(
-                "job inventory activity is inconsistent with execution kind".to_string()
-            );
+            return Err("job inventory activity is inconsistent with execution kind".to_string());
         }
     }
     Ok(active)

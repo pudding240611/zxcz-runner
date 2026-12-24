@@ -224,12 +224,11 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
             }
         };
         let mut acknowledged = false;
-        let result =
-            apply_verified_installer(&receipt, &candidate, &installer, target, |notice| {
-                acknowledged = true;
-                emit(&notice);
-            })
-            .await;
+        let result = apply_verified_installer(&receipt, &candidate, &installer, target, |notice| {
+            acknowledged = true;
+            emit(&notice);
+        })
+        .await;
         if !acknowledged {
             emit(&InstallerLaunchNotice::not_started(
                 result
@@ -794,9 +793,7 @@ fn secret_prompt(message: &str) -> Result<String, String> {
     }
     let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
     if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } != 0 {
-        return Err(
-            "Secure terminal input unavailable; use --token-file or --code-stdin".into(),
-        );
+        return Err("Secure terminal input unavailable; use --token-file or --code-stdin".into());
     }
     let original = unsafe { original.assume_init() };
     let _restore = Restore(original);

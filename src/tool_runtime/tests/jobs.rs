@@ -78,155 +78,6 @@ pub(super) fn compact_validation_job(
     .unwrap()
 }
 
-#[tokio::test]
-async fn run_shell_session_events_record_exit_without_stdio_bodies() {
-    let runtime = runtime_with_agent_project("telemetry-shell");
-    let caps = RunnerCapabilities {
-        shell: true,
-        ..Default::default()
-    };
-    register_agent(&runtime, "telemetry-shell", None, caps).await;
-    let project = agent_test_project_id("telemetry-shell");
-    let session = runtime.sessions.start_session(Some(project.clone()), None);
-
-    let ok_task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::RunShell {
-                        login: false,
-                        project,
-                        command: "printf success-output".to_string(),
-                        session_id: Some(session_id),
-                        timeout_secs: Some(30),
-                        sync_wait_secs: Some(30),
-                        cwd: None,
-                        purpose: None,
-                        shell: None,
-                        client_request_id: None,
-                        sent_after_seq: None,
-                    },
-                    Some(&bootstrap),
-                )
-                .await
-        }
-    });
-    let req = wait_for_patch_agent_request(&runtime, "telemetry-shell").await;
-    complete_patch_agent_request(
-        &runtime,
-        "telemetry-shell",
-        &req.request_id,
-        0,
-        "shell-secret-out",
-        "shell-secret-err",
-    )
-    .await;
-    let ok = ok_task.await.unwrap();
-    assert!(ok.success, "{:?}", ok.error);
-    assert!(ok.output.get("session_recorded").is_none());
-    assert!(ok.output.get("session_event_id").is_none());
-    assert!(ok.output.get("session_id").is_none());
-    assert_eq!(ok.output["permission"]["required"], true);
-    assert_eq!(ok.output["permission"]["policy"], "trusted_agent");
-    assert_eq!(ok.output["permission"]["status"], "auto_approved");
-    assert_eq!(ok.output["permission"]["risk"], "shell");
-
-    let fail_task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::RunShell {
-                        login: false,
-                        project,
-                        command: "printf failure-output; exit 7".to_string(),
-                        session_id: Some(session_id),
-                        timeout_secs: Some(30),
-                        sync_wait_secs: Some(30),
-                        cwd: None,
-                        purpose: None,
-                        shell: None,
-                        client_request_id: None,
-                        sent_after_seq: None,
-                    },
-                    Some(&bootstrap),
-                )
-                .await
-        }
-    });
-    let req = wait_for_patch_agent_request(&runtime, "telemetry-shell").await;
-    complete_patch_agent_request(
-        &runtime,
-        "telemetry-shell",
-        &req.request_id,
-        7,
-        "fail-secret-out",
-        "fail-secret-err",
-    )
-    .await;
-    let fail = fail_task.await.unwrap();
-    assert!(!fail.success);
-    assert_eq!(fail.output["failure_kind"], "command_exit_nonzero");
-    assert!(fail.output.get("session_recorded").is_none());
-    assert!(fail.output.get("session_event_id").is_none());
-    assert!(fail.output.get("session_id").is_none());
-    assert_eq!(fail.output["permission"]["status"], "auto_approved");
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    assert_eq!(summary.counts.tool_calls, 2);
-    assert_eq!(summary.counts.succeeded, 1);
-    assert_eq!(summary.counts.failed, 1);
-    assert_eq!(summary.counts.shell_like, 2);
-    let permission_summary = crate::tool_runtime::permissions::permission_summary_from_events(
-        &summary.events,
-        crate::tool_runtime::permissions::DEFAULT_PERMISSION_RECENT_LIMIT,
-    );
-    assert_eq!(permission_summary["required_count"], 2);
-    assert_eq!(permission_summary["auto_approved_count"], 2);
-    assert_eq!(permission_summary["manual_approved_count"], 0);
-    assert!(permission_summary.get("approved_count").is_none());
-    assert_eq!(permission_summary["total_approved_count"], 2);
-    let failed = summary
-        .events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.kind == "tool_call_finished"
-                && event.tool_name == "run_shell"
-                && event.status.as_deref() == Some("failed")
-        })
-        .unwrap();
-    assert_eq!(failed.exit_code, Some(7));
-    assert_eq!(failed.failure_kind.as_deref(), Some("command_exit_nonzero"));
-    assert_eq!(failed.error_kind.as_deref(), Some("command_exit_nonzero"));
-    let permission = failed.permission.as_ref().expect("permission metadata");
-    assert_eq!(permission.status, "auto_approved");
-    assert_eq!(permission.risk, "shell");
-    let serialized = serde_json::to_string(&summary.events).unwrap();
-    for leaked in [
-        "shell-secret-out",
-        "shell-secret-err",
-        "fail-secret-out",
-        "fail-secret-err",
-    ] {
-        assert!(
-            !serialized.contains(leaked),
-            "session event leaked shell output {leaked}: {serialized}"
-        );
-    }
-    assert!(serialized.contains("\"command_present\":true"));
-}
-
 #[test]
 fn is_safe_job_id_rejects_path_traversal_and_separators() {
     assert!(is_safe_job_id("11111111-2222-3333-4444-555555555555"));
@@ -376,10 +227,9 @@ async fn update_agent_shell_job(
 fn assert_run_shell_result_matches_schema(result: &ToolResult) {
     let schema = super::super::registry::output_schema_for_tool("run_shell");
     let instance = serde_json::to_value(result).unwrap();
-    super::super::startup_brief::validate_schema_instance_for_test(&instance, &schema)
-        .unwrap_or_else(|error| {
-            panic!("run_shell result did not match output schema: {error}; {instance}")
-        });
+    crate::test_support::validate_schema_instance_for_test(&instance, &schema).unwrap_or_else(
+        |error| panic!("run_shell result did not match output schema: {error}; {instance}"),
+    );
 }
 
 #[test]
@@ -396,19 +246,7 @@ fn project_execution_output_schemas_do_not_advertise_server_local_executor() {
         "agent"
     );
 
-    let persistent = super::super::registry::output_schema_for_tool("open_session_shell");
-    assert_eq!(
-        persistent["properties"]["output"]["properties"]["executor"]["enum"],
-        json!(["agent", "ssh"])
-    );
-
-    for name in [
-        "run_process",
-        "run_script",
-        "run_shell",
-        "run_job",
-        "read_job_tail",
-    ] {
+    for name in ["run_process", "run_shell"] {
         let schema = super::super::registry::output_schema_for_tool(name);
         let executor = &schema["properties"]["output"]["properties"]["executor"];
         assert_eq!(
@@ -426,327 +264,6 @@ fn project_execution_output_schemas_do_not_advertise_server_local_executor() {
             "{name} tool identity already determines the Runner-backed executor"
         );
     }
-}
-
-#[tokio::test]
-async fn long_run_shell_hands_off_same_job_once_and_status_log_stop_observe_it() {
-    let client_id = "shell-long-handoff";
-    let project_id = "proj-long-handoff";
-    let runtime =
-        test_runtime().with_structured_execution_sync_wait(std::time::Duration::from_millis(20));
-    let auth = open_auth_context();
-    register_job_agent_for_auth(&runtime, client_id, project_id, &auth).await;
-    let project = format!("agent:{client_id}:{project_id}");
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("long run_shell durable handoff".to_string()),
-    );
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::RunShell {
-                        login: false,
-                        project,
-                        command: "printf durable-shell; sleep 30".to_string(),
-                        session_id: Some(session_id),
-                        timeout_secs: Some(600),
-                        sync_wait_secs: Some(1),
-                        cwd: Some(".".to_string()),
-                        purpose: Some(ExecutionPurpose::Diagnostic),
-                        shell: Some(ExecutionShell::Bash),
-                        client_request_id: None,
-                        sent_after_seq: None,
-                    },
-                    Some(&auth),
-                )
-                .await
-        }
-    });
-
-    let start = wait_for_patch_agent_request(&runtime, client_id).await;
-    assert_eq!(start.kind, "start_job");
-    assert_eq!(start.timeout_secs, 600);
-    assert_eq!(start.command, "printf durable-shell; sleep 30");
-    assert_eq!(start.shell, Some(ExecutionShell::Bash));
-    let job_id = start.job_id.clone().expect("durable Job id");
-    update_agent_shell_job(
-        &runtime,
-        client_id,
-        &start.request_id,
-        &job_id,
-        "running",
-        None,
-        None,
-        Some("durable-shell\n"),
-        None,
-        None,
-        false,
-    )
-    .await;
-
-    let result = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(
-        assert_sparse_pending_job_handoff_with_unreported_policy(&result.output, 600),
-        job_id
-    );
-    assert_run_shell_result_matches_schema(&result);
-    assert!(
-        probe_patch_agent_request(&runtime, client_id)
-            .await
-            .is_none(),
-        "handoff must not redispatch the shell command"
-    );
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .expect("session summary");
-    let finished = summary
-        .events
-        .iter()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "run_shell")
-        .expect("run_shell finish event");
-    assert_eq!(finished.status.as_deref(), Some("succeeded"));
-    assert!(finished.failure_kind.is_none());
-
-    let status = runtime
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(status.job.job_id, job_id);
-    assert_eq!(status.job.status, "running");
-    assert!(status.job.activity.is_none());
-
-    let log = runtime
-        .job_log_for_auth(job_id.clone(), None, Some(40), Some(&auth), None, None)
-        .await;
-    assert!(log.success, "{:?}", log.error);
-    assert_eq!(log.output["job_id"], job_id);
-    assert!(log.output.as_object().unwrap().contains_key("activity"));
-    assert!(log.output["activity"].is_null());
-    assert!(log.output["stdout_tail"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("durable-shell"));
-
-    let listed = runtime
-        .list_jobs_for_auth_with_filters(None, None, None, None, Some(&auth))
-        .await;
-    assert!(listed.success, "{:?}", listed.error);
-    let listed_job = listed.output["jobs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|job| job["job_id"] == job_id)
-        .expect("durable shell Job in list_jobs");
-    assert!(listed_job.get("activity").is_none());
-    assert!(listed_job["command_summary"].is_string());
-
-    let observed = runtime
-        .observe_jobs_for_auth(
-            vec![ObserveJobsItem {
-                page: false,
-                job_id: job_id.clone(),
-                after_observation_token: None,
-                observation_ref: None,
-            }],
-            40,
-            None,
-            ObserveJobsWakeOn::Change,
-            Some(&auth),
-        )
-        .await;
-    assert!(observed.success, "{:?}", observed.error);
-    let observed_job = &observed.output["items"][0]["output"];
-    assert!(observed_job.as_object().unwrap().contains_key("activity"));
-    assert!(observed_job["activity"].is_null());
-
-    let stopped = runtime
-        .dispatch_with_auth(
-            ToolCall::StopJob {
-                project: project.clone(),
-                job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
-                confirm: true,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(stopped.success, "{:?}", stopped.error);
-    let stop_request = wait_for_patch_agent_request(&runtime, client_id).await;
-    assert_eq!(stop_request.kind, "stop_job");
-    assert_eq!(stop_request.job_id.as_deref(), Some(job_id.as_str()));
-    update_agent_shell_job(
-        &runtime,
-        client_id,
-        &start.request_id,
-        &job_id,
-        "stopped",
-        Some(ShellCommandExecutionState::Completed),
-        None,
-        None,
-        None,
-        None,
-        true,
-    )
-    .await;
-    let terminal = runtime
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(terminal.job.status, "stopped");
-    assert!(runtime.runner_registry.remove_job_record(&job_id).await);
-}
-
-#[tokio::test]
-async fn long_run_shell_fast_terminal_returns_ordinary_result_without_visible_job() {
-    let client_id = "shell-long-fast";
-    let runtime = runtime_with_agent_project(client_id)
-        .with_structured_execution_sync_wait(std::time::Duration::from_millis(200));
-    register_agent(
-        &runtime,
-        client_id,
-        None,
-        RunnerCapabilities {
-            shell: true,
-            async_shell_jobs: true,
-            ..Default::default()
-        },
-    )
-    .await;
-    let project = agent_test_project_id(client_id);
-    let session = runtime.sessions.start_session(Some(project.clone()), None);
-    let session_id = session.session_id.clone();
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let session_id = session_id.clone();
-        async move {
-            let auth = auth_context(None, true);
-            runtime
-                .dispatch_canonical(
-                    ToolCall::RunShell {
-                        project,
-                        command: "printf fast".to_string(),
-                        timeout_secs: Some(600),
-                        sync_wait_secs: None,
-                        cwd: None,
-                        purpose: None,
-                        shell: None,
-                        session_id: Some(session_id),
-                        login: false,
-                        client_request_id: None,
-                        sent_after_seq: None,
-                    },
-                    DispatchContext::internal(Some(&auth), sessions::SessionTransport::Api, None),
-                )
-                .await
-        }
-    });
-    let start = wait_for_patch_agent_request(&runtime, client_id).await;
-    assert_eq!(start.kind, "start_job");
-    let job_id = start.job_id.clone().unwrap();
-    update_agent_shell_job(
-        &runtime,
-        client_id,
-        &start.request_id,
-        &job_id,
-        "completed",
-        Some(ShellCommandExecutionState::Completed),
-        Some(0),
-        Some("fast\n"),
-        Some("warning\n"),
-        None,
-        true,
-    )
-    .await;
-    let (mut result, projection, _) = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["execution_state"], "completed");
-    assert_eq!(result.output["promoted_to_job"], false);
-    assert_eq!(result.output["terminal"], true);
-    assert_eq!(result.output["job_id"], serde_json::Value::Null);
-    assert_eq!(result.output["effective_timeout_secs"], 600);
-    assert_eq!(result.output["sync_wait_secs"], 10);
-    assert_run_shell_result_matches_schema(&result);
-    let before = serde_json::to_vec(&result).unwrap().len();
-    let audit = super::super::tool_audit::canonical_execution_audit_result_for_tool(
-        "run_shell",
-        &result.output,
-    );
-    for key in [
-        "command_started",
-        "command_completed",
-        "command_ok",
-        "terminal",
-    ] {
-        assert_eq!(audit[key], true);
-    }
-    assert_eq!(audit["execution_state"], "completed");
-    assert!(audit.get("stdout_tail").is_none());
-    assert!(audit.get("stderr_tail").is_none());
-    let mut timer =
-        super::super::model_ergonomics_telemetry::ModelErgonomicsTimer::start_with_arguments(
-            "run_shell",
-            &serde_json::json!({}),
-        )
-        .unwrap();
-    timer.capture_canonical_result(&result);
-    projection.project(&mut result);
-    let after = serde_json::to_vec(&result).unwrap().len();
-    eprintln!("run_shell terminal success: {before} -> {after} bytes");
-    assert!(
-        after + 300 < before,
-        "lifecycle bookkeeping should be compacted"
-    );
-    for key in [
-        "execution_state",
-        "command_started",
-        "command_completed",
-        "command_ok",
-        "exit_code",
-        "promoted_to_job",
-        "terminal",
-        "job_id",
-        "job_status",
-        "duration_ms",
-        "effective_timeout_secs",
-        "sync_wait_secs",
-        "failure_kind",
-        "tool_failure",
-        "executor",
-    ] {
-        assert!(result.output.get(key).is_none(), "{key}");
-    }
-    assert_eq!(result.output["stdout_tail"], "fast\n");
-    assert_eq!(result.output["stderr_tail"], "warning\n");
-    for key in ["command_summary", "purpose"] {
-        assert!(result.output.get(key).is_none(), "{key}");
-    }
-    assert!(result.output["cwd"].is_string());
-    assert!(result.output["shell"].is_string());
-    assert_run_shell_result_matches_schema(&result);
-    let completion = timer.finish();
-    let metrics = completion.record_for_tool_result(&result).unwrap();
-    assert_eq!(metrics.execution_state.as_deref(), Some("completed"));
-    assert_eq!(metrics.serialized_result_bytes, Some(after as u64));
-    let summary = runtime.sessions.summary(&session_id, Some(20)).unwrap();
-    let finished = summary
-        .events
-        .iter()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "run_shell")
-        .unwrap();
-    assert_eq!(finished.exit_code, Some(0));
-    let evidence = finished.effect_evidence.as_ref().unwrap();
-    assert_eq!(evidence.execution_state.as_deref(), Some("completed"));
-    assert_eq!(evidence.command_started, Some(true));
-    assert_eq!(evidence.command_completed, Some(true));
-    assert!(runtime.runner_registry.list_jobs(Some(10)).await.is_empty());
 }
 
 #[tokio::test]
@@ -798,7 +315,9 @@ async fn long_run_shell_fast_outcome_unknown_preserves_visible_recovery_job() {
     assert_eq!(result.output["command_started"], true);
     assert_eq!(result.output["command_completed"], false);
     assert_eq!(result.output["promoted_to_job"], true);
-    assert_eq!(result.output["terminal"], false);
+    assert_eq!(result.output["terminal"], true);
+    assert_eq!(result.output["lifecycle"], "lost");
+    assert_eq!(result.output["server_recovery_state"], "none");
     assert_eq!(result.output["job_id"], job_id);
     assert_eq!(result.output["job_status"], "lost");
     assert_eq!(
@@ -1381,32 +900,22 @@ async fn model_facing_stop_job_requires_confirm_without_stopping_or_approving() 
     let auth = open_auth_context();
     register_job_agent_for_auth(&runtime, "client-confirm", "proj-confirm", &auth).await;
     let project = "agent:client-confirm:proj-confirm".to_string();
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("stop confirm".to_string()));
+    let session_id = "session-stop-confirm".to_string();
     let job_id = start_agent_runtime_job_in_session(
         &runtime,
         "client-confirm",
         "proj-confirm",
-        Some(&session.session_id),
+        Some(&session_id),
         &auth,
     )
     .await;
-    let before_stop_summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    let before_stop_permissions = crate::tool_runtime::permissions::permission_summary_from_events(
-        &before_stop_summary.events,
-        crate::tool_runtime::permissions::DEFAULT_PERMISSION_RECENT_LIMIT,
-    );
 
     let result = runtime
         .dispatch_with_auth(
             ToolCall::StopJob {
                 project,
                 job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
+                session_id: Some(session_id.clone()),
                 confirm: false,
             },
             Some(&auth),
@@ -1428,18 +937,6 @@ async fn model_facing_stop_job_requires_confirm_without_stopping_or_approving() 
         status.job.status.as_str(),
         "queued" | "agent_queued"
     ));
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    let permissions = crate::tool_runtime::permissions::permission_summary_from_events(
-        &summary.events,
-        crate::tool_runtime::permissions::DEFAULT_PERMISSION_RECENT_LIMIT,
-    );
-    assert_eq!(
-        permissions["auto_approved_count"], before_stop_permissions["auto_approved_count"],
-        "confirm=false must not record an additional permission approval"
-    );
 }
 
 #[tokio::test]
@@ -1476,17 +973,13 @@ async fn model_facing_stop_job_rejects_different_session_before_stop() {
     let auth = open_auth_context();
     register_job_agent_for_auth(&runtime, "client-session", "proj-session", &auth).await;
     let project = "agent:client-session:proj-session".to_string();
-    let owner_session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("owner".to_string()));
-    let other_session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("other".to_string()));
+    let owner_session_id = "session-owner".to_string();
+    let other_session_id = "session-other".to_string();
     let job_id = start_agent_runtime_job_in_session(
         &runtime,
         "client-session",
         "proj-session",
-        Some(&owner_session.session_id),
+        Some(&owner_session_id),
         &auth,
     )
     .await;
@@ -1496,7 +989,7 @@ async fn model_facing_stop_job_rejects_different_session_before_stop() {
             ToolCall::StopJob {
                 project,
                 job_id,
-                session_id: Some(other_session.session_id.clone()),
+                session_id: Some(other_session_id),
                 confirm: true,
             },
             Some(&auth),
@@ -1543,14 +1036,12 @@ async fn model_facing_stop_job_stops_agent_job_with_same_session() {
     let auth = open_auth_context();
     register_job_agent_for_auth(&runtime, "client-stop", "proj-stop", &auth).await;
     let project = "agent:client-stop:proj-stop".to_string();
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("agent stop".to_string()));
+    let session_id = "session-agent-stop".to_string();
     let job_id = start_agent_runtime_job_in_session(
         &runtime,
         "client-stop",
         "proj-stop",
-        Some(&session.session_id),
+        Some(&session_id),
         &auth,
     )
     .await;
@@ -1560,7 +1051,7 @@ async fn model_facing_stop_job_stops_agent_job_with_same_session() {
             ToolCall::StopJob {
                 project,
                 job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
+                session_id: Some(session_id),
                 confirm: true,
             },
             Some(&auth),
@@ -1578,138 +1069,6 @@ async fn model_facing_stop_job_stops_agent_job_with_same_session() {
         .await
         .unwrap();
     assert_eq!(status.job.status, "stopped");
-}
-
-#[tokio::test]
-async fn model_facing_stop_job_reports_requested_and_already_stop_requested() {
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    register_job_agent_for_auth(&runtime, "client-stop-pending", "proj-stop-pending", &auth).await;
-    let project = "agent:client-stop-pending:proj-stop-pending".to_string();
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("agent stop pending".to_string()),
-    );
-    let job_id = start_agent_runtime_job_in_session(
-        &runtime,
-        "client-stop-pending",
-        "proj-stop-pending",
-        Some(&session.session_id),
-        &auth,
-    )
-    .await;
-    let start_req =
-        wait_for_runner_request_for_instance(&runtime, "client-stop-pending", "inst").await;
-    assert_eq!(start_req.kind, "start_job");
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::StopJob {
-                project: project.clone(),
-                job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
-                confirm: true,
-            },
-            Some(&auth),
-        )
-        .await;
-
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["already_finished"], false);
-    assert_eq!(result.output["already_stop_requested"], false);
-    assert_eq!(result.output["status_before"], "agent_queued");
-    assert_eq!(result.output["status_after"], "stop_requested");
-    assert_eq!(result.output["stop_request_accepted"], true);
-    assert_eq!(result.output["target_was_active_at_request"], true);
-    assert_eq!(result.output["terminal"], false);
-    assert_eq!(result.output["terminal_pending"], true);
-    assert!(result.output["final_status"].is_null());
-    assert_eq!(result.output["stop_effect"], "requested");
-
-    let status = runtime
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(status.job.status, "stop_requested");
-
-    let second = runtime
-        .dispatch_with_auth(
-            ToolCall::StopJob {
-                project,
-                job_id,
-                session_id: Some(session.session_id),
-                confirm: true,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(second.success, "{:?}", second.error);
-    assert_eq!(second.output["already_finished"], false);
-    assert_eq!(second.output["already_stop_requested"], true);
-    assert_eq!(second.output["status_before"], "stop_requested");
-    assert_eq!(second.output["status_after"], "stop_requested");
-    assert_eq!(second.output["stop_request_accepted"], false);
-    assert_eq!(second.output["target_was_active_at_request"], true);
-    assert_eq!(second.output["terminal"], false);
-    assert_eq!(second.output["terminal_pending"], true);
-    assert!(second.output["final_status"].is_null());
-    assert_eq!(second.output["stop_effect"], "already_stop_requested");
-}
-
-#[tokio::test]
-async fn model_facing_stop_job_session_project_mismatch_beats_auto_approve() {
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    register_job_agent_for_auth(&runtime, "client-one", "proj-one", &auth).await;
-    register_job_agent_for_auth(&runtime, "client-two", "proj-two", &auth).await;
-    let session = runtime.sessions.start_session(
-        Some("agent:client-one:proj-one".to_string()),
-        Some("mismatch".to_string()),
-    );
-
-    let outcome = runtime
-        .call_tool_with_context(
-            ToolCallRequest {
-                tool_name: "stop_job".to_string(),
-                arguments: json!({
-                    "project": "agent:client-two:proj-two",
-                    "job_id": "wc_job_not_needed",
-                    "session_id": session.session_id,
-                    "confirm": true,
-                }),
-            },
-            ToolCallContext {
-                transport: ToolTransport::Api,
-                session_id: None,
-                auth: Some(&auth),
-                window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-            },
-        )
-        .await;
-    let result = outcome.result.expect("tool result");
-
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "session_project_mismatch");
-    assert_eq!(result.output["failure_kind"], "session_project_mismatch");
-    assert_eq!(result.output["command_started"], false);
-    assert!(result.output.get("permission").is_none());
-    let summary = runtime
-        .sessions
-        .summary(result.output["session_id"].as_str().unwrap(), Some(20))
-        .unwrap();
-    let event = summary
-        .events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "stop_job")
-        .expect("stop_job finished event");
-    assert_eq!(
-        event.error_kind.as_deref(),
-        Some("session_project_mismatch")
-    );
-    assert!(event.permission.is_none());
 }
 
 pub(super) async fn register_job_agent_for_auth(
@@ -2020,8 +1379,6 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
     let runtime = test_runtime();
     let shared_a = shared_key_auth_context("hash-a");
     let shared_b = shared_key_auth_context("hash-b");
-    let bridge_a = oauth_bridge_auth_context("hash-a", &[crate::auth::SCOPE_JOB_RUN]);
-    let bridge_b = oauth_bridge_auth_context("hash-b", &[crate::auth::SCOPE_JOB_RUN]);
     let open = open_auth_context();
     let bootstrap = bootstrap_auth_context();
 
@@ -2048,32 +1405,6 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
         )
         .await;
     assert_eq!(listed_job_ids(&list_a), vec![job_a.clone()]);
-
-    let list_bridge = runtime
-        .dispatch_with_auth(
-            ToolCall::ListJobs {
-                limit: None,
-                status: None,
-                project: None,
-                session_id: None,
-            },
-            Some(&bridge_a),
-        )
-        .await;
-    assert_eq!(listed_job_ids(&list_bridge), vec![job_a.clone()]);
-
-    let list_bridge_b = runtime
-        .dispatch_with_auth(
-            ToolCall::ListJobs {
-                limit: None,
-                status: None,
-                project: None,
-                session_id: None,
-            },
-            Some(&bridge_b),
-        )
-        .await;
-    assert_eq!(listed_job_ids(&list_bridge_b), vec![job_b.clone()]);
 
     let list_open = runtime
         .dispatch_with_auth(
@@ -2109,30 +1440,9 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
         .query_job_status_for_auth(&job_b, Some(&shared_a))
         .await
         .is_err());
-    assert!(runtime
-        .query_job_status_for_auth(&job_a, Some(&bridge_b))
-        .await
-        .is_err());
-    assert!(runtime
-        .query_job_status_for_auth(&job_b, Some(&bridge_a))
-        .await
-        .is_err());
     assert_unknown_job(
         runtime
             .job_log_for_auth(job_b.clone(), None, None, Some(&shared_a), None, None)
-            .await,
-    );
-    assert_unknown_job(
-        runtime
-            .dispatch_with_auth(
-                ToolCall::JobTail {
-                    job_id: job_b.clone(),
-                    tail_lines: None,
-                    after_observation_token: None,
-                    wait_secs: None,
-                },
-                Some(&shared_a),
-            )
             .await,
     );
 
@@ -2148,20 +1458,6 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
         .await;
     assert!(log_b.success, "{:?}", log_b.error);
     assert_eq!(log_b.output["stdout_tail"], "b-out\n");
-
-    let tail_b = runtime
-        .dispatch_with_auth(
-            ToolCall::JobTail {
-                job_id: job_b,
-                tail_lines: Some(10),
-                after_observation_token: None,
-                wait_secs: None,
-            },
-            Some(&shared_b),
-        )
-        .await;
-    assert!(tail_b.success, "{:?}", tail_b.error);
-    assert_eq!(tail_b.output["stdout_tail"], "b-out\n");
 }
 
 #[tokio::test]
@@ -2173,21 +1469,15 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
     register_job_agent_for_auth(&runtime, "target-b", "proj-b", &auth_b).await;
     let project_a = "agent:target-a:proj-a".to_string();
     let project_b = "agent:target-b:proj-b".to_string();
-    let session_a1 = runtime
-        .sessions
-        .start_session(Some(project_a.clone()), Some("A1".to_string()));
-    let session_a2 = runtime
-        .sessions
-        .start_session(Some(project_a.clone()), Some("A2".to_string()));
-    let session_b1 = runtime
-        .sessions
-        .start_session(Some(project_b.clone()), Some("B1".to_string()));
+    let session_a1 = "session-a1".to_string();
+    let session_a2 = "session-a2".to_string();
+    let session_b1 = "session-b1".to_string();
 
     let job_a1_running = start_agent_runtime_job_in_session(
         &runtime,
         "target-a",
         "proj-a",
-        Some(&session_a1.session_id),
+        Some(&session_a1),
         &auth_a,
     )
     .await;
@@ -2195,7 +1485,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         &runtime,
         "target-a",
         "proj-a",
-        Some(&session_a1.session_id),
+        Some(&session_a1),
         &auth_a,
     )
     .await;
@@ -2203,7 +1493,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         &runtime,
         "target-a",
         "proj-a",
-        Some(&session_a2.session_id),
+        Some(&session_a2),
         &auth_a,
     )
     .await;
@@ -2211,7 +1501,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         &runtime,
         "target-b",
         "proj-b",
-        Some(&session_b1.session_id),
+        Some(&session_b1),
         &auth_b,
     )
     .await;
@@ -2282,7 +1572,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: None,
                 project: Some(project_a.clone()),
-                session_id: Some(session_a1.session_id.clone()),
+                session_id: Some(session_a1.clone()),
             },
             Some(&auth_a),
         )
@@ -2304,7 +1594,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: None,
                 project: None,
-                session_id: Some(session_a2.session_id.clone()),
+                session_id: Some(session_a2.clone()),
             },
             Some(&auth_a),
         )
@@ -2317,7 +1607,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: Some("completed".to_string()),
                 project: Some(project_a.clone()),
-                session_id: Some(session_a1.session_id.clone()),
+                session_id: Some(session_a1.clone()),
             },
             Some(&auth_a),
         )
@@ -2330,7 +1620,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: Some(1),
                 status: None,
                 project: Some(project_a.clone()),
-                session_id: Some(session_a1.session_id.clone()),
+                session_id: Some(session_a1.clone()),
             },
             Some(&auth_a),
         )
@@ -2347,7 +1637,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: None,
                 project: Some(project_a.clone()),
-                session_id: Some(session_b1.session_id.clone()),
+                session_id: Some(session_b1.clone()),
             },
             Some(&auth_a),
         )
@@ -2366,7 +1656,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
             limit: None,
             status: None,
             project: None,
-            session_id: Some(session_b1.session_id.clone()),
+            session_id: Some(session_b1.clone()),
         },
     ] {
         let hidden = runtime
@@ -2376,46 +1666,6 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         assert_eq!(hidden.output["count"], 0);
         assert_eq!(hidden.output["matched_count"], 0);
     }
-
-    let unique = runtime
-        .active_jobs_summary(
-            Some(&project_a),
-            Some(&session_a1.session_id),
-            Some(&auth_a),
-            10,
-        )
-        .await;
-    assert_eq!(unique["active_job"]["job_id"], job_a1_running);
-    assert_eq!(unique["active_job"]["status"], "running");
-    assert!(unique["active_job"].get("project").is_none());
-
-    let no_exact_session = runtime
-        .active_jobs_summary(
-            Some(&project_a),
-            Some(&session_b1.session_id),
-            Some(&auth_a),
-            10,
-        )
-        .await;
-    assert!(no_exact_session.get("active_job").is_none());
-
-    let _second_a1 = start_agent_runtime_job_in_session(
-        &runtime,
-        "target-a",
-        "proj-a",
-        Some(&session_a1.session_id),
-        &auth_a,
-    )
-    .await;
-    let ambiguous = runtime
-        .active_jobs_summary(
-            Some(&project_a),
-            Some(&session_a1.session_id),
-            Some(&auth_a),
-            10,
-        )
-        .await;
-    assert!(ambiguous.get("active_job").is_none());
 
     let status = runtime
         .query_job_status_for_auth(&job_a1_running, Some(&auth_a))
@@ -2645,23 +1895,6 @@ async fn list_jobs_requires_no_runner_capability() {
         .await;
     assert!(result.success);
     assert!(result.output["jobs"].is_array());
-}
-
-#[tokio::test]
-async fn job_tail_reaches_job_logic_without_agent_auth() {
-    // job_tail bypasses agent authorization (no project). An unknown job
-    // returns a structured "unknown job" error, proving it reached the job
-    // layer rather than an authorization gate.
-    let runtime = test_runtime();
-    let result = runtime
-        .dispatch(ToolCall::JobTail {
-            job_id: "no-such-job".to_string(),
-            tail_lines: None,
-            after_observation_token: None,
-            wait_secs: None,
-        })
-        .await;
-    assert_unknown_job(result);
 }
 
 // ============================================================================

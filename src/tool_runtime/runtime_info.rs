@@ -431,6 +431,7 @@ impl ToolRuntime {
     /// tokens, api keys, full env, complete project path lists, or
     /// stdout/stderr. Returns a structured JSON object with service metadata,
     /// Runner-registered Project status, Runner summaries, and Job counts.
+    #[cfg(test)]
     pub(crate) fn runtime_status<'a>(
         &'a self,
         auth: Option<&'a AuthContext>,
@@ -618,7 +619,6 @@ impl ToolRuntime {
             "authority".to_string(),
             permissions::authority_profile_payload(),
         );
-        output.insert("session_store".to_string(), json!(self.sessions.status()));
         if let Some(quic) = quic {
             output.insert("quic".to_string(), quic);
         }
@@ -643,21 +643,11 @@ impl ToolRuntime {
         // Only explicitly requested full diagnostics pay for OS/file observation.
         // The bootstrap runtime_status path and all sparse/error paths stay cheap.
         if result.success && !sparse {
-            let sessions = self.sessions.clone();
-            let observed = tokio::task::spawn_blocking(move || {
-                (
-                    resources::observe(),
-                    serde_json::to_value(sessions.persistence_observation()),
-                )
-            })
-            .await;
+            let observed = tokio::task::spawn_blocking(resources::observe).await;
             if let Some(output) = result.output.as_object_mut() {
                 match observed {
-                    Ok((resources, persistence)) => {
+                    Ok(resources) => {
                         output.insert("resources".into(), resources);
-                        if let Ok(persistence) = persistence {
-                            output.insert("session_persistence".into(), persistence);
-                        }
                     }
                     Err(_) => {
                         output.insert(
@@ -1283,7 +1273,7 @@ pub(super) fn connection_layers(
     };
 
     // -- last_successful_tool_call: scoped meaningful activity ----------------
-    let principal = super::session_context::runtime_observation_principal(auth).ok();
+    let principal = super::runtime_observation_principal(auth).ok();
     let observation = principal
         .as_ref()
         .and_then(|(kind, id)| observations.latest_tool_call_for_principal(kind, id))
@@ -1333,6 +1323,7 @@ pub(super) fn connection_layers(
 /// Mixed-version diagnostics: a connected runner is not automatically
 /// capability-compatible. Reports facts about which side to upgrade without
 /// exposing paths or environment.
+#[cfg(test)]
 impl ToolRuntime {
     /// Reuse build/protocol truth without dispatching full runtime diagnostics
     /// or materializing Project/Job histories for the Console navigation bar.

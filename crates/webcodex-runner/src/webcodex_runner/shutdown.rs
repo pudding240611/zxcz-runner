@@ -496,9 +496,7 @@ mod tests {
         );
         let lines = report.log_lines();
         assert!(lines.iter().any(|line| {
-            line.starts_with(
-                "webcodex-runner shutdown phase completed phase=active_jobs_drain ",
-            )
+            line.starts_with("webcodex-runner shutdown phase completed phase=active_jobs_drain ")
         }));
         for line in lines {
             assert!(!line.contains('\n'));

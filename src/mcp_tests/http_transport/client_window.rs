@@ -280,10 +280,6 @@ async fn invalid_identity_rejects_before_audit_or_tool_effect_without_echo() {
         .query_row("SELECT COUNT(*) FROM action_events", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0);
-    assert!(runtime
-        .window_activity_registry()
-        .active_windows(None)
-        .is_empty());
 }
 
 #[tokio::test]
@@ -441,17 +437,13 @@ fn runtime_tool_params(name: &str, arguments: Value, meta: Value) -> Value {
 }
 
 #[tokio::test]
-async fn supplied_window_identity_cannot_grant_foreign_project_or_session_authority() {
+async fn supplied_window_identity_cannot_grant_foreign_project_authority() {
     let (_temp, db) = test_db();
     let user = seed_user(&db, "identity-owner");
     let foreign = seed_user(&db, "identity-foreign");
-    let owner_token = seed_action_audit_pat(&db, &user);
+    let _owner_token = seed_action_audit_pat(&db, &user);
     let foreign_token = seed_action_audit_pat(&db, &foreign);
     let config = test_config(Some("unused-bootstrap"));
-    let owner_auth = crate::auth::authenticate(config.clone(), Some(&db), &owner_token)
-        .await
-        .unwrap()
-        .unwrap();
     let runtime = Arc::new(test_runtime());
     let registration: RunnerRegisterRequest = serde_json::from_value(json!({
         "client_id":"identity-owner-runner", "agent_instance_id":"identity-owner-instance",
@@ -494,27 +486,6 @@ async fn supplied_window_identity_cannot_grant_foreign_project_or_session_author
     )
     .await;
     let project = "agent:identity-owner-runner:repo";
-    let session = runtime
-        .sessions
-        .start_session_with_options(
-            crate::tool_runtime::sessions::SessionCreateOptions::new(
-                Some(project.into()),
-                Some("identity authority fixture".into()),
-                crate::tool_runtime::SessionMode::Normal,
-                crate::tool_runtime::sessions::SessionGuards::default(),
-            )
-            .with_owner_authority_fingerprint(Some(
-                crate::tool_runtime::workflow_session_authority_fingerprint(Some(&owner_auth))
-                    .unwrap(),
-            )),
-        )
-        .unwrap()
-        .session_id;
-    let before = runtime
-        .sessions
-        .summary(&session, None)
-        .unwrap()
-        .events_total;
     let service = Service::new(build_test_router(config, db, runtime.clone()));
     for meta in [
         json!({"threadId":"same-caller-controlled-thread"}),
@@ -529,7 +500,7 @@ async fn supplied_window_identity_cannot_grant_foreign_project_or_session_author
             runtime_tool_params(
                 "read_files",
                 json!({"project":project, "items":[{"path":"README.md"}]}),
-                meta.clone(),
+                meta,
             ),
             &[(CLIENT_WINDOW_HEADER, "same-header")],
         )
@@ -537,27 +508,7 @@ async fn supplied_window_identity_cannot_grant_foreign_project_or_session_author
         assert_eq!(status, StatusCode::OK, "{denied}");
         assert_eq!(denied["result"]["isError"], true, "{denied}");
         assert!(!denied.to_string().contains("/identity-fixture/repo"));
-        let (status, denied, _) = window_request(
-            &service,
-            Some(&foreign_token),
-            true,
-            "tools/call",
-            runtime_tool_params("read_session_handoff", json!({"session_id":session}), meta),
-            &[(CLIENT_WINDOW_HEADER, "same-header")],
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{denied}");
-        assert_eq!(denied["result"]["isError"], true, "{denied}");
-        assert!(!denied.to_string().contains("identity authority fixture"));
     }
-    assert_eq!(
-        runtime
-            .sessions
-            .summary(&session, None)
-            .unwrap()
-            .events_total,
-        before
-    );
 }
 
 #[test]

@@ -217,19 +217,15 @@ pub(crate) fn runner_register_capabilities(cfg: &RunnerConfig) -> RunnerCapabili
     capabilities.set(RunnerCapabilityId::ProjectSettingsUpdate, true);
     capabilities.set(RunnerCapabilityId::ProjectPathRegistration, true);
     capabilities.set(RunnerCapabilityId::ManagedWorktree, true);
-    capabilities.set(RunnerCapabilityId::SkillRuntime, true);
-    capabilities.set(RunnerCapabilityId::SkillResourceMetadata, true);
-    capabilities.set(RunnerCapabilityId::SkillResourceExecution, true);
-    capabilities.set(RunnerCapabilityId::SkillManagement, true);
     capabilities.set(RunnerCapabilityId::RunnerConfigControl, true);
     capabilities.set(RunnerCapabilityId::InstructionRuntime, true);
     capabilities.set(
         RunnerCapabilityId::JobStateReconciliation,
         !disable_job_state_reconciliation_for_test(),
     );
-    // All retired Phase 3 domains (coding_agent, browser, computer, lsp,
+    // All retired domains (coding_agent, browser, computer, lsp,
     // persistent_shell, ssh, plugins, mcp_gateway, detached_job, job_input,
-    // validation, project_build, project_format) remain false by default.
+    // validation, project_build, project_format, skills) remain false by default.
     capabilities
 }
 

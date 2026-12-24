@@ -5,12 +5,8 @@ use crate::tool_runtime::model_ergonomics_telemetry::invocation::InvocationFacts
 
 pub(super) struct RuntimeResponse {
     pub(super) surface: RuntimeSurface,
-    pub(super) artifact_presentation: resources::ProjectArtifactPresentationMode,
-    pub(super) resource_tool_call: resources::McpResourceToolCallContext,
     pub(super) result_presentation: McpToolResultPresentation,
     pub(super) invocation_facts: InvocationFacts,
-    pub(super) app_call_id: Option<String>,
-    pub(super) work_result_input: Option<Value>,
 }
 
 impl RuntimeResponse {
@@ -23,19 +19,12 @@ impl RuntimeResponse {
         outcome: ToolCallOutcome,
     ) -> McpOutcome {
         let Self {
-            surface,
-            artifact_presentation,
-            resource_tool_call,
+            surface: _,
             result_presentation,
             invocation_facts,
-            app_call_id,
-            work_result_input,
         } = self;
-        let work_result_thread_panel = surface.work_result_thread_context.is_some();
-        let work_result_thread_context = surface.work_result_thread_context;
         let stateless_2026 = context.stateless_2026;
         let app_enabled = context.app_enabled;
-        let server_mcp_apps_enabled = context.server_mcp_apps_enabled;
         let id = context.id.clone();
         let lifecycle = &mut diagnostics.lifecycle;
         let model_ergonomics_out = &mut diagnostics.model_ergonomics_out;
@@ -107,22 +96,13 @@ impl RuntimeResponse {
                     .exposure
                     .project_manifest(canonical, context.surface, stateless_2026);
                 if context.surface.is_cli_like() {
-                    crate::mcp::cli::project_manifest(
-                        canonical,
-                        context.default_project.is_some(),
-                    );
+                    crate::mcp::cli::project_manifest(canonical, context.default_project.is_some());
                 }
             }
         }
         if let Some(slot) = canonical_result_out.as_deref_mut() {
             *slot = canonical_result;
         }
-        project_job_terminal_resume_suggested_call(
-            app_enabled
-                && context.exposure.job_continuation
-                && tool_name == "wait_for_job_terminal",
-            &mut result,
-        );
         project_tool_result_suggested_calls(tool_name, &mut result, &|target| {
             let route = context
                 .exposure
@@ -159,78 +139,8 @@ impl RuntimeResponse {
                 lc.dispatch_finished(true, Some(false), category);
             }
         }
-        let mut result = match resources::adapt_tool_result(
-            tool_name,
-            artifact_presentation,
-            result,
-            resource_tool_call,
-            context.text_json_compat,
-            result_presentation,
-        ) {
-            resources::McpResourceToolResultAdaptation::Framed(value) => value,
-            resources::McpResourceToolResultAdaptation::Unhandled(result) => {
-                // App-only tools use the standard CallToolResult channel too. Their
-                // visibility/admission boundary, not custom result metadata, keeps
-                // continuation protocol data out of ordinary model tool results.
-                mcp_runtime_tool_result_fallback(
-                    result,
-                    context.text_json_compat,
-                    result_presentation,
-                )
-            }
-        };
-        // Direct calls may omit discovery UI capabilities. Deliver the canonical identity
-        // privately as well, matching the generic App artifact transport's Host envelopes.
-        if server_mcp_apps_enabled && tool_name == "present_spreadsheet" {
-            if let Some(structured) = result.get("structuredContent").cloned() {
-                result["_meta"]["webcodex/spreadsheetSource"] = structured;
-            }
-        }
-        if surface.echo_app_content {
-            // ChatGPT production has been observed to complete View-originated
-            // tools/call server-side while not forwarding structuredContent back to
-            // the View. Keep structuredContent canonical, but duplicate this bounded
-            // app-only envelope into standard text content as a compatibility path.
-            // These tools are ModelHidden/app-visible only, so ordinary model tool
-            // results retain the compact text fallback.
-            attach_app_tool_content_fallback(&mut result);
-        }
-        if app_enabled && tool_name == "present_docx" {
-            if let Some(structured) = result.get("structuredContent").cloned() {
-                let meta = result
-                    .as_object_mut()
-                    .unwrap()
-                    .entry("_meta")
-                    .or_insert_with(|| json!({}));
-                meta["webcodex/docxDocument"] = structured;
-            }
-        }
-        if app_enabled && tool_name == "present_pdf" {
-            if let Some(structured) = result.get("structuredContent").cloned() {
-                result["_meta"]["webcodex/pdfDocument"] = structured;
-            }
-        }
-        if (app_enabled && tool_name == "present_work_result") || work_result_thread_panel {
-            // Initial model-originated presentation keeps normal model content compact.
-            // The private MCP App result channel lets the mounted View recover the exact
-            // bounded Work Result when a Host omits structuredContent from tool-result.
-            attach_work_result_app_private_result(&mut result, work_result_input);
-            if let Some(context) = work_result_thread_context {
-                // The admitted native entrypoint can omit discovery's UI capability
-                // on this call. Its exact authorized binding must still reach the View.
-                // Only the exact explicit presentation selection becomes refresh
-                // context. A Session merely linked to Window activity is not authority.
-                result["_meta"][WORK_RESULT_THREAD_CONTEXT_META_KEY] = context;
-            }
-        }
-        if surface.host_continuation {
-            log_agent_continuation_app_result(
-                lifecycle.as_deref(),
-                tool_name,
-                app_call_id.as_deref(),
-                &result,
-            );
-        }
+        let mut result =
+            mcp_runtime_tool_result_fallback(result, context.text_json_compat, result_presentation);
         if app_enabled {
             if compact_execution {
                 if let Some(projection) = compact_app_presentation {
@@ -238,14 +148,6 @@ impl RuntimeResponse {
                 }
             } else {
                 presentation::attach_result_app_presentation(tool_name, &mut result);
-            }
-            if let (Some(expectation), Some(presentation)) = (
-                outcome.correlation.failure_expectation_result.as_ref(),
-                result
-                    .pointer_mut("/_meta/webcodex~1presentation")
-                    .and_then(Value::as_object_mut),
-            ) {
-                presentation.insert("failure_expectation_result".to_string(), json!(expectation));
             }
         }
         let model_ergonomics = model_ergonomics_completion.as_ref().and_then(|completion| {
@@ -256,13 +158,13 @@ impl RuntimeResponse {
         if let Some(slot) = model_ergonomics_out.as_deref_mut() {
             *slot = model_ergonomics;
         }
-        return McpOutcome::Ok(rpc_result(
+        McpOutcome::Ok(rpc_result(
             id,
             if stateless_2026 {
                 mcp_stateless_result(result, false)
             } else {
                 result
             },
-        ));
+        ))
     }
 }

@@ -103,7 +103,7 @@ fn apply_patch_context_recovery_uses_deterministic_bounded_read_windows() {
         crate::apply_patch_shared::ApplyPatchMatchingMode::Unique,
     );
     let schema = crate::tool_runtime::registry::output_schema_for_tool("apply_patch");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(&result).unwrap(),
         &schema,
     )
@@ -236,7 +236,7 @@ fn apply_patch_context_recovery_is_suppressed_for_outcome_unknown() {
     assert!(result.output.get("match_diagnostic").is_none());
     assert!(result.output.get("recovery").is_none());
     let schema = crate::tool_runtime::registry::output_schema_for_tool("apply_patch");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(&result).unwrap(),
         &schema,
     )
@@ -325,7 +325,7 @@ fn apply_patch_exact_unique_fuzzy_rejection_gets_validated_bounded_reread() {
     }
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("apply_patch");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(&result).unwrap(),
         &schema,
     )

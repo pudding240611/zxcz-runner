@@ -5,8 +5,8 @@ use super::super::*;
 use super::support::*;
 use crate::runner_protocol::{RunnerCapabilities, RunnerResultRequest};
 use crate::tool_runtime::kernel::{
-    HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolInvocationMetadata,
-    ToolProtocolCapabilities, ToolTransport,
+    ToolCallContext, ToolCallRequest, ToolInvocationMetadata, ToolProtocolCapabilities,
+    ToolTransport,
 };
 use serde_json::json;
 
@@ -33,11 +33,8 @@ fn kernel_adapter_futures_stay_heap_bounded() {
     let runtime = test_runtime();
     let context = ToolCallContext {
         transport: ToolTransport::Api,
-        session_id: None,
         auth: None,
         window: None,
-        record_oauth_scope_denials: true,
-        host_file_import_trust: HostFileImportTrust::Untrusted,
     };
     let request = || ToolCallRequest {
         tool_name: "get_runtime_status".to_string(),

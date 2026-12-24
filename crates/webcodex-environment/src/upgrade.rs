@@ -1195,11 +1195,6 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
     })
 }
 
-/// Local preview candidates are not enabled on Unix.
-pub(crate) fn local_preview_candidate(_candidate: &UpgradeCandidate) -> bool {
-    false
-}
-
 /// Proves that reinstalling this published package would not replace any
 /// managed program byte. This is read-only and never infers an EnvironmentStore.
 pub async fn verify_same_installed_package(
@@ -3344,7 +3339,10 @@ mod tests {
             "env1-tunnel-openai_1",
             "env1"
         ));
-        assert!(!is_valid_legacy_tunnel_identity("env2-tunnel-openai", "env1"));
+        assert!(!is_valid_legacy_tunnel_identity(
+            "env2-tunnel-openai",
+            "env1"
+        ));
         assert!(!is_valid_legacy_tunnel_identity("env1-tunnel-", "env1"));
         assert!(!is_valid_legacy_tunnel_identity(
             "env1-tunnel-bad/path",

@@ -13,10 +13,6 @@ const OPS_COMMAND_ARGS: &[(&str, &[&str])] = &[
     ("runner", &["--client-id", "fixture-runner"]),
     ("windows", &["--project", "fixture-project"]),
     ("smoke-preflight", &["--project", "fixture-project"]),
-    (
-        "diagnose-provider",
-        &["--project", "fixture-project", "--provider", "codex"],
-    ),
 ];
 
 fn parsed_ops_common(action: CliAction) -> OpsCommonOptions {
@@ -28,7 +24,6 @@ fn parsed_ops_common(action: CliAction) -> OpsCommonOptions {
             OpsCommand::Runner(opts) => opts.common,
             OpsCommand::Windows(opts) => opts.common,
             OpsCommand::SmokePreflight(opts) => opts.common,
-            OpsCommand::DiagnoseProvider(opts) => opts.common,
         },
         other => panic!("expected ops action, got {other:?}"),
     }
@@ -966,10 +961,6 @@ async fn run_ops_with_routes(
         OpsCommand::SmokePreflight(mut opts) => {
             opts.common.server_url = server_url;
             OpsCommand::SmokePreflight(opts)
-        }
-        OpsCommand::DiagnoseProvider(mut opts) => {
-            opts.common.server_url = server_url;
-            OpsCommand::DiagnoseProvider(opts)
         }
     };
     let output = run_ops_command(command).await.unwrap().stdout;

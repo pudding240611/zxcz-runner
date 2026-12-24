@@ -1503,11 +1503,7 @@ async fn git_diff_hunks_same_file_multi_hunk_pages_preserve_projection_and_conti
     assert_eq!(one.output["hunk_count"], 1);
     assert_eq!(one.output["has_more"], true);
     let one_next = &one.output["recovery"]["later_hunks"]["next_call"];
-    crate::tool_runtime::ToolCall::from_tool_name(
-        one_next["tool"].as_str().unwrap(),
-        one_next["arguments"].clone(),
-    )
-    .expect("max_hunks=1 later-record continuation must remain parser-ready");
+    assert_git_diff_hunks_recovery_call_parses(one_next);
 
     let (two, _, _) = run_runner_git_diff_hunks_committed_page_with_budget(
         &runtime,
@@ -1534,11 +1530,7 @@ async fn git_diff_hunks_same_file_multi_hunk_pages_preserve_projection_and_conti
         "hunk_fragment_continuation_available"
     );
     let later = &two.output["recovery"]["later_hunks"]["next_call"];
-    crate::tool_runtime::ToolCall::from_tool_name(
-        later["tool"].as_str().unwrap(),
-        later["arguments"].clone(),
-    )
-    .expect("same-file multi-hunk later-record continuation must remain parser-ready");
+    assert_git_diff_hunks_recovery_call_parses(later);
     let continuation = later["arguments"]["continuation"]
         .as_str()
         .unwrap()
@@ -2315,11 +2307,7 @@ fn assert_git_diff_hunks_sparse_recovery_calls_parse(recovery: &Value) {
                 .keys()
                 .all(|key| key == "next_call" || (lane == "current_hunk" && key == "reason_code")));
             if let Some(call) = value.get("next_call") {
-                assert_eq!(call["follow_up_kind"], "mechanically_followable");
-                webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(call)
-                    .expect("read_git_diff_hunks recovery next_call must pass registered inputSchema");
-                ToolCall::from_tool_name(call["tool"].as_str().unwrap(), call["arguments"].clone())
-                    .expect("each recovery lane must parse directly");
+                assert_git_diff_hunks_recovery_call_parses(call);
             }
         }
     }
@@ -2327,13 +2315,12 @@ fn assert_git_diff_hunks_sparse_recovery_calls_parse(recovery: &Value) {
 
 fn assert_git_diff_hunks_recovery_call_parses(recovery: &Value) {
     assert_eq!(recovery["follow_up_kind"], "mechanically_followable");
-    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(recovery)
-        .expect("read_git_diff_hunks generated follow-up must pass registered inputSchema");
-    let tool = recovery["tool"]
-        .as_str()
-        .expect("recovery tool must be a string");
-    ToolCall::from_tool_name(tool, recovery["arguments"].clone())
-        .expect("structured git diff recovery call must parse directly");
+    assert_eq!(recovery["tool"], "read_git_diff_hunks");
+    let args = recovery["arguments"]
+        .as_object()
+        .expect("internal diff_hunks recovery arguments must be an object");
+    assert!(args.get("project").and_then(Value::as_str).is_some());
+    assert!(args.get("paths").and_then(Value::as_array).is_some());
 }
 
 #[tokio::test]
@@ -3758,16 +3745,8 @@ async fn git_diff_hunks_mixed_hunk_fragment_and_later_record_continuations_remai
         fragment_call["arguments"]["continuation"],
         later_call["arguments"]["continuation"]
     );
-    ToolCall::from_tool_name(
-        fragment_call["tool"].as_str().unwrap(),
-        fragment_call["arguments"].clone(),
-    )
-    .expect("fragment call parses");
-    ToolCall::from_tool_name(
-        later_call["tool"].as_str().unwrap(),
-        later_call["arguments"].clone(),
-    )
-    .expect("later-record call parses");
+    assert_git_diff_hunks_recovery_call_parses(&fragment_call);
+    assert_git_diff_hunks_recovery_call_parses(&later_call);
 
     let mut current_call = fragment_call;
     let mut fragment_steps = 0usize;

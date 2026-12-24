@@ -115,10 +115,6 @@ pub(crate) fn validate_service_file_scope(
     }
 }
 
-pub(crate) fn default_client_state_base_dir() -> Result<PathBuf, String> {
-    paths::default_client_state_base_dir()
-}
-
 pub(crate) fn validate_client_profile(profile: &str) -> Result<String, String> {
     let trimmed = profile.trim();
     if trimmed.is_empty()
@@ -143,17 +139,6 @@ pub(crate) fn client_output_dir_for_profile(base_dir: &Path, profile: &str) -> P
 pub(crate) fn client_profile_dir(profile: &str) -> Result<PathBuf, String> {
     Ok(client_output_dir_for_profile(
         &default_client_base_dir()?,
-        profile,
-    ))
-}
-
-pub(crate) fn client_state_dir_for_profile(base_dir: &Path, profile: &str) -> PathBuf {
-    base_dir.join("clients").join(profile)
-}
-
-pub(crate) fn client_profile_state_dir(profile: &str) -> Result<PathBuf, String> {
-    Ok(client_state_dir_for_profile(
-        &default_client_state_base_dir()?,
         profile,
     ))
 }

@@ -100,22 +100,10 @@ impl ToolExposureConfig {
         Ok(config)
     }
 
-    pub(super) fn resolve(&self, surface: McpSurface, auth: Option<&AuthContext>) -> ToolExposure {
-        let client = auth
-            .filter(|auth| auth.is_oauth_token())
-            .and_then(|auth| auth.allowed_client_id.as_deref())
-            .and_then(|id| {
-                self.oauth_clients
-                    .iter()
-                    .find(|client| client.client_id == id)
-            });
+    pub(super) fn resolve(&self, surface: McpSurface, _auth: Option<&AuthContext>) -> ToolExposure {
         match surface {
-            McpSurface::Adaptive => client
-                .and_then(|client| client.adaptive)
-                .unwrap_or(self.adaptive),
-            McpSurface::Cli | McpSurface::ZxczV1 => {
-                client.and_then(|client| client.cli).unwrap_or(self.cli)
-            }
+            McpSurface::Adaptive => self.adaptive,
+            McpSurface::Cli | McpSurface::ZxczV1 => self.cli,
         }
     }
 
@@ -147,31 +135,6 @@ impl ToolExposure {
             definition.category == webcodex_tool_contracts::tool_definition::TOOL_CATEGORY_GOAL
         }) {
             return self.goals;
-        }
-        if super::tools::is_agent_continuation_app_tool_name(name)
-            || matches!(
-                name,
-                "create_agent_identity"
-                    | "list_agent_identities"
-                    | "update_agent_identity"
-                    | "rotate_agent_continuation_endpoint"
-                    | "present_agent_continuation"
-                    | "bootstrap_agent_conversation"
-                    | "consume_agent_wake"
-                    | "detach_agent_endpoint"
-                    | "wait_for_agent_events"
-                    | "start_agent_task_endpoint_continuation"
-            )
-        {
-            return self.agent_continuation;
-        }
-        if super::tools::is_job_terminal_continuation_app_tool_name(name)
-            || matches!(
-                name,
-                "wait_for_job_terminal" | "present_job_terminal_continuation"
-            )
-        {
-            return self.job_continuation;
         }
         true
     }
@@ -208,10 +171,6 @@ impl ToolExposure {
             } else {
                 crate::tool_runtime::tool_definition::is_adaptive_runtime_direct_tool(name)
             }
-    }
-
-    pub(super) fn allows_resource(self, _uri: &str) -> bool {
-        true
     }
 
     pub(super) fn project_manifest(

@@ -19,13 +19,7 @@ use crate::runner_protocol::{
     ShellJobStructuredExecutionMetadata, ShellJobValidationStep, ShellProcessArgv,
     ShellScriptLanguage, ShellScriptPayload, PROCESS_CWD_MAX_BYTES, PROCESS_STDIN_MAX_BYTES,
     PROCESS_TIMEOUT_MAX_SECS, RUNNER_CONFIG_REQUEST_KIND, RUNNER_CONFIG_REQUEST_MAX_BYTES,
-    STRUCTURED_EXECUTION_DIRECT_SYNC_TIMEOUT_MAX_SECS, STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
-    STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS,
-};
-use crate::runner_skill::{
-    RunnerSkillExecutionRequest, RunnerSkillRequest, RUNNER_SKILL_EXECUTION_REQUEST_KIND,
-    RUNNER_SKILL_EXECUTION_REQUEST_MAX_BYTES, RUNNER_SKILL_REQUEST_KIND,
-    RUNNER_SKILL_REQUEST_MAX_BYTES,
+    STRUCTURED_EXECUTION_DIRECT_SYNC_TIMEOUT_MAX_SECS, STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS,
 };
 use crate::ssh_resource::{SshResourceRequest, SSH_RESOURCE_REQUEST_MAX_BYTES};
 use crate::validation_bridge::{validate_bridge_request, ValidationBridgeRequest};
@@ -74,13 +68,6 @@ pub struct RunnerScriptOperation {
     pub cwd: Option<String>,
     pub script: ShellScriptPayload,
     pub stdin: Option<String>,
-    pub timeout_secs: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunnerSkillResourceOperation {
-    pub cwd: Option<String>,
-    pub request: RunnerSkillExecutionRequest,
     pub timeout_secs: u64,
 }
 
@@ -144,15 +131,6 @@ pub struct RunnerJobScriptOperation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunnerJobSkillResourceOperation {
-    pub job_id: String,
-    pub cwd: Option<String>,
-    pub request: RunnerSkillExecutionRequest,
-    pub timeout_secs: u64,
-    pub context: ShellJobContext,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunnerJobOperation {
     StartShell(RunnerJobShellOperation),
     StartValidation(RunnerJobValidationOperation),
@@ -162,7 +140,6 @@ pub enum RunnerJobOperation {
     StartInteractiveProcess(RunnerJobProcessOperation),
     StartDetachedProcess(RunnerJobProcessOperation),
     StartScript(RunnerJobScriptOperation),
-    StartSkillResource(RunnerJobSkillResourceOperation),
     Stop { job_id: String },
 }
 
@@ -177,7 +154,6 @@ impl RunnerJobOperation {
             | Self::StartInteractiveProcess(operation)
             | Self::StartDetachedProcess(operation) => &operation.job_id,
             Self::StartScript(operation) => &operation.job_id,
-            Self::StartSkillResource(operation) => &operation.job_id,
             Self::Stop { job_id } => job_id,
         }
     }
@@ -192,7 +168,6 @@ impl RunnerJobOperation {
             | Self::StartInteractiveProcess(operation)
             | Self::StartDetachedProcess(operation) => Some(&operation.context),
             Self::StartScript(operation) => Some(&operation.context),
-            Self::StartSkillResource(operation) => Some(&operation.context),
             Self::Stop { .. } => None,
         }
     }
@@ -207,7 +182,6 @@ impl RunnerJobOperation {
             | Self::StartInteractiveProcess(operation)
             | Self::StartDetachedProcess(operation) => Some(&mut operation.context),
             Self::StartScript(operation) => Some(&mut operation.context),
-            Self::StartSkillResource(operation) => Some(&mut operation.context),
             Self::Stop { .. } => None,
         }
     }
@@ -222,7 +196,6 @@ impl RunnerJobOperation {
             | Self::StartInteractiveProcess(operation)
             | Self::StartDetachedProcess(operation) => operation.cwd.as_deref(),
             Self::StartScript(operation) => operation.cwd.as_deref(),
-            Self::StartSkillResource(operation) => operation.cwd.as_deref(),
             Self::Stop { .. } => None,
         }
     }
@@ -295,16 +268,6 @@ impl RunnerJobOperation {
                 script_bytes: Some(operation.script.script.len()),
                 arg_count: operation.script.args.len(),
                 stdin_present: operation.stdin.is_some(),
-                validation_identity: correlation.0,
-                validation_tool: correlation.1,
-                assertion_name: correlation.2,
-            }),
-            Self::StartSkillResource(operation) => Some(ShellJobStructuredExecutionMetadata {
-                execution_source: "run_skill_resource".to_string(),
-                language: None,
-                script_bytes: None,
-                arg_count: operation.request.args.len(),
-                stdin_present: true,
                 validation_identity: correlation.0,
                 validation_tool: correlation.1,
                 assertion_name: correlation.2,
@@ -450,12 +413,6 @@ runner_file_operations!(
         "file_checkpoint_restore",
         "checkpoint_restore"
     ),
-    (
-        SkillListPackages,
-        "file_skill_list_packages",
-        "skill_list_packages"
-    ),
-    (SkillReadFile, "file_skill_read_file", "skill_read_file"),
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -800,7 +757,6 @@ pub enum RunnerOperation {
     RunProcess(RunnerProcessOperation),
     RunScript(RunnerScriptOperation),
     RunInternalPosixScript(RunnerScriptOperation),
-    RunSkillResource(RunnerSkillResourceOperation),
     Job(RunnerJobOperation),
     JobInput(crate::job_input::JobInputRequest),
     File(RunnerFileOperation),
@@ -822,7 +778,6 @@ pub enum RunnerOperation {
     McpGateway(McpGatewayRequest),
     PluginGateway(PluginGatewayRequest),
     CodingAgent(CodingAgentRequest),
-    Skill(RunnerSkillRequest),
     SshResource(SshResourceRequest),
     RunnerConfig(RunnerConfigOperationRequest),
     RunnerInstruction(RunnerInstructionRequest),
@@ -835,7 +790,6 @@ impl RunnerOperation {
             Self::RunProcess(_) => "run_process",
             Self::RunScript(_) => "run_script",
             Self::RunInternalPosixScript(_) => "run_internal_posix_script",
-            Self::RunSkillResource(_) => RUNNER_SKILL_EXECUTION_REQUEST_KIND,
             Self::JobInput(_) => "job_write_input",
             Self::Job(operation) => match operation {
                 RunnerJobOperation::StartShell(_) => "start_job",
@@ -846,7 +800,6 @@ impl RunnerOperation {
                 RunnerJobOperation::StartInteractiveProcess(_) => "start_interactive_process_job",
                 RunnerJobOperation::StartDetachedProcess(_) => "start_detached_process_job",
                 RunnerJobOperation::StartScript(_) => "start_script_job",
-                RunnerJobOperation::StartSkillResource(_) => "start_skill_resource_job",
                 RunnerJobOperation::Stop { .. } => "stop_job",
             },
             Self::File(operation) => operation.wire_kind(),
@@ -862,7 +815,6 @@ impl RunnerOperation {
             Self::McpGateway(_) => "mcp_gateway",
             Self::PluginGateway(_) => "plugin_gateway",
             Self::CodingAgent(_) => "coding_agent",
-            Self::Skill(_) => RUNNER_SKILL_REQUEST_KIND,
             Self::SshResource(_) => "ssh_resource",
             Self::RunnerConfig(_) => RUNNER_CONFIG_REQUEST_KIND,
             Self::RunnerInstruction(_) => RUNNER_INSTRUCTION_REQUEST_KIND,
@@ -1015,26 +967,6 @@ fn encode_operation(
             wire.script = Some(operation.script);
             wire.timeout_secs = operation.timeout_secs;
         }
-        RunnerOperation::RunSkillResource(operation) => {
-            operation
-                .request
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill execution request: {error}"))?;
-            validate_direct_structured_common(
-                operation.cwd.as_deref(),
-                None,
-                operation.timeout_secs,
-            )?;
-            let content = serde_json::to_string(&operation.request).map_err(|error| {
-                format!("could not encode Runner Skill execution request: {error}")
-            })?;
-            if content.len() > RUNNER_SKILL_EXECUTION_REQUEST_MAX_BYTES {
-                return Err("Runner Skill execution request exceeds V2 payload bound".to_string());
-            }
-            wire.cwd = operation.cwd;
-            wire.content = Some(content);
-            wire.timeout_secs = operation.timeout_secs;
-        }
         RunnerOperation::JobInput(input) => {
             input.validate()?;
             wire.content = Some(serde_json::to_string(&input).map_err(|_| "job_input_encode")?);
@@ -1131,19 +1063,6 @@ fn encode_operation(
             wire.timeout_secs = 120;
             wire.coding_agent = Some(operation);
         }
-        RunnerOperation::Skill(operation) => {
-            operation
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill request: {error}"))?;
-            let management = operation.requires_management_capability();
-            let content = serde_json::to_string(&operation)
-                .map_err(|error| format!("could not encode Runner Skill request: {error}"))?;
-            if content.len() > RUNNER_SKILL_REQUEST_MAX_BYTES {
-                return Err("Runner Skill request exceeds V2 payload bound".to_string());
-            }
-            wire.content = Some(content);
-            wire.timeout_secs = if management { 120 } else { 30 };
-        }
         RunnerOperation::SshResource(operation) => {
             operation
                 .validate()
@@ -1197,7 +1116,6 @@ fn encode_job_operation(
         RunnerJobOperation::StartInteractiveProcess(_) => "start_interactive_process_job",
         RunnerJobOperation::StartDetachedProcess(_) => "start_detached_process_job",
         RunnerJobOperation::StartScript(_) => "start_script_job",
-        RunnerJobOperation::StartSkillResource(_) => "start_skill_resource_job",
         RunnerJobOperation::Stop { .. } => "stop_job",
     }
     .to_string();
@@ -1319,30 +1237,6 @@ fn encode_job_operation(
             wire.timeout_secs = operation.timeout_secs;
             wire.job_context = Some(operation.context);
         }
-        RunnerJobOperation::StartSkillResource(operation) => {
-            operation
-                .request
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill execution request: {error}"))?;
-            validate_structured_job_common(
-                operation.cwd.as_deref(),
-                None,
-                operation.timeout_secs,
-                STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
-            )?;
-            validate_job_context_coherence(operation.cwd.as_deref(), &operation.context)?;
-            let content = serde_json::to_string(&operation.request).map_err(|error| {
-                format!("could not encode Runner Skill execution request: {error}")
-            })?;
-            if content.len() > RUNNER_SKILL_EXECUTION_REQUEST_MAX_BYTES {
-                return Err("Runner Skill execution request exceeds V2 payload bound".to_string());
-            }
-            wire.job_id = Some(operation.job_id);
-            wire.cwd = operation.cwd;
-            wire.content = Some(content);
-            wire.timeout_secs = operation.timeout_secs;
-            wire.job_context = Some(operation.context);
-        }
         RunnerJobOperation::Stop { job_id } => {
             wire.job_id = Some(job_id);
             wire.timeout_secs = 1;
@@ -1458,37 +1352,6 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
                 RunnerOperation::RunScript(operation)
             })
         }
-        RUNNER_SKILL_EXECUTION_REQUEST_KIND => {
-            ensure_special_payloads_absent(wire)?;
-            ensure_no_file_fields_except_content(wire)?;
-            if wire.job_id.is_some()
-                || wire.job_context.is_some()
-                || !wire.command.is_empty()
-                || wire.stdin.is_some()
-            {
-                return Err(
-                    "skill_resource_execution contains incompatible execution fields".to_string(),
-                );
-            }
-            let content = bounded_content(
-                wire,
-                RUNNER_SKILL_EXECUTION_REQUEST_MAX_BYTES,
-                RUNNER_SKILL_EXECUTION_REQUEST_KIND,
-            )?;
-            let request = serde_json::from_str::<RunnerSkillExecutionRequest>(content)
-                .map_err(|error| format!("invalid Runner Skill execution payload: {error}"))?;
-            request
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill execution request: {error}"))?;
-            validate_direct_structured_common(wire.cwd.as_deref(), None, wire.timeout_secs)?;
-            Ok(RunnerOperation::RunSkillResource(
-                RunnerSkillResourceOperation {
-                    cwd: wire.cwd.clone(),
-                    request,
-                    timeout_secs: wire.timeout_secs,
-                },
-            ))
-        }
         "start_job"
         | "start_validation_job"
         | "start_build_job"
@@ -1497,7 +1360,6 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
         | "start_interactive_process_job"
         | "start_detached_process_job"
         | "start_script_job"
-        | "start_skill_resource_job"
         | "stop_job" => decode_job_operation(wire).map(RunnerOperation::Job),
         kind if kind.starts_with("file_") => {
             ensure_special_payloads_absent(wire)?;
@@ -1742,21 +1604,6 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
                 .map_err(|error| format!("invalid CodingAgent request: {error}"))?;
             Ok(RunnerOperation::CodingAgent(operation))
         }
-        RUNNER_SKILL_REQUEST_KIND => {
-            ensure_special_payloads_absent(wire)?;
-            ensure_empty_generic_execution_fields(wire, true)?;
-            let content = bounded_content(
-                wire,
-                RUNNER_SKILL_REQUEST_MAX_BYTES,
-                RUNNER_SKILL_REQUEST_KIND,
-            )?;
-            let operation = serde_json::from_str::<RunnerSkillRequest>(content)
-                .map_err(|error| format!("invalid Runner Skill payload: {error}"))?;
-            operation
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill request: {error}"))?;
-            Ok(RunnerOperation::Skill(operation))
-        }
         "ssh_resource" => {
             ensure_special_payloads_absent(wire)?;
             ensure_empty_generic_execution_fields(wire, true)?;
@@ -1799,10 +1646,7 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
 }
 
 fn decode_job_operation(wire: &RunnerRequest) -> Result<RunnerJobOperation, String> {
-    if matches!(
-        wire.kind.as_str(),
-        "start_skill_resource_job" | "start_build_job" | "start_format_job"
-    ) {
+    if matches!(wire.kind.as_str(), "start_build_job" | "start_format_job") {
         ensure_no_file_fields_except_content(wire)?;
     } else {
         ensure_no_file_fields(wire)?;
@@ -2029,48 +1873,6 @@ fn decode_job_operation(wire: &RunnerRequest) -> Result<RunnerJobOperation, Stri
             }
             Ok(job)
         }
-        "start_skill_resource_job" => {
-            ensure_special_payloads_absent(wire)?;
-            if !wire.command.is_empty() || wire.stdin.is_some() || context.ssh_resource.is_some() {
-                return Err(
-                    "typed Skill resource Job contains incompatible execution fields".to_string(),
-                );
-            }
-            let content = bounded_content(
-                wire,
-                RUNNER_SKILL_EXECUTION_REQUEST_MAX_BYTES,
-                RUNNER_SKILL_EXECUTION_REQUEST_KIND,
-            )?;
-            let request = serde_json::from_str::<RunnerSkillExecutionRequest>(content)
-                .map_err(|error| format!("invalid Runner Skill execution payload: {error}"))?;
-            request
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill execution request: {error}"))?;
-            validate_structured_job_common(
-                wire.cwd.as_deref(),
-                None,
-                wire.timeout_secs,
-                STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
-            )?;
-            let job = RunnerJobOperation::StartSkillResource(RunnerJobSkillResourceOperation {
-                job_id,
-                cwd: wire.cwd.clone(),
-                request,
-                timeout_secs: wire.timeout_secs,
-                context,
-            });
-            if job
-                .context()
-                .and_then(|ctx| ctx.structured_execution.clone())
-                != job.expected_structured_execution()
-            {
-                return Err(
-                    "Skill resource Job recovery metadata does not match typed operation"
-                        .to_string(),
-                );
-            }
-            Ok(job)
-        }
         _ => unreachable!("decode_job_operation called for non-job kind"),
     }
 }
@@ -2264,18 +2066,7 @@ fn validate_file_payload(kind: &str, payload: &RunnerFilePayload) -> Result<(), 
             _ => return Err("file_read line range is invalid".to_string()),
         }
     } else if payload.start_line.is_some() || payload.end_line.is_some() {
-        // skill_read_file historically uses both fields.
-        if kind != "file_skill_read_file"
-            || payload.start_line.is_none()
-            || payload.end_line.is_none()
-            || payload.start_line == Some(0)
-            || payload
-                .end_line
-                .zip(payload.start_line)
-                .is_some_and(|(end, start)| end < start)
-        {
-            return Err("line range is incompatible with file operation".to_string());
-        }
+        return Err("line range is incompatible with file operation".to_string());
     }
     Ok(())
 }
@@ -2734,42 +2525,6 @@ mod tests {
         }
     }
 
-    fn skill_execution_request() -> RunnerSkillExecutionRequest {
-        RunnerSkillExecutionRequest {
-            skill_id: "wc_skill_qqqqqqqqqqqqqqqqqqqqqg".to_string(),
-            expected_source: crate::runner_skill::RunnerSkillSource::Configured,
-            path: "scripts/probe.py".to_string(),
-            expected_definition_revision: "b".repeat(64),
-            expected_package_revision: None,
-            expected_resource_sha256: "c".repeat(64),
-            args: vec!["literal".to_string()],
-        }
-    }
-
-    #[test]
-    fn skill_resource_structured_execution_metadata_is_valid() {
-        let request = skill_execution_request();
-        let operation = RunnerJobOperation::StartSkillResource(RunnerJobSkillResourceOperation {
-            job_id: "job-skill-resource-metadata".to_string(),
-            cwd: Some("/repo".to_string()),
-            request: request.clone(),
-            timeout_secs: 60,
-            context: structured_job_context(
-                Some("/repo"),
-                "run_skill_resource",
-                None,
-                None,
-                request.args.len(),
-                true,
-            ),
-        });
-        let metadata = operation
-            .expected_structured_execution()
-            .expect("Skill resource jobs retain structured execution metadata");
-        assert_eq!(metadata.execution_source, "run_skill_resource");
-        assert!(metadata.is_valid());
-    }
-
     #[test]
     fn omitted_v2_kind_keeps_legacy_run_shell_default() {
         let value = serde_json::json!({
@@ -2821,7 +2576,7 @@ mod tests {
     }
 
     #[test]
-    fn durable_long_process_script_jobs_round_trip_while_direct_and_skill_limits_stay_bounded() {
+    fn durable_long_process_script_jobs_round_trip_while_direct_limits_stay_bounded() {
         let process = ShellProcessArgv {
             executable: "printf".to_string(),
             args: vec!["ok".to_string()],
@@ -2930,27 +2685,6 @@ mod tests {
         assert!(RunnerRequest::from_operation(metadata(), direct_script)
             .unwrap_err()
             .contains(&STRUCTURED_EXECUTION_DIRECT_SYNC_TIMEOUT_MAX_SECS.to_string()));
-
-        let skill_request = skill_execution_request();
-        let skill_job = RunnerOperation::Job(RunnerJobOperation::StartSkillResource(
-            RunnerJobSkillResourceOperation {
-                job_id: "job-long-skill".to_string(),
-                cwd: None,
-                request: skill_request.clone(),
-                timeout_secs: STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS + 1,
-                context: structured_job_context(
-                    None,
-                    "run_skill_resource",
-                    None,
-                    None,
-                    skill_request.args.len(),
-                    true,
-                ),
-            },
-        ));
-        assert!(RunnerRequest::from_operation(metadata(), skill_job)
-            .unwrap_err()
-            .contains(&STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS.to_string()));
     }
 
     #[test]
@@ -3179,7 +2913,6 @@ mod tests {
             script: "printf ok".to_string(),
             args: vec!["literal".to_string()],
         };
-        let skill_request = skill_execution_request();
         let validation_step = ShellJobValidationStep {
             name: "check".to_string(),
             program: "cargo".to_string(),
@@ -3245,11 +2978,6 @@ mod tests {
                     args: Vec::new(),
                 },
                 stdin: None,
-                timeout_secs: 30,
-            }),
-            RunnerOperation::RunSkillResource(RunnerSkillResourceOperation {
-                cwd: Some("/repo".to_string()),
-                request: skill_request.clone(),
                 timeout_secs: 30,
             }),
             RunnerOperation::Job(RunnerJobOperation::StartShell(RunnerJobShellOperation {
@@ -3340,22 +3068,6 @@ mod tests {
                     false,
                 ),
             })),
-            RunnerOperation::Job(RunnerJobOperation::StartSkillResource(
-                RunnerJobSkillResourceOperation {
-                    job_id: "job-skill-resource".to_string(),
-                    cwd: Some("/repo".to_string()),
-                    request: skill_request.clone(),
-                    timeout_secs: 60,
-                    context: structured_job_context(
-                        Some("/repo"),
-                        "run_skill_resource",
-                        None,
-                        None,
-                        skill_request.args.len(),
-                        true,
-                    ),
-                },
-            )),
             RunnerOperation::Job(RunnerJobOperation::Stop {
                 job_id: "job-stop".to_string(),
             }),
@@ -3412,7 +3124,6 @@ mod tests {
                     timeout_secs: 60,
                 },
             )),
-            RunnerOperation::Skill(crate::runner_skill::RunnerSkillRequest::List),
             RunnerOperation::SshResource(crate::ssh_resource::SshResourceRequest::List),
             RunnerOperation::RunnerConfig(RunnerConfigOperationRequest {
                 action: crate::runner_protocol::RunnerConfigAction::Check,
@@ -3444,8 +3155,6 @@ mod tests {
             RunnerFileOperation::ArtifactUploadAbort(file_payload(None)),
             RunnerFileOperation::CheckpointCreate(file_payload(None)),
             RunnerFileOperation::CheckpointRestore(file_payload(None)),
-            RunnerFileOperation::SkillListPackages(file_payload(None)),
-            RunnerFileOperation::SkillReadFile(file_payload(None)),
         ];
         operations.extend(file_operations.into_iter().map(RunnerOperation::File));
 
@@ -3501,14 +3210,12 @@ mod tests {
             "run_process",
             "run_script",
             "run_internal_posix_script",
-            RUNNER_SKILL_EXECUTION_REQUEST_KIND,
             "start_job",
             "start_validation_job",
             "start_build_job",
             "start_process_job",
             "start_detached_process_job",
             "start_script_job",
-            "start_skill_resource_job",
             "stop_job",
             "file_read",
             "file_write",
@@ -3529,8 +3236,6 @@ mod tests {
             "file_artifact_upload_abort",
             "file_checkpoint_create",
             "file_checkpoint_restore",
-            "file_skill_list_packages",
-            "file_skill_read_file",
             "register_project",
             "create_project",
             "resolve_or_register_project",
@@ -3566,7 +3271,6 @@ mod tests {
             "mcp_gateway",
             "plugin_gateway",
             "coding_agent",
-            RUNNER_SKILL_REQUEST_KIND,
             "ssh_resource",
             RUNNER_CONFIG_REQUEST_KIND,
         ]);

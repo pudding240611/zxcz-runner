@@ -255,8 +255,10 @@ impl JobManager {
                 &mut err,
                 Instant::now() + Duration::from_secs(1),
             );
-            let command_execution_state =
-                Some(raw_shell_job_terminal_lifecycle(&final_status.0, final_status.1));
+            let command_execution_state = Some(raw_shell_job_terminal_lifecycle(
+                &final_status.0,
+                final_status.1,
+            ));
             manager.update_and_send(
                 &job_id,
                 RunnerJobDelta {

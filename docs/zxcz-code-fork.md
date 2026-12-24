@@ -1,19 +1,173 @@
-# WebCodex runtime for zxcz Code
+# zxcz-runner (`zxcz-v1`) Runtime & Fork Contract
 
-zxcz Code uses the authenticated `POST /api/tools/call` API, binding each
-workspace to a WebCodex project ID of the form `agent:<runner-id>:<project-id>`.
-Use `list_projects` to find the ID. zxcz Code reads through `read_files`, searches
-through `search_project_texts`, applies revision-guarded edits through
-`edit_project_files`, and reviews Git changes through `review_changes`. It starts
-checks with `project_validate` and uses `list_jobs`, `observe_jobs`, and `stop_job`
-to manage them.
+This document is the canonical contract for the slimmed `zxcz-runner` fork serving
+[zxcz Code](https://github.com/pudding240611/zxcz-code) A+ remote workspaces.
 
-The fork adds `validation.action` to `list_jobs` rows for checks started with
-`project_validate`. The value comes from the original request, so the zxcz Code
-jobs view can show `format_check` and `lint` even when the Runner uses a different
-internal validation kind.
+## 1. Workspace & binary overview
 
-## Builds and releases
+The slimmed workspace consists of **14 Cargo packages** (root `webcodex` + 13
+crates under `crates/`) producing **3 binaries**:
+
+| Binary | Owning package | Role |
+| --- | --- | --- |
+| `webcodex` | `crates/webcodex-cli` | Operator CLI (`server`, `runner`, `ops smoke-preflight`, config & token utilities) |
+| `webcodex-server` | `webcodex` (`src/bin/webcodex-server.rs`) | MCP Gateway (`zxcz-v1`, `cli`, `adaptive`), Runtime/Admin HTTP API, Action Audit, Runner registry |
+| `webcodex-runner` | `crates/webcodex-runner` | Account-free remote workspace agent (files, patches, Git, shell/process execution, process-tree ownership) |
+
+Workspace crates (13): `webcodex-admin`, `webcodex-build-info`, `webcodex-cli`,
+`webcodex-core`, `webcodex-environment`, `webcodex-process`, `webcodex-runner`,
+`webcodex-runner-config`, `webcodex-runner-registry`, `webcodex-store`,
+`webcodex-tool-contracts`, `webcodex-tool-runtime-contracts`,
+`webcodex-workspace`.
+
+All planning, multi-agent orchestration, workflow sessions, goals, memory,
+skills, desktop/computer control, browser automation, LSP, OAuth2 server, and
+native plugin subsystems have been retired from this execution plane. The runtime
+retains **34 canonical tools** (`read_files`, `list_project_files`,
+`read_project_overview`, `search_project_texts`, `get_git_status`,
+`edit_project_files`, `write_project_file`, `apply_patch`, `run_shell`,
+`run_process`, `observe_jobs`, `stop_job`, `list_jobs`,
+`fence_execution_requests`, `review_changes`, `read_workspace_changes`,
+`read_git_log`, `read_git_blob`, `list_projects`, `register_project`,
+`unregister_project`, `unregister_projects`, `create_project`,
+`resolve_workspace`, `list_runners`, `get_runtime_status`,
+`read_tool_manifest`, `check_runner_config`, `reload_runner_config`,
+`check_workspace_hygiene`, `delete_project_files`, `restore_git_paths`,
+`discard_untracked`, plus hidden diagnostic `read_tool_trace`).
+
+## 2. `zxcz-v1` wire contract
+
+### 2.1 Transport headers and capability handshake
+
+- `X-WebCodex-MCP-Surface: zxcz-v1` selects the structured `zxcz-v1` MCP
+  surface on `/mcp` (accepted values: `adaptive`, `cli`, `zxcz-v1`).
+- `X-WebCodex-MCP-Project: <project-id>` optionally supplies a default project
+  target for omitted required `project` arguments (explicit tool arguments
+  always win; this header is a target preference, never authorization).
+- `initialize` on `zxcz-v1` returns experimental capability metadata under
+  `result.capabilities.experimental.zxcz`:
+  ```json
+  {
+    "surface": "zxcz-v1",
+    "current_admission_seq": 0
+  }
+  ```
+  `cli` and `adaptive` surfaces do not emit `capabilities.experimental.zxcz`.
+
+### 2.2 Pre-sparsification `structuredContent`
+
+Unlike `cli` (which strips `structuredContent` after rendering text), `zxcz-v1`
+keeps both the rendered text content and the **pre-sparsification** canonical
+payload in `result.structuredContent`:
+
+```json
+{
+  "success": true,
+  "output": { "...": "canonical pre-sparsification runtime output" },
+  "error": null
+}
+```
+
+Clients consume `structuredContent` directly instead of parsing text output or
+relying on sparsified model fields.
+
+### 2.3 Direct tools on `tools/list` and gateway compatibility
+
+`zxcz-v1` directly exposes **19 core tools** on `tools/list` (each preserving
+its `project` property in `inputSchema`, omitting `_wc` and `outputSchema`):
+
+- **7 base direct tools** (shared with `cli`): `read_files`,
+  `search_project_texts`, `edit_project_files`, `run_shell`, `observe_jobs`,
+  `stop_job`, `read_tool_manifest`.
+- **12 `zxcz-v1` extra direct tools**: `list_project_files`,
+  `read_project_overview`, `get_git_status`, `write_project_file`,
+  `apply_patch`, `run_process`, `list_jobs`, `fence_execution_requests`,
+  `review_changes`, `read_workspace_changes`, `read_git_log`, `read_git_blob`.
+- When `X-WebCodex-MCP-Project` is **not** set, `list_projects` is also exposed
+  directly.
+- Remaining admitted runtime tools remain callable through `call_runtime_tool`.
+- **Transition compatibility**: `X-WebCodex-MCP-Surface: cli` +
+  `call_runtime_tool` remains supported during rollout so existing `zxcz-code`
+  releases can migrate cleanly to `zxcz-v1`.
+
+### 2.4 Orthogonal execution & job state
+
+Execution and job inspection responses (`run_shell`, `run_process`,
+`observe_jobs`, `list_jobs`, `stop_job`) separate execution lifecycle from
+server recovery bookkeeping using three orthogonal fields:
+
+- `lifecycle`: canonical Runner job lifecycle state (`queued`, `running`,
+  `completed`, `failed`, `cancelled`, `timed_out`, `lost`, etc.).
+- `terminal`: boolean indicating whether the job has reached a terminal
+  execution state.
+- `server_recovery_state`: `"none"` during normal operation or `"recovering"`
+  while the server is reconciling a reconnecting Runner after restart or
+  transport drop.
+
+### 2.5 Execution admissions & tombstone fencing
+
+Replay safety for `run_shell` and `run_process` is backed by persistent
+`wc_execution_admissions` and `wc_execution_admission_meta` tables:
+
+- Callers supply `client_request_id` and `sent_after_seq` to bind an execution
+  attempt to the server's monotonic admission sequence.
+- Admission states are closed: `admitted_uncertain`, `job_assigned`,
+  `completed_sync`, `rejected_pre_dispatch`, and `fenced_cancelled`.
+- `fence_execution_requests` atomically fences stale or abandoned requests.
+  Fencing an absent `client_request_id` inserts a `fenced_cancelled` tombstone
+  row and advances `current_admission_seq` so late-arriving requests fail closed
+  without executing.
+- Every `run_shell`, `run_process`, and `fence_execution_requests` response—
+  including early input/auth/budget failures—includes `current_admission_seq` so
+  clients always observe the authoritative fence watermark.
+
+### 2.6 Git commit validation
+
+Committed Git inspection (`review_changes`, `read_git_log`, `read_git_blob`,
+and single-commit / range probes in `src/tool_runtime/git_committed.rs`)
+currently validates exact commit selectors as **40-character hexadecimal SHA-1**
+object IDs (or literal `"HEAD"` where selectors are accepted). Invalid or
+abbreviated selectors fail closed with `invalid_commit_id`.
+
+## 3. SQLite migration (`PRAGMA user_version = 1001`), backup & rollback
+
+### 3.1 Automatic pre-migration online backup
+
+On `Database::open` (`crates/webcodex-store/src/schema.rs`):
+
+1. Existing retained core tables are validated **before** enabling WAL or
+   performing any write; corrupted or incompatible core schemas fail closed
+   without touching the file.
+2. If the database already contains user tables and `PRAGMA user_version < 1001`,
+   the server creates a consistent SQLite online backup at:
+   ```text
+   <db_path>.pre-zxcz-<unix_ts>.bak
+   ```
+   (with `-<n>` collision suffix if needed) before running any schema DDL.
+3. The migration creates `wc_execution_admission_meta` and
+   `wc_execution_admissions`, drops retired pre-slim tables (workflow sessions,
+   OAuth, goals, memory, peer/window collaboration, external observations,
+   etc.), and stamps `PRAGMA user_version = 1001`.
+
+### 3.2 Rollback procedure
+
+If an upgrade fails startup or smoke verification and you need to roll back to
+an older pre-`zxcz-v1` server binary:
+
+1. Stop `webcodex-server` completely so no writer holds the SQLite file.
+2. Verify the pre-migration backup file `<db_path>.pre-zxcz-<unix_ts>.bak`
+   exists and passes `sqlite3 <backup> 'PRAGMA integrity_check;'`.
+3. Move the migrated `<db_path>` (along with any `<db_path>-wal` and
+   `<db_path>-shm` sidecar files) aside to a recovery directory.
+4. Copy or move `<db_path>.pre-zxcz-<unix_ts>.bak` back into place at
+   `<db_path>` with the original ownership and file permissions.
+5. Restore the previous binaries (`webcodex`, `webcodex-server`,
+   `webcodex-runner`) and start the services, then confirm `/healthz` and
+   project visibility.
+
+See also [WebCodex compatibility policy](compatibility-policy.md).
+
+## 4. Builds, releases, and upgrades
 
 A push to `personal/zxcz-adapt` runs the server, tool contract, CLI, and Runner
 Rust tests and uploads smoke-tested native archives to Actions. A push to
@@ -30,31 +184,48 @@ version on manual dispatch. Leaving the version blank yields
 artifacts by default. Set `publish` explicitly to create a prerelease. GitHub
 requires the workflow file on the fork's default branch for manual dispatch.
 
-Each `webcodex-<version>-<platform>.tar.gz` contains the CLI, Server, and Runner
-at its root. The job extracts and runs `--version` on all three before uploading.
-The release includes a single `SHA256SUMS` for all selected archives. Linux
-archives use the Ubuntu 24.04 build environment. Check the binaries on the
-destination host before replacing an installed copy.
+Each `webcodex-<version>-<platform>.tar.gz` contains `webcodex`,
+`webcodex-server`, and `webcodex-runner` at its root. The job extracts and runs
+`--version` on all three before uploading. The release includes a single
+`SHA256SUMS` for all selected archives. Linux archives use the Ubuntu 24.04
+build environment. Check the binaries on the destination host before replacing
+an installed copy.
 
-## Upgrade the Server and Runner
+### Upgrade steps
 
-1. Download the release checksum file and the archive for each destination
-   architecture. Compare the SHA-256 digest for the exact filename with its row in
-   `SHA256SUMS`. Confirm the release tag points to the reviewed fork commit.
-2. Extract to a new staging directory on each destination. Run `--version` on
-   all three binaries there and confirm the expected fork version and commit.
-   Keep the current binaries available for rollback, and take a consistent
-   backup of the Server state before the maintenance window.
-3. Wait for active checks to finish. On the Server host, stop the supervised
-   WebCodex Server and switch `webcodex-bin` to the staged binaries using the
-   existing deployment layout. Start the Server and check `/healthz`. On
-   `<remote-runner-host>`, stop the supervised Runner, switch to the Runner binary
-   from the same release, and start it with its existing configuration and
-   enrollment. Keep the deployed state directories and credentials in place.
-4. Confirm the Runner reconnects and its project is visible. In a Full access
-   turn in a bound zxcz Code thread, read a known file and run a small check.
-   Confirm you can observe the check and that any job shows its action in the
-   project jobs view. If startup or the smoke check fails, stop the affected
-   processes and restore the previous binaries. If the upgrade migrated state,
-   follow the supported rollback procedure before restarting an older binary.
-   [WebCodex compatibility policy](compatibility-policy.md)
+1. Download `SHA256SUMS` and the archive for each destination architecture, and
+   verify the exact SHA-256 digest and source commit.
+2. Extract to a staging directory on each host, run `--version` on all three
+   binaries, and keep the previous binaries available for rollback.
+3. Wait for active jobs to finish. Stop `webcodex-server`, switch to the staged
+   binaries, start the server, and confirm `/healthz` and that the pre-zxcz
+   backup completed cleanly on first open.
+4. Stop `webcodex-runner` on each remote host, switch to the matching Runner
+   binary from the same release, and restart with existing config/enrollment.
+5. Confirm Runner reconnection, project visibility, `zxcz-v1` `initialize`
+   capability reporting (`surface: "zxcz-v1"`), and a read + shell +
+   `observe_jobs` smoke check.
+
+## 5. Next-Iteration Optimization Backlog
+
+Tracked follow-up work intentionally deferred out of the initial `zxcz-v1` slim
+milestone:
+
+- **64-character SHA-256 Git repository object ID support**: extend
+  [`src/tool_runtime/git_committed.rs`](../src/tool_runtime/git_committed.rs)
+  (`normalize_exact_commit_id` and empty-tree constant selection) to support
+  repositories initialized with `--object-format=sha256` alongside 40-char
+  SHA-1 repos without relaxing strict hex-length validation.
+- **Wave 2 cross-WAN performance tuning**:
+  - Benchmark and tune QUIC / WebSocket transport framing, keepalive intervals,
+    and stream multiplexing under high-RTT / packet-loss WAN links between
+    `webcodex-server` and remote `webcodex-runner` hosts.
+  - Evaluate bounded batching / compression thresholds for large `read_files`
+    and `review_changes` diffs over WAN links while preserving strict byte
+    budgets and zero-trust validation.
+  - Profile `webcodex_store::connection` lock hold times under concurrent
+    `wc_execution_admissions` + Action Audit + Job receipt workloads before
+    considering any SQLite connection-split optimization.
+- **CLI surface retirement timeline**: once all supported `zxcz-code` clients
+  run exclusively on `X-WebCodex-MCP-Surface: zxcz-v1`, evaluate retiring
+  remaining legacy text-only formatting branches in `src/mcp/cli/text.rs`.

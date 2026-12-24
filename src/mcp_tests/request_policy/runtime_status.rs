@@ -24,13 +24,7 @@ async fn request_policy_runtime_status_reports_effective_profile_and_request_sou
                     Some("direct"),
                     Some("9")
                 ),
-                post(
-                    &service,
-                    "tools/call",
-                    params.clone(),
-                    Some("direct"),
-                    None
-                ),
+                post(&service, "tools/call", params.clone(), Some("direct"), None),
                 post(&service, "tools/call", params.clone(), None, None),
             );
             for (response, effective, source) in [
@@ -51,34 +45,26 @@ async fn request_policy_runtime_status_reports_effective_profile_and_request_sou
                     })
                 );
                 if !compact {
-                    assert_eq!(
-                        output["effective_config"]["mcp_host"]["profile"],
-                        "direct"
-                    );
+                    assert_eq!(output["effective_config"]["mcp_host"]["profile"], "direct");
                     assert_eq!(
                         output["effective_config"]["mcp_host"]["host_budget_secs"],
-                        55
+                        60
                     );
                     assert_eq!(
                         output["effective_config"]["mcp_host"]["max_sync_wait_secs"],
-                        50
+                        55
                     );
                 }
                 let schema =
                     crate::tool_runtime::registry::output_schema_for_tool("get_runtime_status");
-                crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-                    result, &schema,
-                )
-                .unwrap();
+                crate::test_support::validate_schema_instance_for_test(result, &schema).unwrap();
                 let mut invalid_source = result.clone();
                 invalid_source["output"]["mcp_host"]["profile_source"] = json!("previous_host");
-                assert!(
-                    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-                        &invalid_source,
-                        &schema,
-                    )
-                    .is_err()
-                );
+                assert!(crate::test_support::validate_schema_instance_for_test(
+                    &invalid_source,
+                    &schema,
+                )
+                .is_err());
                 if compact && !gateway {
                     println!(
                         "RUNTIME_STATUS_PROFILE_BYTES effective={effective} source={source} bytes={}",

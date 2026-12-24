@@ -14,7 +14,12 @@ fn current_runner_registration_advertises_v2_and_retained_capabilities() {
     assert!(!body.capabilities.browser_semantic_query);
     assert!(!body.capabilities.browser_complex_controls);
     assert!(!body.capabilities.browser_element_action_admission);
-    assert!(body.policy.as_ref().unwrap().mcp_gateway_providers.is_none());
+    assert!(body
+        .policy
+        .as_ref()
+        .unwrap()
+        .mcp_gateway_providers
+        .is_none());
     assert!(body.coding_agent_providers.is_none());
     assert!(body.coding_agent_inventory.is_none());
     assert!(body.computer_session_availability.is_none());

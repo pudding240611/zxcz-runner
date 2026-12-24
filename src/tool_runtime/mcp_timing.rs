@@ -1,16 +1,14 @@
-use super::{
-    return_timing::ToolReturnTimingPolicy, sessions::SessionTransport, ToolCall, ToolResult,
-};
+use super::{kernel::ToolTransport, return_timing::ToolReturnTimingPolicy, ToolCall, ToolResult};
 use crate::mcp_host::McpHostRuntimePolicy;
 
 /// MCP contributes only a Host/adapter return-latency upper bound. Canonical
 /// ToolRuntime combines it with any trusted internal orchestration bound before
 /// structured execution resolves its own lifetime and handoff budget.
 pub(super) fn return_timing_policy(
-    transport: SessionTransport,
+    transport: ToolTransport,
     policy: McpHostRuntimePolicy,
 ) -> ToolReturnTimingPolicy {
-    if matches!(transport, SessionTransport::Mcp) {
+    if matches!(transport, ToolTransport::Mcp) {
         ToolReturnTimingPolicy::handoff_max_secs(policy.max_sync_wait_secs)
     } else {
         ToolReturnTimingPolicy::unconstrained()
@@ -21,28 +19,25 @@ pub(super) fn return_timing_policy(
 /// Only MCP Host latency policy narrows an explicit observation wait.
 pub(super) fn normalize_observation_call_timing(
     call: &mut ToolCall,
-    transport: SessionTransport,
+    transport: ToolTransport,
     policy: McpHostRuntimePolicy,
 ) {
-    if !matches!(transport, SessionTransport::Mcp) {
+    if !matches!(transport, ToolTransport::Mcp) {
         return;
     }
-    match call {
-        ToolCall::ObserveJobs { wait_secs, .. } | ToolCall::JobTail { wait_secs, .. } => {
-            if let Some(wait_secs) = wait_secs.as_mut() {
-                *wait_secs = (*wait_secs).min(policy.continuation_wait_secs);
-            }
+    if let ToolCall::ObserveJobs { wait_secs, .. } = call {
+        if let Some(wait_secs) = wait_secs.as_mut() {
+            *wait_secs = (*wait_secs).min(policy.continuation_wait_secs);
         }
-        _ => {}
     }
 }
 
 pub(super) fn normalize_result_timing(
     result: &mut ToolResult,
-    transport: SessionTransport,
+    transport: ToolTransport,
     policy: McpHostRuntimePolicy,
 ) {
-    if !matches!(transport, SessionTransport::Mcp) {
+    if !matches!(transport, ToolTransport::Mcp) {
         return;
     }
     let Some(continuation) = result.output.get_mut("continuation") else {
@@ -72,7 +67,7 @@ mod tests {
 
     fn normalize_structured_for_transport(
         call: &mut ToolCall,
-        transport: SessionTransport,
+        transport: ToolTransport,
         policy: McpHostRuntimePolicy,
     ) {
         super::super::return_timing::normalize_structured_handoff(
@@ -89,7 +84,7 @@ mod tests {
             policy.continuation_wait_secs = continuation_cap;
 
             assert_eq!(
-                return_timing_policy(SessionTransport::Mcp, policy).max_handoff_secs(),
+                return_timing_policy(ToolTransport::Mcp, policy).max_handoff_secs(),
                 Some(sync_cap)
             );
 
@@ -98,7 +93,7 @@ mod tests {
                 serde_json::json!({"project":"demo","command":"true","sync_wait_secs":55}),
             )
             .unwrap();
-            normalize_structured_for_transport(&mut run, SessionTransport::Mcp, policy);
+            normalize_structured_for_transport(&mut run, ToolTransport::Mcp, policy);
             match run {
                 ToolCall::RunShell { sync_wait_secs, .. } => {
                     assert_eq!(sync_wait_secs, Some(sync_cap))
@@ -111,7 +106,7 @@ mod tests {
                 serde_json::json!({"items":[{"job_id":"job"}],"wait_secs":55}),
             )
             .unwrap();
-            normalize_observation_call_timing(&mut observe, SessionTransport::Mcp, policy);
+            normalize_observation_call_timing(&mut observe, ToolTransport::Mcp, policy);
             match observe {
                 ToolCall::ObserveJobs { wait_secs, .. } => {
                     assert_eq!(wait_secs, Some(continuation_cap))
@@ -125,7 +120,7 @@ mod tests {
                     "arguments": {"wait_secs":55,"items":[{"job_id":"job"}]}
                 }
             }));
-            normalize_result_timing(&mut result, SessionTransport::Mcp, policy);
+            normalize_result_timing(&mut result, ToolTransport::Mcp, policy);
             assert_eq!(
                 result.output["continuation"]["arguments"]["wait_secs"],
                 continuation_cap
@@ -147,7 +142,7 @@ mod tests {
             serde_json::json!({"project":"demo","command":"true","sync_wait_secs":55}),
         )
         .unwrap();
-        normalize_structured_for_transport(&mut run, SessionTransport::Mcp, policy);
+        normalize_structured_for_transport(&mut run, ToolTransport::Mcp, policy);
         match run {
             ToolCall::RunShell { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(8)),
             _ => unreachable!(),
@@ -158,7 +153,7 @@ mod tests {
             serde_json::json!({"items":[{"job_id":"job"}],"wait_secs":55}),
         )
         .unwrap();
-        normalize_observation_call_timing(&mut observe, SessionTransport::Mcp, policy);
+        normalize_observation_call_timing(&mut observe, ToolTransport::Mcp, policy);
         match observe {
             ToolCall::ObserveJobs { wait_secs, .. } => assert_eq!(wait_secs, Some(12)),
             _ => unreachable!(),
@@ -170,7 +165,7 @@ mod tests {
                 "arguments": {"wait_secs":55,"items":[{"job_id":"job"}]}
             }
         }));
-        normalize_result_timing(&mut result, SessionTransport::Mcp, policy);
+        normalize_result_timing(&mut result, ToolTransport::Mcp, policy);
         assert_eq!(result.output["continuation"]["arguments"]["wait_secs"], 12);
 
         let mut api = ToolCall::from_tool_name(
@@ -178,7 +173,7 @@ mod tests {
             serde_json::json!({"project":"demo","command":"true","sync_wait_secs":55}),
         )
         .unwrap();
-        normalize_structured_for_transport(&mut api, SessionTransport::Api, policy);
+        normalize_structured_for_transport(&mut api, ToolTransport::Api, policy);
         match api {
             ToolCall::RunShell { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(55)),
             _ => unreachable!(),
@@ -193,7 +188,7 @@ mod tests {
             serde_json::json!({"project":"demo","command":"true"}),
         )
         .unwrap();
-        normalize_structured_for_transport(&mut default_call, SessionTransport::Mcp, policy);
+        normalize_structured_for_transport(&mut default_call, ToolTransport::Mcp, policy);
         match default_call {
             ToolCall::RunShell { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
             _ => unreachable!(),
@@ -204,7 +199,7 @@ mod tests {
             serde_json::json!({"project":"demo","executable":"echo","sync_wait_secs":55}),
         )
         .unwrap();
-        normalize_structured_for_transport(&mut explicit_call, SessionTransport::Mcp, policy);
+        normalize_structured_for_transport(&mut explicit_call, ToolTransport::Mcp, policy);
         match explicit_call {
             ToolCall::RunProcess { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
             _ => unreachable!(),
@@ -219,7 +214,7 @@ mod tests {
             serde_json::json!({"project":"demo","command":"true"}),
         )
         .unwrap();
-        normalize_structured_for_transport(&mut default_call, SessionTransport::Mcp, policy);
+        normalize_structured_for_transport(&mut default_call, ToolTransport::Mcp, policy);
         match default_call {
             ToolCall::RunShell { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(10)),
             _ => unreachable!(),
@@ -230,7 +225,7 @@ mod tests {
             serde_json::json!({"project":"demo","executable":"echo","sync_wait_secs":100}),
         )
         .unwrap();
-        normalize_structured_for_transport(&mut explicit_call, SessionTransport::Mcp, policy);
+        normalize_structured_for_transport(&mut explicit_call, ToolTransport::Mcp, policy);
         match explicit_call {
             ToolCall::RunProcess { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(55)),
             _ => unreachable!(),
@@ -245,7 +240,7 @@ mod tests {
             serde_json::json!({"project":"demo","command":"true","sync_wait_secs":55}),
         )
         .unwrap();
-        normalize_structured_for_transport(&mut call, SessionTransport::Api, policy);
+        normalize_structured_for_transport(&mut call, ToolTransport::Api, policy);
         match call {
             ToolCall::RunShell { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(55)),
             _ => unreachable!(),
@@ -255,7 +250,7 @@ mod tests {
     #[test]
     fn result_normalization_does_not_add_missing_continuation() {
         let mut result = ToolResult::ok(serde_json::json!({"value": 1}));
-        normalize_result_timing(&mut result, SessionTransport::Mcp, tight_budget_policy());
+        normalize_result_timing(&mut result, ToolTransport::Mcp, tight_budget_policy());
         assert_eq!(result.output, serde_json::json!({"value": 1}));
     }
 
@@ -281,7 +276,7 @@ mod tests {
             }),
         );
         assert!(!result.success);
-        normalize_result_timing(&mut result, SessionTransport::Mcp, tight_budget_policy());
+        normalize_result_timing(&mut result, ToolTransport::Mcp, tight_budget_policy());
         assert_eq!(result.output["continuation"]["arguments"]["wait_secs"], 5);
         assert_eq!(
             result.output["continuation"]["arguments"]["items"][0]["job_id"],
@@ -306,7 +301,7 @@ mod tests {
                 }
             }
         }));
-        normalize_result_timing(&mut result, SessionTransport::Mcp, tight_budget_policy());
+        normalize_result_timing(&mut result, ToolTransport::Mcp, tight_budget_policy());
         assert_eq!(result.output["continuation"]["arguments"]["wait_secs"], 5);
         assert_eq!(
             result.output["continuation"]["arguments"]["items"][0]["job_id"],
@@ -319,7 +314,7 @@ mod tests {
 
         let mut api = ToolResult::ok(result.output.clone());
         api.output["continuation"]["arguments"]["wait_secs"] = serde_json::json!(55);
-        normalize_result_timing(&mut api, SessionTransport::Api, tight_budget_policy());
+        normalize_result_timing(&mut api, ToolTransport::Api, tight_budget_policy());
         assert_eq!(api.output["continuation"]["arguments"]["wait_secs"], 55);
     }
 
@@ -331,7 +326,7 @@ mod tests {
             serde_json::json!({"items":[{"job_id":"job"}],"wait_secs":100}),
         )
         .unwrap();
-        normalize_observation_call_timing(&mut observe, SessionTransport::Mcp, policy);
+        normalize_observation_call_timing(&mut observe, ToolTransport::Mcp, policy);
         match observe {
             ToolCall::ObserveJobs { wait_secs, .. } => assert_eq!(wait_secs, Some(5)),
             _ => unreachable!(),
@@ -344,22 +339,11 @@ mod tests {
         .unwrap();
         normalize_observation_call_timing(
             &mut direct,
-            SessionTransport::Mcp,
+            ToolTransport::Mcp,
             McpHostRuntimePolicy::default(),
         );
         match direct {
             ToolCall::ObserveJobs { wait_secs, .. } => assert_eq!(wait_secs, Some(55)),
-            _ => unreachable!(),
-        }
-
-        let mut tail = ToolCall::from_tool_name(
-            "read_job_tail",
-            serde_json::json!({"job_id":"job","wait_secs":100}),
-        )
-        .unwrap();
-        normalize_observation_call_timing(&mut tail, SessionTransport::Mcp, policy);
-        match tail {
-            ToolCall::JobTail { wait_secs, .. } => assert_eq!(wait_secs, Some(5)),
             _ => unreachable!(),
         }
 
@@ -368,7 +352,7 @@ mod tests {
             serde_json::json!({"items":[{"job_id":"job"}],"wait_secs":100}),
         )
         .unwrap();
-        normalize_observation_call_timing(&mut api, SessionTransport::Api, policy);
+        normalize_observation_call_timing(&mut api, ToolTransport::Api, policy);
         match api {
             ToolCall::ObserveJobs { wait_secs, .. } => assert_eq!(wait_secs, Some(100)),
             _ => unreachable!(),

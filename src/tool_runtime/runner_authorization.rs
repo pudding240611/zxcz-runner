@@ -2,7 +2,7 @@ use super::project_resolution::ResolvedProject;
 use super::tool_definition::{runtime_tool_runner_capability, RunnerCapabilityRequirement};
 use super::{ProjectResolverError, RecoveryKind, ToolCall, ToolResult, ToolRuntime};
 use crate::auth::AuthContext;
-use crate::runner_protocol::{RUNNER_CAPABILITY_SSH_PERSISTENT_SHELL, RUNNER_CAPABILITY_SSH_SHELL};
+use crate::runner_protocol::RUNNER_CAPABILITY_SSH_SHELL;
 use serde_json::json;
 
 /// The Runner capability or owner-boundary requirement a Runner-backed tool
@@ -56,20 +56,9 @@ impl ToolRuntime {
                 &resolved
             }
         };
-        if matches!(
-            call,
-            ToolCall::RunProcess { .. } | ToolCall::RunSkillResource { .. }
-        ) && ssh_resource.is_some()
-        {
-            let (tool, representation) = if matches!(call, ToolCall::RunSkillResource { .. }) {
-                ("run_skill_resource", "trusted Skill resource execution")
-            } else {
-                ("run_process", "native argv boundaries")
-            };
+        if matches!(call, ToolCall::RunProcess { .. }) && ssh_resource.is_some() {
             return Err(ToolResult::err_with_output(
-                format!(
-                    "{tool} is unavailable for named Session SSH resources because the current SSH transport cannot preserve {representation}; execution was not started. Use run_shell explicitly for remote shell semantics."
-                ),
+                "run_process is unavailable for named Session SSH resources because the current SSH transport cannot preserve native argv boundaries; execution was not started. Use run_shell explicitly for remote shell semantics.",
                 json!({
                     "error_kind": "unsupported_resource",
                     "command_started": false,

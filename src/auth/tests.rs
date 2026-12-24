@@ -504,7 +504,6 @@ async fn pat_verifier_rejects_when_bootstrap_token_is_missing() {
         data_dir: PathBuf::from("./data"),
         token: None, // auth disabled
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let verifier = PatVerifier;
     let result = verifier.verify(&config, None, "anything").await.unwrap();
@@ -521,7 +520,6 @@ async fn pat_verifier_bootstrap_token() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let verifier = PatVerifier;
     let result = verifier.verify(&config, None, "secret").await.unwrap();
@@ -536,7 +534,6 @@ async fn pat_verifier_rejects_unknown_token_without_db() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let verifier = PatVerifier;
     let result = verifier
@@ -557,8 +554,6 @@ async fn pat_verifier_rejects_unknown_token_without_db() {
 fn enforce_token_surface_matrix() {
     let mut account = user_ctx("alice");
     account.kind = AuthKind::AccountCredential;
-    let mut oauth2 = user_ctx("alice");
-    oauth2.kind = AuthKind::OAuth2Token;
     let runner_transport = [
         "/api/shell/agent/register",
         "/api/shell/agent/offline",
@@ -660,19 +655,6 @@ fn enforce_token_surface_matrix() {
             ],
             "account credentials",
         ),
-        (
-            "oauth2 token",
-            oauth2,
-            vec![
-                "/api/runtime/status",
-                "/api/runtime-console/projects",
-                "/api/tools/list",
-                "/api/tools/call",
-                "/mcp",
-            ],
-            runner_transport.to_vec(),
-            "",
-        ),
     ];
     for (label, ctx, allowed, rejected, expected_msg) in &cases {
         for path in allowed {
@@ -730,72 +712,21 @@ fn lightweight_contexts_have_no_admin_scope() {
     assert!(!sk.scopes.iter().any(|s| s == SCOPE_ADMIN));
     let open = open_anonymous_context();
     assert!(!open.scopes.iter().any(|s| s == SCOPE_ADMIN));
-    // A direct shared key retains interactive runtime/project access, Computer
-    // Use, and the four narrow Runner transport scopes needed by its Runner.
+    // A direct shared key retains interactive runtime/project access and the
+    // four narrow Runner transport scopes needed by its Runner.
     assert!(sk.scopes.contains(&SCOPE_RUNTIME_READ.to_string()));
     assert!(sk.scopes.contains(&SCOPE_PROJECT_WRITE.to_string()));
-    assert!(sk.scopes.contains(&SCOPE_COMPUTER_READ.to_string()));
-    assert!(sk.scopes.contains(&SCOPE_COMPUTER_CONTROL.to_string()));
-    assert!(
-        !sk.scopes.contains(&SCOPE_COMPUTER_LAUNCH.to_string()),
-        "direct shared-key quick-start must not implicitly gain application launch authority"
-    );
-    assert!(
-        !sk.scopes.contains(&SCOPE_COMPUTER_DISPLAY_READ.to_string()),
-        "direct shared-key quick-start must not implicitly gain full-display authority"
-    );
-    assert!(
-        !sk.scopes
-            .contains(&SCOPE_COMPUTER_POINTER_CONTROL.to_string()),
-        "direct shared-key quick-start must not implicitly gain pointer authority"
-    );
-    assert!(!sk
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_READ.to_string()));
-    assert!(!sk
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_WRITE.to_string()));
     for scope in AGENT_SCOPES {
         assert!(sk.scopes.contains(&scope.to_string()));
     }
-    // Open anonymous and project credentials do not inherit Computer or Agent
-    // transport authority from the direct shared-key quick-start profile.
-    assert!(!open.scopes.contains(&SCOPE_COMPUTER_READ.to_string()));
-    assert!(!open.scopes.contains(&SCOPE_COMPUTER_CONTROL.to_string()));
-    assert!(!open.scopes.contains(&SCOPE_COMPUTER_LAUNCH.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_DISPLAY_READ.to_string()));
+    // Open anonymous and project credentials do not inherit Agent transport
+    // authority from the direct shared-key quick-start profile.
     assert!(!open.scopes.contains(&SCOPE_AGENT_REGISTER.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_POINTER_CONTROL.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_READ.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_WRITE.to_string()));
 
     let project = crate::auth::shared_key::project_credential_context("wc_pgrant_1111111111111111");
     assert!(project.is_project_credential());
     assert!(!project.is_lightweight());
-    assert!(!project.scopes.contains(&SCOPE_COMPUTER_READ.to_string()));
-    assert!(!project.scopes.contains(&SCOPE_COMPUTER_CONTROL.to_string()));
-    assert!(!project.scopes.contains(&SCOPE_COMPUTER_LAUNCH.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_DISPLAY_READ.to_string()));
     assert!(!project.scopes.contains(&SCOPE_AGENT_REGISTER.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_POINTER_CONTROL.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_READ.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_WRITE.to_string()));
 }
 
 #[test]
@@ -819,7 +750,6 @@ async fn shared_key_fallback_gated_by_env_and_prefix() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
 
     // Shared-key disabled (default): unknown non-wc token → None (reject).
@@ -872,7 +802,6 @@ async fn http_shared_key_fallback_requires_remote_opt_in() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     });
     let (_tmp, db) = gate_test_db();
     let service = Service::new(gate_router(config, db));
@@ -893,7 +822,6 @@ async fn direct_shared_key_policy_is_local_by_default_and_fails_closed_for_publi
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     env.enable_direct_shared_key();
     assert!(direct_shared_key_enabled(&local));
@@ -919,7 +847,6 @@ fn direct_shared_key_policy_treats_remote_quic_as_remote_boundary() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     env.enable_direct_shared_key();
     assert!(direct_shared_key_enabled(&local));
@@ -938,33 +865,22 @@ fn direct_shared_key_policy_treats_remote_quic_as_remote_boundary() {
 }
 
 #[tokio::test]
-async fn shared_key_fallback_and_oauth_bridge_flags_are_independent() {
+async fn shared_key_fallback_requires_remote_opt_in_when_bound_remotely() {
     let env = crate::auth::AuthEnvGuard::auth_required();
     let config = crate::Config {
         addr: "0.0.0.0:8080".to_string(),
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::from_env(),
     };
 
-    env.enable_oauth2_shared_key_bridge();
-    assert!(crate::OAuth2Config::from_env().shared_key_bridge_enabled);
     let r = authenticate_bearer(&Arc::new(config.clone()), None, Some("my-key")).await;
-    assert!(
-        r.is_none(),
-        "OAuth bridge flag must not enable direct Bearer shared-key fallback"
-    );
+    assert!(r.is_none());
 
-    env.disable_oauth2_shared_key_bridge();
     env.enable_direct_shared_key();
     env.enable_remote_shared_key();
-    assert!(!crate::OAuth2Config::from_env().shared_key_bridge_enabled);
     let r = authenticate_bearer(&Arc::new(config.clone()), None, Some("my-key")).await;
-    assert!(
-        r.is_some_and(|ctx| ctx.is_shared_key()),
-        "direct shared-key fallback must not require OAuth bridge"
-    );
+    assert!(r.is_some_and(|ctx| ctx.is_shared_key()));
 }
 
 // -----------------------------------------------------------------------
@@ -983,7 +899,6 @@ async fn authenticate_returns_none_for_unknown_token_with_db() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let (_tmp, db) = gate_test_db();
     let result = authenticate(Arc::new(config.clone()), Some(&db), "wc_pat_bogus")
@@ -1117,7 +1032,6 @@ async fn authenticate_bearer_bootstrap_and_no_token() {
         data_dir: PathBuf::from("./data"),
         token: None,
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     assert!(
         authenticate_bearer(&Arc::new(config.clone()), None, Some("anything"))
@@ -1160,15 +1074,15 @@ async fn authenticate_bearer_rejects_account_credential() {
 }
 
 #[tokio::test]
-async fn authenticate_bearer_rejects_oauth2_access_token() {
+async fn authenticate_bearer_rejects_removed_oauth2_prefix_tokens() {
     let _env = AuthEnvGuard::auth_required();
     let config = gate_test_config(Some("secret"));
     let (_tmp, db) = gate_test_db();
-    let plaintext = generate_oauth_access_token();
+    let plaintext = format!("wc_oat_{}", "a".repeat(64));
     let result = authenticate_bearer(&config, Some(&db), Some(&plaintext)).await;
     assert!(
         result.is_none(),
-        "OAuth2 access tokens must be rejected on Runner transport (QUIC)"
+        "OAuth2-prefixed tokens must be rejected on Runner transport (QUIC)"
     );
 }
 
@@ -1231,7 +1145,6 @@ async fn unknown_token_rejection_survives_concurrent_guarded_mode_toggles() {
         data_dir: PathBuf::from("./data"),
         token: Some("canary-secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
 
     let toggler = std::thread::spawn(|| {
@@ -1279,8 +1192,8 @@ async fn auth_middleware_rejects_removed_oauth_tokens_without_challenge() {
     let service = salvo::Service::new(gate_router(config, db));
 
     for token in [
-        generate_oauth_access_token(),
-        generate_oauth_refresh_token(),
+        format!("wc_oat_{}", "a".repeat(64)),
+        format!("wc_ort_{}", "b".repeat(64)),
     ] {
         let resp = salvo::test::TestClient::post("http://localhost/api/runtime/status")
             .bearer_auth(&token)
@@ -1442,30 +1355,18 @@ async fn auth_middleware_lightweight_empty_and_open_paths() {
 }
 
 #[tokio::test]
-async fn auth_middleware_direct_shared_key_and_oauth_bridge_flags_are_independent() {
+async fn auth_middleware_direct_shared_key_denial_does_not_emit_www_authenticate() {
     let env = crate::auth::AuthEnvGuard::auth_required();
     let config = gate_test_config(Some("secret"));
     let (_tmp, db) = gate_test_db();
     let service = salvo::Service::new(gate_router(config, db));
 
-    env.enable_oauth2_shared_key_bridge();
-    assert!(crate::OAuth2Config::from_env().shared_key_bridge_enabled);
-    let (status, body) = gate_send(&service, "/api/runtime/status", Some("my-key")).await;
-    assert_eq!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "OAuth bridge flag must not enable direct Bearer shared-key fallback: {:?}",
-        body
-    );
-
-    env.disable_oauth2_shared_key_bridge();
     env.enable_direct_shared_key();
-    assert!(!crate::OAuth2Config::from_env().shared_key_bridge_enabled);
     let (status, body) = gate_send(&service, "/api/runtime/status", Some("my-key")).await;
     assert_eq!(
         status,
         StatusCode::OK,
-        "direct shared-key fallback should not require OAuth bridge: {:?}",
+        "shared-key status failed: {:?}",
         body
     );
     let mut resp = TestClient::post("http://localhost/api/future/authenticated-route")

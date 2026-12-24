@@ -44,7 +44,7 @@ fn snapshot(generation: u64, config: &InstructionsConfig, started: Instant) -> C
                 continue;
             }
         };
-        let identity = super::config::configured_skill_root_identity(configured);
+        let identity = super::config::configured_path_identity(configured);
         if !identities.insert(identity) {
             scan_complete = false;
             continue;

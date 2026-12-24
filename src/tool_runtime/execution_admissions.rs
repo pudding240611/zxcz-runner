@@ -31,7 +31,7 @@ pub(crate) fn validate_client_request_id(id: &str) -> Result<(), String> {
 pub(crate) fn execution_admission_principal_partition(
     auth: Option<&AuthContext>,
 ) -> Result<String, String> {
-    super::session_context::project_reference_principal_fingerprint(auth)
+    super::project_reference_principal_fingerprint(auth)
 }
 
 pub(crate) fn compute_execution_request_fingerprint(
@@ -82,7 +82,10 @@ impl InMemoryAdmissionsState {
             .filter(|(_, row)| {
                 matches!(
                     row.state.as_str(),
-                    "job_assigned" | "completed_sync" | "rejected_pre_dispatch" | "fenced_cancelled"
+                    "job_assigned"
+                        | "completed_sync"
+                        | "rejected_pre_dispatch"
+                        | "fenced_cancelled"
                 )
             })
             .map(|(key, row)| (row.admission_seq, key.clone()))
@@ -96,9 +99,7 @@ impl InMemoryAdmissionsState {
             self.rows.remove(&key);
         }
         if max_evicted_seq > 0 {
-            self.min_retained_seq = self
-                .min_retained_seq
-                .max(max_evicted_seq.saturating_add(1));
+            self.min_retained_seq = self.min_retained_seq.max(max_evicted_seq.saturating_add(1));
         }
     }
 }
@@ -350,11 +351,37 @@ impl InMemoryExecutionAdmissions {
                 });
                 continue;
             }
-            if max_retained == 0 {
-                return Err(
-                    "execution_admission_capacity_exhausted: max_retained must be positive"
-                        .to_string(),
-                );
+            let unresolved_count = staging_rows
+                .values()
+                .filter(|row| {
+                    !matches!(
+                        row.state.as_str(),
+                        "job_assigned"
+                            | "completed_sync"
+                            | "rejected_pre_dispatch"
+                            | "fenced_cancelled"
+                    )
+                })
+                .count();
+            if max_retained == 0 || unresolved_count >= max_retained {
+                if *sent_after_seq < initial_min_retained_seq {
+                    outcomes.push(FenceExecutionRequestItemOutcome {
+                        client_request_id: client_request_id.clone(),
+                        status: "evicted_unknown".to_string(),
+                        admission_seq: None,
+                        job_id: None,
+                    });
+                    continue;
+                }
+                if max_retained == 0 {
+                    return Err(
+                        "execution_admission_capacity_exhausted: max_retained must be positive"
+                            .to_string(),
+                    );
+                }
+                return Err(format!(
+                    "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
+                ));
             }
             let mut staged = InMemoryAdmissionsState {
                 next_seq: staging_next_seq,
@@ -363,6 +390,18 @@ impl InMemoryExecutionAdmissions {
             };
             staged.evict_excess(max_retained - 1);
             if staged.rows.len() >= max_retained {
+                if *sent_after_seq < initial_min_retained_seq {
+                    staging_next_seq = staged.next_seq;
+                    staging_min_retained_seq = staged.min_retained_seq;
+                    staging_rows = staged.rows;
+                    outcomes.push(FenceExecutionRequestItemOutcome {
+                        client_request_id: client_request_id.clone(),
+                        status: "evicted_unknown".to_string(),
+                        admission_seq: None,
+                        job_id: None,
+                    });
+                    continue;
+                }
                 return Err(format!(
                     "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
                 ));
@@ -603,8 +642,11 @@ impl ToolRuntime {
         project_id: &str,
         client_request_id: &str,
     ) -> Arc<tokio::sync::Mutex<()>> {
-        self.execution_admissions_fallback
-            .key_lock(principal_partition, project_id, client_request_id)
+        self.execution_admissions_fallback.key_lock(
+            principal_partition,
+            project_id,
+            client_request_id,
+        )
     }
 
     pub(crate) fn admit_execution_request_durable(

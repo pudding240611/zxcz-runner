@@ -179,6 +179,7 @@ impl PreparedShellProfileCache {
         self.profiles.lock().unwrap().len()
     }
 
+    #[cfg(test)]
     pub(super) fn get_or_prepare(
         &self,
         generation: u64,
@@ -269,6 +270,7 @@ impl PreparedShellProfileCache {
     }
 }
 
+#[cfg(test)]
 impl PreparedExecutionEnvironment {
     pub(crate) fn prepare(
         generation: u64,

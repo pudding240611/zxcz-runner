@@ -148,11 +148,7 @@ async fn project_active_job_query_is_not_truncated_and_unregister_fences_starts(
     };
     let target = "agent:oe:target";
     let target_job = registry
-        .start_job(
-            request("sleep 60", target),
-            "tester".to_string(),
-            None,
-        )
+        .start_job(request("sleep 60", target), "tester".to_string(), None)
         .await
         .unwrap();
     {
@@ -208,21 +204,13 @@ async fn project_active_job_query_is_not_truncated_and_unregister_fences_starts(
     );
     registry.end_project_unregister(target).await;
     let blocked = registry
-        .start_job(
-            request("echo blocked", target),
-            "tester".to_string(),
-            None,
-        )
+        .start_job(request("echo blocked", target), "tester".to_string(), None)
         .await
         .unwrap_err();
     assert_eq!(blocked.to_string(), "project_unregister_in_progress");
     registry.end_project_unregister(target).await;
     registry
-        .start_job(
-            request("echo allowed", target),
-            "tester".to_string(),
-            None,
-        )
+        .start_job(request("echo allowed", target), "tester".to_string(), None)
         .await
         .unwrap();
 }

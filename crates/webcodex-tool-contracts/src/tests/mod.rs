@@ -58,7 +58,6 @@ fn required_fields(spec: &ToolSpec) -> Vec<String> {
         .unwrap_or_default()
 }
 
-mod artifact_schemas;
 mod catalog_discovery;
 mod definitions;
 mod edit_schemas;

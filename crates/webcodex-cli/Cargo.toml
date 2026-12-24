@@ -19,7 +19,6 @@ webcodex-runner-config = { path = "../webcodex-runner-config" }
 webcodex-core = { path = "../webcodex-core" }
 webcodex-environment = { path = "../webcodex-environment" }
 chrono = "0.4"
-os_pipe = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustls = "0.23"
 serde = { version = "1", features = ["derive"] }

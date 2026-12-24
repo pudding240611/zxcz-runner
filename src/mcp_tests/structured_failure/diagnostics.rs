@@ -296,7 +296,7 @@ async fn http_command_failure_diagnostics_preserve_client_and_execution_contract
                         assert!(text.contains("cannot prove its side effects ended"));
                         assert!(text.contains("do not blindly retry"));
                     }
-                    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+                    crate::test_support::validate_schema_instance_for_test(
                         structured,
                         &crate::tool_runtime::registry::output_schema_for_tool(tool),
                     )

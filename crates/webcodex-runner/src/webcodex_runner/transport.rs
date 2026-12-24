@@ -52,13 +52,13 @@ use project_inventory::{
 use registration::{build_register_request_with_provider_status, register, RegisterRecoveryAction};
 use reqwest::blocking::Client;
 #[cfg(test)]
+pub(crate) use result_submission::ResultSubmission;
+#[cfg(test)]
 use result_submission::{
     dropped_result_log_line, permanent_result_rejection_log_line, result_http_error_disposition,
     ResultHttpErrorDisposition, RESULT_SUBMIT_RETRY_BACKOFF, RUNNER_RESULT_PATH,
 };
-pub(crate) use result_submission::{
-    HttpSendConfig, ResultSubmission, RunnerSink, SubmitResultError,
-};
+pub(crate) use result_submission::{HttpSendConfig, RunnerSink, SubmitResultError};
 use std::fmt;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;

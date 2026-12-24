@@ -1013,31 +1013,16 @@ fn show_changes_diff_respects_max_hunks() {
         output["hunks"][0]["hunks"][0]["source_completeness"], "complete",
         "page-only truncation must not make a returned hunk look source-incomplete"
     );
-    let next_call = &output["diff_review_handoff"]["next_call"];
-    assert_eq!(next_call["tool"], "read_git_diff_hunks");
-    assert_eq!(next_call["arguments"]["project"], "demo");
-    assert_eq!(next_call["arguments"]["cached"], false);
-    assert_eq!(next_call["arguments"]["paths"], json!([]));
-    assert_eq!(next_call["arguments"]["max_hunks"], 30);
-    assert_eq!(
-        next_call["arguments"]["max_page_bytes"],
-        DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES
-    );
-    assert_git_diff_hunks_recovery_call_parses(next_call);
-    assert!(
-        !crate::tool_runtime::tool_definition::is_adaptive_runtime_direct_tool(
-            next_call["tool"].as_str().unwrap()
-        ),
-        "read_git_diff_hunks stays an exact/gateway specialist"
-    );
+    assert!(output.get("diff_review_handoff").is_none());
     let actions = output["suggested_next_actions"].as_array().unwrap();
     assert!(!actions
         .iter()
         .any(|action| action == "review workspace changes with read_workspace_changes"));
     assert!(actions.iter().any(|action| action
-        == "continue the diff review with read_git_diff_hunks; use paths to narrow scope when useful"));
-    assert!(actions.iter().any(|action| action
-        == "follow read_git_diff_hunks recovery.later_hunks.next_call while has_more=true"));
+        == "continue the diff review with review_changes; use paths to narrow scope when useful"));
+    assert!(actions
+        .iter()
+        .any(|action| action == "follow review_changes continuation while diff.has_more=true"));
     assert!(!actions.iter().any(|action| action
         .as_str()
         .is_some_and(|action| action.contains("recovery.current_hunk.next_call"))));
@@ -1074,19 +1059,13 @@ fn show_changes_diff_respects_max_hunk_lines() {
     assert!(reasons.iter().any(|r| r == "diff_hunk_line_limit"));
     assert!(!reasons.iter().any(|r| r == "diff_hunk_count_limit"));
     assert!(!reasons.iter().any(|r| r == "diff_byte_budget"));
-    let next_call = &output["diff_review_handoff"]["next_call"];
-    assert_eq!(
-        next_call["arguments"]["paths"],
-        json!([]),
-        "line truncation must not guess a narrower path without per-hunk provenance"
-    );
-    assert_eq!(next_call["arguments"]["max_hunk_lines"], 400);
-    assert_git_diff_hunks_recovery_call_parses(next_call);
+    assert!(output.get("diff_review_handoff").is_none());
     let actions = output["suggested_next_actions"].as_array().unwrap();
     assert!(actions.iter().any(|action| action
-        == "follow read_git_diff_hunks recovery.current_hunk.next_call; after the fresh handoff observation it may use bounded refinement or an exact hunk-fragment continuation"));
-    assert!(!actions.iter().any(|action| action
-        == "follow read_git_diff_hunks recovery.later_hunks.next_call while has_more=true"));
+        == "call review_changes with a larger max_hunk_lines or follow its continuation while diff.has_more=true"));
+    assert!(!actions
+        .iter()
+        .any(|action| action == "follow review_changes continuation while diff.has_more=true"));
     assert_show_changes_envelope_value_matches_schema(&output, "hunk line handoff");
 }
 
@@ -1116,19 +1095,13 @@ fn show_changes_combined_hunk_count_and_line_truncation_keeps_both_guidance_path
         output["hunks"][0]["hunks"][0]["source_completeness"], "unknown",
         "mixed page/line truncation leaves per-hunk source completeness unknown"
     );
-    let next_call = &output["diff_review_handoff"]["next_call"];
-    assert_eq!(
-        next_call["arguments"]["paths"],
-        json!([]),
-        "combined page truncation must not narrow away later files"
-    );
-    assert_git_diff_hunks_recovery_call_parses(next_call);
+    assert!(output.get("diff_review_handoff").is_none());
     let actions = output["suggested_next_actions"].as_array().unwrap();
+    assert!(actions
+        .iter()
+        .any(|action| action == "follow review_changes continuation while diff.has_more=true"));
     assert!(actions.iter().any(|action| action
-        == "follow read_git_diff_hunks recovery.later_hunks.next_call while has_more=true"));
-    assert!(actions.iter().any(|action| action
-        .as_str()
-        .is_some_and(|action| action.contains("recovery.current_hunk.next_call"))));
+        == "continue the diff review with review_changes; use paths to narrow scope when useful"));
     assert_show_changes_envelope_value_matches_schema(&output, "combined diff handoff");
 }
 
@@ -1212,30 +1185,12 @@ fn show_changes_schema_covers_truncation_and_transport_fields() {
         "output_truncated",
         "truncation_reasons",
         "diff_policy_files_omitted",
-        "diff_review_handoff",
     ] {
         assert!(
             properties.contains_key(field),
             "missing truncation/transport field {field}"
         );
     }
-    let handoff = &properties["diff_review_handoff"];
-    assert_eq!(handoff["type"], "object");
-    assert_eq!(handoff["additionalProperties"], false);
-    assert_eq!(handoff["required"], json!(["next_call"]));
-    assert_eq!(
-        handoff["properties"]["next_call"]["properties"]["tool"]["const"],
-        "read_git_diff_hunks"
-    );
-    assert_eq!(
-        handoff["properties"]["next_call"]["properties"]["arguments"]["additionalProperties"],
-        false
-    );
-    assert_eq!(
-        handoff["properties"]["next_call"]["properties"]["arguments"]["properties"]["cached"]
-            ["const"],
-        false
-    );
 }
 
 #[tokio::test]
@@ -1334,7 +1289,7 @@ fn show_changes_without_session_id_treats_dirty_workspace_as_advisory() {
         Some(0),
         "",
     );
-    apply_show_changes_session(&mut output, None, None, None);
+    apply_show_changes_session(&mut output, None);
     assert_eq!(output["clean"], false);
     assert_eq!(output["counts"]["modified"], 1);
     assert_review_verdict_shape(&output["verdict"]);
@@ -1350,70 +1305,6 @@ fn show_changes_without_session_id_treats_dirty_workspace_as_advisory() {
 }
 
 #[test]
-fn show_changes_with_session_id_defaults_to_compact_session_summary() {
-    let runtime = test_runtime();
-    let session = runtime.sessions.start_session(
-        Some("agent:oe:webcodex".to_string()),
-        Some("finish task".to_string()),
-    );
-    let write_args = json!({"project": "agent:oe:webcodex", "path": "src/foo.rs"});
-    let write = runtime.sessions.record_tool_call_started(
-        Some(&session.session_id),
-        crate::tool_runtime::sessions::SessionTransport::Api,
-        "write_project_file",
-        &write_args,
-        crate::tool_runtime::sessions::session_tool_contract("write_project_file"),
-    );
-    runtime
-        .sessions
-        .record_tool_call_finished(write, true, &json!({}), None, None);
-    let shell_args = json!({"project": "agent:oe:webcodex", "command": "cargo test"});
-    let shell = runtime.sessions.record_tool_call_started(
-        Some(&session.session_id),
-        crate::tool_runtime::sessions::SessionTransport::Api,
-        "run_shell",
-        &shell_args,
-        crate::tool_runtime::sessions::session_tool_contract("run_shell"),
-    );
-    runtime
-        .sessions
-        .record_tool_call_finished(shell, true, &json!({}), None, None);
-
-    let mut output = parse_show_changes_output(
-        "agent:oe:webcodex",
-        "## main\n M src/foo.rs",
-        "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
-        " src/foo.rs | 2 +-",
-        None,
-        20,
-        80,
-        Some(0),
-        "",
-    );
-    let summary = runtime.sessions.summary(&session.session_id, Some(30));
-    apply_show_changes_session(&mut output, Some(&session.session_id), summary, None);
-
-    assert_eq!(output["session"]["found"], true);
-    assert_eq!(output["session"]["session_id"], session.session_id);
-    assert_eq!(output["session"]["title"], "finish task");
-    assert_eq!(output["session"]["counts"]["tool_calls"], 2);
-    assert_eq!(output["session"]["counts"]["write_like"], 1);
-    assert_eq!(output["session"]["counts"]["shell_like"], 1);
-    assert_eq!(output["session"]["changed_paths"], json!(["src/foo.rs"]));
-    assert_eq!(output["session"]["signals"]["failed"], false);
-    assert_eq!(output["session"]["signals"]["write_like"], true);
-    assert_eq!(output["session"]["signals"]["shell_like"], true);
-    assert!(output["session"].get("recent_events").is_none());
-    let actions = output["suggested_next_actions"].as_array().unwrap();
-    assert!(actions
-        .iter()
-        .any(|v| v == "review changed paths from this session"));
-    assert!(actions
-        .iter()
-        .any(|v| v == "check command/test results before commit"));
-}
-
-#[test]
 fn show_changes_with_missing_session_id_returns_warning_not_panic() {
     let mut output = parse_show_changes_output(
         "agent:oe:webcodex",
@@ -1426,7 +1317,7 @@ fn show_changes_with_missing_session_id_returns_warning_not_panic() {
         Some(0),
         "",
     );
-    apply_show_changes_session(&mut output, Some("wc_sess_missing"), None, None);
+    apply_show_changes_session(&mut output, Some("wc_sess_missing"));
     assert_eq!(output["session"]["found"], false);
     assert_eq!(output["session"]["session_id"], "wc_sess_missing");
     assert!(output["warnings"]
@@ -1435,86 +1326,6 @@ fn show_changes_with_missing_session_id_returns_warning_not_panic() {
         .iter()
         .any(|warning| warning["kind"] == "session_not_found"));
     assert_eq!(output["suggested_next_actions"][0], "no changes detected");
-}
-
-#[test]
-fn show_changes_session_changed_paths_are_deduped() {
-    let runtime = test_runtime();
-    let session = runtime.sessions.start_session(None, None);
-    for path in ["src/foo.rs", "src/foo.rs", "src/bar.rs"] {
-        let args = json!({"project": "agent:oe:webcodex", "path": path});
-        let start = runtime.sessions.record_tool_call_started(
-            Some(&session.session_id),
-            crate::tool_runtime::sessions::SessionTransport::Api,
-            "write_project_file",
-            &args,
-            crate::tool_runtime::sessions::session_tool_contract("write_project_file"),
-        );
-        runtime
-            .sessions
-            .record_tool_call_finished(start, true, &json!({}), None, None);
-    }
-    let mut output = parse_show_changes_output(
-        "agent:oe:webcodex",
-        "## main\n M src/foo.rs",
-        "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
-        " src/foo.rs | 2 +-",
-        None,
-        20,
-        80,
-        Some(0),
-        "",
-    );
-    let summary = runtime.sessions.summary(&session.session_id, Some(30));
-    apply_show_changes_session(&mut output, Some(&session.session_id), summary, None);
-    assert_eq!(
-        output["session"]["changed_paths"],
-        json!(["src/foo.rs", "src/bar.rs"])
-    );
-}
-
-#[tokio::test]
-async fn show_changes_explicit_session_event_limit_is_bounded() {
-    let runtime = runtime_with_agent_project("show");
-    let caps = RunnerCapabilities {
-        shell: true,
-        internal_posix_script: true,
-        ..Default::default()
-    };
-    register_agent(&runtime, "show", None, caps).await;
-    let session = runtime.sessions.start_session(None, None);
-    for idx in 0..250 {
-        let args =
-            json!({"project": agent_test_project_id("show"), "path": format!("src/{idx}.rs")});
-        let start = runtime.sessions.record_tool_call_started(
-            Some(&session.session_id),
-            crate::tool_runtime::sessions::SessionTransport::Api,
-            "write_project_file",
-            &args,
-            crate::tool_runtime::sessions::session_tool_contract("write_project_file"),
-        );
-        runtime
-            .sessions
-            .record_tool_call_finished(start, true, &json!({}), None, None);
-    }
-    let runtime_for_task = runtime.clone();
-    let project = agent_test_project_id("show");
-    let session_id = session.session_id.clone();
-    let task = tokio::spawn(async move {
-        runtime_for_task
-            .show_changes(project, Some(session_id), None, None, None, Some(999))
-            .await
-    });
-    let req = wait_for_patch_agent_request(&runtime, "show").await;
-    let stdout = framed_clean_show_changes_test_stdout("head", false);
-    complete_patch_agent_request(&runtime, "show", &req.request_id, 0, &stdout, "").await;
-    let result = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    let len = result.output["session"]["recent_events"]
-        .as_array()
-        .unwrap()
-        .len();
-    assert_eq!(len, 200);
 }
 
 #[test]
@@ -1796,127 +1607,6 @@ async fn git_diff_hunks_rejects_unsafe_paths_before_project_dispatch() {
         .await;
     assert!(!result.success);
     assert!(result.error.unwrap().contains("parent traversal"));
-}
-
-#[tokio::test]
-async fn show_changes_with_session_id_returns_session_block_and_records_call() {
-    let runtime = runtime_with_agent_project("telemetry-show");
-    let caps = RunnerCapabilities {
-        file_read: true,
-        shell: true,
-        internal_posix_script: true,
-        ..Default::default()
-    };
-    register_agent(&runtime, "telemetry-show", None, caps).await;
-    let project = agent_test_project_id("telemetry-show");
-    let session = runtime.sessions.start_session(Some(project.clone()), None);
-
-    let read_task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::ReadFiles {
-                        project,
-                        items: vec![crate::tool_runtime::ReadFilesItem {
-                            path: "README.md".to_string(),
-                            start_line: None,
-                            limit: Some(1),
-                            expected_read_revision: None,
-                        }],
-                        session_id: Some(session_id),
-                        with_line_numbers: None,
-                        max_result_bytes: None,
-                    },
-                    Some(&bootstrap),
-                )
-                .await
-        }
-    });
-    let req = wait_for_runner_request_for_instance(&runtime, "telemetry-show", "inst").await;
-    complete_patch_agent_request(
-        &runtime,
-        "telemetry-show",
-        &req.request_id,
-        0,
-        &canonical_agent_file_read_range("hello\n", 1, 1),
-        "",
-    )
-    .await;
-    let read = read_task.await.unwrap();
-    assert!(read.success, "{:?}", read.error);
-
-    let show_task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::ShowChanges {
-                        project,
-                        session_id: Some(session_id),
-                        include_diff: Some(false),
-                        max_hunks: None,
-                        max_hunk_lines: None,
-                        session_event_limit: Some(20),
-                    },
-                    Some(&bootstrap),
-                )
-                .await
-        }
-    });
-    let req = wait_for_patch_agent_request(&runtime, "telemetry-show").await;
-    let stdout = format!(
-        "{}{}{}{}",
-        framed_block(
-            'S',
-            "## main\n M README.md\n",
-            "status_exit=0\nrepository_probe=inside_worktree\nrepository_probe_exit=0\nfiles_total=1\nfiles_returned=1\nfiles_truncated=0\nfiles_limit=200\nmodified=1\nadded=0\ndeleted=0\nrenamed=0\ncopied=0\nuntracked=0\nconflicted=0\nstaged=0\nunstaged=1\nstatus_trunc_count=0\nstatus_trunc_bytes=0\nstatus_trunc_path=0\nstatus_bytes=20\n"
-        ),
-        framed_block(
-            'H',
-            "commit=abc123\nshort=abc123\nsummary=head\n",
-            "head_exit=0\nhead_truncated=0\nhead_bytes=39\n"
-        ),
-        framed_block(
-            'T',
-            "README.md | 1 +\n",
-            "diff_stat_exit=0\ndiff_stat_truncated=0\ndiff_stat_bytes=15\n"
-        ),
-        framed_block(
-            'N',
-            "1\t0\tREADME.md\n",
-            "numstat_exit=0\nnumstat_truncated=0\nnumstat_bytes=13\n"
-        )
-    );
-    complete_patch_agent_request(&runtime, "telemetry-show", &req.request_id, 0, &stdout, "").await;
-    let result = show_task.await.unwrap();
-
-    assert!(result.success, "{:?}", result.error);
-    assert!(result.output.get("session_recorded").is_none());
-    assert!(result.output.get("session_event_id").is_none());
-    assert!(result.output.get("session_id").is_none());
-    assert_eq!(result.output["session"]["found"], true);
-    assert_eq!(result.output["session"]["counts"]["tool_calls"], 1);
-    assert!(result.output["session"]["recent_events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|event| event["tool_name"] == "read_files"));
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    assert_eq!(summary.counts.tool_calls, 2);
-    assert_eq!(summary.counts.change_summary_like, 1);
-    let event = finished_event(&summary, "read_workspace_changes");
-    assert!(event.git_like);
-    assert!(event.change_summary_like);
 }
 
 #[tokio::test]

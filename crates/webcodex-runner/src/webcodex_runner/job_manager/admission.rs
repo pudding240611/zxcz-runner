@@ -99,18 +99,6 @@ pub(super) fn validate_runner_job_context_operation(
                 operation.timeout_secs,
             )?;
         }
-        RunnerJobOperation::StartSkillResource(operation) => {
-            operation
-                .request
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill execution request: {error}"))?;
-            validate_runner_structured_common(
-                operation.cwd.as_deref(),
-                None,
-                operation.timeout_secs,
-                runner_protocol::STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
-            )?;
-        }
         RunnerJobOperation::StartValidation(_)
         | RunnerJobOperation::StartBuild(_)
         | RunnerJobOperation::StartFormat(_)
@@ -364,9 +352,9 @@ impl JobManager {
                     "operation_removed_in_zxcz_runner".to_string(),
                 );
             }
-            RunnerJobOperation::StartProcess(_)
-            | RunnerJobOperation::StartScript(_)
-            | RunnerJobOperation::StartSkillResource(_) => self.start_structured_job(start),
+            RunnerJobOperation::StartProcess(_) | RunnerJobOperation::StartScript(_) => {
+                self.start_structured_job(start)
+            }
             RunnerJobOperation::StartShell(_) => self.start_shell_job(start),
             RunnerJobOperation::Stop { .. } => {
                 unreachable!("stop Job operation cannot enter the start queue")

@@ -78,11 +78,10 @@ fn evict_excess_admissions_in_tx(
     tx: &rusqlite::Transaction<'_>,
     max_retained: i64,
 ) -> anyhow::Result<i64> {
-    let total_count: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM wc_execution_admissions",
-        [],
-        |row| row.get(0),
-    )?;
+    let total_count: i64 =
+        tx.query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |row| {
+            row.get(0)
+        })?;
     let (_, mut min_retained_seq) = read_meta_row(tx)?;
     if total_count <= max_retained {
         return Ok(min_retained_seq);
@@ -236,11 +235,10 @@ impl Database {
             }));
         }
         evict_excess_admissions_in_tx(&tx, max_retained - 1)?;
-        let count_after_evict: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM wc_execution_admissions",
-            [],
-            |row| row.get(0),
-        )?;
+        let count_after_evict: i64 =
+            tx.query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |row| {
+                row.get(0)
+            })?;
         if count_after_evict >= max_retained {
             return Ok(Err(AdmitExecutionRejection::CapacityExhausted {
                 max_retained,
@@ -287,7 +285,13 @@ impl Database {
              SET state = 'job_assigned', job_id = ?4, updated_at_ms = ?5
              WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3
                AND state = 'admitted_uncertain'",
-            params![principal_partition, project_id, client_request_id, job_id, now_ms],
+            params![
+                principal_partition,
+                project_id,
+                client_request_id,
+                job_id,
+                now_ms
+            ],
         )?;
         tx.commit()?;
         Ok(next_seq)
@@ -399,18 +403,49 @@ impl Database {
                 continue;
             }
 
-            if max_retained <= 0 {
-                anyhow::bail!(
-                    "execution_admission_capacity_exhausted: max_retained must be positive"
-                );
-            }
-            evict_excess_admissions_in_tx(&tx, max_retained - 1)?;
-            let count_after_evict: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM wc_execution_admissions",
+            // Classify already-evicted stale windows before mutating or failing on
+            // capacity so unresolved-slot saturation still fails closed as
+            // `evicted_unknown` without inserting a tombstone or advancing watermarks.
+            let unresolved_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM wc_execution_admissions
+                 WHERE state NOT IN ('job_assigned', 'completed_sync', 'rejected_pre_dispatch', 'fenced_cancelled')",
                 [],
                 |row| row.get(0),
             )?;
+            if max_retained <= 0 || unresolved_count >= max_retained {
+                if *sent_after_seq < initial_min_retained_seq {
+                    outcomes.push(FenceExecutionRequestItemOutcome {
+                        client_request_id: client_request_id.clone(),
+                        status: "evicted_unknown".to_string(),
+                        admission_seq: None,
+                        job_id: None,
+                    });
+                    continue;
+                }
+                if max_retained <= 0 {
+                    anyhow::bail!(
+                        "execution_admission_capacity_exhausted: max_retained must be positive"
+                    );
+                }
+                anyhow::bail!(
+                    "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
+                );
+            }
+            evict_excess_admissions_in_tx(&tx, max_retained - 1)?;
+            let count_after_evict: i64 =
+                tx.query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |row| {
+                    row.get(0)
+                })?;
             if count_after_evict >= max_retained {
+                if *sent_after_seq < initial_min_retained_seq {
+                    outcomes.push(FenceExecutionRequestItemOutcome {
+                        client_request_id: client_request_id.clone(),
+                        status: "evicted_unknown".to_string(),
+                        admission_seq: None,
+                        job_id: None,
+                    });
+                    continue;
+                }
                 anyhow::bail!(
                     "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
                 );
@@ -767,7 +802,10 @@ mod tests {
             )
             .unwrap()
             .expect_err("evicted completed request must fail closed");
-        assert!(matches!(evicted, AdmitExecutionRejection::EvictedWindow { .. }));
+        assert!(matches!(
+            evicted,
+            AdmitExecutionRejection::EvictedWindow { .. }
+        ));
 
         let future = db
             .admit_execution_request_with_cap(
@@ -865,7 +903,10 @@ mod tests {
             )
             .unwrap()
             .expect_err("evicted job_assigned id must fail closed");
-        assert!(matches!(stale, AdmitExecutionRejection::EvictedWindow { .. }));
+        assert!(matches!(
+            stale,
+            AdmitExecutionRejection::EvictedWindow { .. }
+        ));
 
         // req-job-2 (admission_seq 2) is still retained and reports Existing(job_assigned).
         let retained = match db
@@ -893,18 +934,42 @@ mod tests {
         let (_dir, db) = open_test_db();
 
         let seq1 = db
-            .admit_execution_request_with_cap("principal-a", "proj-1", "unc-1", Some(0), "fp-1", 10, 2)
+            .admit_execution_request_with_cap(
+                "principal-a",
+                "proj-1",
+                "unc-1",
+                Some(0),
+                "fp-1",
+                10,
+                2,
+            )
             .unwrap()
             .unwrap();
         let seq2 = db
-            .admit_execution_request_with_cap("principal-a", "proj-1", "unc-2", Some(seq1), "fp-2", 11, 2)
+            .admit_execution_request_with_cap(
+                "principal-a",
+                "proj-1",
+                "unc-2",
+                Some(seq1),
+                "fp-2",
+                11,
+                2,
+            )
             .unwrap()
             .unwrap();
         assert_eq!((seq1, seq2), (1, 2));
 
         // A 3rd admission fails closed without incrementing next_seq or exceeding cap=2.
         let capped = db
-            .admit_execution_request_with_cap("principal-a", "proj-1", "unc-3", Some(seq2), "fp-3", 12, 2)
+            .admit_execution_request_with_cap(
+                "principal-a",
+                "proj-1",
+                "unc-3",
+                Some(seq2),
+                "fp-3",
+                12,
+                2,
+            )
             .unwrap()
             .expect_err("3rd admitted_uncertain must fail closed");
         assert_eq!(
@@ -927,12 +992,16 @@ mod tests {
             )
             .expect_err("fence inserting tombstone when full must fail closed");
         assert!(
-            fence_err.to_string().contains("execution_admission_capacity_exhausted"),
+            fence_err
+                .to_string()
+                .contains("execution_admission_capacity_exhausted"),
             "{fence_err}"
         );
         let count: i64 = db
             .lock_connection(StoreDomain::Core)
-            .query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(count, 2);
         assert_eq!(db.current_execution_admission_seq().unwrap(), 2);
@@ -941,13 +1010,23 @@ mod tests {
         db.record_execution_admission_job("principal-a", "proj-1", "unc-1", "job-unc-1", 14)
             .unwrap();
         let seq3 = db
-            .admit_execution_request_with_cap("principal-a", "proj-1", "unc-3", Some(seq2), "fp-3", 15, 2)
+            .admit_execution_request_with_cap(
+                "principal-a",
+                "proj-1",
+                "unc-3",
+                Some(seq2),
+                "fp-3",
+                15,
+                2,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(seq3, 3);
         let count_after: i64 = db
             .lock_connection(StoreDomain::Core)
-            .query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(count_after, 2);
     }
@@ -999,5 +1078,86 @@ mod tests {
             .unwrap();
         assert_eq!(fence_a.items[0].status, "job_assigned");
         assert_eq!(fence_a.items[0].job_id.as_deref(), Some("job-a"));
+    }
+
+    #[test]
+    fn stale_evicted_fence_succeeds_without_tombstone_when_capacity_exhausted() {
+        let (_dir, db) = open_test_db();
+
+        // Fill cap=2 with completed_sync rows, then evict req-1 by admitting unc-1
+        // so min_retained_seq advances past seq 1.
+        let seq1 = db
+            .admit_execution_request_with_cap(
+                "principal-a",
+                "proj-1",
+                "req-1",
+                Some(0),
+                "fp-1",
+                10,
+                2,
+            )
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_completed_sync("principal-a", "proj-1", "req-1", 11)
+            .unwrap();
+        let seq2 = db
+            .admit_execution_request_with_cap(
+                "principal-a",
+                "proj-1",
+                "unc-1",
+                Some(seq1),
+                "fp-2",
+                12,
+                2,
+            )
+            .unwrap()
+            .unwrap();
+        let seq3 = db
+            .admit_execution_request_with_cap(
+                "principal-a",
+                "proj-1",
+                "unc-2",
+                Some(seq2),
+                "fp-3",
+                13,
+                2,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!((seq1, seq2, seq3), (1, 2, 3));
+
+        // Now both retained slots (cap=2) are unresolved `admitted_uncertain`.
+        // Fencing an already-evicted request (sent_after_seq=0 < min_retained_seq=2)
+        // must return evicted_unknown with admission_seq=None without inserting a tombstone.
+        let outcome = db
+            .fence_execution_requests_with_cap(
+                "principal-a",
+                "proj-1",
+                &[("req-1".to_string(), 0)],
+                20,
+                2,
+            )
+            .unwrap();
+        assert_eq!(outcome.current_admission_seq, 3);
+        assert_eq!(outcome.min_retained_seq, 2);
+        assert_eq!(outcome.items[0].status, "evicted_unknown");
+        assert_eq!(outcome.items[0].admission_seq, None);
+        assert_eq!(outcome.items[0].job_id, None);
+
+        // Current-window absent request still fails with capacity exhausted.
+        let err = db
+            .fence_execution_requests_with_cap(
+                "principal-a",
+                "proj-1",
+                &[("req-current".to_string(), 2)],
+                21,
+                2,
+            )
+            .expect_err("current-window fence must fail when unresolved slots fill cap");
+        assert!(
+            err.to_string()
+                .contains("execution_admission_capacity_exhausted"),
+            "unexpected error: {err}"
+        );
     }
 }

@@ -1,41 +1,15 @@
 use super::*;
 
-fn managed_oauth_auth_context(
-    username: &str,
-    shared_key_hash: Option<&str>,
-) -> crate::auth::AuthContext {
-    crate::auth::AuthContext {
-        kind: crate::auth::AuthKind::OAuth2Token,
-        user_id: Some(format!("user-{}", username)),
-        username: Some(username.to_string()),
-        api_key_id: Some("oauth-access-token".to_string()),
-        role: Some("user".to_string()),
-        scopes: Vec::new(),
-        is_bootstrap: false,
-        token_kind: Some("oauth2".to_string()),
-        allowed_client_id: Some("oauth-client".to_string()),
-        shared_key_hash: shared_key_hash.map(str::to_string),
-        project_grant_id: None,
-
-        project_root_scopes: Vec::new(),
-    }
-}
-
 #[tokio::test]
 async fn registry_filters_lightweight_clients_by_auth_group() {
     let registry = RunnerRegistry::default();
     let shared_a = crate::auth::shared_key::shared_key_context("token-a");
     let shared_b = crate::auth::shared_key::shared_key_context("token-b");
-    let shared_hash = crate::auth::shared_key::shared_key_hash_of("token-a");
-    let bridge_a = oauth_bridge_auth_context(&shared_hash, vec![]);
-    let managed_oauth = managed_oauth_auth_context("alice", Some("hash-a"));
     let managed_pat = auth_context(Some("alice"), false);
     let open = open_auth_context();
     let bootstrap = auth_context(None, true);
     let shared_a_access = runner_access_from_auth(Some(&shared_a)).unwrap();
     let shared_b_access = runner_access_from_auth(Some(&shared_b)).unwrap();
-    let bridge_a_access = runner_access_from_auth(Some(&bridge_a)).unwrap();
-    let managed_oauth_access = runner_access_from_auth(Some(&managed_oauth)).unwrap();
     let managed_pat_access = runner_access_from_auth(Some(&managed_pat)).unwrap();
     let open_access = runner_access_from_auth(Some(&open)).unwrap();
     let bootstrap_access = runner_access_from_auth(Some(&bootstrap)).unwrap();
@@ -115,19 +89,8 @@ async fn registry_filters_lightweight_clients_by_auth_group() {
         .map(|c| c.client_id)
         .collect();
     assert_eq!(visible_to_a, vec!["shared-a"]);
-    let visible_to_bridge_a: Vec<String> = registry
-        .list_runners_for_auth(Some(&bridge_a_access))
-        .await
-        .into_iter()
-        .map(|c| c.client_id)
-        .collect();
-    assert_eq!(visible_to_bridge_a, vec!["shared-a"]);
     assert!(registry
         .assert_runner_access(Some(&shared_a_access), "shared-a")
-        .await
-        .is_ok());
-    assert!(registry
-        .assert_runner_access(Some(&bridge_a_access), "shared-a")
         .await
         .is_ok());
     assert!(registry
@@ -137,16 +100,6 @@ async fn registry_filters_lightweight_clients_by_auth_group() {
         .contains("unknown shell client"));
     assert!(registry
         .assert_runner_access(Some(&shared_a_access), "open")
-        .await
-        .unwrap_err()
-        .contains("unknown shell client"));
-    assert!(registry
-        .assert_runner_access(Some(&bridge_a_access), "shared-b")
-        .await
-        .unwrap_err()
-        .contains("unknown shell client"));
-    assert!(registry
-        .assert_runner_access(Some(&bridge_a_access), "open")
         .await
         .unwrap_err()
         .contains("unknown shell client"));
@@ -162,16 +115,7 @@ async fn registry_filters_lightweight_clients_by_auth_group() {
         open_access.group,
         Some(webcodex_runner_registry::RunnerAccessGroup::OpenAnonymous)
     );
-    assert_eq!(
-        bridge_a_access.group,
-        Some(webcodex_runner_registry::RunnerAccessGroup::SharedKey(
-            shared_hash
-        ))
-    );
-    assert!(bridge_a.is_oauth_shared_key_subject());
-    assert_eq!(managed_oauth_access.group, None);
-    assert!(!managed_oauth.is_oauth_shared_key_subject());
-    for managed_auth in [&managed_oauth_access, &managed_pat_access] {
+    for managed_auth in [&managed_pat_access] {
         let visible: Vec<String> = registry
             .list_runners_for_auth(Some(managed_auth))
             .await

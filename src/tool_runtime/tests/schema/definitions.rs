@@ -15,33 +15,6 @@ fn retired_delete_files_alias_stays_absent() {
 }
 
 #[test]
-fn git_diff_hunks_rejects_unknown_legacy_fields_compactly() {
-    let error = ToolCall::from_tool_name(
-        "read_git_diff_hunks",
-        json!({
-            "project": SAMPLE_PROJECT,
-            "mode": "worktree",
-            "max_lines_per_hunk": 80
-        }),
-    )
-    .unwrap_err();
-    assert!(error.contains("unknown field"), "{error}");
-    assert!(
-        !error.contains("max_lines_per_hunk"),
-        "unknown input keys must not be echoed: {error}"
-    );
-    assert!(error.contains("max_hunk_lines"), "{error}");
-    assert!(
-        !error.contains("properties"),
-        "must not dump JSON Schema: {error}"
-    );
-    assert!(
-        !error.contains("additionalProperties"),
-        "must stay compact: {error}"
-    );
-}
-
-#[test]
 fn tool_call_parser_name_gate_matches_tool_definitions() {
     use crate::tool_runtime::tool_definition::{model_hidden_tool_names, tool_definitions};
 
@@ -83,47 +56,7 @@ fn tool_call_parser_name_gate_matches_tool_definitions() {
     // fixed and documented here so an accidental hide/exposure is caught. The
     // legacy single-purpose edit tools are no longer ToolDefinitions at all, so
     // they are absent here.
-    let expected_hidden: BTreeSet<&str> = [
-        "start_session",
-        "read_job_tail",
-        "sync_goal_plan",
-        "get_work_result_state",
-        "read_work_result_activity_detail",
-        "send_work_result_message",
-        "apply_unified_diff",
-        "read_changed_file_diff",
-        "read_app_artifact_chunk",
-        "record_external_observation",
-        "get_session_handoff_state",
-        "bind_agent_continuation",
-        "recover_agent_continuation_endpoint",
-        "get_agent_continuation_state",
-        "acquire_agent_continuation_wake",
-        "prepare_agent_continuation_wake",
-        "finish_agent_continuation_wake",
-        "unbind_agent_continuation",
-        "get_agent_wait_state",
-        "bind_job_terminal_continuation",
-        "get_job_terminal_continuation_state",
-        "prepare_job_terminal_continuation",
-        "finish_job_terminal_continuation",
-        "unbind_job_terminal_continuation",
-        "read_tool_trace",
-        "list_skills",
-        "read_skill_file",
-        "list_skill_versions",
-        "install_skill",
-        "activate_skill",
-        "remove_skill_revision",
-        "search_memory",
-        "read_memory",
-        "set_memory",
-        "delete_memory",
-        "list_memory_scopes",
-        "purge_memory_scope",
-    ]
-    .into_iter()
-    .collect();
+    let expected_hidden: BTreeSet<&str> = ["read_tool_trace"].into_iter().collect();
     assert_eq!(
         model_hidden_tool_names().collect::<BTreeSet<_>>(),
         expected_hidden,

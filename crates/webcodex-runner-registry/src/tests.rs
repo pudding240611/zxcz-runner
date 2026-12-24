@@ -290,8 +290,6 @@ mod runner_liveness;
 mod shared_key_limits;
 #[path = "tests/shared_key_ttl.rs"]
 mod shared_key_ttl;
-#[path = "tests/skills.rs"]
-mod skills;
 #[path = "tests/structured_file_delete.rs"]
 mod structured_file_delete;
 #[path = "tests/throughput_telemetry.rs"]

@@ -159,7 +159,7 @@ async fn review_snapshot_next_call_omits_absent_optional_arguments() {
                 "generated next_call violates non-null schema: {key}"
             );
         }
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(arguments, &schema)
+        crate::test_support::validate_schema_instance_for_test(arguments, &schema)
             .unwrap_or_else(|error| panic!("next_call is not directly callable: {error}"));
         ToolCall::from_tool_name("review_changes", arguments.clone()).unwrap();
         continuation = Some(arguments["continuation"].as_str().unwrap().to_string());

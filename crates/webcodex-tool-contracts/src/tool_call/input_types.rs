@@ -1,14 +1,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum WebcodexResourceKind {
-    Project,
-    File,
-    Goal,
-    Artifact,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
 pub enum SearchResultMode {
     Matches,
     FilesWithMatches,
@@ -39,44 +30,6 @@ impl SearchPatternMode {
             Self::Literal => "literal",
         }
     }
-}
-
-/// App-only keyset history read in the current authenticated Host Window.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WorkResultCollaborationRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 128))]
-    pub before_message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 100))]
-    pub limit: Option<usize>,
-}
-
-/// App-only inspection of a pinned Work Result file snapshot.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WorkResultFilesRequest {
-    #[serde(default)]
-    pub snapshot_id: Option<String>,
-    #[serde(default)]
-    pub offset: usize,
-    #[serde(default)]
-    pub path: Option<String>,
-    /// Omit for inventory or diff; content/PDF reads require an advertised path and snapshot.
-    #[serde(default)]
-    pub view: Option<WorkResultFileView>,
-    /// Byte position in the immutable final blob, independent of inventory offset.
-    #[serde(default)]
-    pub byte_offset: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkResultFileView {
-    Content,
-    /// PDF bytes: at most 128 KiB per page and 20 MiB per file.
-    Pdf,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -302,7 +255,9 @@ where
     let mut selectors = HashSet::with_capacity(items.len());
     for item in &items {
         if item.page && item.after_observation_token.is_none() && item.observation_ref.is_none() {
-            return Err(serde::de::Error::custom("page requires after_observation_token or observation_ref"));
+            return Err(serde::de::Error::custom(
+                "page requires after_observation_token or observation_ref",
+            ));
         }
         let has_job_id = !item.job_id.is_empty();
         match (has_job_id, item.observation_ref.as_deref()) {
@@ -428,124 +383,6 @@ where
         ));
     }
     Ok(queries)
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OpenAiHostFileRef {
-    pub download_url: String,
-    #[serde(default)]
-    pub file_id: Option<String>,
-    #[serde(default)]
-    pub mime_type: Option<String>,
-    #[serde(default)]
-    pub file_name: Option<String>,
-}
-
-/// Adapter-derived provenance for host file references. This is deliberately
-/// skipped by serde on ToolCall: caller/model JSON can never grant any trust
-/// path, and the host mechanisms cannot impersonate one another.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
-pub enum HostFileImportProvenance {
-    #[default]
-    Untrusted,
-
-    /// Authenticated MCP OAuth client that may import only from OpenAI file hosts.
-    AuthenticatedMcpOpenAiHostFile,
-    /// Loopback Desktop/Secure-Tunnel trust. Public HTTPS remains allowed, while
-    /// OpenAI file hosts may additionally resolve through the RFC 2544 fake-IP pool.
-    LoopbackTrustedMcpHostFile,
-    /// Explicitly allowlisted MCP client that may import from arbitrary public HTTPS.
-    TrustedMcpHostFile,
-}
-
-impl HostFileImportProvenance {
-    pub fn is_trusted(self) -> bool {
-        !matches!(self, Self::Untrusted)
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GoalStepInputCall {
-    /// Stable step id; retained ids preserve status and completed ids cannot be removed or renamed.
-    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,32}$"))]
-    pub id: String,
-    /// Bounded plan milestone, not a Task instruction or execution selector.
-    #[schemars(length(min = 1, max = 120))]
-    pub title: String,
-}
-
-fn goal_conditions_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "type": "array", "maxItems": 8,
-        "items": {"type": "string", "minLength": 1, "maxLength": 512}
-    })
-}
-
-fn goal_step_ids_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "type": "array", "maxItems": 32, "uniqueItems": true,
-        "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,32}$"}
-    })
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AgentWaitEventSelectorCall {
-    /// Durable Agent Wait v1 supports only authoritative AgentTask terminal facts.
-    pub kind: String,
-    /// Exact independently authorized AgentTask source. This reference grants no Task, Project, Goal,
-    /// Session, or execution authority.
-    #[schemars(regex(pattern = "^wc_agent_task_[A-Za-z0-9_-]{16}$"))]
-    pub task_id: String,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentWaitModeCall {
-    /// Trigger when any registered exact source Task becomes terminal.
-    #[default]
-    Any,
-    /// Trigger only after every registered exact source Task is terminal.
-    All,
-}
-
-impl AgentWaitModeCall {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Any => "any",
-            Self::All => "all",
-        }
-    }
-}
-
-fn agent_wait_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "type": "string",
-        "enum": ["any", "all"],
-        "default": "any"
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectArtifactAction {
-    Metadata,
-    Inspect,
-    Image,
-    Export,
-}
-
-impl ProjectArtifactAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Metadata => "metadata",
-            Self::Inspect => "inspect",
-            Self::Image => "image",
-            Self::Export => "export",
-        }
-    }
 }
 
 fn nullable_stdin_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {

@@ -591,11 +591,7 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if cfg
-        .tunnel
-        .as_ref()
-        .is_some_and(|tunnel| tunnel.enabled)
-    {
+    if cfg.tunnel.as_ref().is_some_and(|tunnel| tunnel.enabled) {
         return Err(
             "controller [tunnel] has been retired; set tunnel.enabled = false or remove [tunnel] from controller.toml"
                 .to_string(),
@@ -607,10 +603,7 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if cfg.server.interface.is_some()
-        || cfg.server.scheme.is_some()
-        || cfg.server.port.is_some()
-    {
+    if cfg.server.interface.is_some() || cfg.server.scheme.is_some() || cfg.server.port.is_some() {
         return Err(
             "server.interface, server.scheme, and server.port belonged to retired wsl2_nat mode; remove them from controller.toml"
                 .to_string(),

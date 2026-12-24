@@ -1,6 +1,5 @@
 pub(crate) mod artifacts;
 pub(crate) mod config;
-pub(crate) mod configured_skills;
 pub(crate) mod dispatch;
 pub(crate) mod execution_io;
 pub(crate) mod external_tools;
@@ -13,16 +12,12 @@ pub(crate) mod output_text;
 pub(crate) mod patches;
 pub(crate) mod projects;
 pub(crate) mod runner_instructions;
-pub(crate) mod runner_skills;
 pub(crate) mod shell;
 pub(crate) mod shutdown;
-pub(crate) mod skill_store;
 mod string_match;
 pub(crate) mod transport;
 pub(crate) mod util {
-    pub(crate) use webcodex_process::{
-        find_executable_in_path, is_executable_file, resolve_program_in_path, ResolvedProgram,
-    };
+    pub(crate) use webcodex_process::{resolve_program_in_path, ResolvedProgram};
 }
 
 #[cfg(test)]
@@ -42,7 +37,7 @@ pub(crate) use files::is_basic_file_request_kind;
 pub(crate) use files::resolve_requested_path;
 #[cfg(test)]
 pub(crate) use files::sha256_hex_bytes;
-pub(crate) use output::{err_cmd, ok_cmd, CommandResult, ShellCommandResult};
+pub(crate) use output::{CommandResult, ShellCommandResult};
 #[cfg(test)]
 pub(crate) use patches::is_structured_edit_request_kind;
 #[cfg(test)]
@@ -60,7 +55,6 @@ pub(crate) use projects::{
     parse_runner_project_toml, runner_project_summary, validate_project_path_policy,
 };
 pub(crate) use runner_instructions::handle_runner_instruction_request;
-pub(crate) use runner_skills::handle_runner_skill_request;
 pub(crate) use shell::explicit_shell_available;
 #[cfg(test)]
 pub(crate) use shell::{cwd_allowed, run_shell, PreparedShellProfileCache};

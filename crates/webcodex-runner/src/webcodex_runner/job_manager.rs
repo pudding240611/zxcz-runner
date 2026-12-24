@@ -2,9 +2,7 @@
 //!
 //! Transport supplies a replaceable sink; execution helpers still own process
 //! I/O and process-tree primitives. Neither owns the Job registry or its queues.
-use super::config::{
-    HotRunnerConfig, ReloadableRunnerConfig, RunnerPolicy, ShellConfig, SkillsConfig,
-};
+use super::config::{HotRunnerConfig, RunnerPolicy, ShellConfig};
 use super::execution_io::{
     cleanup_managed_tree, drain_and_join_reader_threads_until, managed_tree_running,
     reap_managed_direct_child, request_terminate_managed_tree, spawn_reader,
@@ -60,9 +58,6 @@ pub(super) struct PendingJobStart {
     generation: u64,
     policy: RunnerPolicy,
     shell: ShellConfig,
-    skills: SkillsConfig,
-    client_id: String,
-    server_url: String,
     project_registry_dir: PathBuf,
     metadata: RunnerInvocationMetadata,
     operation: RunnerJobOperation,
@@ -71,7 +66,6 @@ pub(super) struct PendingJobStart {
 impl PendingJobStart {
     pub(super) fn from_invocation(
         config: &HotRunnerConfig,
-        runtime: &ReloadableRunnerConfig,
         project_registry_dir: &Path,
         metadata: RunnerInvocationMetadata,
         operation: RunnerJobOperation,
@@ -80,9 +74,6 @@ impl PendingJobStart {
             generation: config.generation,
             policy: config.policy.clone(),
             shell: config.shell.clone(),
-            skills: config.skills.clone(),
-            client_id: runtime.client_id().to_string(),
-            server_url: runtime.server_url().to_string(),
             project_registry_dir: project_registry_dir.to_path_buf(),
             metadata,
             operation,
@@ -99,7 +90,6 @@ impl PendingJobStart {
         project_registry_dir: PathBuf,
         request: RunnerRequest,
     ) -> Self {
-        let client_id = request.client_id.clone();
         let invocation = request
             .decode_invocation()
             .expect("test Job wire request must decode to a canonical invocation");
@@ -114,9 +104,6 @@ impl PendingJobStart {
             generation,
             policy,
             shell,
-            skills: SkillsConfig::default(),
-            client_id,
-            server_url: "http://127.0.0.1:1".to_string(),
             project_registry_dir,
             metadata: invocation.metadata,
             operation,

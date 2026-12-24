@@ -54,14 +54,6 @@ const TOOL_MANIFEST_CANONICAL_KEYS: &[&str] = &[
     "recommended_flows",
 ];
 
-
-
-
-
-
-
-
-
 pub(crate) fn registered_tool_categories() -> Value {
     // Category inventory needs static names, not every tool's full schemas.
     json!(webcodex_tool_contracts::group_tool_names_by_category(
@@ -103,18 +95,8 @@ fn tool_manifest_extension_capability_allows(
     capabilities: ToolProtocolCapabilities,
 ) -> bool {
     match runtime_tool_operator_extension_family(tool_name) {
-        Some(ToolOperatorExtensionFamily::SkillRuntime) => capabilities.skill_runtime,
-        Some(ToolOperatorExtensionFamily::SkillManagement) => capabilities.skill_management,
-        Some(
-            ToolOperatorExtensionFamily::MemoryRuntime
-            | ToolOperatorExtensionFamily::MemoryManagement,
-        ) => capabilities.memory_surface,
         Some(ToolOperatorExtensionFamily::TraceDiagnostics) => capabilities.trace_diagnostics,
-        None => {
-            // New extension families must declare an explicit server-owned protocol
-            // capability before discovery can expose them.
-            false
-        }
+        _ => false,
     }
 }
 
@@ -1080,4 +1062,3 @@ fn tool_manifest_recommended_flows_for_visible_tools<'a>(
         })
         .collect()
 }
-

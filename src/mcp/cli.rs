@@ -39,7 +39,7 @@ pub(super) const ZXCZ_V1_EXTRA_DIRECT_TOOLS: &[&str] = &[
 
 pub(super) const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 600;
 
-pub(super) const INSTRUCTIONS: &str = "Tools execute on the Project's owning Runner, not necessarily your local machine. Read the remote repository's AGENTS.md / CLAUDE.md before editing; local instructions may describe a different repository. run_shell waits up to 50 seconds by default; sync_wait_secs requests earlier return. Commands continue until completion or timeout_secs (default 600 seconds, subject to Runner limits), then their process tree is terminated. Pending or uncertain execution retains one Job: observe_jobs waits/reads it, stop_job cancels it. Never replay uncertain effects. Edits use a read revision or a unique exact old-text guard; whole-file writes require a revision. Find filenames and Git status with run_shell (git ls-files; git status --short). Discover specialized tools and advanced parameters with read_tool_manifest, then call_runtime_tool. The client owns planning; no Workflow Session is used.";
+pub(super) const INSTRUCTIONS: &str = "Tools execute on the Project's owning Runner, not necessarily your local machine. Read the remote repository's AGENTS.md / CLAUDE.md before editing; local instructions may describe a different repository. run_shell and run_process wait up to 50 seconds by default (sync_wait_secs requests earlier return) and continue until completion or timeout_secs (default 600s for run_shell, subject to Runner limits), then their process tree is terminated. Pending or uncertain execution retains one Job: observe_jobs waits/reads it, list_jobs inventories Jobs, stop_job cancels it, and fence_execution_requests fences stale execution requests. Never replay uncertain effects. Edits use a read revision or a unique exact old-text guard; whole-file writes require a revision. Inspect workspace changes and history with review_changes, read_workspace_changes, read_git_log, and read_git_blob. Discover full schemas and non-direct admitted tools with read_tool_manifest, then call_runtime_tool. The client owns planning; no Workflow Session is used.";
 
 pub(super) fn initialize_instructions(default_project: Option<&str>) -> Value {
     json!(match default_project {
@@ -117,6 +117,7 @@ pub(super) fn coding_catalog_entry(name: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 pub(super) fn suggested_route(name: &str, stateless: bool) -> SuggestedToolCallRoute {
     suggested_route_for_surface(super::request_policy::McpSurface::Cli, name, stateless)
 }
@@ -208,16 +209,6 @@ pub(super) fn tools_list_with_exposure_for_surface(
             "read_files" | "search_project_texts" | "read_workspace_changes"
         ) {
             tool["_meta"]["anthropic/maxResultSizeChars"] = json!(70000);
-        }
-        if auth.is_some_and(AuthContext::is_oauth_token) {
-            if let Some(scopes) = crate::auth::oauth_mcp_security_scheme_scopes(
-                tool["name"].as_str().unwrap_or_default(),
-            ) {
-                tool["securitySchemes"] = json!(scopes
-                    .into_iter()
-                    .map(|scopes| json!({"type":"oauth2", "scopes":scopes}))
-                    .collect::<Vec<_>>());
-            }
         }
     }
     json!({"tools": tools})

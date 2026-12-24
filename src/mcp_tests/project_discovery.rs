@@ -17,7 +17,6 @@ async fn call(
         rpc("tools/call", Some(json!(1)), params),
         Some(auth),
         McpProtocolEra::Legacy,
-        HostFileImportTrust::Untrusted,
         None,
         None,
         None,

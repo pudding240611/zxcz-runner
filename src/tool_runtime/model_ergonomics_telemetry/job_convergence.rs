@@ -54,12 +54,26 @@ fn relation(salt: &[u8; 16], fields: &[&str]) -> String {
     format!("{:x}", hash.finalize())
 }
 
+fn pending_continuation_job_id(result: &ToolResult) -> Option<&str> {
+    let continuation = result.output.get("continuation")?;
+    if continuation.get("tool").and_then(serde_json::Value::as_str) != Some("observe_jobs") {
+        return None;
+    }
+    let items = continuation
+        .pointer("/arguments/items")
+        .and_then(serde_json::Value::as_array)?;
+    if items.len() != 1 {
+        return None;
+    }
+    items[0].get("job_id").and_then(serde_json::Value::as_str)
+}
+
 impl ToolRuntime {
     pub(crate) fn job_convergence_record(
         &self,
         tool: &str,
         result: &ToolResult,
-        context: &super::super::window_activity::ToolCallCorrelation,
+        context: &super::super::ToolCallCorrelation,
         auth: Option<&AuthContext>,
         window: Option<&ClientWindow>,
     ) -> Option<JobConvergenceRecord> {
@@ -130,9 +144,7 @@ impl ToolRuntime {
             }
         }
         if result.success {
-            if let Some(id) = super::super::job_attention::pending_continuation_job_id(result)
-                .filter(|_| passive_eligible)
-            {
+            if let Some(id) = pending_continuation_job_id(result).filter(|_| passive_eligible) {
                 record.pending_handoff_count = 1;
                 selected.push((id, JobEventKind::PendingHandoff, None, None));
             }
@@ -199,9 +211,7 @@ impl ToolRuntime {
         if auth.is_open_anonymous() || !auth.has_scope(SCOPE_RUNTIME_READ) {
             return Some(record);
         }
-        let Ok((kind, principal)) =
-            super::super::session_context::runtime_observation_principal(Some(auth))
-        else {
+        let Ok((kind, principal)) = super::super::runtime_observation_principal(Some(auth)) else {
             return Some(record);
         };
         let ids: Vec<_> = selected.iter().map(|(id, _, _, _)| *id).collect();
@@ -224,10 +234,6 @@ impl ToolRuntime {
                 .resolved_project
                 .as_deref()
                 .is_some_and(|expected| expected != project)
-                || context
-                    .business_session_id
-                    .as_deref()
-                    .is_some_and(|expected| expected != session)
             {
                 continue;
             }

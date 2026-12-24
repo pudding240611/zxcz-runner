@@ -2,7 +2,7 @@
 
 mod mixed_projection;
 
-use super::super::kernel::{HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolTransport};
+use super::super::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use super::super::*;
 use super::support::*;
 use crate::runner_protocol::{
@@ -630,15 +630,6 @@ fn observe_jobs_schema_catalog_permission_and_audit_are_public_and_token_safe() 
     assert!(!serde_json::to_string(&raw_summary)
         .unwrap()
         .contains(opaque));
-    let defensive = super::super::sessions::session_input_summary_for_tool(
-        "observe_jobs",
-        &json!({
-            "items": [{"job_id": "job", "after_observation_token": opaque}],
-            "tail_lines": 40,
-            "wait_secs": 5
-        }),
-    );
-    assert!(!serde_json::to_string(&defensive).unwrap().contains(opaque));
 }
 
 #[test]
@@ -734,11 +725,8 @@ async fn observe_jobs_kernel_model_surface_applies_compact_projection() {
             },
             ToolCallContext {
                 transport: ToolTransport::Api,
-                session_id: None,
                 auth: Some(&auth),
                 window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: HostFileImportTrust::Untrusted,
             },
         )
         .await;
@@ -782,7 +770,7 @@ async fn observe_jobs_kernel_model_surface_applies_compact_projection() {
     let schema = super::super::registry::output_schema_for_tool("observe_jobs");
     let value = serde_json::to_value(&result).unwrap();
     assert!(
-        super::super::startup_brief::validate_schema_instance_for_test(&value, &schema).is_ok(),
+        crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
         "kernel-projected observe_jobs result did not satisfy output schema: {value}"
     );
 }
@@ -1005,14 +993,12 @@ fn observe_jobs_canonical_and_compact_success_both_match_output_schema() {
             assert_eq!(result.output["wait"]["update_kind"].as_str(), kind);
             let mut value = serde_json::to_value(&result).unwrap();
             assert!(
-                super::super::startup_brief::validate_schema_instance_for_test(&value, &schema)
-                    .is_ok(),
+                crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
                 "{label} observe_jobs result did not satisfy output schema: {value}"
             );
             value["output"]["wait"]["update_kind"] = json!("invalid");
             assert!(
-                super::super::startup_brief::validate_schema_instance_for_test(&value, &schema)
-                    .is_err()
+                crate::test_support::validate_schema_instance_for_test(&value, &schema).is_err()
             );
         }
     }
@@ -1358,7 +1344,7 @@ async fn observe_jobs_unknown_ref_is_item_isolated_from_valid_ref() {
     let schema = super::super::registry::output_schema_for_tool("observe_jobs");
     let value = serde_json::to_value(&result).unwrap();
     assert!(
-        super::super::startup_brief::validate_schema_instance_for_test(&value, &schema).is_ok(),
+        crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
         "mixed compact-ref result did not satisfy output schema: {value}"
     );
 }
@@ -1414,7 +1400,7 @@ async fn observe_jobs_mixed_success_result_matches_declared_output_schema_and_en
     let schema = super::super::registry::output_schema_for_tool("observe_jobs");
     let value = serde_json::to_value(&result).unwrap();
     assert!(
-        super::super::startup_brief::validate_schema_instance_for_test(&value, &schema).is_ok(),
+        crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
         "mixed observe_jobs result did not satisfy output schema: {value}"
     );
 }
@@ -1774,38 +1760,6 @@ async fn observe_jobs_terminal_transition_wakes_shared_wait() {
     assert_eq!(result.output["items"][1]["output"]["terminal"], true);
     assert!(result.output["items"][1]["output"]["activity"].is_null());
     assert_item_has_no_wait_metadata(&result.output["items"][1]);
-}
-
-#[test]
-fn observe_jobs_session_sanitizer_removes_nested_token_bodies() {
-    let opaque = "wj3_privateepochbody.3f.0.0";
-    let summary = super::super::sessions::session_input_summary_for_tool(
-        "observe_jobs",
-        &json!({
-            "items": [
-                {"job_id": "job", "after_observation_token": opaque}
-            ],
-            "tail_lines": 40,
-            "wait_secs": 5,
-            "wake_on": "terminal"
-        }),
-    );
-    assert_eq!(summary["wake_on"], "terminal");
-    for policy in [
-        json!("private-unknown-value"),
-        json!(null),
-        json!({"bad": true}),
-    ] {
-        let sanitized = super::super::sessions::session_input_summary_for_tool(
-            "observe_jobs",
-            &json!({"wake_on": policy}),
-        );
-        assert!(sanitized.get("wake_on").is_none());
-    }
-    let serialized = serde_json::to_string(&summary).unwrap();
-    assert!(!serialized.contains(opaque));
-    assert_eq!(summary["items"][0]["job_id"], "job");
-    assert!(summary["items"][0].get("after_observation_token").is_none());
 }
 
 #[tokio::test]
@@ -2503,14 +2457,9 @@ async fn observe_jobs_generic_failed_test_identity_survives_small_model_tail() {
             .as_str()
             .unwrap()
             .contains("outside_tail"));
-        assert_eq!(snapshot["detected_summary"]["tests_failed"], 1);
         assert_eq!(
-            snapshot["detected_summary"]["failed_test_details"][0]["name"],
-            "cases::outside_tail"
-        );
-        assert_eq!(
-            snapshot["detected_summary"]["failed_test_details_truncated"],
-            false
+            snapshot["detected_summary"],
+            json!({"kind": "test", "outcome": "failed"})
         );
         assert!(
             snapshot["validation"].is_null(),
@@ -2548,24 +2497,6 @@ async fn observe_jobs_metrics_sum_utf8_bytes_of_returned_producer_output() {
                 .lock()
                 .unwrap()
                 .push(observation.returned_bytes);
-        }
-
-        fn observe_skill_source(
-            &self,
-            _observation: crate::tool_runtime::runtime_metrics::SkillSourceMetricObservation,
-        ) {
-        }
-
-        fn observe_instruction_read_after_complete_bootstrap(
-            &self,
-            _target: crate::tool_runtime::model_ergonomics_telemetry::invocation::InstructionReadTarget,
-        ) {
-        }
-
-        fn observe_window_transition(
-            &self,
-            _transition: crate::tool_runtime::window_activity::WindowLoopTransition,
-        ) {
         }
     }
 

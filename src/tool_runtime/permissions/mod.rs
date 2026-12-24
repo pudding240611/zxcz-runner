@@ -19,7 +19,9 @@ mod risk;
 mod tests;
 
 pub(crate) use evaluator::PermissionEvaluator;
-pub(crate) use model::{PermissionDecision, DEFAULT_PERMISSION_RECENT_LIMIT};
+pub(crate) use model::PermissionDecision;
+#[cfg(test)]
+pub(crate) use model::DEFAULT_PERMISSION_RECENT_LIMIT;
 pub(crate) use policy::EffectiveAuthorityConfig;
 
 #[cfg(test)]
@@ -38,7 +40,6 @@ pub(crate) use policy::{resolve_authority_mode, RESTRICTED_DENY_REASON};
 use serde_json::{json, Value};
 
 use super::metadata::ToolApprovalPolicy;
-use super::sessions::{canonical_tool_call_finished_events, SessionEvent};
 use super::tool_definition::runtime_tool_approval_policy;
 use super::tool_result::{RecoveryKind, ToolResult};
 
@@ -114,6 +115,7 @@ pub(crate) fn permission_execution_denied_result(decision: &PermissionDecision) 
 ///
 /// Used to reuse the single authoritative decision (e.g. outer recording
 /// session) without re-evaluating.
+#[cfg(test)]
 pub(crate) fn permission_decision_from_output(output: &Value) -> Option<PermissionDecision> {
     let value = output.get("permission")?;
     serde_json::from_value(value.clone()).ok()
@@ -151,63 +153,6 @@ pub(crate) fn is_hard_denied_output(output: &Value, error: Option<&str>) -> bool
         || lower.contains("path cannot contain parent traversal")
         || lower.contains("absolute paths are not allowed")
         || lower.contains("path traversal")
-}
-
-pub(crate) fn permission_summary_from_events(events: &[SessionEvent], limit: usize) -> Value {
-    let mut events_total = 0usize;
-    let mut required_count = 0usize;
-    let mut auto_approved_count = 0usize;
-    let mut manual_approved_count = 0usize;
-    let mut denied_count = 0usize;
-    let mut pending_count = 0usize;
-    let mut hard_denied_count = 0usize;
-    let mut recent = Vec::new();
-
-    for event in canonical_tool_call_finished_events(events)
-        .into_iter()
-        .rev()
-    {
-        let Some(permission) = event.permission.as_ref() else {
-            continue;
-        };
-        events_total += 1;
-        if permission.required {
-            required_count += 1;
-        }
-        match permission.status.as_str() {
-            "auto_approved" => auto_approved_count += 1,
-            "approved" => manual_approved_count += 1,
-            "denied" | "expired" => denied_count += 1,
-            "requested" => pending_count += 1,
-            "hard_denied" => hard_denied_count += 1,
-            _ => {}
-        }
-        if recent.len() < limit {
-            recent.push(json!({
-                "tool_name": permission.tool_name.clone(),
-                "status": permission.status.clone(),
-                "risk": permission.risk.clone(),
-                "project": permission.project.clone(),
-            }));
-        }
-    }
-
-    let total_approved_count = manual_approved_count + auto_approved_count;
-    let config = EffectiveAuthorityConfig::from_env();
-
-    json!({
-        "policy": config.mode_name(),
-        "events_total": events_total,
-        "required_count": required_count,
-        "auto_approved_count": auto_approved_count,
-        "manual_approved_count": manual_approved_count,
-        "total_approved_count": total_approved_count,
-        "denied_count": denied_count,
-        "pending_count": pending_count,
-        "hard_denied_count": hard_denied_count,
-        "human_approval_required": config.human_approval_required(),
-        "recent": recent,
-    })
 }
 
 pub(crate) fn edit_path_policy_rejected_result(path: &str, message: String) -> ToolResult {

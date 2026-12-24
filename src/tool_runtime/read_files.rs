@@ -56,9 +56,11 @@ struct CompletedReadMember {
 /// Source ranges whose text actually survives the model-output budget. Entries
 /// stay aligned with output items, including failures and empty file reads.
 /// Sparse presentation never supplies or widens these facts.
+#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub(crate) struct RetainedReadRanges(Vec<Option<RetainedReadRange>>);
 
+#[allow(dead_code)]
 #[derive(Debug)]
 struct RetainedReadRange {
     path: String,
@@ -66,6 +68,7 @@ struct RetainedReadRange {
     end_line: usize,
 }
 
+#[allow(dead_code)]
 impl RetainedReadRanges {
     pub(crate) fn apply_retention(&mut self, retention: ReadOutputRetention) {
         let Some(retention) = retention.0 else {
@@ -93,7 +96,9 @@ impl RetainedReadRanges {
 
 pub(crate) struct ReadFilesOutput {
     pub result: ToolResult,
+    #[allow(dead_code)]
     pub items: Vec<ReadFilesItem>,
+    #[allow(dead_code)]
     pub retained: RetainedReadRanges,
 }
 
@@ -127,7 +132,7 @@ impl ReadRetainedPrefix {
 /// Optional change from a projection pass. Ordinary read projection callers
 /// may discard it; compound inspection applies it to its typed evidence.
 #[derive(Debug, Default)]
-pub(crate) struct ReadOutputRetention(Option<ReadRetainedPrefix>);
+pub(crate) struct ReadOutputRetention(#[allow(dead_code)] Option<ReadRetainedPrefix>);
 
 struct BudgetedReadBatch {
     output: Value,
@@ -1293,6 +1298,7 @@ impl ToolRuntime {
     /// Return successful union ranges once, while retaining the original member
     /// fallback. The accompanying items describe the actual output order/ranges
     /// so compound inspection can use canonical budget and continuation logic.
+    #[cfg(test)]
     pub(crate) async fn read_files_coalesced_resolved(
         &self,
         resolved: &ResolvedProject,

@@ -178,11 +178,10 @@ pub(crate) async fn authenticate(
     // including a lost blocking task, stays a rejection.
     let db = db.cloned();
     let token = token.to_string();
-    let outcome = tokio::task::spawn_blocking(move || {
-        PatVerifier::verify_sync(&config, db.as_ref(), &token)
-    })
-    .await
-    .unwrap_or_else(|error| Err(format!("auth verification task failed: {error}")));
+    let outcome =
+        tokio::task::spawn_blocking(move || PatVerifier::verify_sync(&config, db.as_ref(), &token))
+            .await
+            .unwrap_or_else(|error| Err(format!("auth verification task failed: {error}")));
     match outcome {
         Ok(Some(context)) => Ok(Some(context)),
         Ok(None) => Ok(None),

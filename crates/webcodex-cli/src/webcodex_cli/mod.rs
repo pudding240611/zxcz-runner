@@ -68,8 +68,8 @@ pub(crate) use login::{
     LogoutOptions, StatusOptions,
 };
 pub(crate) use ops::{
-    run_ops_command, OpsCommand, OpsCommonOptions, OpsDiagnoseProviderOptions, OpsRunnerOptions,
-    OpsSmokePreflightOptions, OpsWindowsOptions,
+    run_ops_command, OpsCommand, OpsCommonOptions, OpsRunnerOptions, OpsSmokePreflightOptions,
+    OpsWindowsOptions,
 };
 #[cfg(test)]
 pub(crate) use output::RevisionComparison;
@@ -123,12 +123,12 @@ pub(crate) use tokens::{
     hash_local_token, local_token_prefix, render_token_generate, token_prefix,
 };
 pub(crate) use usage::{
-    controller_usage, login_usage, logout_usage, ops_diagnose_provider_usage, ops_projects_usage,
-    ops_runner_usage, ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage,
-    ops_windows_usage, pairing_create_usage, pairing_usage, project_activate_usage,
-    project_register_usage, runner_init_usage, runner_install_service_usage, runner_status_usage,
-    runner_usage, server_init_usage, server_install_service_usage, server_status_usage,
-    server_usage, status_usage, usage,
+    controller_usage, login_usage, logout_usage, ops_projects_usage, ops_runner_usage,
+    ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
+    pairing_create_usage, pairing_usage, project_activate_usage, project_register_usage,
+    runner_init_usage, runner_install_service_usage, runner_status_usage, runner_usage,
+    server_init_usage, server_install_service_usage, server_status_usage, server_usage,
+    status_usage, usage,
 };
 
 #[cfg(test)]

@@ -170,7 +170,6 @@ fn load_runner_project_shell_contexts_from_dir(dir: &Path) -> Vec<RunnerProjectS
         projects.push(RunnerProjectShellContext {
             id: project.id,
             path: project.path,
-            allow_patch: project.allow_patch,
             shell_profile: project.shell_profile,
         });
     }
@@ -200,18 +199,6 @@ pub(crate) fn find_project_shell_context(
         })
         .max_by_key(|(depth, _)| *depth)
         .map(|(_, project)| project)
-}
-
-/// Resolve one enabled project by its Runner-local id. Persistent shells use
-/// the id from the authenticated runtime-project binding rather than choosing
-/// a project solely from a caller-controlled cwd.
-pub(crate) fn find_project_shell_context_by_id(
-    project_registry_dir: &Path,
-    project_id: &str,
-) -> Option<RunnerProjectShellContext> {
-    load_runner_project_shell_contexts_from_dir(project_registry_dir)
-        .into_iter()
-        .find(|project| project.id == project_id)
 }
 
 #[derive(Debug)]
@@ -746,6 +733,7 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
     projects
 }
 
+#[cfg(test)]
 pub(crate) fn load_runner_project_summaries_from_dir(dir: &Path) -> Vec<RunnerProjectSummary> {
     load_runner_project_summaries_from_dir_with_shutdown(dir, true, None)
 }

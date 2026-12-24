@@ -163,7 +163,7 @@ fn discovery_output_schemas_cover_runtime_payload_keys() {
 
 #[test]
 fn tool_manifest_and_list_tools_limit_truncation_reports_limit_reason() {
-    use crate::tool_runtime::tool_definition::TOOL_CATEGORY_SESSION;
+    use crate::tool_runtime::tool_definition::TOOL_CATEGORY_FILE;
 
     let runtime = test_runtime();
     let list_tools = runtime.list_tools_payload(ListToolsOptions {
@@ -186,7 +186,7 @@ fn tool_manifest_and_list_tools_limit_truncation_reports_limit_reason() {
 
     let manifest = runtime
         .compact_tool_manifest_payload_bounded(
-            Some(vec![TOOL_CATEGORY_SESSION.to_string()]),
+            Some(vec![TOOL_CATEGORY_FILE.to_string()]),
             None,
             Some(2),
         )
@@ -709,8 +709,8 @@ fn tool_manifest_recommended_flows_reference_visible_defined_tools() {
         .as_array()
         .expect("read_tool_manifest recommended_flows");
     assert_eq!(flows.len(), model_visible_recommended_flows().count());
-    for restored in ["agent_continuation_setup", "goal_agent_wait_orchestration"] {
-        assert!(flows.iter().any(|flow| flow["name"] == restored));
+    for expected_flow in ["discovery", "execution_lifetime", "edit", "review"] {
+        assert!(flows.iter().any(|flow| flow["name"] == expected_flow));
     }
 
     for (actual, expected) in flows.iter().zip(model_visible_recommended_flows()) {
@@ -789,11 +789,9 @@ async fn tool_manifest_without_intent_keeps_compat_shape_and_lists_available_int
         available,
         vec![
             "maintenance".to_string(),
-            "resources".to_string(),
             "coding".to_string(),
             "audit".to_string(),
             "exploration".to_string(),
-            "file_transfer".to_string(),
             "release".to_string(),
             "discovery".to_string(),
         ]
@@ -809,10 +807,10 @@ async fn tool_manifest_without_intent_keeps_compat_shape_and_lists_available_int
 async fn tool_manifest_all_available_intents_parse_and_filter_through_tool_call() {
     let runtime = test_runtime();
     for intent in [
+        "maintenance",
         "coding",
         "audit",
         "exploration",
-        "file_transfer",
         "release",
         "discovery",
     ] {
@@ -904,7 +902,7 @@ async fn tool_manifest_intent_coding_returns_ranked_compact_tools() {
             "coding intent should not recommend {compatibility_or_overlap}: {names:?}"
         );
     }
-    for gateway_specialist in ["cargo_fmt", "check_workspace_hygiene", "finish_coding_task"] {
+    for gateway_specialist in ["check_workspace_hygiene"] {
         let tool = result.output["tools"]
             .as_array()
             .unwrap()
@@ -919,16 +917,12 @@ async fn tool_manifest_intent_coding_returns_ranked_compact_tools() {
         );
     }
     for direct in [
-        "work_on_project",
         "search_project_texts",
-        "search_file_context",
         "read_files",
         "edit_project_files",
         "run_process",
-        "run_script",
         "run_shell",
         "observe_jobs",
-        "project_validate",
         "review_changes",
     ] {
         let tool = result.output["tools"]
@@ -939,44 +933,6 @@ async fn tool_manifest_intent_coding_returns_ranked_compact_tools() {
             .unwrap_or_else(|| panic!("missing canonical coding tool {direct}"));
         assert_eq!(tool["availability"], "direct", "{direct}");
         assert!(tool["gateway_tool"].is_null(), "{direct}");
-    }
-    for (advanced, expected_availability) in [
-        ("cargo_check", "gateway"),
-        ("cargo_test", "gateway"),
-        ("go_test", "gateway"),
-    ] {
-        assert!(
-            !names.contains(&advanced),
-            "ordinary coding intent must not recommend advanced validator {advanced}"
-        );
-        let exact = runtime
-            .dispatch(ToolCall::ToolManifest {
-                query: None,
-                limit: None,
-                tool_name: Some(advanced.to_string()),
-                category: None,
-                intent: None,
-                include_recommended_flows: false,
-                include_risk_summary: false,
-            })
-            .await;
-        assert!(exact.success, "{advanced}: {:?}", exact.error);
-        assert_eq!(
-            exact.output["contract"]["availability"],
-            expected_availability
-        );
-        if expected_availability == "direct" {
-            assert!(
-                exact.output["contract"]["gateway_tool"].is_null(),
-                "{advanced}"
-            );
-        } else {
-            assert_eq!(
-                exact.output["contract"]["gateway_tool"],
-                crate::model_surface::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME,
-                "{advanced}"
-            );
-        }
     }
 }
 
@@ -1008,8 +964,6 @@ async fn tool_manifest_accepts_hyphenated_intent_alias() {
             "read_tool_manifest",
             "list_tools",
             "resolve_workspace",
-            "open_webcodex_workbench",
-            "search_webcodex_resources",
             "get_runtime_status",
             "list_runners",
             "list_projects",
@@ -1048,17 +1002,13 @@ async fn tool_manifest_unknown_intent_returns_structured_error() {
 
 #[tokio::test]
 async fn tool_manifest_intent_can_combine_with_category_filter() {
-    // category is a strict ToolDefinition.category filter, not a flow/group filter.
-    // apply_unified_diff is a patch-category mutation and is intentionally not a
-    // validation-category tool merely because it performs an internal preflight.
-    // Intent only ranks/filters discovery output and does not change tool behavior.
     let runtime = test_runtime();
     let result = runtime
         .dispatch(ToolCall::ToolManifest {
             query: None,
             limit: None,
             tool_name: None,
-            category: Some("validation".to_string()),
+            category: Some("execution".to_string()),
             intent: Some("coding".to_string()),
             include_recommended_flows: false,
             include_risk_summary: false,
@@ -1066,16 +1016,14 @@ async fn tool_manifest_intent_can_combine_with_category_filter() {
         .await;
     assert!(result.success, "{:?}", result.error);
     assert_eq!(result.output["intent"], "coding");
-    assert_eq!(result.output["category"], "validation");
+    assert_eq!(result.output["category"], "execution");
     let names: Vec<&str> = result.output["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    // Coding intent keeps the portable project gateway plus explicit formatting;
-    // advanced ecosystem validators remain available through exact/category discovery.
-    assert_eq!(names, vec!["project_validate", "cargo_fmt"]);
+    assert_eq!(names, vec!["run_process", "run_shell"]);
 }
 
 #[tokio::test]
@@ -1131,7 +1079,6 @@ async fn audit_and_exploration_intents_exclude_shell_and_jobs() {
                 "read_git_log",
                 "review_changes",
                 "check_workspace_hygiene",
-                "read_session_handoff",
                 "read_tool_manifest",
             ] {
                 assert!(
@@ -1308,45 +1255,19 @@ async fn tool_manifest_default_flows_follow_exact_vs_discovery_shape_end_to_end(
 
     let exact = runtime
         .dispatch(
-            ToolCall::from_tool_name("read_tool_manifest", json!({"tool_name": "cargo_test"}))
+            ToolCall::from_tool_name("read_tool_manifest", json!({"tool_name": "run_process"}))
                 .unwrap(),
         )
         .await;
     assert!(exact.success, "{:?}", exact.error);
     assert!(exact.output.get("recommended_flows").is_none());
 
-    for specialist in ["cargo_check", "cargo_test"] {
-        let specialist_true = runtime
-            .dispatch(
-                ToolCall::from_tool_name(
-                    "read_tool_manifest",
-                    json!({
-                        "tool_name": specialist,
-                        "include_recommended_flows": true
-                    }),
-                )
-                .unwrap(),
-            )
-            .await;
-        assert!(
-            specialist_true.success,
-            "{specialist}: {:?}",
-            specialist_true.error
-        );
-        assert!(
-            specialist_true.output["recommended_flows"]
-                .as_array()
-                .is_some_and(Vec::is_empty),
-            "{specialist}"
-        );
-    }
-
     let ordinary_true = runtime
         .dispatch(
             ToolCall::from_tool_name(
                 "read_tool_manifest",
                 json!({
-                    "tool_name": "project_validate",
+                    "tool_name": "run_process",
                     "include_recommended_flows": true
                 }),
             )
@@ -1363,7 +1284,7 @@ async fn tool_manifest_default_flows_follow_exact_vs_discovery_shape_end_to_end(
             ToolCall::from_tool_name(
                 "read_tool_manifest",
                 json!({
-                    "tool_name": "cargo_test",
+                    "tool_name": "run_process",
                     "include_recommended_flows": false
                 }),
             )
@@ -1375,7 +1296,7 @@ async fn tool_manifest_default_flows_follow_exact_vs_discovery_shape_end_to_end(
 
     for arguments in [
         json!({}),
-        json!({"category": "validation"}),
+        json!({"category": "execution"}),
         json!({"intent": "coding"}),
     ] {
         let result = runtime
@@ -1574,7 +1495,7 @@ async fn tool_manifest_exact_tool_returns_input_contract_without_output_schema()
     assert_eq!(result.output["returned_count"], 1);
     let categories = result.output["categories"].as_object().unwrap();
     assert_eq!(categories.len(), 1);
-    assert_eq!(categories["shell"], json!(["run_process"]));
+    assert_eq!(categories["execution"], json!(["run_process"]));
     let contract = &result.output["contract"];
     assert_eq!(contract["name"], "run_process");
     assert!(contract["description"].as_str().is_some());
@@ -1608,53 +1529,27 @@ async fn tool_manifest_exact_tool_returns_input_contract_without_output_schema()
             "read_tool_manifest exact contract output_schema must require {key}"
         );
     }
-    assert_eq!(contract["availability"], "gateway");
-    assert_eq!(
-        contract["gateway_tool"],
-        crate::model_surface::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME
-    );
+    assert_eq!(contract["availability"], "direct");
+    assert!(contract["gateway_tool"].is_null());
     assert!(contract.get("output_schema").is_none());
-    assert_eq!(result.output["tools"][0]["name"], "cargo_test");
-    assert_eq!(result.output["tools"][0]["availability"], "gateway");
-    assert_eq!(
-        result.output["tools"][0]["gateway_tool"],
-        crate::model_surface::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME
-    );
+    assert_eq!(result.output["tools"][0]["name"], "run_process");
+    assert_eq!(result.output["tools"][0]["availability"], "direct");
+    assert!(result.output["tools"][0]["gateway_tool"].is_null());
     assert!(result.output["tools"][0].get("input_schema").is_none());
 }
 
 #[tokio::test]
 async fn exact_tool_manifest_projects_bounded_host_orchestration_from_tool_definition_only() {
     let runtime = test_runtime();
-    let cases = [
-        (
-            "read_files",
-            json!({
-                "guidance_only": true,
-                "concurrency": "independent_parallel_read",
-                "native_batch_field": "items",
-                "compound_preferred": false,
-            }),
-        ),
-        (
-            "search_file_context",
-            json!({
-                "guidance_only": true,
-                "concurrency": "independent_parallel_read",
-                "native_batch_field": "queries",
-                "compound_preferred": true,
-            }),
-        ),
-        (
-            "cargo_check",
-            json!({
-                "guidance_only": true,
-                "concurrency": "sequential",
-                "native_batch_field": "packages",
-                "compound_preferred": false,
-            }),
-        ),
-    ];
+    let cases = [(
+        "read_files",
+        json!({
+            "guidance_only": true,
+            "concurrency": "independent_parallel_read",
+            "native_batch_field": "items",
+            "compound_preferred": false,
+        }),
+    )];
 
     for (tool_name, expected) in cases {
         let result = runtime
@@ -1706,13 +1601,7 @@ async fn exact_tool_manifest_projects_bounded_host_orchestration_from_tool_defin
     );
 
     let specs = registered_tool_specs();
-    for tool_name in [
-        "read_files",
-        "search_project_texts",
-        "search_file_context",
-        "cargo_check",
-        "edit_project_files",
-    ] {
+    for tool_name in ["read_files", "search_project_texts", "edit_project_files"] {
         let serialized = serde_json::to_string(spec_named(&specs, tool_name)).unwrap();
         assert!(
             !serialized.contains("host_orchestration"),
@@ -1820,47 +1709,6 @@ async fn tool_manifest_projects_canonical_execution_selection_for_exact_and_filt
 }
 
 #[tokio::test]
-async fn tool_manifest_exact_persistent_shell_tool_surfaces_its_reuse_flow() {
-    let runtime = test_runtime();
-    let result = runtime
-        .dispatch(ToolCall::ToolManifest {
-            query: None,
-            limit: None,
-            tool_name: Some("open_session_shell".to_string()),
-            category: None,
-            intent: None,
-            include_recommended_flows: true,
-            include_risk_summary: false,
-        })
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    let flows = result.output["recommended_flows"]
-        .as_array()
-        .expect("exact persistent-shell recommended flows");
-    let flow = flows
-        .iter()
-        .find(|flow| flow["name"] == "persistent_shell")
-        .expect("persistent_shell flow");
-    let purpose = flow["purpose"].as_str().expect("persistent_shell purpose");
-    assert!(purpose.contains("Runner-local named SSH resource"));
-    assert!(purpose.contains("not an arbitrary host"));
-    assert!(purpose.contains("does not run WebCodex Runner"));
-    for tool in [
-        "update_session_context",
-        "open_session_shell",
-        "execute_session_shell",
-        "get_session_shell_status",
-        "close_session_shell",
-        "run_process",
-    ] {
-        assert!(purpose.contains(tool), "persistent_shell purpose: {tool}");
-    }
-    // Exact manifests keep their returned tool set bounded to the requested tool,
-    // while the flow purpose names the sibling tools needed to complete the route.
-    assert_eq!(flow["tools"], json!(["open_session_shell"]));
-}
-
-#[tokio::test]
 async fn tool_manifest_exact_fleet_tool_surfaces_exact_runner_targeting_route() {
     let runtime = test_runtime();
     let result = runtime
@@ -1902,36 +1750,20 @@ async fn tool_manifest_projects_canonical_semantic_contracts() {
             true,
         ),
         (
-            "close_session",
+            "stop_job",
             "mutate",
-            "session_collaborate",
-            "none",
+            "job_run",
+            "standard",
             "desired_state",
             false,
         ),
         (
-            "start_coding_agent",
+            "run_process",
             "execute",
             "job_run",
             "standard",
-            "keyed",
+            "non_idempotent",
             false,
-        ),
-        (
-            "cancel_coding_agent",
-            "mutate",
-            "run_control",
-            "inherit_from_start",
-            "desired_state",
-            false,
-        ),
-        (
-            "diagnose_coding_agent",
-            "observe",
-            "read_only",
-            "none",
-            "pure_read",
-            true,
         ),
     ] {
         let result = runtime
@@ -1966,9 +1798,6 @@ async fn tool_manifest_routing_metadata_uses_canonical_adaptive_routes() {
     for (tool_name, availability, gateway_tool) in [
         ("run_process", "direct", None),
         ("run_shell", "direct", None),
-        ("import_host_files", "direct", None),
-        ("inspect_project_artifact", "direct", None),
-        ("read_session_discussion_summary", "direct", None),
         ("list_jobs", "direct", None),
         ("review_changes", "direct", None),
         (
@@ -1976,31 +1805,8 @@ async fn tool_manifest_routing_metadata_uses_canonical_adaptive_routes() {
             "gateway",
             Some("call_runtime_tool"),
         ),
-        ("read_git_diff_hunks", "gateway", Some("call_runtime_tool")),
-        (
-            "read_git_review_summary",
-            "gateway",
-            Some("call_runtime_tool"),
-        ),
-        ("run_script", "direct", None),
         (
             "check_workspace_hygiene",
-            "gateway",
-            Some("call_runtime_tool"),
-        ),
-        ("finish_coding_task", "gateway", Some("call_runtime_tool")),
-        (
-            "save_project_artifact",
-            "gateway",
-            Some("call_runtime_tool"),
-        ),
-        (
-            "read_project_artifact_chunk",
-            "gateway",
-            Some("call_runtime_tool"),
-        ),
-        (
-            "begin_artifact_upload",
             "gateway",
             Some("call_runtime_tool"),
         ),
@@ -2027,16 +1833,6 @@ async fn tool_manifest_routing_metadata_uses_canonical_adaptive_routes() {
             result.output["tools"][0]["gateway_tool"],
             gateway_tool.map_or(Value::Null, |name| json!(name))
         );
-        if tool_name == "run_script" {
-            let expected = json!({
-                "form": "typed_script",
-                "lifetime": "runner",
-                "start": "sync_first",
-                "continuation": "observe_jobs",
-            });
-            assert_eq!(result.output["contract"]["execution"], expected);
-            assert_eq!(result.output["tools"][0]["execution"], expected);
-        }
     }
 }
 
@@ -2064,81 +1860,15 @@ async fn tool_manifest_operator_extensions_require_explicit_family_capabilities(
         )
     };
 
-    let no_capability = manifest("list_skills", ToolProtocolCapabilities::default()).await;
+    let no_capability = manifest("read_tool_trace", ToolProtocolCapabilities::default()).await;
     assert!(!no_capability.success);
     assert_eq!(no_capability.output["code"], "unknown_tool_manifest_tool");
-
-    let skill_only = ToolProtocolCapabilities {
-        skill_runtime: true,
-        ..Default::default()
-    };
-    for name in ["list_skills", "read_skill_file"] {
-        let skill = manifest(name, skill_only).await;
-        assert!(skill.success, "{:?}", skill.error);
-        assert_eq!(skill.output["contract"]["availability"], "gateway");
-        assert_eq!(
-            skill.output["contract"]["gateway_tool"],
-            "call_runtime_tool"
-        );
-        assert!(skill.output["contract"]["input_schema"].is_object());
-        assert!(
-            !manifest(name, ToolProtocolCapabilities::default())
-                .await
-                .success
-        );
-    }
-    for hidden_without_skill_cap in ["install_skill", "search_memory", "read_tool_trace"] {
-        let hidden = manifest(hidden_without_skill_cap, skill_only).await;
-        assert!(
-            !hidden.success,
-            "{hidden_without_skill_cap} leaked via skill runtime capability"
-        );
-        assert_eq!(hidden.output["code"], "unknown_tool_manifest_tool");
-    }
-
-    let memory_only = ToolProtocolCapabilities {
-        memory_surface: true,
-        ..Default::default()
-    };
-    let memory = manifest("search_memory", memory_only).await;
-    assert!(memory.success, "{:?}", memory.error);
-    assert_eq!(memory.output["contract"]["availability"], "gateway");
-    assert_eq!(
-        memory.output["contract"]["gateway_tool"],
-        "call_runtime_tool"
-    );
-    let canonical = crate::tool_runtime::memory_runtime_tool_specs().remove(0);
-    assert_eq!(
-        memory.output["contract"]["description"],
-        canonical.description
-    );
-    assert_eq!(
-        memory.output["contract"]["input_schema"],
-        canonical.input_schema
-    );
-    assert!(!manifest("list_skills", memory_only).await.success);
-    assert!(!manifest("read_tool_trace", memory_only).await.success);
 
     let diagnostic_only = ToolProtocolCapabilities {
         trace_diagnostics: true,
         ..Default::default()
     };
     assert!(manifest("read_tool_trace", diagnostic_only).await.success);
-    assert!(!manifest("search_memory", diagnostic_only).await.success);
-
-    let management_only = ToolProtocolCapabilities {
-        skill_management: true,
-        ..Default::default()
-    };
-    assert!(manifest("install_skill", management_only).await.success);
-    assert!(!manifest("list_skills", management_only).await.success);
-    let versions = manifest("list_skill_versions", management_only).await;
-    assert!(versions.success, "{:?}", versions.error);
-    assert_eq!(versions.output["contract"]["availability"], "gateway");
-    assert_eq!(
-        versions.output["contract"]["gateway_tool"],
-        "call_runtime_tool"
-    );
 }
 
 #[tokio::test]
@@ -2162,8 +1892,8 @@ async fn tool_manifest_exact_tool_fails_closed_for_unknown_or_mixed_filters() {
         .dispatch(ToolCall::ToolManifest {
             query: None,
             limit: None,
-            tool_name: Some("cargo_test".to_string()),
-            category: Some("validation".to_string()),
+            tool_name: Some("run_process".to_string()),
+            category: Some("execution".to_string()),
             intent: None,
             include_recommended_flows: false,
             include_risk_summary: false,
@@ -2310,36 +2040,10 @@ async fn keyword_discovery_is_bounded_schema_free_and_new_maintenance_tools_stay
 }
 
 #[tokio::test]
-async fn natural_language_discovery_finds_computer_tools_for_desktop_gui_request() {
-    let runtime = test_runtime();
-    let result = runtime
-        .dispatch(
-            ToolCall::from_tool_name(
-                "read_tool_manifest",
-                json!({"query":"operate my Mac desktop GUI safely","limit":5}),
-            )
-            .unwrap(),
-        )
-        .await;
-    assert!(result.success, "{result:?}");
-    let tools = result.output["tools"].as_array().expect("tools array");
-    let names = tools
-        .iter()
-        .filter_map(|item| item["name"].as_str())
-        .collect::<Vec<_>>();
-    assert!(names.contains(&"observe_computer"), "{names:?}");
-    assert!(names.contains(&"control_computer"), "{names:?}");
-    assert!(result.output["contract"].is_null());
-}
-
-#[tokio::test]
 async fn keyword_discovery_finds_git_specialists_by_user_task_not_internal_taxonomy() {
     let runtime = test_runtime();
     for (query, expected) in [
-        ("staged diff", "read_git_diff_hunks"),
         ("workspace summary", "read_workspace_changes"),
-        ("committed statistics", "read_git_review_summary"),
-        ("symbol documentation", "read_symbol_hover"),
         ("remove registrations", "unregister_projects"),
     ] {
         let result = runtime
@@ -2388,24 +2092,11 @@ async fn natural_language_discovery_preserves_filters_bounds_and_exact_contracts
     use crate::tool_runtime::kernel::ToolProtocolCapabilities;
     use webcodex_tool_contracts::take_tool_materialization_counts_for_test as take_counts;
     let runtime = test_runtime();
-    for (query, category, expected) in [
-        (
-            "Please show source context surrounding matches",
-            "file",
-            "search_file_context",
-        ),
-        ("查询已提交范围的变更统计", "git", "read_git_review_summary"),
-        (
-            "执行程序，使用参数而无需 shell 解释",
-            "execution",
-            "run_process",
-        ),
-        (
-            "Can I inspect symbol documentation?",
-            "lsp",
-            "read_symbol_hover",
-        ),
-    ] {
+    for (query, category, expected) in [(
+        "执行程序，使用参数而无需 shell 解释",
+        "execution",
+        "run_process",
+    )] {
         take_counts();
         let result = runtime
             .tool_manifest(

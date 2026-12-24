@@ -2,7 +2,7 @@
 //! Counts are declared calls and UTF-8/JSON bytes, never tokens or latency.
 use super::*;
 use crate::mcp::request_policy::McpSurface;
-use crate::tool_runtime::startup_brief::validate_schema_instance_for_test;
+use crate::test_support::validate_schema_instance_for_test;
 
 struct Step {
     tool: &'static str,
@@ -177,12 +177,7 @@ fn scenarios() -> Vec<(&'static str, Vec<Step>)> {
                     json!({"tool_name":"apply_patch"}),
                     true,
                     json!({"name":"apply_patch","input_schema":webcodex_tool_contracts::input_schema_for_tool("apply_patch"),"route":{"primary":{"mode":"gateway","tool":"call_runtime_tool","target":"apply_patch"}}}),
-                    &[
-                        "apply_patch",
-                        "input_schema",
-                        "patch",
-                        "required",
-                    ],
+                    &["apply_patch", "input_schema", "patch", "required"],
                 ),
                 step(
                     "apply_patch",

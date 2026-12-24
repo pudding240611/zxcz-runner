@@ -5,6 +5,7 @@
 //! the internal model; string fields on the decision remain the serialized form.
 
 /// Bounded recent permission rows in session handoff summaries.
+#[cfg(test)]
 pub(crate) const DEFAULT_PERMISSION_RECENT_LIMIT: usize = 20;
 
 /// Environment variable for the canonical authority mode.

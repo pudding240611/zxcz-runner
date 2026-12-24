@@ -148,40 +148,14 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
         }
     };
 
-    // 1. Startup: one call, no manifest/runtime probing required afterwards.
-    let start = dispatch_with_local_agent(
-        &runtime,
-        ToolCall::WorkOnProject {
-            project: project.clone(),
-            client_id: None,
-            path: None,
-            mode: None,
-            base_ref: None,
-            instruction: "trusted agent smoke".to_string(),
-            session_id: None,
-            guidance_profile: Default::default(),
-            include_extension_catalog: false,
-        },
-        &poll_calls,
-    )
-    .await;
-    track(&start);
-    assert!(start.success, "{:?}", start.error);
-    assert_no_approval_interruption(&start, "work_on_project");
-    let session_id = start.output["session_id"].as_str().unwrap().to_string();
-    // Dirty worktree is advisory context, not a blocker. The canonical compact
-    // entry intentionally omits the old full diagnostic startup_verdict.
-    assert!(start.output.get("startup_verdict").is_none());
-    assert_ne!(start.output["readiness"]["status"], "fail");
-
-    // 2. Edit: add a script whose assertion initially fails.
+    // 1. Edit: add a script whose assertion initially fails.
     let write = dispatch_with_local_agent(
         &runtime,
         ToolCall::WriteProjectFile {
             project: project.clone(),
             path: "check.sh".to_string(),
             content: "#!/bin/sh\ntest -f marker.txt\n".to_string(),
-            session_id: Some(session_id.clone()),
+            session_id: None,
             overwrite: None,
             expected_read_revision: None,
         },
@@ -192,14 +166,14 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
     assert!(write.success, "{:?}", write.error);
     assert_no_approval_interruption(&write, "write_project_file");
 
-    // 3. Generic shell validation fails first.
+    // 2. Generic shell validation fails first.
     let failing = dispatch_with_local_agent(
         &runtime,
         ToolCall::RunShell {
             login: false,
             project: project.clone(),
             command: "sh check.sh".to_string(),
-            session_id: Some(session_id.clone()),
+            session_id: None,
             timeout_secs: Some(30),
             sync_wait_secs: Some(30),
             cwd: None,
@@ -221,14 +195,14 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
         failing.output
     );
 
-    // 4. Agent fixes the issue.
+    // 3. Agent fixes the issue.
     let fix = dispatch_with_local_agent(
         &runtime,
         ToolCall::WriteProjectFile {
             project: project.clone(),
             path: "marker.txt".to_string(),
             content: "present\n".to_string(),
-            session_id: Some(session_id.clone()),
+            session_id: None,
             overwrite: None,
             expected_read_revision: None,
         },
@@ -239,14 +213,14 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
     assert!(fix.success, "{:?}", fix.error);
     assert_no_approval_interruption(&fix, "write_project_file (fix)");
 
-    // 5. Same assertion now passes.
+    // 4. Same assertion now passes.
     let passing = dispatch_with_local_agent(
         &runtime,
         ToolCall::RunShell {
             login: false,
             project: project.clone(),
             command: "sh check.sh".to_string(),
-            session_id: Some(session_id.clone()),
+            session_id: None,
             timeout_secs: Some(30),
             sync_wait_secs: Some(30),
             cwd: None,
@@ -267,12 +241,12 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
     assert!(passing.output.get("execution_state").is_none());
     assert!(passing.output.get("exit_code").is_none());
 
-    // 6. Git review.
+    // 5. Git review.
     let changes = dispatch_with_local_agent(
         &runtime,
         ToolCall::ShowChanges {
             project: project.clone(),
-            session_id: Some(session_id.clone()),
+            session_id: None,
             include_diff: Some(false),
             max_hunks: None,
             max_hunk_lines: None,
@@ -285,56 +259,12 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
     assert!(changes.success, "{:?}", changes.error);
     assert_no_approval_interruption(&changes, "read_workspace_changes");
 
-    // 7. Finish: one fact package usable for the final report.
-    let finish = dispatch_with_local_agent(
-        &runtime,
-        ToolCall::FinishCodingTask {
-            outputs: Vec::new(),
-            project: project.clone(),
-            session_id: session_id.clone(),
-            summary_only: false,
-            include_diff: Some(false),
-            include_workspace: Some(true),
-            include_hygiene: Some(false),
-            include_handoff: Some(true),
-            include_validation_summary: Some(true),
-        },
-        &poll_calls,
-    )
-    .await;
-    track(&finish);
-    assert!(finish.success, "{:?}", finish.error);
-    assert_no_approval_interruption(&finish, "finish_coding_task");
-
-    // Generic shell validation is recognized as execution evidence, the
-    // early failure is preserved as resolved, and nothing blocks.
-    assert_eq!(
-        finish.output["hard_blockers"],
-        serde_json::json!([]),
-        "resolved validation + dirty worktree must not produce hard blockers: {}",
-        finish.output
-    );
-    assert_eq!(finish.output["task_outcome"]["blocking"], false);
-    let finish_text = serde_json::to_string(&finish.output).unwrap();
-    assert!(
-        finish_text.contains("resolved"),
-        "finish evidence must record the resolved earlier failure: {finish_text}"
-    );
-    assert!(
-        finish.output.get("facts").is_some(),
-        "finish must return the canonical fact package"
-    );
-    // Session permission summary: only auto-authorized decisions, none pending.
-    assert_eq!(finish.output["permissions"]["pending_count"], 0);
-    assert_eq!(finish.output["permissions"]["denied_count"], 0);
-    assert_eq!(finish.output["permissions"]["policy"], "trusted_agent");
-
     assert_eq!(
         approval_interruptions, 0,
         "trusted_agent smoke must run with zero approval interruptions"
     );
-    // Bounded conversation: 7 calls, no re-discovery, bounded payloads.
-    assert_eq!(total_tool_calls, 7);
+    // Bounded conversation: 5 calls, no re-discovery, bounded payloads.
+    assert_eq!(total_tool_calls, 5);
     assert!(
         maximum_single_response_bytes < 256 * 1024,
         "single response exceeded bound: {maximum_single_response_bytes}"

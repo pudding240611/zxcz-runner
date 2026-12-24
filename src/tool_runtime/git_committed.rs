@@ -93,7 +93,9 @@ pub(crate) fn committed_single_commit_probe_command(commit_selector: &str) -> St
     )
 }
 
-pub(crate) fn parse_single_commit_probe(stdout: &str) -> Result<(String, Vec<String>), &'static str> {
+pub(crate) fn parse_single_commit_probe(
+    stdout: &str,
+) -> Result<(String, Vec<String>), &'static str> {
     match parse_scope_value(stdout, "status") {
         Some("ok") => {}
         Some("not_git") => return Err("not_a_git_repository"),
@@ -122,7 +124,10 @@ pub(crate) fn parse_single_commit_probe(stdout: &str) -> Result<(String, Vec<Str
     Ok((commit, parents))
 }
 
-pub(crate) fn committed_single_commit_stats_command(base_tree_or_commit: &str, head: &str) -> String {
+pub(crate) fn committed_single_commit_stats_command(
+    base_tree_or_commit: &str,
+    head: &str,
+) -> String {
     let isolated_view =
         committed_git_isolated_view_setup(head, "printf 'status=git_view_unavailable\\n'; exit 0");
     let base_q = shell_escape_simple(base_tree_or_commit);

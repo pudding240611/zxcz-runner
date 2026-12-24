@@ -110,42 +110,6 @@ async fn read_files_snapshot_service_fences_sha_without_read_scope() {
 }
 
 #[tokio::test]
-async fn read_files_canonical_session_cache_keeps_each_invocation_recorded() {
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client = "read-cache-canonical";
-    let project = register_runner_project_at_path(&runtime, client, "demo", root.path()).await;
-    let session = runtime.sessions.start_session(Some(project.clone()), None);
-    let auth = auth_context(None, true);
-    for expected_end in [2, 1] {
-        let read = runtime.dispatch_with_auth(
-            ToolCall::ReadFiles {
-                project: project.clone(),
-                items: vec![item("a.rs", Some(1), Some(2))],
-                session_id: Some(session.session_id.clone()),
-                with_line_numbers: None,
-                max_result_bytes: None,
-            },
-            Some(&auth),
-        );
-        tokio::pin!(read);
-        assert!(futures_util::poll!(&mut read).is_pending());
-        let request = next_read_request(&runtime, client).await;
-        assert_eq!(request.end_line, Some(expected_end));
-        complete_read(&runtime, client, &request, "one\ntwo\nthree\n").await;
-        let result = read.await;
-        assert!(result.success, "{:?}", result.error);
-        assert_eq!(result.output["items"][0]["output"]["text"], "one\ntwo");
-    }
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    assert_eq!(summary.counts.tool_calls, 2);
-    assert_eq!(summary.counts.read_like, 2);
-}
-
-#[tokio::test]
 async fn read_files_session_cache_validates_sha_and_slices_partial_ranges() {
     let root = tempfile::tempdir().unwrap();
     let runtime = ToolRuntime::new_for_tests();
@@ -635,7 +599,7 @@ fn read_files_input_schema_enforces_batch_and_item_bounds() {
     let read_files = spec_named(&specs, "read_files");
     let schema = &read_files.input_schema;
     let validates = |value: &Value| {
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(value, schema).is_ok()
+        crate::test_support::validate_schema_instance_for_test(value, schema).is_ok()
     };
 
     assert!(validates(
@@ -667,7 +631,7 @@ fn read_files_input_schema_enforces_batch_and_item_bounds() {
         .as_str()
         .unwrap();
     assert!(budget_description.contains("runtime-clamped"));
-    assert!(budget_description.contains("protocol overlays"));
+    assert!(budget_description.contains("8..512 KiB"));
     assert!(validates(&json!({
         "project": "demo",
         "items": [{"path": "a.rs"}],
@@ -847,8 +811,7 @@ async fn read_files_returns_ordered_normalized_successes_after_out_of_order_comp
     assert!(result.output.get("suggested_call").is_none());
     let schema = crate::tool_runtime::registry::output_schema_for_tool("read_files");
     let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&serialized, &schema)
-        .unwrap();
+    crate::test_support::validate_schema_instance_for_test(&serialized, &schema).unwrap();
 }
 
 #[tokio::test]
@@ -1143,10 +1106,7 @@ async fn read_file_dispatch_complete_success_is_sparse_after_session_recording()
     let runtime = ToolRuntime::new_for_tests();
     let client_id = "read-sparse-single";
     let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("sparse read".to_string()));
-    let session_id = session.session_id.clone();
+    let session_id = "session-sparse-read".to_string();
     let auth = auth_context(None, true);
     let content = "one\ntwo";
 
@@ -1211,92 +1171,9 @@ async fn read_file_dispatch_complete_success_is_sparse_after_session_recording()
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("read_files");
     let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&serialized, &schema)
-        .unwrap_or_else(|error| {
-            panic!("sparse one-item read_files success must match schema: {error}")
-        });
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    let finished = summary
-        .events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "read_files")
-        .expect("recorded read_files completion");
-    assert!(
-        finished
-            .observed_paths
-            .iter()
-            .any(|path| path == "src/lib.rs"),
-        "Session observation extraction must see the full read result before sparsification"
+    crate::test_support::validate_schema_instance_for_test(&serialized, &schema).unwrap_or_else(
+        |error| panic!("sparse one-item read_files success must match schema: {error}"),
     );
-}
-
-#[tokio::test]
-async fn read_file_dispatch_explicit_range_does_not_suggest_unrequested_lines() {
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client_id = "read-partial-visible";
-    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("read continuation session".to_string()),
-    );
-    let session_id = session.session_id.clone();
-    let auth = auth_context(None, true);
-    let content = "one\ntwo\nthree";
-
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let auth = auth.clone();
-        let session_id = session_id.clone();
-        async move {
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::ReadFiles {
-                        project,
-                        items: vec![crate::tool_runtime::ReadFilesItem {
-                            path: "src/lib.rs".to_string(),
-                            start_line: Some(2),
-                            limit: Some(1),
-                            expected_read_revision: None,
-                        }],
-                        session_id: Some(session_id),
-                        with_line_numbers: None,
-                        max_result_bytes: None,
-                    },
-                    Some(&auth),
-                )
-                .await
-        }
-    });
-    let request = next_read_request(&runtime, client_id).await;
-    complete_read(&runtime, client_id, &request, content).await;
-
-    let result = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    let item = &result.output["items"][0];
-    assert_eq!(item["output"]["text"], "two");
-    assert_eq!(item["output"]["format"], "plain");
-    assert_eq!(item["path"], "src/lib.rs");
-    assert_eq!(item["output"]["start_line"], 2);
-    assert_eq!(item["output"]["limit"], 1);
-    assert_eq!(item["output"]["total_lines"], 3);
-    assert_eq!(item["output"]["returned_lines"], 1);
-    assert_eq!(item["output"]["end_line"], 2);
-    assert_eq!(item["output"]["has_more"], true);
-    assert!(result.output.get("suggested_call").is_none());
-    assert!(item["output"]["read_revision"].is_u64());
-    let schema = crate::tool_runtime::registry::output_schema_for_tool("read_files");
-    let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&serialized, &schema)
-        .unwrap_or_else(|error| {
-            panic!("partial one-item read_files success must match schema: {error}")
-        });
 }
 
 #[tokio::test]
@@ -1571,10 +1448,9 @@ async fn read_file_dispatch_complete_explicit_range_keeps_full_range_metadata() 
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("read_files");
     let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&serialized, &schema)
-        .unwrap_or_else(|error| {
-            panic!("explicit-range one-item read_files success must match schema: {error}")
-        });
+    crate::test_support::validate_schema_instance_for_test(&serialized, &schema).unwrap_or_else(
+        |error| panic!("explicit-range one-item read_files success must match schema: {error}"),
+    );
 }
 
 #[tokio::test]
@@ -1670,68 +1546,8 @@ async fn read_files_dispatch_complete_batch_is_sparse_and_schema_valid() {
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("read_files");
     let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&serialized, &schema)
+    crate::test_support::validate_schema_instance_for_test(&serialized, &schema)
         .unwrap_or_else(|error| panic!("sparse read_files batch must match schema: {error}"));
-}
-
-#[tokio::test]
-async fn read_files_completed_explicit_range_in_batch_has_no_follow_up() {
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client_id = "read-batch-item-continuation";
-    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("batch read continuation session".to_string()),
-    );
-    let session_id = session.session_id.clone();
-    let auth = auth_context(None, true);
-
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let auth = auth.clone();
-        let session_id = session_id.clone();
-        async move {
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::ReadFiles {
-                        project,
-                        items: vec![
-                            item("src/lib.rs", Some(2), Some(1)),
-                            item("src/main.rs", None, None),
-                        ],
-                        session_id: Some(session_id),
-                        with_line_numbers: Some(true),
-                        max_result_bytes: None,
-                    },
-                    Some(&auth),
-                )
-                .await
-        }
-    });
-    for _ in 0..2 {
-        let request = next_read_request(&runtime, client_id).await;
-        let content = match request.path.as_deref() {
-            Some("src/lib.rs") => "one\ntwo\nthree",
-            Some("src/main.rs") => "main",
-            other => panic!("unexpected read path: {other:?}"),
-        };
-        complete_read(&runtime, client_id, &request, content).await;
-    }
-
-    let result = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["output_truncated"], false);
-    assert!(result.output.get("continuation").is_none());
-    let items = result.output["items"].as_array().unwrap();
-    assert!(result.output.get("suggested_call").is_none());
-    assert!(items[1].get("continuation").is_none());
-
-    let schema = crate::tool_runtime::registry::output_schema_for_tool("read_files");
-    let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&serialized, &schema)
-        .unwrap_or_else(|error| panic!("partial read_files item must match schema: {error}"));
 }
 
 #[tokio::test]
@@ -1849,7 +1665,7 @@ async fn read_files_dispatch_mixed_batch_keeps_outer_and_failure_semantics() {
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("read_files");
     let serialized = serde_json::to_value(&result).unwrap();
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&serialized, &schema)
+    crate::test_support::validate_schema_instance_for_test(&serialized, &schema)
         .unwrap_or_else(|error| panic!("mixed sparse/full read batch must match schema: {error}"));
 }
 
@@ -2041,13 +1857,10 @@ async fn read_files_records_one_outer_session_event_and_keeps_metadata_outer_onl
     let runtime = ToolRuntime::new_for_tests();
     let client_id = "batch-session";
     let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("batch read".to_string()));
+    let session_id = "session-batch-read".to_string();
     let task = tokio::spawn({
         let runtime = runtime.clone();
         let project = project.clone();
-        let session_id = session.session_id.clone();
         async move {
             let auth = auth_context(None, true);
             runtime
@@ -2080,653 +1893,6 @@ async fn read_files_records_one_outer_session_event_and_keeps_metadata_outer_onl
         assert!(!serialized.contains("session_event_id"));
         assert!(!serialized.contains("permission"));
     }
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    assert_eq!(summary.counts.tool_calls, 1);
-    assert_eq!(summary.counts.read_like, 1);
-    let event = finished_event(&summary, "read_files");
-    assert_eq!(event.status.as_deref(), Some("succeeded"));
-    assert_eq!(
-        event.observed_paths,
-        vec!["a.rs".to_string(), "b.rs".to_string()]
-    );
-    let ledger = serde_json::to_string(&summary.events).unwrap();
-    assert!(!ledger.contains("session-private-text"));
-}
-
-#[tokio::test]
-async fn read_files_direct_session_overlay_pressure_keeps_final_response_under_hard_cap() {
-    use crate::tool_runtime::sessions::{SessionTransport, ToolCallRecorderMetadata};
-    use webcodex_core::runtime_contract::MODEL_INSPECTION_MAX_RESULT_BYTES as MAX_SERIALIZED_OUTPUT_BYTES;
-
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client_id = "batch-direct-final-cap";
-    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("direct final cap".to_string()));
-    seed_recovery_events(&runtime, &session.session_id, &project, 20);
-    let auth = auth_context(None, true);
-
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .dispatch_with_context(
-                    ToolCall::ReadFiles {
-                        project,
-                        items: vec![
-                            item("a.rs", None, None),
-                            item("b.rs", None, None),
-                            item("c.rs", None, None),
-                            item("d.rs", None, None),
-                        ],
-                        session_id: Some(session_id),
-                        with_line_numbers: None,
-                        max_result_bytes: Some(MAX_SERIALIZED_OUTPUT_BYTES),
-                    },
-                    DispatchContext {
-                        recorder: ToolCallRecorderMetadata {
-                            ..Default::default()
-                        },
-                        ..DispatchContext::internal(Some(&auth), SessionTransport::Mcp, None)
-                    },
-                )
-                .await
-        }
-    });
-    let content = "x".repeat(150 * 1024);
-    for _ in 0..4 {
-        let request = next_read_request(&runtime, client_id).await;
-        complete_read(&runtime, client_id, &request, &content).await;
-    }
-
-    let result = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    assert!(result.output.get("session_continuity").is_none());
-    assert!(result.output.get("session_recovery").is_none());
-    assert!(result.output.get("session_context_revision").is_none());
-    let serialized_len = serde_json::to_vec(&result).unwrap().len();
-    assert!(
-        serialized_len <= MAX_SERIALIZED_OUTPUT_BYTES,
-        "direct Session overlays pushed read_files final response above the 512 KiB inspection hard cap: {serialized_len} bytes"
-    );
-}
-
-#[tokio::test]
-async fn ordinary_read_delivers_terminal_attention_without_host_continuation_support() {
-    use crate::client_window::ClientWindow;
-    use crate::tool_runtime::kernel::{
-        HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolInvocationMetadata,
-        ToolProtocolCapabilities, ToolTransport,
-    };
-
-    let runtime = ToolRuntime::new_for_tests();
-    let auth = shared_key_auth_context("read-passive-owner");
-    let client_id = "read-passive-terminal";
-    super::jobs::register_job_agent_for_auth(&runtime, client_id, "repo", &auth).await;
-    let project = format!("agent:{client_id}:repo");
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("same-turn passive job attention".to_string()),
-    );
-    let window = ClientWindow::for_test("read-passive-window");
-
-    let job_id = super::jobs::start_agent_runtime_job_in_session(
-        &runtime,
-        client_id,
-        "repo",
-        Some(&session.session_id),
-        &auth,
-    )
-    .await;
-    assert_eq!(
-        super::jobs::mark_next_agent_job_running(&runtime, client_id).await,
-        job_id
-    );
-
-    let mut initiating_handoff = ToolResult::ok(json!({
-        "execution_state": "pending",
-        "continuation": super::super::jobs::observe_job_continuation(&job_id, None),
-    }));
-    runtime
-        .add_passive_job_attention(
-            &mut initiating_handoff,
-            "run_process",
-            Some(&project),
-            Some(&session.session_id),
-            Some(&window),
-            Some(&auth),
-        )
-        .await;
-    assert!(initiating_handoff.output.get("job_attention").is_none());
-
-    let job = runtime
-        .runner_registry
-        .get_job_for_auth(Some(&crate::test_support::runner_access(&auth)), &job_id)
-        .await
-        .unwrap();
-    runtime
-        .runner_registry
-        .update_job(RunnerJobUpdateRequest {
-            request_id: job.request_id,
-            update_seq: Some(2),
-            stdout_chunk: Some("PRIVATE_JOB_OUTPUT".into()),
-            exit_code: Some(0),
-            duration_ms: Some(50),
-            ..runner_job_update(
-                client_id.into(),
-                "inst".into(),
-                job_id.clone(),
-                "completed".into(),
-                true,
-            )
-        })
-        .await
-        .unwrap();
-
-    let arguments = json!({
-        "project": project,
-        "items": [{"path": "a.rs"}],
-        "session_id": session.session_id,
-    });
-    let read = runtime.call_tool_with_invocation_metadata(
-        ToolCallRequest {
-            tool_name: "read_files".to_string(),
-            arguments,
-        },
-        ToolCallContext {
-            transport: ToolTransport::Mcp,
-            session_id: Some(&session.session_id),
-            auth: Some(&auth),
-            window: Some(&window),
-            record_oauth_scope_denials: false,
-            host_file_import_trust: HostFileImportTrust::Untrusted,
-        },
-        ToolInvocationMetadata::default(),
-        ToolProtocolCapabilities::default(),
-    );
-    tokio::pin!(read);
-    assert!(futures_util::poll!(&mut read).is_pending());
-    let request = next_read_request(&runtime, client_id).await;
-    complete_read(&runtime, client_id, &request, "ordinary read\n").await;
-
-    let outcome = read.await;
-    let result = outcome
-        .result
-        .as_ref()
-        .expect("model-facing ordinary read result");
-    let telemetry = outcome
-        .model_ergonomics
-        .as_ref()
-        .unwrap()
-        .record_for_tool_result(result)
-        .unwrap();
-    assert_eq!(
-        telemetry
-            .job_convergence
-            .as_ref()
-            .unwrap()
-            .passive_terminal_delivery_count,
-        1
-    );
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["items"][0]["output"]["text"], "ordinary read");
-    let attention = &result.output["job_attention"]["items"][0];
-    assert_eq!(attention["job_id"], job_id);
-    assert_eq!(attention["outcome"], "passed");
-    assert_eq!(attention.as_object().unwrap().len(), 3);
-    assert!(!result.output["job_attention"]
-        .to_string()
-        .contains("PRIVATE_JOB_OUTPUT"));
-
-    let second_arguments = json!({
-        "project": project,
-        "items": [{"path": "b.rs"}],
-        "session_id": session.session_id,
-    });
-    let second = runtime.call_tool_with_invocation_metadata(
-        ToolCallRequest {
-            tool_name: "read_files".to_string(),
-            arguments: second_arguments,
-        },
-        ToolCallContext {
-            transport: ToolTransport::Mcp,
-            session_id: Some(&session.session_id),
-            auth: Some(&auth),
-            window: Some(&window),
-            record_oauth_scope_denials: false,
-            host_file_import_trust: HostFileImportTrust::Untrusted,
-        },
-        ToolInvocationMetadata::default(),
-        ToolProtocolCapabilities::default(),
-    );
-    tokio::pin!(second);
-    assert!(futures_util::poll!(&mut second).is_pending());
-    let request = next_read_request(&runtime, client_id).await;
-    complete_read(&runtime, client_id, &request, "next read\n").await;
-    let second = second.await.result.expect("second ordinary read result");
-    assert!(second.output.get("job_attention").is_none());
-}
-
-#[tokio::test]
-async fn read_files_outer_recording_session_preserves_complete_sparse_shape() {
-    use crate::tool_runtime::kernel::{
-        ToolCallRequest, ToolInvocationMetadata, ToolProtocolCapabilities,
-    };
-
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client_id = "batch-outer-sparse";
-    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("outer sparse read".to_string()));
-    let auth = auth_context(None, true);
-    let arguments = json!({
-        "project": project,
-        "items": [{"path": "a.rs"}]
-    });
-
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let session_id = session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .call_tool_with_invocation_metadata(
-                    ToolCallRequest {
-                        tool_name: "read_files".to_string(),
-                        arguments,
-                    },
-                    mcp_recording_context(&session_id, &auth),
-                    ToolInvocationMetadata {
-                        ..Default::default()
-                    },
-                    ToolProtocolCapabilities {
-                        context_sidecar: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-        }
-    });
-    let request = next_read_request(&runtime, client_id).await;
-    complete_read(&runtime, client_id, &request, "small\n").await;
-
-    let result = task.await.unwrap().result.expect("model-facing result");
-    assert!(result.success, "{:?}", result.error);
-    assert!(result.output.get("session_recorded").is_none());
-    assert!(result.output.get("session_event_id").is_none());
-    assert!(result.output.get("session_id").is_none());
-    assert!(result.output.get("session_context_revision").is_none());
-    assert!(result.output.get("session_continuity").is_none());
-    assert!(result.output.get("session_recovery").is_none());
-    for omitted in [
-        "project",
-        "requested_count",
-        "returned_count",
-        "succeeded_count",
-        "failed_count",
-        "output_truncated",
-        "next_index",
-    ] {
-        assert!(
-            result.output.get(omitted).is_none(),
-            "outer recording changed complete sparse field {omitted}: {}",
-            result.output
-        );
-    }
-    assert_eq!(result.output["items"].as_array().unwrap().len(), 1);
-    assert_eq!(result.output["items"][0]["output"]["text"], "small");
-    assert!(result.output["items"][0]["output"].get("path").is_none());
-}
-
-#[tokio::test]
-async fn read_files_outer_recorder_observes_canonical_batch_before_primary_projection() {
-    use crate::tool_runtime::kernel::{
-        ToolCallRequest, ToolInvocationMetadata, ToolProtocolCapabilities,
-    };
-
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client_id = "batch-canonical-before-projection";
-    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let recording_session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("canonical batch evidence".to_string()),
-    );
-    let business_session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("inner business read".to_string()),
-    );
-    let auth = auth_context(None, true);
-    let arguments = json!({
-        "project": project,
-        "items": [{"path": "a.rs"}, {"path": "b.rs"}],
-        "session_id": business_session.session_id,
-        "max_result_bytes": 8192
-    });
-
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let session_id = recording_session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .call_tool_with_invocation_metadata(
-                    ToolCallRequest {
-                        tool_name: "read_files".to_string(),
-                        arguments,
-                    },
-                    mcp_recording_context(&session_id, &auth),
-                    ToolInvocationMetadata::default(),
-                    ToolProtocolCapabilities::default(),
-                )
-                .await
-        }
-    });
-    let content = format!("{}\n", "x".repeat(3_000));
-    for _ in 0..2 {
-        let request = next_read_request(&runtime, client_id).await;
-        complete_read(&runtime, client_id, &request, &content).await;
-    }
-
-    let result = task.await.unwrap().result.expect("model-facing result");
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["output_truncated"], true);
-    assert_eq!(result.output["truncation_reason"], "batch_response_budget");
-    assert_eq!(result.output["returned_count"], 1);
-    assert!(result.output.get("next_index").is_none());
-    assert_eq!(
-        result.output["suggested_call"]["arguments"]["session_id"],
-        business_session.session_id,
-        "model continuation must preserve the concrete business Session rather than inherit the outer recorder"
-    );
-
-    let recording_summary = runtime
-        .sessions
-        .summary(&recording_session.session_id, Some(20))
-        .unwrap();
-    let recording_event = finished_event(&recording_summary, "read_files");
-    assert_eq!(
-        recording_event.observed_paths,
-        vec!["a.rs".to_string(), "b.rs".to_string()],
-        "outer recorder must consume canonical batch evidence before the terminal model budget"
-    );
-    let business_summary = runtime
-        .sessions
-        .summary(&business_session.session_id, Some(20))
-        .unwrap();
-    let business_event = finished_event(&business_summary, "read_files");
-    assert_eq!(
-        business_event.observed_paths,
-        vec!["a.rs".to_string(), "b.rs".to_string()],
-        "concrete business Session must remain independently recorded with canonical evidence"
-    );
-}
-
-#[tokio::test]
-async fn read_files_ignores_context_ack_and_preserves_bounded_attention() {
-    use crate::tool_runtime::kernel::{
-        ToolCallRequest, ToolInvocationMetadata, ToolProtocolCapabilities,
-    };
-    use crate::tool_runtime::sessions::{
-        PostSessionMessageInput, SessionMessageKind, SessionMessagePriority,
-    };
-    use webcodex_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES;
-
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client_id = "batch-overlay-bound";
-    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("bounded recovery overlays".to_string()),
-    );
-    seed_recovery_events(&runtime, &session.session_id, &project, 50);
-    seed_large_changed_path_events(&runtime, &session.session_id, &project, 50);
-    for kind in [
-        SessionMessageKind::Guidance,
-        SessionMessageKind::Question,
-        SessionMessageKind::Risk,
-        SessionMessageKind::Todo,
-    ] {
-        for index in 0..5 {
-            runtime
-                .sessions
-                .post_message_with_ack(
-                    PostSessionMessageInput {
-                        session_id: session.session_id.clone(),
-                        kind,
-                        message: format!("overlay-{kind:?}-{index}-{}", "m".repeat(7_900)),
-                        tags: vec!["bounded-overlay".to_string()],
-                        reply_to: None,
-                        priority: SessionMessagePriority::High,
-                    },
-                    kind == SessionMessageKind::Guidance,
-                )
-                .unwrap();
-        }
-    }
-    // Seed an explicit retained attempt boundary after the deliberately large
-    // historical overlay. Current validation evidence must not infer a complete
-    // attempt from a truncated Session tail.
-    runtime
-        .sessions
-        .ensure_coding_session(crate::tool_runtime::sessions::CodingSessionRequest {
-            project_identity: None,
-            project: project.clone(),
-            authority_fingerprint:
-                crate::tool_runtime::sessions::TEST_ONLY_PROJECT_SESSION_AUTHORITY_FINGERPRINT
-                    .to_string(),
-            resume_session_id: Some(session.session_id.clone()),
-            instruction: Some("validate bounded recovery overlays".to_string()),
-            mode: crate::tool_runtime::SessionMode::Normal,
-            guards: crate::tool_runtime::sessions::SessionGuards::default(),
-            execution_context: None,
-            project_instructions: None,
-            transport: crate::tool_runtime::sessions::SessionTransport::Api,
-            context_refreshed: true,
-            write_scope_verified: true,
-        })
-        .unwrap();
-    let assertion_name = "recovery websocket validation";
-    let validation_request = json!({
-        "project": project,
-        "executable": "cargo",
-        "args": ["test", "before-recovery"],
-        "cwd": ".",
-        "purpose": "test",
-        "assertion_name": assertion_name,
-    });
-    let (_, recorder_metadata) = crate::tool_runtime::parse_tool_call_with_recorder_metadata(
-        "run_process",
-        validation_request.clone(),
-    )
-    .unwrap();
-    let audited = crate::tool_runtime::tool_audit::session_log_arguments_for_tool_request(
-        "run_process",
-        &validation_request,
-    );
-    let validation_start = runtime.sessions.record_tool_call_started_with_metadata(
-        Some(&session.session_id),
-        crate::tool_runtime::sessions::SessionTransport::Mcp,
-        "run_process",
-        &audited,
-        Some(project.clone()),
-        recorder_metadata,
-        crate::tool_runtime::sessions::session_tool_contract("run_process"),
-    );
-    runtime.sessions.record_tool_call_finished(
-        validation_start,
-        false,
-        &json!({
-            "exit_code": 101,
-            "purpose": "test",
-            "execution_state": "completed",
-            "stdout_tail": "validation failed\n",
-            "stderr_tail": "",
-            "stdout_truncated": false,
-            "stderr_truncated": false,
-        }),
-        Some("validation failed"),
-        None,
-    );
-
-    let auth = auth_context(None, true);
-    let arguments = json!({
-        "project": project,
-        "items": [{"path": "a.rs"}]
-    });
-
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let session_id = session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .call_tool_with_invocation_metadata(
-                    ToolCallRequest {
-                        tool_name: "read_files".to_string(),
-                        arguments,
-                    },
-                    mcp_recording_context(&session_id, &auth),
-                    ToolInvocationMetadata {
-                        context_request: vec!["webcodex.workflow".to_string()],
-
-                        ..Default::default()
-                    },
-                    ToolProtocolCapabilities {
-                        context_sidecar: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-        }
-    });
-    let request = next_read_request(&runtime, client_id).await;
-    complete_read(&runtime, client_id, &request, "small\n").await;
-
-    let result = task.await.unwrap().result.expect("model-facing result");
-    assert!(result.success, "{:?}", result.error);
-    for field in [
-        "session_context_revision",
-        "session_continuity",
-        "session_recovery",
-    ] {
-        assert!(result.output.get(field).is_none(), "{field}");
-    }
-    assert_eq!(result.output["session_attention"]["requires_ack"], true);
-    let attention_messages = result.output["session_attention"]["messages"]
-        .as_array()
-        .unwrap();
-    assert_eq!(attention_messages.len(), 1);
-    assert_eq!(attention_messages[0]["message_truncated"], true);
-    assert_eq!(result.output["session_attention"]["truncated"], true);
-    assert_eq!(result.output["session_attention"]["omitted_count"], 4);
-    assert_eq!(
-        result.output["context_projection"]["materials"][0]["key"],
-        "webcodex.workflow"
-    );
-    assert!(result.output.get("output_truncated").is_none());
-    assert_eq!(result.output["items"].as_array().unwrap().len(), 1);
-    let serialized_len = serde_json::to_vec(&result).unwrap().len();
-    eprintln!("maximal_bounded_session_overlay_result_bytes={serialized_len}");
-    assert!(
-        serialized_len <= MAX_SERIALIZED_OUTPUT_BYTES,
-        "bounded Session recovery/handoff/attention overlays alone exceeded the 256 KiB hard cap: {serialized_len} bytes"
-    );
-}
-
-#[tokio::test]
-async fn read_files_outer_recording_session_keeps_final_response_under_hard_cap() {
-    use crate::tool_runtime::kernel::{
-        ToolCallRequest, ToolInvocationMetadata, ToolProtocolCapabilities,
-    };
-    use webcodex_core::runtime_contract::MODEL_INSPECTION_MAX_RESULT_BYTES as MAX_SERIALIZED_OUTPUT_BYTES;
-
-    let root = tempfile::tempdir().unwrap();
-    let runtime = ToolRuntime::new_for_tests();
-    let client_id = "batch-final-cap";
-    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("final response cap".to_string()),
-    );
-    seed_recovery_events(&runtime, &session.session_id, &project, 20);
-    let auth = auth_context(None, true);
-    let arguments = json!({
-        "project": project,
-        "items": [
-            {"path": "a.rs"},
-            {"path": "b.rs"},
-            {"path": "c.rs"},
-            {"path": "d.rs"}
-        ],
-        "max_result_bytes": MAX_SERIALIZED_OUTPUT_BYTES
-    });
-
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let session_id = session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .call_tool_with_invocation_metadata(
-                    ToolCallRequest {
-                        tool_name: "read_files".to_string(),
-                        arguments,
-                    },
-                    mcp_recording_context(&session_id, &auth),
-                    ToolInvocationMetadata {
-                        ..Default::default()
-                    },
-                    ToolProtocolCapabilities {
-                        context_sidecar: true,
-                        ..Default::default()
-                    },
-                )
-                .await
-        }
-    });
-    let content = "x".repeat(150 * 1024);
-    for _ in 0..4 {
-        let request = next_read_request(&runtime, client_id).await;
-        complete_read(&runtime, client_id, &request, &content).await;
-    }
-
-    let outcome = task.await.unwrap();
-    assert!(outcome.success);
-    let result = outcome.result.expect("model-facing result");
-    assert!(result.success, "{:?}", result.error);
-    assert!(result.output.get("session_continuity").is_none());
-    assert!(result.output.get("session_recovery").is_none());
-    assert!(result.output.get("session_context_revision").is_none());
-
-    assert_eq!(result.output["output_truncated"], true);
-    assert_eq!(result.output["truncation_reason"], "hard_result_cap");
-    let returned_count = result.output["returned_count"].as_u64().unwrap();
-    assert!(returned_count < 4);
-    assert_eq!(
-        result.output["suggested_call"]["arguments"]["items"]
-            .as_array()
-            .unwrap()
-            .len() as u64,
-        4 - returned_count
-    );
-    let serialized_len = serde_json::to_vec(&result).unwrap().len();
-    assert!(
-        serialized_len <= MAX_SERIALIZED_OUTPUT_BYTES,
-        "outer Session overlays pushed read_files final response above the 512 KiB inspection hard cap: {serialized_len} bytes"
-    );
 }
 
 #[tokio::test]
@@ -2781,7 +1947,7 @@ async fn read_files_complete_item_projection_byte_regression() {
             serde_json::to_vec(&previous_wrapper).unwrap().len() - after,
             28 * count
         );
-        startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             &serde_json::to_value(&result).unwrap(),
             &registry::output_schema_for_tool("read_files"),
         )

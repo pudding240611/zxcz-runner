@@ -794,7 +794,6 @@ mod tests {
             data_dir: std::path::PathBuf::from("./data"),
             token: Some(TEST_BOOTSTRAP_TOKEN.to_string()),
             max_text_size: 2 * 1024 * 1024,
-            oauth2: crate::OAuth2Config::default(),
         });
         let registry = Arc::new(RunnerRegistry::default());
 
@@ -1517,7 +1516,6 @@ mod tests {
             data_dir: std::path::PathBuf::from("./data"),
             token: None,
             max_text_size: 2 * 1024 * 1024,
-            oauth2: crate::OAuth2Config::default(),
         });
         let registry = Arc::new(RunnerRegistry::default());
         let serve_registry = registry.clone();
@@ -1572,7 +1570,6 @@ mod tests {
             data_dir: std::path::PathBuf::from("./data"),
             token: Some(TEST_BOOTSTRAP_TOKEN.to_string()),
             max_text_size: 2 * 1024 * 1024,
-            oauth2: crate::OAuth2Config::default(),
         });
         let registry = Arc::new(RunnerRegistry::default());
         let serve_registry = registry.clone();

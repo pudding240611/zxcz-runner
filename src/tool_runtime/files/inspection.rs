@@ -449,103 +449,6 @@ fn parse_runner_file_read_range(
     })
 }
 
-/// Parse the stdout of a best-effort Runner `file_read` for an instruction
-/// candidate. Only the canonical `webcodex.file_read_range.v1` JSON envelope
-/// is accepted. Empty content is a successfully observed absent rule body;
-/// malformed or obsolete output is conservatively unavailable.
-fn parse_instruction_runner_stdout(
-    stdout: String,
-) -> Result<Option<(String, usize, Option<String>)>, ()> {
-    let trimmed = stdout.trim();
-    if !trimmed.is_empty() {
-        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-            if value.get("format").and_then(|format| format.as_str())
-                == Some("webcodex.file_read_range.v1")
-            {
-                let content = value
-                    .get("content")
-                    .and_then(|c| c.as_str())
-                    .ok_or(())?
-                    .to_string();
-                let total_lines = value
-                    .get("total_lines")
-                    .and_then(|t| t.as_u64())
-                    .unwrap_or(0) as usize;
-                if content_is_empty_instruction(&content) {
-                    return Ok(None);
-                }
-                let full_sha256 = value
-                    .get("sha256")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                return Ok(Some((content, total_lines, full_sha256)));
-            }
-        }
-    }
-    Err(())
-}
-
-/// True when an instruction body carries no meaningful content (empty or
-/// whitespace-only). Empty instruction files are skipped so a later candidate
-/// can win.
-fn content_is_empty_instruction(content: &str) -> bool {
-    content.trim().is_empty()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InstructionAgentsAliasResolution {
-    KeepBoth,
-    KeepUppercase,
-    KeepLowercase,
-}
-
-fn instruction_agents_alias_resolution(root_listing: &str) -> InstructionAgentsAliasResolution {
-    let mut uppercase = false;
-    let mut lowercase = false;
-    for line in root_listing.lines() {
-        match line.trim_end_matches('\r') {
-            "AGENTS.md" => uppercase = true,
-            "agents.md" => lowercase = true,
-            _ => {}
-        }
-    }
-    match (uppercase, lowercase) {
-        (true, false) => InstructionAgentsAliasResolution::KeepUppercase,
-        (false, true) => InstructionAgentsAliasResolution::KeepLowercase,
-        _ => InstructionAgentsAliasResolution::KeepBoth,
-    }
-}
-
-const PROJECT_INSTRUCTION_RUNNER_WAIT_TIMEOUT_SECS: u64 = 6;
-
-#[cfg(not(test))]
-const PROJECT_INSTRUCTION_RESPONSE_DEADLINE: Duration =
-    Duration::from_secs(PROJECT_INSTRUCTION_RUNNER_WAIT_TIMEOUT_SECS + 2);
-// Unit-test Runners are in-process fakes. Tests that exercise instruction loading
-// actively complete these requests, while unrelated Session tests must not spend
-// five production-sized best-effort deadlines waiting on an intentionally idle fake.
-#[cfg(test)]
-const PROJECT_INSTRUCTION_RESPONSE_DEADLINE: Duration = Duration::from_millis(250);
-
-enum InstructionCandidateRead {
-    Found(super::project_instructions::LoadedInstructionCandidate),
-    Missing,
-    Unavailable,
-}
-
-fn instruction_candidate_missing(error: &Option<String>, stderr: &Option<String>) -> bool {
-    error
-        .iter()
-        .chain(stderr.iter())
-        .map(|value| value.to_ascii_lowercase())
-        .any(|value| {
-            value.contains("no such file")
-                || value.contains("not found")
-                || value.contains("not_found")
-                || value.contains("cannot find the file")
-        })
-}
-
 // =============================================================================
 // Phase A read-only console helpers
 // =============================================================================
@@ -650,6 +553,7 @@ fn has_leading_runner_result_retention_truncation_marker(value: &str) -> bool {
 /// Wall-clock budget for one tracked-file listing. `git ls-files` reads the
 /// index and does no tree walk, so a project that needs longer than this is
 /// reporting a sick repository, not a big one.
+#[cfg(test)]
 const LIST_TRACKED_TIMEOUT_SECS: u64 = 20;
 
 /// Producer-side source-acquisition budget for raw `git ls-files -z` output.
@@ -657,9 +561,12 @@ const LIST_TRACKED_TIMEOUT_SECS: u64 = 20;
 /// and Server result-retention defaults; those are retention contracts, not
 /// polling/WebSocket/QUIC wire ceilings. One extra byte is requested below so
 /// hitting this budget is detectable even when the byte boundary lands on NUL.
+#[cfg(test)]
 pub(crate) const LIST_TRACKED_SOURCE_MAX_BYTES: usize = 192 * 1024;
+#[cfg(test)]
 const LIST_TRACKED_SOURCE_PROBE_BYTES: usize = LIST_TRACKED_SOURCE_MAX_BYTES + 1;
 
+#[cfg(test)]
 fn bounded_tracked_source(raw: &str) -> (&str, bool) {
     if raw.len() <= LIST_TRACKED_SOURCE_MAX_BYTES {
         return (raw, false);
@@ -673,6 +580,7 @@ fn bounded_tracked_source(raw: &str) -> (&str, bool) {
 
 /// Structured failure shaped like the other file-tool errors, so a caller can
 /// branch on `code` instead of matching prose.
+#[cfg(test)]
 fn list_tracked_error(code: &str, message: String) -> ToolResult {
     ToolResult::err_with_output(message.clone(), json!({ "code": code, "message": message }))
 }
@@ -681,8 +589,10 @@ fn list_tracked_error(code: &str, message: String) -> ToolResult {
 /// tail because shell parsers commonly put the actionable diagnostic after a
 /// location header. `bounded_tail` is UTF-8 safe and caps retained stderr even
 /// when a subprocess emits arbitrarily large diagnostics.
+#[cfg(test)]
 pub(crate) const LIST_TRACKED_STDERR_MAX_CHARS: usize = 4 * 1024;
 
+#[cfg(test)]
 fn list_tracked_stderr_excerpt(stderr: &str) -> String {
     let stderr = stderr.trim();
     if stderr.is_empty() {
@@ -696,10 +606,12 @@ fn list_tracked_stderr_excerpt(stderr: &str) -> String {
 /// `git rev-parse` guards the pipeline so "not a repository" arrives as a
 /// distinct exit code rather than as an empty listing that looks like an empty
 /// project. Exit contract: 2 = no usable `head`, 3 = not a Git repository.
+#[cfg(test)]
 pub(crate) fn list_tracked_files_command(scope: &str) -> String {
     list_tracked_files_command_with_head_fallbacks(scope, DEFAULT_SEARCH_HEAD_ABSOLUTE_CANDIDATES)
 }
 
+#[cfg(test)]
 pub(crate) fn list_tracked_files_command_with_head_fallbacks(
     scope: &str,
     absolute_head_candidates: &[&str],
@@ -894,224 +806,6 @@ impl ProjectFileReader {
 }
 
 impl ToolRuntime {
-    // -------------------------------------------------------------------------
-    // Project instructions auto-load (best-effort, session-start guidance)
-    // -------------------------------------------------------------------------
-
-    /// Best-effort load of project-local instruction files
-    /// (`project_instructions::INSTRUCTION_CANDIDATE_PATHS`) for a resolved
-    /// project. Candidates are tried in fixed order; the first candidate that
-    /// reads successfully wins, bounding Runner round-trips. Any read failure
-    /// (Runner not connected, file missing, timeout, decode error) is swallowed
-    /// and the next candidate is tried. Returns an empty (`loaded=false`)
-    /// snapshot when no candidate could be read.
-    ///
-    /// This never records session events (the session does not exist yet) and
-    /// never fails `start_session`.
-    pub(crate) async fn load_project_instructions(
-        &self,
-        config: &ProjectConfig,
-    ) -> super::project_instructions::ProjectInstructionsSnapshot {
-        use super::project_instructions::{
-            ProjectInstructionsSnapshot, INSTRUCTION_CANDIDATE_PATHS,
-        };
-        let mut scan_complete = true;
-        for candidate in INSTRUCTION_CANDIDATE_PATHS {
-            match self.read_instruction_candidate(config, candidate).await {
-                InstructionCandidateRead::Found(candidate) => {
-                    return ProjectInstructionsSnapshot::from_candidates(
-                        vec![candidate],
-                        scan_complete,
-                    );
-                }
-                InstructionCandidateRead::Missing => {}
-                InstructionCandidateRead::Unavailable => scan_complete = false,
-            }
-        }
-        if scan_complete {
-            ProjectInstructionsSnapshot::empty()
-        } else {
-            ProjectInstructionsSnapshot::unavailable()
-        }
-    }
-
-    /// Observe every fixed project-instruction candidate for model-facing
-    /// coding startup. Requests run concurrently under the existing per-read
-    /// deadline, while the resulting sources retain the fixed candidate order.
-    /// This is what lets a Workflow Session detect additions, removals,
-    /// content changes, and truncation changes across continuations.
-    pub(crate) async fn load_coding_project_instructions(
-        &self,
-        config: &ProjectConfig,
-    ) -> super::project_instructions::ProjectInstructionsSnapshot {
-        use super::project_instructions::{
-            ProjectInstructionsSnapshot, INSTRUCTION_CANDIDATE_PATHS,
-        };
-        let reads = INSTRUCTION_CANDIDATE_PATHS
-            .iter()
-            .map(|candidate| self.read_instruction_candidate(config, candidate));
-        let results = futures_util::future::join_all(reads).await;
-        let both_agents_spellings_read = results
-            .first()
-            .is_some_and(|result| matches!(result, InstructionCandidateRead::Found(_)))
-            && results
-                .get(1)
-                .is_some_and(|result| matches!(result, InstructionCandidateRead::Found(_)));
-        // On a case-insensitive filesystem both case-variant reads can resolve
-        // to one physical file. Only deduplicate when a complete root listing
-        // proves which spelling actually exists. If listing fails, or both
-        // entries really exist on a case-sensitive filesystem, preserve both
-        // fixed sources rather than guessing from content or hashes.
-        let agents_alias = if both_agents_spellings_read {
-            self.instruction_agents_alias_resolution(config).await
-        } else {
-            None
-        };
-        let mut found = Vec::new();
-        let mut scan_complete = true;
-        for (index, result) in results.into_iter().enumerate() {
-            let path = INSTRUCTION_CANDIDATE_PATHS[index];
-            let skip_alias = matches!(
-                (path, agents_alias),
-                (
-                    "AGENTS.md",
-                    Some(InstructionAgentsAliasResolution::KeepLowercase)
-                ) | (
-                    "agents.md",
-                    Some(InstructionAgentsAliasResolution::KeepUppercase)
-                )
-            );
-            if skip_alias {
-                continue;
-            }
-            match result {
-                InstructionCandidateRead::Found(candidate) => found.push(candidate),
-                InstructionCandidateRead::Missing => {}
-                InstructionCandidateRead::Unavailable => scan_complete = false,
-            }
-        }
-        if found.is_empty() && scan_complete {
-            ProjectInstructionsSnapshot::empty()
-        } else if found.is_empty() {
-            ProjectInstructionsSnapshot::unavailable()
-        } else {
-            ProjectInstructionsSnapshot::from_candidates(found, scan_complete)
-        }
-    }
-
-    async fn instruction_agents_alias_resolution(
-        &self,
-        config: &ProjectConfig,
-    ) -> Option<InstructionAgentsAliasResolution> {
-        let client_id = config.client_id.as_str();
-        let (request_id, rx) = self
-            .runner_registry
-            .enqueue_file_op(
-                ShellFileOpRequest {
-                    op: "list".to_string(),
-                    client_id: client_id.to_string(),
-                    path: ".".to_string(),
-                    cwd: Some(config.path.clone()),
-                    content: None,
-                    max_bytes: None,
-                    old_text: None,
-                    pattern: None,
-                    expected_sha256: None,
-                    expected_prefix: None,
-                    start_line: None,
-                    end_line: None,
-                    line: None,
-                    create_dirs: false,
-                    wait_timeout_secs: PROJECT_INSTRUCTION_RUNNER_WAIT_TIMEOUT_SECS,
-                },
-                "project_instructions".to_string(),
-            )
-            .await
-            .ok()?;
-        match tokio::time::timeout(PROJECT_INSTRUCTION_RESPONSE_DEADLINE, rx).await {
-            Ok(Ok(resp)) if resp.exit_code == Some(0) && resp.error.is_none() => Some(
-                instruction_agents_alias_resolution(resp.stdout.as_deref().unwrap_or_default()),
-            ),
-            _ => {
-                self.runner_registry.cancel_request(&request_id).await;
-                None
-            }
-        }
-    }
-
-    /// Read a single instruction candidate from a resolved project. Returns
-    /// `(content, total_lines)` on success or `None` on any failure.
-    ///
-    /// Reads are routed to the owning Runner via the `file_read` op with a short
-    /// best-effort timeout.
-    async fn read_instruction_candidate(
-        &self,
-        config: &ProjectConfig,
-        path: &str,
-    ) -> InstructionCandidateRead {
-        use super::project_instructions::{LoadedInstructionCandidate, MAX_LINES_PER_FILE};
-        // Request one extra line so canonical envelope total/selection metadata
-        // reliably signals truncation beyond the per-file cap.
-        let read_limit = MAX_LINES_PER_FILE + 1;
-        let client_id = config.client_id.as_str();
-        let (request_id, rx) = match self
-            .runner_registry
-            .enqueue_file_op(
-                ShellFileOpRequest {
-                    op: "read".to_string(),
-                    client_id: client_id.to_string(),
-                    path: path.to_string(),
-                    cwd: Some(config.path.clone()),
-                    content: None,
-                    max_bytes: Some(512 * 1024),
-                    old_text: None,
-                    pattern: None,
-                    expected_sha256: None,
-                    expected_prefix: None,
-                    start_line: Some(1),
-                    end_line: Some(read_limit),
-                    line: None,
-                    create_dirs: false,
-                    wait_timeout_secs: PROJECT_INSTRUCTION_RUNNER_WAIT_TIMEOUT_SECS,
-                },
-                "project_instructions".to_string(),
-            )
-            .await
-        {
-            Ok(enqueued) => enqueued,
-            Err(_) => return InstructionCandidateRead::Unavailable,
-        };
-        match tokio::time::timeout(PROJECT_INSTRUCTION_RESPONSE_DEADLINE, rx).await {
-            Ok(Ok(resp)) if resp.exit_code == Some(0) && resp.error.is_none() => {
-                match parse_instruction_runner_stdout(resp.stdout.unwrap_or_default()) {
-                    Ok(Some((content, total_lines, full_sha256))) => {
-                        InstructionCandidateRead::Found(LoadedInstructionCandidate {
-                            source_scope:
-                                super::project_instructions::InstructionSourceScope::Project,
-                            path: path.to_string(),
-                            content,
-                            total_lines,
-                            full_sha256,
-                        })
-                    }
-                    Ok(None) => InstructionCandidateRead::Missing,
-                    Err(()) => InstructionCandidateRead::Unavailable,
-                }
-            }
-            Ok(Ok(resp)) => {
-                if instruction_candidate_missing(&resp.error, &resp.stderr) {
-                    InstructionCandidateRead::Missing
-                } else {
-                    InstructionCandidateRead::Unavailable
-                }
-            }
-            _ => {
-                self.runner_registry.cancel_request(&request_id).await;
-                InstructionCandidateRead::Unavailable
-            }
-        }
-    }
-
     /// `list_project_files`: bounded, project-relative file listing routed to
     /// the owning registered Runner via the `file_list` op. The server never
     /// reads the Runner project path directly. Returns `path` + `kind`
@@ -1260,6 +954,7 @@ impl ToolRuntime {
     ///
     /// The Runner runs one deterministic command; scope, globs, rollup, and
     /// pagination are decided server-side in [`super::file_listing`].
+    #[cfg(test)]
     pub(crate) async fn list_project_tracked_files(
         &self,
         project: String,
@@ -1510,28 +1205,6 @@ impl ToolRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn instruction_agents_alias_resolution_requires_one_actual_spelling() {
-        assert_eq!(
-            instruction_agents_alias_resolution("AGENTS.md\nCLAUDE.md\n"),
-            InstructionAgentsAliasResolution::KeepUppercase
-        );
-        assert_eq!(
-            instruction_agents_alias_resolution("agents.md\nCLAUDE.md\n"),
-            InstructionAgentsAliasResolution::KeepLowercase
-        );
-        assert_eq!(
-            instruction_agents_alias_resolution("AGENTS.md\nagents.md\nCLAUDE.md\n"),
-            InstructionAgentsAliasResolution::KeepBoth,
-            "case-sensitive filesystems may contain two distinct rule sources"
-        );
-        assert_eq!(
-            instruction_agents_alias_resolution("CLAUDE.md\n"),
-            InstructionAgentsAliasResolution::KeepBoth,
-            "absence of both exact directory entries is not alias evidence"
-        );
-    }
 
     #[test]
     fn effective_read_file_range_defaults_and_clamps() {

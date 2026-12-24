@@ -129,11 +129,8 @@ async fn kernel_generic_telemetry_and_edit_enrichment_each_emit_once() {
             },
             super::super::kernel::ToolCallContext {
                 transport: super::super::kernel::ToolTransport::Api,
-                session_id: None,
                 auth: None,
                 window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: Default::default(),
             },
         )
         .await;
@@ -155,64 +152,6 @@ async fn kernel_generic_telemetry_and_edit_enrichment_each_emit_once() {
         "edit-specific enrichment must remain one event"
     );
     assert_eq!(edit_events[0].tool_name, "edit_project_files");
-}
-
-#[tokio::test]
-async fn edit_tool_usage_does_not_change_session_ledger_shape() {
-    clear_test_edit_tool_usage();
-    let runtime = test_runtime();
-    let session = runtime.sessions.start_session(
-        Some("agent:oe:private-drop".to_string()),
-        Some("edit telemetry".into()),
-    );
-
-    let _ = runtime
-        .dispatch_with_auth(
-            ToolCall::WriteProjectFile {
-                project: "agent:oe:missing".to_string(),
-                path: "src/x.rs".to_string(),
-                content: "a".to_string(),
-                overwrite: None,
-                expected_read_revision: None,
-                session_id: Some(session.session_id.clone()),
-            },
-            None,
-        )
-        .await;
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .expect("session summary");
-    assert!(
-        summary
-            .events
-            .iter()
-            .any(|e| e.kind == "tool_call_started" && e.tool_name == "write_project_file"),
-        "session ledger must still record tool_call_started"
-    );
-    assert!(
-        summary
-            .events
-            .iter()
-            .any(|e| e.kind == "tool_call_finished" && e.tool_name == "write_project_file"),
-        "session ledger must still record tool_call_finished"
-    );
-    // Telemetry must remain a parallel structured-log stream — no new ledger kinds.
-    assert!(
-        summary.events.iter().all(|e| {
-            e.kind == "tool_call_started"
-                || e.kind == "tool_call_finished"
-                || e.kind == "session_started"
-        }),
-        "edit telemetry must not inject new session ledger event kinds: {:?}",
-        summary.events.iter().map(|e| &e.kind).collect::<Vec<_>>()
-    );
-
-    let usage = take_test_edit_tool_usage();
-    assert_eq!(usage.len(), 1);
-    assert_eq!(usage[0].tool_name, "write_project_file");
-    assert_eq!(usage[0].edit_surface, EditToolSurface::WholeFile);
 }
 
 #[test]

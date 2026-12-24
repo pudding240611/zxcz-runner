@@ -1,5 +1,5 @@
 use super::Database;
-use crate::models::{ActionEventRecord, ActionEventWorkflowLinkRecord, ActionSessionRecord};
+use crate::models::{ActionEventRecord, ActionSessionRecord};
 use rusqlite::{params, Connection};
 
 impl Database {
@@ -153,13 +153,8 @@ impl Database {
     }
 
     pub fn insert_action_event(&self, event: &ActionEventRecord) -> anyhow::Result<()> {
-        let mut conn = self.lock_connection(crate::StoreDomain::Audit);
-        let tx = conn.transaction()?;
-        crate::window_inventory::repair_dirty_for_event(&tx, event.client_window_key.as_deref())?;
-        insert_action_event_on_conn(&tx, event)?;
-        crate::window_inventory::index_appended_event(&tx, &event.event_id)?;
-        tx.commit()?;
-        Ok(())
+        let conn = self.lock_connection(crate::StoreDomain::Audit);
+        insert_action_event_on_conn(&conn, event)
     }
 
     pub fn list_action_events(
@@ -186,10 +181,10 @@ impl Database {
         Ok((count, events))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn append_action_event_and_update_session(
         &self,
         event: &ActionEventRecord,
-        workflow_links: &[ActionEventWorkflowLinkRecord],
         success_inc: i64,
         failed_inc: i64,
         timeout_inc: i64,
@@ -199,25 +194,8 @@ impl Database {
         job_ids_count: i64,
     ) -> anyhow::Result<()> {
         let mut conn = self.lock_connection(crate::StoreDomain::Audit);
-        // Reserve the writer before repairing window inventory.
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        crate::window_inventory::repair_dirty_for_event(&tx, event.client_window_key.as_deref())?;
         insert_action_event_on_conn(&tx, event)?;
-        for link in workflow_links {
-            tx.execute(
-                "INSERT OR IGNORE INTO action_event_workflow_links (
-                    event_id, workflow_session_id, workflow_session_relation, project, linked_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    event.event_id,
-                    link.workflow_session_id,
-                    link.workflow_session_relation,
-                    link.project,
-                    link.linked_at_ms,
-                ],
-            )?;
-        }
-        crate::window_inventory::index_appended_event(&tx, &event.event_id)?;
         tx.execute(
             "UPDATE action_sessions
              SET updated_at = ?2,

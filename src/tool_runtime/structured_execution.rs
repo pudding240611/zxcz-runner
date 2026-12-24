@@ -9,9 +9,12 @@ use crate::auth::AuthContext;
 use crate::runner_http::RunnerRegistry;
 use crate::runner_protocol::{
     ShellCommandExecutionState, ShellJobInfo, ShellRunResponse, PROCESS_TIMEOUT_MAX_SECS,
-    RAW_SHELL_JOB_TIMEOUT_DEFAULT_SECS, RAW_SHELL_JOB_TIMEOUT_MAX_SECS, SCRIPT_TIMEOUT_MAX_SECS,
     STRUCTURED_EXECUTION_TIMEOUT_DEFAULT_SECS, STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
     STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS,
+};
+#[cfg(test)]
+use crate::runner_protocol::{
+    RAW_SHELL_JOB_TIMEOUT_DEFAULT_SECS, RAW_SHELL_JOB_TIMEOUT_MAX_SECS, SCRIPT_TIMEOUT_MAX_SECS,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -115,6 +118,7 @@ pub(crate) fn add_timeout_cap_notice(result: &mut ToolResult, evidence: Executio
 }
 
 impl StructuredExecutionBudget {
+    #[cfg(test)]
     pub(crate) fn resolve_raw_shell_job(timeout_secs: Option<i64>) -> Result<Self, String> {
         let requested = timeout_secs.unwrap_or(RAW_SHELL_JOB_TIMEOUT_DEFAULT_SECS as i64);
         let timeout_secs =
@@ -122,6 +126,7 @@ impl StructuredExecutionBudget {
         Self::resolve_with_timeout_max(Some(timeout_secs), None, RAW_SHELL_JOB_TIMEOUT_MAX_SECS)
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_process(timeout_secs: Option<u64>) -> Result<Self, String> {
         Self::resolve_with_timeout_max(timeout_secs, None, PROCESS_TIMEOUT_MAX_SECS)
     }
@@ -133,6 +138,7 @@ impl StructuredExecutionBudget {
         Self::resolve_with_timeout_max(timeout_secs, sync_wait_secs, PROCESS_TIMEOUT_MAX_SECS)
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_script_with_sync_wait(
         timeout_secs: Option<u64>,
         sync_wait_secs: Option<u64>,
@@ -232,6 +238,16 @@ pub(crate) async fn await_structured_job_result(
                 budget.sync_wait_secs,
                 true,
             );
+            let (lifecycle, terminal, server_recovery_state) =
+                super::jobs::orthogonal_job_lifecycle_fields(
+                    &job.status,
+                    job.underlying_lifecycle.as_deref(),
+                );
+            if let Some(lc) = lifecycle {
+                result.output["lifecycle"] = json!(lc);
+            }
+            result.output["terminal"] = json!(terminal);
+            result.output["server_recovery_state"] = json!(server_recovery_state);
             finalize_hidden_terminal_projection(
                 &clients,
                 auth,
@@ -306,6 +322,7 @@ pub(crate) async fn await_structured_job_result(
 #[derive(Clone, Copy)]
 pub(crate) enum StructuredRequestKind {
     Process,
+    #[cfg(test)]
     Script,
     Shell,
 }
@@ -314,6 +331,7 @@ impl StructuredRequestKind {
     fn name(self) -> &'static str {
         match self {
             Self::Process => "process",
+            #[cfg(test)]
             Self::Script => "script",
             Self::Shell => "shell",
         }
@@ -322,6 +340,7 @@ impl StructuredRequestKind {
     fn rejection_hint(self) -> &'static str {
         match self {
             Self::Process => "inspect the rejection, correct executable/argv/cwd, then retry.",
+            #[cfg(test)]
             Self::Script => "inspect the rejection, correct language/script/args/cwd, then retry.",
             Self::Shell => {
                 "inspect the rejection reason, adjust the cwd/command/project, then retry."
@@ -626,11 +645,10 @@ pub(crate) async fn finalize_hidden_terminal_projection(
         budget.sync_wait_secs,
         true,
     );
-    let (lifecycle, terminal, server_recovery_state) =
-        super::jobs::orthogonal_job_lifecycle_fields(
-            &public_job.status,
-            public_job.underlying_lifecycle.as_deref(),
-        );
+    let (lifecycle, terminal, server_recovery_state) = super::jobs::orthogonal_job_lifecycle_fields(
+        &public_job.status,
+        public_job.underlying_lifecycle.as_deref(),
+    );
     result.output["promoted_to_job"] = serde_json::json!(true);
     result.output["job_id"] = serde_json::json!(public_job.job_id);
     result.output["job_status"] = serde_json::json!(public_job.status);

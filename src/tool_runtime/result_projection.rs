@@ -5,7 +5,6 @@ mod execution;
 mod reads;
 mod registry;
 mod searches;
-mod waits;
 
 pub(super) use registry::ModelFacingProjectionPlan;
 

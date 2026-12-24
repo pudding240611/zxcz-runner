@@ -182,7 +182,7 @@ does not define a second schema or lifecycle.
 | Tool contracts | Declare visibility, capabilities, scopes, audit/evidence policy and typed request schemas. Discovery never creates authority. | [ToolDefinition](../crates/webcodex-tool-contracts/src/tool_definition.rs), [request schemas](../crates/webcodex-tool-contracts/src/request_schema.rs) |
 | Runtime kernel and domains | Preserve caller/recorder identity, admit requests, resolve authorized targets and route to domain owners. | [Kernel](../src/tool_runtime/kernel.rs), [governance](../src/tool_runtime/dispatch/governance.rs), [domain convergence](architecture/tool-runtime-domains.md) |
 | Runner and Registry | Execute on the selected device; fence replacement instances, own process trees, reconcile the same Job. | [Runner source](../crates/webcodex-runner/src/webcodex_runner), [Registry reconciliation](../crates/webcodex-runner-registry/src/reconciliation.rs) |
-| Workflow Session and Store | Persist bounded evidence and domain-owned lifecycle facts; presentation does not create execution truth. | [Session residency](../crates/webcodex-workflow-session/src/store/residency.rs), [Store](../crates/webcodex-store/src) |
+| Store | Persist bounded execution admissions, job receipts, credentials, and Action Audit; presentation does not create execution truth. | [Store](../crates/webcodex-store/src) |
 | Result adapters | Capture canonical evidence first, then project bounded model/UI results with independent privacy and retention rules. | [Post-record response](../src/tool_runtime/kernel/postprocess.rs), [result projection](../src/tool_runtime/result_projection.rs) |
 
 For an ordinary project tool such as `read_files` or `run_process`, the request
@@ -214,17 +214,17 @@ Host or deployed build was tested.
 
 ### Why one generic dispatcher is insufficient
 
-Action-dependent Plugin and SSH gateways enter
-[`try_dispatch_specialized_gateway`](../src/tool_runtime/specialized.rs) before
-the generic static Session/permission lifecycle. The closed boundary uses the
-same typed parser, but the gateway owns its exact action policy, process/protocol
+Action-dependent gateways historically entered
+`src/tool_runtime/specialized.rs` (retired in `zxcz-runner` slimming) before
+the generic static lifecycle. The closed boundary used the
+same typed parser, while the gateway owned its exact action policy, process/protocol
 lifecycle and uncertain-result handling. Shared specialized governance and finish
-helpers run once; discovery metadata keeps the worst-case policy.
+helpers ran once; discovery metadata kept the worst-case policy.
 
-This avoids classifying a heterogeneous gateway's read and effectful actions by
-one static permission decision. It does not bypass canonical authorization or
-create a second set of ordinary tools. See
-[specialized-dispatch tests](../src/tool_runtime/tests/specialized_dispatch.rs)
+This avoided classifying a heterogeneous gateway's read and effectful actions by
+one static permission decision. It did not bypass canonical authorization or
+create a second set of ordinary tools. See the historical
+`src/tool_runtime/tests/specialized_dispatch.rs` regression notes
 and the [Plugin contract](architecture/native-tool-plugins.md).
 
 ### Typed facts, bounded reads and presentation

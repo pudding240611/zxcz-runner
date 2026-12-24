@@ -191,7 +191,7 @@ fn list_project_files_paging_schema_keeps_cardinality_bounded() {
 #[test]
 fn execution_timeout_schemas_keep_runtime_bounds_and_hide_sync_wait_tuning() {
     let specs = registered_tool_specs();
-    for name in ["run_process", "run_skill_resource"] {
+    for name in ["run_process"] {
         let spec = spec_named(&specs, name);
         assert!(
             spec.input_schema["properties"]
@@ -299,7 +299,7 @@ fn execution_timeout_schema_descriptions_keep_form_specific_lifetime_ceilings() 
         assert!(description.contains("7 days"), "{name}: {description}");
     }
 
-    for name in ["run_shell", "run_skill_resource"] {
+    for name in ["run_shell"] {
         let timeout = &spec_named(&specs, name).input_schema["properties"]["timeout_secs"];
         let description = timeout["description"]
             .as_str()
@@ -392,48 +392,50 @@ fn git_log_head_commit_schema_requires_exact_40_hex() {
 #[test]
 fn tool_specs_covers_expected_tool_set() {
     let names = registered_tool_names();
-    for expected in [
+    let expected = [
         "list_tools",
+        "read_files",
+        "list_project_files",
+        "read_project_overview",
+        "search_project_texts",
+        "get_git_status",
+        "edit_project_files",
+        "write_project_file",
+        "apply_patch",
+        "run_shell",
+        "run_process",
+        "observe_jobs",
+        "stop_job",
+        "list_jobs",
+        "fence_execution_requests",
+        "review_changes",
+        "read_workspace_changes",
+        "read_git_log",
+        "read_git_blob",
         "list_projects",
+        "register_project",
+        "unregister_project",
+        "unregister_projects",
+        "create_project",
+        "resolve_workspace",
         "list_runners",
         "get_runtime_status",
-        "create_agent_task",
-        "list_agent_tasks",
-        "read_agent_task",
-        "assign_agent_task",
-        "start_agent_task_attempt",
-        "start_agent_task_coding_run",
-        "reconcile_agent_task_coding_run",
-        "heartbeat_agent_task_attempt",
-        "complete_agent_task_attempt",
-        "run_process",
-        "run_shell",
-        "stop_job",
-        "read_files",
-        "get_git_status",
-        "read_git_log",
-        "read_workspace_changes",
+        "read_tool_manifest",
+        "check_runner_config",
+        "reload_runner_config",
         "check_workspace_hygiene",
         "delete_project_files",
         "restore_git_paths",
         "discard_untracked",
-        "read_project_overview",
-        "list_jobs",
-        "save_project_artifact",
-        "read_project_artifact_metadata",
-        "read_project_artifact_chunk",
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
-        "register_project",
-        "create_project",
-    ] {
+    ];
+    for name in expected {
         assert!(
-            names.iter().any(|name| name == expected),
-            "missing {expected}"
+            names.iter().any(|candidate| candidate == name),
+            "missing {name}"
         );
     }
+    assert_eq!(names.len(), expected.len());
+    assert!(is_model_hidden_tool_name("read_tool_trace"));
 
     let specialists = exact_manifest_specialist_tool_specs();
     for hidden in EXACT_MANIFEST_SPECIALIST_TOOL_NAMES {
@@ -445,336 +447,6 @@ fn tool_specs_covers_expected_tool_set() {
     }
 }
 
-#[test]
-fn bootstrap_agent_conversation_activation_key_is_inbox_only_contract() {
-    let specs = registered_tool_specs();
-    let bootstrap = spec_named(&specs, "bootstrap_agent_conversation");
-    let activation = &bootstrap.input_schema["properties"]["activation_idempotency_key"];
-    let description = activation["description"].as_str().unwrap();
-    for required in [
-        "Inbox-style Wake",
-        "OMIT this field",
-        "agent_task_attempt",
-        "attention_event",
-        "agent_wait_events",
-        "Endpoint carrier",
-    ] {
-        assert!(
-            description.contains(required),
-            "missing {required}: {description}"
-        );
-    }
-    assert!(!required_fields(bootstrap)
-        .iter()
-        .any(|field| field == "activation_idempotency_key"));
-    for required in [
-        "Inbox-style Wake",
-        "agent_task_attempt",
-        "attention_event",
-        "agent_wait_events",
-        "omit it",
-        "Endpoint carrier",
-    ] {
-        assert!(
-            bootstrap.description.contains(required),
-            "tool description missing {required}: {}",
-            bootstrap.description
-        );
-    }
-}
-
-#[test]
-fn heartbeat_agent_task_attempt_active_turn_proof_is_paired_and_server_timed() {
-    let specs = registered_tool_specs();
-    let heartbeat = spec_named(&specs, "heartbeat_agent_task_attempt");
-    assert_eq!(heartbeat.input_schema["additionalProperties"], false);
-    let required = required_fields(heartbeat);
-    let properties = heartbeat.input_schema["properties"].as_object().unwrap();
-    for field in [
-        "attempt_ref",
-        "task_id",
-        "attempt_id",
-        "assignee_agent_id",
-        "attempt_fence",
-        "attempt_controller_generation",
-    ] {
-        assert!(
-            properties.contains_key(field),
-            "missing selector field {field}"
-        );
-        assert!(
-            !required.contains(&field.to_string()),
-            "{field} stays optional so attempt_ref and the explicit tuple are alternatives"
-        );
-    }
-    for optional in ["active_turn_wake_id", "active_turn_consume_token"] {
-        assert!(!required.contains(&optional.to_string()));
-    }
-    assert_eq!(
-        heartbeat.input_schema["properties"]["active_turn_wake_id"]["pattern"],
-        "^wc_wake_[A-Za-z0-9_-]{16}$"
-    );
-    assert_eq!(
-        heartbeat.input_schema["properties"]["active_turn_consume_token"]["pattern"],
-        "^wc_wake_consume_[A-Za-z0-9_-]{21}[AQgw]$"
-    );
-    for forbidden in [
-        "lease_ms",
-        "lease_duration_ms",
-        "duration",
-        "duration_ms",
-        "lease_expires_at_unix_ms",
-        "expires_at_unix_ms",
-    ] {
-        assert!(
-            !properties.contains_key(forbidden),
-            "caller-controlled lease field {forbidden}"
-        );
-    }
-
-    let base = json!({
-        "task_id": "wc_agent_task_ERERERERERERERER".to_string(),
-        "attempt_id": "wc_agent_task_attempt_IiIiIiIiIiIiIiIi".to_string(),
-        "assignee_agent_id": "wc_dagent_MzMzMzMzMzMzMzMz".to_string(),
-        "attempt_fence": "wc_agent_task_fence_RERERERERERERERERERERA".to_string(),
-        "attempt_controller_generation": 7,
-    });
-    assert!(test_support::validate_schema_instance(&base, &heartbeat.input_schema).is_ok());
-    assert!(test_support::validate_schema_instance(
-        &json!({"attempt_ref": "~ta1"}),
-        &heartbeat.input_schema
-    )
-    .is_ok());
-
-    let mut wake_only = base.clone();
-    wake_only["active_turn_wake_id"] = json!("wc_wake_VVVVVVVVVVVVVVVV".to_string());
-    assert!(test_support::validate_schema_instance(&wake_only, &heartbeat.input_schema).is_ok());
-
-    let mut token_only = base.clone();
-    token_only["active_turn_consume_token"] =
-        json!("wc_wake_consume_ZmZmZmZmZmZmZmZmZmZmZg".to_string());
-    assert!(test_support::validate_schema_instance(&token_only, &heartbeat.input_schema).is_ok());
-
-    let mut paired = base.clone();
-    paired["active_turn_wake_id"] = json!("wc_wake_VVVVVVVVVVVVVVVV".to_string());
-    paired["active_turn_consume_token"] =
-        json!("wc_wake_consume_ZmZmZmZmZmZmZmZmZmZmZg".to_string());
-    assert!(test_support::validate_schema_instance(&paired, &heartbeat.input_schema).is_ok());
-
-    for forbidden in ["lease_ms", "duration_ms", "expires_at_unix_ms"] {
-        let mut invalid = paired.clone();
-        invalid[forbidden] = json!(30 * 60_000);
-        assert!(test_support::validate_schema_instance(&invalid, &heartbeat.input_schema).is_err());
-    }
-}
-
-#[test]
-fn agent_continuation_bind_requires_canonical_view_fence_without_model_exposure() {
-    let specs = crate::registry::agent_continuation_app_tool_specs();
-    let bind = specs
-        .iter()
-        .find(|spec| spec.name == "bind_agent_continuation")
-        .unwrap();
-    assert_eq!(
-        bind.input_schema["properties"]["binding_id"]["pattern"],
-        "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$"
-    );
-    let mut args = json!({
-        "agent_id": "wc_dagent_qqqqqqqqqqqqqqqq".to_string(),
-        "endpoint_id": "wc_endpoint_u7u7u7u7u7u7u7u7".to_string(),
-        "expected_controller_generation": 1,
-        "binding_id": format!("wc_host_binding_{}", webcodex_core::compact::encode([0xa0; 16])),
-    });
-    assert!(test_support::validate_schema_instance(&args, &bind.input_schema).is_ok());
-    for invalid in [
-        String::new(),
-        format!("wc_binding_{}", "a".repeat(32)),
-        format!("wc_host_binding_{}", "A".repeat(32)),
-        format!("wc_host_binding_{}", "a".repeat(31)),
-        format!("wc_host_binding_{}", "a".repeat(33)),
-    ] {
-        args["binding_id"] = json!(invalid);
-        assert!(test_support::validate_schema_instance(&args, &bind.input_schema).is_err());
-    }
-    args.as_object_mut().unwrap().remove("binding_id");
-    assert!(test_support::validate_schema_instance(&args, &bind.input_schema).is_err());
-    assert!(!registered_tool_specs()
-        .iter()
-        .any(|spec| spec.name == bind.name));
-}
-
-#[test]
-fn job_terminal_continuation_app_contract_is_exact_wait_plus_private_view_fence_only() {
-    let specs = crate::registry::job_terminal_continuation_app_tool_specs();
-    assert_eq!(specs.len(), 5);
-    let names = specs
-        .iter()
-        .map(|spec| spec.name.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        names,
-        vec![
-            "bind_job_terminal_continuation",
-            "get_job_terminal_continuation_state",
-            "prepare_job_terminal_continuation",
-            "finish_job_terminal_continuation",
-            "unbind_job_terminal_continuation",
-        ]
-    );
-    let binding_id = format!(
-        "wc_host_binding_{}",
-        webcodex_core::compact::encode([0xa1; 16])
-    );
-    let wait_id = format!("wc_job_wait_{}", webcodex_core::compact::encode([0xa2; 12]));
-    let attempt_id = format!(
-        "wc_job_delivery_{}",
-        webcodex_core::compact::encode([0xa3; 12])
-    );
-    for spec in &specs {
-        let properties = spec.input_schema["properties"].as_object().unwrap();
-        assert_eq!(
-            properties["wait_id"]["pattern"], "^wc_job_wait_[A-Za-z0-9_-]{16}$",
-            "{}",
-            spec.name
-        );
-        assert_eq!(
-            properties["binding_id"]["pattern"], "^wc_host_binding_[A-Za-z0-9_-]{21}[AQgw]$",
-            "{}",
-            spec.name
-        );
-        for forbidden in [
-            "client_window",
-            "openai_session",
-            "peer_id",
-            "principal_digest",
-            "session_id",
-            "job_id",
-            "project",
-        ] {
-            assert!(
-                !properties.contains_key(forbidden),
-                "{} unexpectedly accepts {forbidden}",
-                spec.name
-            );
-        }
-        assert!(!registered_tool_specs()
-            .iter()
-            .any(|registered| registered.name == spec.name));
-    }
-
-    let bind = specs
-        .iter()
-        .find(|spec| spec.name == "bind_job_terminal_continuation")
-        .unwrap();
-    assert!(test_support::validate_schema_instance(
-        &json!({"wait_id": wait_id, "binding_id": binding_id}),
-        &bind.input_schema,
-    )
-    .is_ok());
-    let finish = specs
-        .iter()
-        .find(|spec| spec.name == "finish_job_terminal_continuation")
-        .unwrap();
-    assert_eq!(
-        finish.input_schema["properties"]["attempt_id"]["pattern"],
-        "^wc_job_delivery_[A-Za-z0-9_-]{16}$"
-    );
-    assert!(test_support::validate_schema_instance(
-        &json!({
-            "wait_id": format!("wc_job_wait_{}", webcodex_core::compact::encode([0xa2; 12])),
-            "binding_id": format!("wc_host_binding_{}", webcodex_core::compact::encode([0xa1; 16])),
-            "attempt_id": attempt_id,
-            "outcome": "dispatch_accepted"
-        }),
-        &finish.input_schema,
-    )
-    .is_ok());
-
-    assert!(registered_tool_specs()
-        .iter()
-        .any(|spec| spec.name == "present_job_terminal_continuation"));
-    let present = input_schema_for_tool("present_job_terminal_continuation");
-    assert_eq!(present["required"], json!(["wait_id"]));
-    assert_eq!(
-        present["properties"]["wait_id"]["pattern"],
-        "^wc_job_wait_[A-Za-z0-9_-]{16}$"
-    );
-}
-
-#[test]
-fn skill_runtime_and_management_schemas_preserve_typed_bounds() {
-    let run = input_schema_for_tool("run_skill_resource");
-    assert_eq!(run["properties"]["path"]["pattern"], "^scripts/.+$");
-    let args_description = run["properties"]["args"]["description"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(args_description.contains("package/script execution identity"));
-    assert!(args_description.contains("requested Project cwd"));
-    assert!(!args_description.contains("stdin-reading"));
-    let cwd_description = run["properties"]["cwd"]["description"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(cwd_description.contains("business cwd"));
-    assert!(!cwd_description.contains("run_process"));
-
-    let list = input_schema_for_tool("list_skills");
-    assert_eq!(list["properties"]["project"]["minLength"], 1);
-    assert_eq!(list["properties"]["query"]["maxLength"], 200);
-    assert_eq!(list["properties"]["limit"]["maximum"], 64);
-    assert_eq!(
-        list["properties"]["expected_catalog_revision"]["pattern"],
-        "^wc_skillcat_[A-Za-z0-9_-]{43}$"
-    );
-
-    let read = input_schema_for_tool("read_skill_file");
-    assert_eq!(read["properties"]["project"]["minLength"], 1);
-    assert_eq!(
-        read["properties"]["skill_id"]["pattern"],
-        "^wc_skill_[A-Za-z0-9_-]{21}[AQgw]$"
-    );
-    assert_eq!(read["properties"]["path"]["maxLength"], 512);
-    assert_eq!(read["properties"]["start_line"]["minimum"], 1);
-    assert_eq!(read["properties"]["limit"]["maximum"], 400);
-    assert_eq!(
-        read["properties"]["expected_definition_revision"]["pattern"],
-        "^[0-9a-f]{64}$"
-    );
-
-    let versions = input_schema_for_tool("list_skill_versions");
-    assert_eq!(versions["properties"]["skill_key"]["maxLength"], 96);
-    assert_eq!(
-        versions["properties"]["skill_key"]["pattern"],
-        "^[A-Za-z0-9._-]+$"
-    );
-    assert_eq!(versions["properties"]["limit"]["maximum"], 64);
-
-    let install = input_schema_for_tool("install_skill");
-    assert_eq!(install["properties"]["artifact_path"]["maxLength"], 1024);
-    assert_eq!(
-        install["properties"]["expected_artifact_sha256"]["pattern"],
-        "^[0-9a-f]{64}$"
-    );
-    assert_eq!(install["properties"]["idempotency_key"]["maxLength"], 128);
-    assert_eq!(install["properties"]["activate"]["default"], false);
-
-    for name in ["activate_skill", "remove_skill_revision"] {
-        let schema = input_schema_for_tool(name);
-        assert_eq!(schema["properties"]["skill_key"]["maxLength"], 96, "{name}");
-        assert_eq!(
-            schema["properties"]["package_revision"]["pattern"], "^wc_skillpkg_[A-Za-z0-9_-]{43}$",
-            "{name}"
-        );
-        assert_eq!(
-            schema["properties"]["expected_state_revision"]["pattern"],
-            "^wc_skillstate_[A-Za-z0-9_-]{43}$",
-            "{name}"
-        );
-        assert_eq!(
-            schema["properties"]["idempotency_key"]["maxLength"], 128,
-            "{name}"
-        );
-    }
-}
 #[test]
 fn process_alias_and_shell_login_are_host_visible_without_opening_objects() {
     let schema = input_schema_for_tool("run_process");
@@ -808,30 +480,4 @@ fn process_alias_and_shell_login_are_host_visible_without_opening_objects() {
 
     let shell = input_schema_for_tool("run_shell");
     assert_eq!(shell["properties"]["login"]["type"], "boolean");
-}
-
-#[test]
-fn work_on_project_optional_selector_has_no_invalid_empty_default() {
-    let schema = input_schema_for_tool("work_on_project");
-    assert_eq!(schema["properties"]["project"]["minLength"], 1);
-    assert!(schema["properties"]["project"].get("default").is_none());
-    assert!(!schema["required"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("project")));
-    for arguments in [
-        json!({"project":"agent:c:p","instruction":"work"}),
-        json!({"client_id":"c","path":"/tmp/p","instruction":"work"}),
-        json!({"session_id":"wc_sess_exact","instruction":"work"}),
-    ] {
-        crate::test_support::validate_schema_instance(&arguments, &schema).unwrap();
-        ToolCall::from_tool_name("work_on_project", arguments).unwrap();
-    }
-    for project in ["", " "] {
-        assert!(ToolCall::from_tool_name(
-            "work_on_project",
-            json!({"project":project,"instruction":"work"})
-        )
-        .is_err());
-    }
 }

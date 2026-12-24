@@ -2,6 +2,7 @@ use serde::Serialize;
 use webcodex_core::runtime_contract::{
     MAX_JOB_OBSERVATION_WAIT_SECS, STRUCTURED_EXECUTION_SYNC_WAIT_MAX_SECS,
 };
+#[cfg(test)]
 use webcodex_tool_contracts::tool_inputs::CodingGuidanceProfile;
 
 pub(crate) const HOST_RETURN_GUARD_SECS: u64 = 5;
@@ -187,6 +188,7 @@ impl McpHostRuntimePolicy {
 
     /// One SSOT for model guidance defaults. Explicit request selection always
     /// wins; only MCP omission inherits the configured Host capability profile.
+    #[cfg(test)]
     pub(crate) const fn effective_guidance_profile(
         self,
         requested: Option<CodingGuidanceProfile>,

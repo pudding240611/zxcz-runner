@@ -135,194 +135,6 @@ fn tool_recommended_flows_reference_visible_defined_tools() {
 }
 
 #[test]
-fn continuation_recipes_reference_admitted_model_tools() {
-    for flow in TOOL_RECOMMENDED_FLOWS {
-        assert!(flow
-            .tools
-            .iter()
-            .all(|name| lookup_tool_definition(name).is_some()));
-    }
-    for name in ["agent_continuation_setup", "goal_agent_wait_orchestration"] {
-        assert!(TOOL_RECOMMENDED_FLOWS.iter().any(|flow| flow.name == name));
-        assert!(
-            crate::tool_catalog::model_visible_recommended_flows().any(|flow| flow.name == name)
-        );
-    }
-}
-
-#[test]
-fn agent_continuation_setup_flow_is_focused_and_keeps_resume_tools_separate() {
-    let flow = TOOL_RECOMMENDED_FLOWS
-        .iter()
-        .find(|flow| flow.name == "agent_continuation_setup")
-        .expect("agent_continuation_setup recommended flow");
-    assert_eq!(
-        flow.tools,
-        &[
-            "create_agent_identity",
-            "rotate_agent_continuation_endpoint",
-            "present_agent_continuation",
-            "list_agent_identities",
-        ]
-    );
-    let guidance = format!("{}\n{}", flow.summary, flow.manifest_purpose).to_lowercase();
-    for phrase in [
-        "new durable agent window setup",
-        "normal final assistant response",
-        "let the current turn finalize promptly",
-        "card/tool result alone does not end it",
-        "on a later turn",
-        "production_auto_resume_available",
-        "presentation success is not host readiness",
-    ] {
-        assert!(
-            guidance.contains(phrase),
-            "setup flow should mention {phrase}: {guidance}"
-        );
-    }
-    for resume_tool in ["bootstrap_agent_conversation", "consume_agent_wake"] {
-        assert!(!flow.tools.contains(&resume_tool));
-    }
-}
-
-#[test]
-fn single_window_goal_workflow_prefers_atomic_admission_and_keeps_host_setup_separate() {
-    let flow = TOOL_RECOMMENDED_FLOWS
-        .iter()
-        .find(|flow| flow.name == "single_window_goal_workflow")
-        .expect("single_window_goal_workflow recommended flow");
-    assert_eq!(
-        flow.tools,
-        &[
-            "work_on_project",
-            "get_goal",
-            "prepare_goal_workflow",
-            "present_goal_plan",
-            "checkpoint_goal",
-            "revise_goal_plan",
-            "finish_coding_task",
-            "update_goal",
-        ]
-    );
-    for host_setup in [
-        "create_agent_identity",
-        "rotate_agent_continuation_endpoint",
-        "present_agent_continuation",
-        "list_agent_identities",
-    ] {
-        assert!(
-            !flow.tools.contains(&host_setup),
-            "ordinary Goal flow duplicated Host continuation setup: {host_setup}"
-        );
-    }
-    let guidance = format!("{}\n{}", flow.summary, flow.manifest_purpose).to_lowercase();
-    for phrase in [
-        "goal_context",
-        "reuse one exact candidate",
-        "with multiple candidates, read candidate details through exact get_goal calls",
-        "explicitly choose one before present_goal_plan",
-        "get_goal",
-        "prepare_goal_workflow",
-        "durable admission only",
-        "host carrier setup/readiness remains separate",
-        "optional cross-repository workflow",
-        "consult current webcodex.workflow context for selection",
-        "only after selecting durable goal work",
-        "agent_continuation_setup",
-        "low-level create_goal and associate_goal_workflow_session remain available",
-    ] {
-        assert!(
-            guidance.contains(phrase),
-            "single-window Goal flow should mention {phrase}: {guidance}"
-        );
-    }
-
-    let categories = registered_tool_categories();
-    let goal_tools = categories["goal"].as_array().unwrap();
-    for low_level_or_composed in [
-        "prepare_goal_workflow",
-        "create_goal",
-        "associate_goal_workflow_session",
-    ] {
-        assert!(
-            goal_tools
-                .iter()
-                .any(|tool| tool.as_str() == Some(low_level_or_composed)),
-            "Goal discovery lost {low_level_or_composed}"
-        );
-    }
-}
-
-#[test]
-fn goal_agent_wait_orchestration_flow_registers_before_worker_execution_without_discovery() {
-    let flow = TOOL_RECOMMENDED_FLOWS
-        .iter()
-        .find(|flow| flow.name == "goal_agent_wait_orchestration")
-        .expect("goal_agent_wait_orchestration recommended flow");
-    let associate = flow
-        .tools
-        .iter()
-        .position(|tool| *tool == "associate_goal_agent_task")
-        .unwrap();
-    let wait = flow
-        .tools
-        .iter()
-        .position(|tool| *tool == "wait_for_agent_events")
-        .unwrap();
-    let start = flow
-        .tools
-        .iter()
-        .position(|tool| *tool == "start_agent_task_attempt")
-        .unwrap();
-    let dispatch = flow
-        .tools
-        .iter()
-        .position(|tool| *tool == "start_agent_task_endpoint_continuation")
-        .unwrap();
-    let bootstrap = flow
-        .tools
-        .iter()
-        .position(|tool| *tool == "bootstrap_agent_conversation")
-        .unwrap();
-    let consume = flow
-        .tools
-        .iter()
-        .position(|tool| *tool == "consume_agent_wake")
-        .unwrap();
-    assert!(associate < wait && wait < start && start < dispatch);
-    assert!(dispatch < bootstrap && bootstrap < consume);
-    for required in [
-        "start_agent_task_endpoint_continuation",
-        "bootstrap_agent_conversation",
-        "consume_agent_wake",
-        "read_agent_wait",
-        "get_goal",
-        "read_agent_task",
-        "update_goal",
-    ] {
-        assert!(flow.tools.contains(&required), "missing {required}");
-    }
-    let guidance = format!("{}\n{}", flow.summary, flow.manifest_purpose).to_lowercase();
-    for phrase in [
-        "before any selected worker can terminalize",
-        "explicit 1..8 task selector list",
-        "any for first-result continuation",
-        "all for fan-in",
-        "only after registration start each worker with start_agent_task_attempt followed by start_agent_task_endpoint_continuation",
-        "fresh resumed coordinator turn bootstrap the exact wake",
-        "consume it immediately",
-        "never derive the wait source list from goal correlations",
-        "not treat this flow as a scheduler",
-        "explicitly decide/update goal state",
-    ] {
-        assert!(
-            guidance.contains(phrase),
-            "Goal AgentWait flow should mention {phrase}: {guidance}"
-        );
-    }
-}
-
-#[test]
 fn edit_recommended_flow_converges_on_one_primary_editor() {
     let flow = TOOL_RECOMMENDED_FLOWS
         .iter()
@@ -331,7 +143,6 @@ fn edit_recommended_flow_converges_on_one_primary_editor() {
     assert_eq!(flow.tools.first().copied(), Some("read_files"));
     assert_eq!(flow.tools.get(1).copied(), Some("edit_project_files"));
     assert!(flow.tools.contains(&"review_changes"));
-    assert!(flow.tools.contains(&"finish_coding_task"));
     for specialist in EXACT_MANIFEST_SPECIALIST_TOOL_NAMES {
         assert!(!flow.tools.contains(specialist), "{specialist}");
     }
@@ -342,7 +153,6 @@ fn edit_recommended_flow_converges_on_one_primary_editor() {
         "read_revision",
         "exact and deterministic range edits share one primary editor",
         "review_changes",
-        "finish_coding_task",
         "read_workspace_changes",
     ] {
         assert!(
@@ -398,13 +208,10 @@ fn tool_categories_and_recommended_flows_are_well_formed() {
     }
     for category in [
         TOOL_CATEGORY_FILE,
-        TOOL_CATEGORY_ARTIFACT,
         TOOL_CATEGORY_GIT,
         TOOL_CATEGORY_EXECUTION,
         TOOL_CATEGORY_JOB,
         TOOL_CATEGORY_RUNTIME,
-        TOOL_CATEGORY_SESSION,
-        TOOL_CATEGORY_SKILL,
         TOOL_CATEGORY_CLEANUP,
     ] {
         assert!(
@@ -420,9 +227,6 @@ fn tool_categories_and_recommended_flows_are_well_formed() {
         ("read_files", TOOL_CATEGORY_FILE),
         ("review_changes", TOOL_CATEGORY_GIT),
         ("read_workspace_changes", TOOL_CATEGORY_GIT),
-        ("import_host_files", TOOL_CATEGORY_ARTIFACT),
-        ("load_skill", TOOL_CATEGORY_SKILL),
-        ("run_skill_resource", TOOL_CATEGORY_SKILL),
     ] {
         assert!(
             categories[category]
@@ -458,19 +262,11 @@ fn tool_categories_and_recommended_flows_are_well_formed() {
         "inspect: choose the simplest sufficient primitive",
         "native commands are first-class for small bounded observations",
         "search_project_texts/read_files when batching",
-        "edit: read_files → edit_project_files",
+        "edit: read_files -> edit_project_files",
         "exact and deterministic range edits share one primary editor",
         "validate: run native execution primitives directly",
-        "file transfer: host -> import_host_files -> project",
-        "project -> inspect_project_artifact -> host/model",
-        "project a -> transfer_project_artifact -> project b",
-        "inspect for one bounded segment",
-        "export for complete resourcelink delivery",
         "review: use review_changes as the primary ordinary workspace or committed review surface",
         "same-snapshot token",
-        "handoff/recovery only",
-        "read_session_handoff only for missing task context",
-        "never routine progress polling",
     ] {
         assert!(
             joined_flows.contains(phrase),
@@ -612,11 +408,9 @@ fn tool_manifest_intents_reference_only_known_model_visible_tools() {
 
     let expected = [
         "maintenance",
-        "resources",
         "coding",
         "audit",
         "exploration",
-        "file_transfer",
         "release",
         "discovery",
     ];
@@ -710,15 +504,18 @@ fn coding_intent_has_independent_ordered_canonical_selection_surface() {
         .find(|intent| intent.name == "coding")
         .expect("coding intent");
     assert_eq!(coding.tools, CODING_INTENT_TOOL_NAMES);
-    assert_eq!(coding.tools.first().copied(), Some("work_on_project"));
-    assert_eq!(coding.tools.last().copied(), Some("finish_coding_task"));
+    assert_eq!(coding.tools.first().copied(), Some("read_project_overview"));
+    assert_eq!(
+        coding.tools.last().copied(),
+        Some("check_workspace_hygiene")
+    );
 
     let mut seen = BTreeSet::new();
     for tool in CODING_INTENT_TOOL_NAMES {
         assert!(seen.insert(*tool), "duplicate coding intent tool {tool}");
     }
     for required in [
-        "work_on_project",
+        "read_project_overview",
         "search_project_texts",
         "read_files",
         "edit_project_files",
@@ -727,7 +524,6 @@ fn coding_intent_has_independent_ordered_canonical_selection_surface() {
         "observe_jobs",
         "review_changes",
         "check_workspace_hygiene",
-        "finish_coding_task",
     ] {
         assert!(coding.tools.contains(&required), "missing {required}");
     }
@@ -795,7 +591,7 @@ fn canonical_categories_are_complete_unique_sorted_and_selection_scoped() {
     );
     // The helper neither discovers nor admits extensions. An adapter may supply
     // an independently admitted extension without also exposing its siblings.
-    let extension = group_tool_names_by_category(["read_memory"]);
+    let extension = group_tool_names_by_category(["read_tool_trace"]);
     assert_eq!(extension.len(), 1);
-    assert_eq!(extension[TOOL_CATEGORY_MEMORY], ["read_memory"]);
+    assert_eq!(extension[TOOL_CATEGORY_RUNTIME], ["read_tool_trace"]);
 }

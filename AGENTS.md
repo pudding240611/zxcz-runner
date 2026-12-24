@@ -1,6 +1,12 @@
-# AGENTS.md — WebCodex Repository Rules
+# AGENTS.md — zxcz-runner (WebCodex Fork) Repository Rules
 
-Use the host's tools for local WebCodex work and [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup/validation. Deeper `AGENTS.md` files govern their directories. Load domain guidance at the relevant boundary; `webcodex.workflow` applies to connected-runtime callers.
+## 0. zxcz-runner scope & resource-safe validation
+
+- This repository (`pudding240611/zxcz-runner`) is the standalone remote workspace **Runner & MCP Gateway** companion to [`pudding240611/zxcz-code`](https://github.com/pudding240611/zxcz-code) A+ remote workspaces (derived from `yyjeqhc/webcodex`).
+- **Targeted local checks only; leave full suites to CI.** On dev hosts, verify changes with the smallest targeted commands (e.g. `cargo check -p <crate>` or `cargo test -p <crate> <filter>`). Do **not** run full `cargo test --workspace`, `--all-targets`, or `--release` builds locally unless explicitly requested—GitHub Actions CI (`.github/workflows/fork-runtime.yml`) owns full workspace test runs and release packaging.
+- **Respect host build concurrency limits.** Do not pass high `-j` flags that override the host's `~/.cargo/config.toml` (`build.jobs`) or `CARGO_BUILD_JOBS` / `CARGO_TARGET_DIR`.
+
+Use the host's tools for local work and [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup/validation. Deeper `AGENTS.md` files govern their directories. Load domain guidance at the relevant boundary; `webcodex.workflow` applies to connected-runtime callers.
 
 WebCodex is actively developed. Features, fixes, and reliability work are welcome, but preserve credential, process-tree, transport, durability, authority, replay-safety, and boundedness contracts.
 

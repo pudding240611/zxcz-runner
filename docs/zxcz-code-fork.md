@@ -48,7 +48,7 @@ destination host before replacing an installed copy.
 3. Wait for active checks to finish. On the Server host, stop the supervised
    WebCodex Server and switch `webcodex-bin` to the staged binaries using the
    existing deployment layout. Start the Server and check `/healthz`. On
-   `cloudnium-seattle`, stop the supervised Runner, switch to the Runner binary
+   `<remote-runner-host>`, stop the supervised Runner, switch to the Runner binary
    from the same release, and start it with its existing configuration and
    enrollment. Keep the deployed state directories and credentials in place.
 4. Confirm the Runner reconnects and its project is visible. In a Full access

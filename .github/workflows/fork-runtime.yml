@@ -2,7 +2,7 @@ name: Build fork runtime
 
 "on":
   push:
-    branches: [personal/zxcz-adapt, build/runtime]
+    branches: [build/runtime]
   workflow_dispatch:
     inputs:
       platform:
@@ -11,10 +11,10 @@ name: Build fork runtime
         default: linux-x64
         options: [linux-x64, linux-arm64, darwin-arm64, all]
       version:
-        description: Fork version such as 0.5.2-fork.1, or blank for automatic
+        description: Release version such as 0.5.2 or 0.5.2-stage.1, or blank for automatic
         type: string
       publish:
-        description: Publish a GitHub prerelease
+        description: Publish a GitHub release (prerelease if version contains a hyphen)
         type: boolean
         default: false
 
@@ -58,7 +58,7 @@ jobs:
           fi
           matrix=$(jq -cen --arg platform "$platform" '
             [
-              {key: "linux-x64", runner: "ubuntu-24.04", target: "x86_64-unknown-linux-gnu"},
+              {key: "linux-x64", runner: "ubuntu-22.04", target: "x86_64-unknown-linux-gnu"},
               {key: "linux-arm64", runner: "ubuntu-24.04-arm", target: "aarch64-unknown-linux-gnu"},
               {key: "darwin-arm64", runner: "macos-15", target: "aarch64-apple-darwin"}
             ] | map(select(.key == $platform or $platform == "all"))
@@ -67,10 +67,10 @@ jobs:
           version="$REQUESTED_VERSION"
           if [[ -z "$version" ]]; then
             base=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-            version="$base-fork.$GITHUB_RUN_NUMBER"
+            version="$base-stage.$GITHUB_RUN_NUMBER"
           fi
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-fork\.(0|[1-9][0-9]*)$ ]]; then
-            echo '::error::Use a fork version in the form X.Y.Z-fork.N.'
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo '::error::Use a SemVer version such as X.Y.Z or X.Y.Z-stage.N.'
             exit 1
           fi
           printf 'matrix=%s\nversion=%s\nbuilt_at=%s\n' "$matrix" "$version" "$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
@@ -238,9 +238,13 @@ jobs:
             gh api --paginate --slurp "$api/releases?per_page=100" |
               jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | if length < 2 then .[0] else error("Duplicate fork releases") end'
           }
+          is_prerelease=false
+          if [[ "$VERSION" == *-* ]]; then
+            is_prerelease=true
+          fi
           verify_assets() {
-            jq -e --argjson names "$expected_names" --arg tag "$tag" '
-              .tag_name == $tag and .prerelease and
+            jq -e --argjson names "$expected_names" --arg tag "$tag" --argjson pre "$is_prerelease" '
+              .tag_name == $tag and .prerelease == $pre and
               (.assets | map(.name) | sort) == $names and
               all(.assets[]; .state == "uploaded" and (.digest // "" | test("^sha256:[0-9a-f]{64}$")))
             ' >/dev/null
@@ -260,8 +264,13 @@ jobs:
           fi
 
           if [[ "$release" == null ]]; then
-            gh release create "$tag" --verify-tag --draft --prerelease --latest=false \
-              --title "$tag" --notes "Fork runtime archives from $GITHUB_SHA."
+            if [[ "$is_prerelease" == true ]]; then
+              gh release create "$tag" --verify-tag --draft --prerelease --latest=false \
+                --title "$tag" --notes "zxcz-runner runtime archives from $GITHUB_SHA."
+            else
+              gh release create "$tag" --verify-tag --draft --latest=true \
+                --title "$tag" --notes "zxcz-runner runtime archives from $GITHUB_SHA."
+            fi
             release=$(release_json)
           fi
           if jq -e '.draft == false' <<< "$release" >/dev/null; then
@@ -276,8 +285,8 @@ jobs:
           fi
 
           # An interrupted draft may contain a subset of these assets.
-          jq -e --argjson names "$expected_names" --arg tag "$tag" \
-            '.tag_name == $tag and .draft and .prerelease and
+          jq -e --argjson names "$expected_names" --arg tag "$tag" --argjson pre "$is_prerelease" \
+            '.tag_name == $tag and .draft and .prerelease == $pre and
              ([.assets[].name] - $names | length == 0)' <<< "$release" >/dev/null
           release_id=$(jq -er '.id' <<< "$release")
           gh release upload "$tag" "${assets[@]}" --clobber
@@ -288,5 +297,9 @@ jobs:
             jq -e --arg name "$asset" --arg digest "sha256:$digest" \
               'any(.assets[]; .name == $name and .digest == $digest)' <<< "$release" >/dev/null
           done
-          gh api --method PATCH "$api/releases/$release_id" -F draft=false -f make_latest=false |
-            jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease' >/dev/null
+          make_latest_val="true"
+          if [[ "$is_prerelease" == true ]]; then
+            make_latest_val="false"
+          fi
+          gh api --method PATCH "$api/releases/$release_id" -F draft=false -f make_latest="$make_latest_val" |
+            jq -e --arg tag "$tag" --argjson pre "$is_prerelease" '.tag_name == $tag and .draft == false and .prerelease == $pre' >/dev/null

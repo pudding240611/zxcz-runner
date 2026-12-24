@@ -326,9 +326,7 @@ pub async fn mcp_info(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         ));
         return;
     };
-    if let Err((status, _, message)) =
-        crate::public_ingress_auth::require_authority(req, depot, &config)
-    {
+    if let Err((status, _, message)) = crate::auth::require_mcp_request_authority(req, &config) {
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
         res.status_code(status);
         res.render(json_error(status, message));
@@ -558,7 +556,7 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         return;
     };
     if let Err((status, _, message)) =
-        crate::public_ingress_auth::require_json_authority(req, depot, &authority_config)
+        crate::auth::middleware::require_mcp_json_request(req, &authority_config)
     {
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
         guard.parsed("http_validation_error");
@@ -928,19 +926,8 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     };
 
     if tool_correlation.status_runner.is_some() {
-        // The local Tunnel sets its marker after filtering ingress headers. Only the
-        // authenticated Server operator on a loopback listener may assert this source.
-        let mut marker = req
-            .headers()
-            .get_all(webcodex_openai_tunnel::LOCAL_FORWARD_HEADER)
-            .iter();
-        let local_forward = authority_config.is_loopback_bound()
-            && marker.next().is_some_and(|v| v.as_bytes() == b"1")
-            && marker.next().is_none();
         let eligible = auth.as_ref().is_some_and(|a| {
-            a.personal_user_id().is_some()
-                || a.managed_oauth_window_identity().is_some()
-                || (a.kind == crate::auth::AuthKind::Bootstrap && local_forward)
+            a.personal_user_id().is_some() || a.managed_oauth_window_identity().is_some()
         });
         if !eligible
             || !window
@@ -1021,12 +1008,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 .and_then(|r| r.get("structuredContent"))
                 .and_then(|s| s.get("success").or_else(|| s.get("ok")))
                 .and_then(|v| v.as_bool());
-            if tool_name.is_some()
-                && tool_success == Some(true)
-                && body["result"]["isError"] != true
-            {
-                crate::cloudflare_ingress::observe_successful_tool_call(depot);
-            }
             let audit_success = tool_success.unwrap_or(true);
             let mut audit_event = build_audit_event(
                 audit_success,

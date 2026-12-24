@@ -1,16 +1,11 @@
 //! Managed process trees for WebCodex.
 //!
-//! This crate provides a cross-platform handle to a child process together
-//! with the entire descendant tree that it spawns. The owned entity is the
-//! *tree*, not just the direct child:
+//! This crate provides a Unix handle to a child process together with the
+//! entire descendant tree that it spawns. The owned entity is the *tree*, not
+//! just the direct child: the child is placed in a private process group, and
+//! tree-wide termination signals the whole group.
 //!
-//! * On Unix the child is placed in a private process group; tree-wide
-//!   termination signals the whole group.
-//! * On Windows the child is assigned to a private Job Object configured with
-//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so that dropping the last job handle
-//!   forcibly terminates every process in the tree.
-//!
-//! The key lifecycle distinctions, which every platform backend honours:
+//! The key lifecycle distinctions:
 //!
 //! 1. [`ManagedChild::wait`] / [`ManagedChild::try_wait`] wait **only** for the
 //!    direct child. A tree that owns a running grandchild is *not* considered
@@ -26,8 +21,8 @@
 //! This crate deliberately does **not** expose a way to detach the child or
 //! hand back the tree: a [`ManagedChild`] owns the tree for its whole life.
 
-#[cfg(not(any(unix, windows)))]
-compile_error!("webcodex-process supports only unix and windows targets");
+#[cfg(not(unix))]
+compile_error!("webcodex-process supports only unix targets");
 
 mod program;
 
@@ -38,32 +33,13 @@ pub use program::{
 #[cfg(unix)]
 mod unix;
 
-#[cfg(windows)]
-mod windows;
-
 #[cfg(unix)]
 pub use unix::ManagedChild;
 
-#[cfg(windows)]
-pub use windows::ManagedChild;
-
 impl ManagedChild {
     /// Spawn a noninteractive background process with the usual tree ownership.
-    ///
-    /// Windows console executables receive `CREATE_NO_WINDOW`, so a GUI-owned
-    /// Runner cannot open console windows for inventory probes, tools or stdio
-    /// providers. This does not change the caller's stdin/stdout/stderr handles,
-    /// Job Object assignment, cancellation or cleanup. Unix spawning is unchanged.
-    /// Use `spawn` for a child that should inherit an interactive terminal.
     pub fn spawn_background(command: &mut std::process::Command) -> std::io::Result<Self> {
-        #[cfg(windows)]
-        let options = SpawnOptions {
-            windows_creation_flags: windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
-            ..SpawnOptions::default()
-        };
-        #[cfg(not(windows))]
-        let options = SpawnOptions::default();
-        Self::spawn_with_options(command, options)
+        Self::spawn_with_options(command, SpawnOptions::default())
     }
 }
 
@@ -85,35 +61,11 @@ pub enum GracefulTermination {
 }
 
 /// Options that influence how a [`ManagedChild`] is spawned.
-///
-/// All fields have platform-neutral defaults; set only what you need.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SpawnOptions {
-    /// Extra Windows process creation flags.
-    ///
-    /// [`ManagedChild::spawn`] owns the Windows creation flags because the
-    /// standard library has no stable API for reading flags already stored in
-    /// a [`std::process::Command`]. Flags previously set directly on the
-    /// command are therefore replaced. Supply all required extra flags here;
-    /// `CREATE_SUSPENDED` is added internally only for the managed spawn and is
-    /// removed from the reusable command before the method returns.
-    ///
-    /// Ignored on Unix. Defaults to `0`.
-    pub windows_creation_flags: u32,
-
-    /// Let children created by this managed process leave its Windows Job
-    /// Object without requiring `CREATE_BREAKAWAY_FROM_JOB`.
-    ///
-    /// This is intentionally narrow: use it only when the direct child is a
-    /// trusted process supervisor that immediately establishes its own process
-    /// ownership for descendants. It prevents incompatible nested Job Object
-    /// membership while keeping the direct child itself owned by this
-    /// [`ManagedChild`]. Ignored on Unix. Defaults to `false`.
-    pub windows_silent_child_breakaway: bool,
-}
+pub struct SpawnOptions {}
 
 impl SpawnOptions {
-    /// Default options: no extra creation flags.
+    /// Default options.
     pub fn new() -> Self {
         Self::default()
     }

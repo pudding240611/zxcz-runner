@@ -474,34 +474,6 @@ fn spawn_with_default_options() {
     assert!(status.success(), "helper should exit 0");
 }
 
-#[cfg(windows)]
-#[test]
-#[ignore = "manual real-process timing: waits on Windows process scheduling"]
-fn reusable_command_is_not_left_suspended() {
-    let mut cmd = Command::new(helper());
-    cmd.arg("sleep").arg("0").arg("0");
-    let mut managed = ManagedChild::spawn(&mut cmd).expect("managed spawn");
-    assert!(managed.wait().expect("managed wait").success());
-    drop(managed);
-
-    let mut reused = cmd.spawn().expect("reuse command directly");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match reused.try_wait().expect("try_wait reused child") {
-            Some(status) => {
-                assert!(status.success(), "reused command should exit normally");
-                break;
-            }
-            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            None => {
-                let _ = reused.kill();
-                let _ = reused.wait();
-                panic!("reused Command was left suspended by ManagedChild::spawn");
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // 9. Graceful termination request
 // ---------------------------------------------------------------------------
@@ -553,54 +525,6 @@ fn graceful_request_terminates_tree_and_tree_wait_completes() {
     );
 }
 
-/// Windows: a graceful request returns `Unsupported` without killing anything,
-/// and the child remains owned so it can subsequently be terminated with
-/// `terminate_tree()`.
-#[cfg(windows)]
-#[test]
-#[ignore = "manual real-process lifecycle: validates Windows ownership after graceful request"]
-fn graceful_request_is_unsupported_and_child_stays_owned() {
-    let marker = unique_temp_path("graceful-unsupported");
-    let (mut managed, gc_pid, reader) = spawn_tree_with_grandchild(&marker);
-
-    let _ = managed.wait().expect("wait direct child");
-    assert!(
-        process_alive(gc_pid),
-        "grandchild should still be alive before the graceful request"
-    );
-
-    assert_eq!(
-        managed
-            .request_terminate_tree()
-            .expect("graceful request must not error on windows"),
-        GracefulTermination::Unsupported
-    );
-    assert!(
-        process_alive(gc_pid),
-        "graceful Unsupported must not kill anything in the tree"
-    );
-
-    // The child remains owned: force termination still works afterwards.
-    managed.terminate_tree().expect("terminate tree");
-    assert!(
-        wait_for_liveness(gc_pid, false, Duration::from_secs(10), "gc-after-terminate"),
-        "grandchild survived terminate_tree after graceful Unsupported"
-    );
-    assert!(
-        managed
-            .wait_tree_exit(Duration::from_secs(10))
-            .expect("bounded tree wait"),
-        "tree should be empty after terminate_tree"
-    );
-    reader
-        .wait_for_eof(Duration::from_secs(10))
-        .expect("stdout should close after terminate_tree");
-    assert!(
-        !marker.exists(),
-        "delayed marker must never appear after terminate_tree"
-    );
-}
-
 /// Repeated calls and an already-exited tree must not panic.
 #[test]
 #[ignore = "manual real-process lifecycle: waits for live and exited helper generations"]
@@ -632,8 +556,6 @@ fn graceful_request_repeated_and_already_exited_do_not_panic() {
         GracefulTermination::AlreadyExited,
         "once whole-tree exit is confirmed, Unix must not probe or signal that numeric pgid again"
     );
-    #[cfg(windows)]
-    let _ = result;
 }
 
 /// Once the owned Unix generation is authoritatively known empty, its numeric
@@ -748,25 +670,6 @@ fn unreaped_direct_child_is_not_a_live_tree_member() {
 // ---------------------------------------------------------------------------
 // Platform-native liveness probing
 // ---------------------------------------------------------------------------
-
-#[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    // SAFETY: OpenProcess returns a handle or NULL; NULL means the pid no
-    // longer exists (or is inaccessible, which also means not ours).
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        return false;
-    }
-    let mut exit_code = 0u32;
-    // SAFETY: `handle` is valid; `exit_code` is a valid out-param.
-    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
-    // SAFETY: close the handle we opened.
-    unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
-    ok == 1 && exit_code == 259 // 259 == STILL_ACTIVE
-}
 
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {

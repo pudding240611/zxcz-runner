@@ -64,14 +64,6 @@ fn parse_args() -> Result<RunnerCliAction, String> {
     parse_runner_args(std::env::args().skip(1))
 }
 
-#[cfg(windows)]
-fn parse_service_runner_args(args: &[String]) -> Result<PathBuf, String> {
-    if args.len() != 2 || args[0] != "--config" || args[1].is_empty() {
-        return Err("Runner service requires --config PATH".into());
-    }
-    Ok(PathBuf::from(&args[1]))
-}
-
 fn parse_runner_args<I, S>(args: I) -> Result<RunnerCliAction, String>
 where
     I: IntoIterator<Item = S>,
@@ -184,59 +176,6 @@ where
 }
 
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let service = match webcodex_environment::runtime_entry::split_windows_service_args(&raw_args) {
-        Ok(service) => service,
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(2);
-        }
-    };
-    if let Some((name, args)) = service {
-        #[cfg(windows)]
-        {
-            let config_path = match parse_service_runner_args(&args) {
-                Ok(path) => path,
-                Err(error) => {
-                    eprintln!("{error}");
-                    std::process::exit(2);
-                }
-            };
-            let result =
-                webcodex_environment::service::runtime::run_windows_service(&name, move |stop| {
-                    let log_dir = config_path
-                        .parent()
-                        .ok_or("Runner config has no parent directory")?;
-                    let mut service_log = webcodex_environment::service::ServiceLogGuard::open(
-                        log_dir,
-                        webcodex_environment::service::Component::Runner,
-                    )?;
-                    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-                    let _ = tracing_subscriber::fmt()
-                        .with_env_filter(
-                            EnvFilter::try_from_default_env()
-                                .unwrap_or_else(|_| EnvFilter::new("info")),
-                        )
-                        .try_init();
-                    let cfg = load_config(&config_path)?;
-                    let result = run_runner(cfg, config_path, false, false, Some(stop));
-                    if result.is_ok() {
-                        service_log.stopped()?;
-                    }
-                    result
-                });
-            if let Err(error) = result {
-                eprintln!("webcodex-runner service failed: {error}");
-                std::process::exit(1);
-            }
-            return;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (name, args);
-            unreachable!("service prefix rejected on non-Windows");
-        }
-    }
     // Pin the process start timestamp before any transport work so register
     // payloads report real process identity even after reconnect loops.
     let _ = process_started_at();
@@ -285,7 +224,7 @@ fn main() {
             std::process::exit(code);
         }
     };
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     let mut service_log = match webcodex_environment::service::ServiceLogGuard::from_managed_env(
         webcodex_environment::service::Component::Runner,
     ) {
@@ -298,7 +237,7 @@ fn main() {
     let cfg = match load_config_with_server_url(&config_path, server_url.as_deref()) {
         Ok(cfg) => cfg,
         Err(e) => {
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(target_os = "macos")]
             drop(service_log);
             eprintln!("{}", e);
             std::process::exit(2);
@@ -309,20 +248,13 @@ fn main() {
             "webcodex-runner warning: agent token is empty; connecting without Authorization; the server must be started with --open"
         );
     }
-    if let Err(e) = run_runner(
-        cfg,
-        config_path,
-        once,
-        stop_on_stdin_eof,
-        #[cfg(windows)]
-        None,
-    ) {
-        #[cfg(any(target_os = "macos", windows))]
+    if let Err(e) = run_runner(cfg, config_path, once, stop_on_stdin_eof) {
+        #[cfg(target_os = "macos")]
         drop(service_log);
         eprintln!("webcodex-runner failed: {}", e);
         std::process::exit(webcodex_runner::transport::failure_exit_code(&e));
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     if let Some(log) = service_log.as_mut() {
         let _ = log.stopped();
     }

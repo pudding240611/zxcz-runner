@@ -206,14 +206,6 @@ fn interpreter_unavailable(result: &ShellCommandResult) -> bool {
         })
 }
 
-#[cfg(windows)]
-fn windows_skill_interpreter_path_available(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    !configured_skills::metadata_is_link_like(&metadata)
-}
-
 pub(crate) fn run_skill_resource(
     context: &ShellExecutionContext<'_>,
     skills: &SkillsConfig,
@@ -257,40 +249,6 @@ pub(crate) fn run_skill_resource(
     };
     let last = candidates.len().saturating_sub(1);
     for (index, (executable, args)) in candidates.into_iter().enumerate() {
-        #[cfg(windows)]
-        let executable = {
-            let resolved = match context.resolve_process_executable(&executable) {
-                Ok(executable) => executable,
-                Err(error)
-                    if index != last
-                        && error.contains("structured process executable is unavailable") =>
-                {
-                    continue;
-                }
-                Err(error) => {
-                    return ShellCommandResult::not_started(CommandResult {
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        duration_ms: Some(0),
-                        error: Some(error),
-                    });
-                }
-            };
-            if !windows_skill_interpreter_path_available(Path::new(&resolved)) {
-                if index != last {
-                    continue;
-                }
-                return ShellCommandResult::not_started(CommandResult {
-                    exit_code: None,
-                    stdout: None,
-                    stderr: None,
-                    duration_ms: Some(0),
-                    error: Some("skill_resource_interpreter_unavailable".to_string()),
-                });
-            }
-            resolved
-        };
         let result = context.run_process(
             &executable,
             &args,

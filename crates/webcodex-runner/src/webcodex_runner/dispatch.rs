@@ -120,10 +120,6 @@ fn run_native_shell_or_internal_search(
                 "invalid_internal_search_request: generated search script is missing; command was not started",
             ));
         };
-        #[cfg(windows)]
-        if let Some(result) = context.run_windows_native_search(operation.stdin.as_deref()) {
-            return result;
-        }
         return context.run_internal_search_script(script);
     }
     context.run_shell(

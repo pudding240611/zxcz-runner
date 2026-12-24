@@ -6,7 +6,6 @@
 
 mod account;
 mod mcp;
-mod oauth;
 mod operations;
 mod runner_transport;
 mod runtime;
@@ -42,7 +41,6 @@ pub(crate) enum RouteAuth {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RouteSurface {
-    OAuth,
     Mcp,
     RuntimeApi,
     Admin,
@@ -71,16 +69,6 @@ pub(crate) enum AuditClass {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RouteId {
-    WellKnownProtectedResource,
-    WellKnownAuthorizationServer,
-    OAuthRegister,
-    OAuthToken,
-    OAuthRevoke,
-    OAuthAuthorize,
-    OAuthAuthorizeLogin,
-    OAuthAuthorizeConsent,
-    OAuthAuthorizeBridge,
-    OAuthAuthorizeProject,
     PairingEnroll,
     McpGet,
     McpPost,
@@ -97,15 +85,6 @@ pub(crate) enum RouteId {
     ProjectsResolveOrRegister,
     RuntimeStatus,
     RuntimeUpgradeMaintenance,
-    CloudflareControl,
-    CloudflareForwardingProbe,
-    OAuthClientsCreate,
-    OAuthClientsList,
-    OAuthClientsUpdateScopes,
-    OAuthClientsAddRedirectUri,
-    OAuthClientsRemoveRedirectUri,
-    OAuthClientsRevoke,
-    OAuthSharedKeyClientProvision,
     UsersCreate,
     UsersList,
     UsersMe,
@@ -174,12 +153,10 @@ use RouteId::*;
 use RouteSurface::*;
 
 const ROUTE_GROUPS: &[&[RouteSpec]] = &[
-    oauth::PUBLIC_ROUTES,
     account::ENROLLMENT_ROUTES,
     mcp::ROUTES,
     operations::ADMIN_ROUTES,
     runtime::ROUTES,
-    oauth::MANAGEMENT_ROUTES,
     account::ROUTES,
     runner_transport::ROUTES,
     operations::AUDIT_ROUTES,
@@ -342,12 +319,11 @@ mod tests {
         source.split("#[cfg(test)]").next().unwrap_or(source)
     }
 
-    fn mounted_route_sources() -> [&'static str; 4] {
+    fn mounted_route_sources() -> [&'static str; 3] {
         [
             include_str!("lib.rs"),
             production_prefix(include_str!("runner_http/mod.rs")),
             production_prefix(include_str!("admin_http.rs")),
-            production_prefix(include_str!("cloudflare_ingress.rs")),
         ]
     }
 
@@ -459,24 +435,8 @@ mod tests {
             let needle = format!("RouteId::{:?}", spec.id);
             assert_eq!(
                 exact_route_id_reference_count(&combined, &needle),
-                if matches!(
-                    spec.id,
-                    RouteId::McpGet
-                        | RouteId::McpPost
-                        | RouteId::WellKnownProtectedResource
-                        | RouteId::WellKnownAuthorizationServer
-                        | RouteId::OAuthAuthorize
-                        | RouteId::OAuthAuthorizeLogin
-                        | RouteId::OAuthAuthorizeConsent
-                        | RouteId::OAuthRegister
-                        | RouteId::OAuthToken
-                        | RouteId::OAuthRevoke
-                ) {
-                    2
-                } else {
-                    1
-                },
-                "production leaf mount must reference {needle} once per owning listener"
+                1,
+                "production leaf mount must reference {needle} once"
             );
             references += 1;
         }

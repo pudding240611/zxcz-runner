@@ -90,11 +90,6 @@ fn prepared_profile_init_script_is_project_relative() {
     let tmp = tempfile::tempdir().unwrap();
     let project_dir = tmp.path().join("project");
     let project_registry_dir = tmp.path().join("project-registry");
-    // Windows virtual environments activate through `.venv/Scripts/
-    // Activate.ps1`; Unix through `.venv/bin/activate`.
-    #[cfg(windows)]
-    let activate_rel = ".venv/Scripts/Activate.ps1";
-    #[cfg(not(windows))]
     let activate_rel = ".venv/bin/activate";
     let activate = project_dir.join(activate_rel);
     std::fs::create_dir_all(activate.parent().unwrap()).unwrap();
@@ -249,21 +244,12 @@ fn prepared_profile_run_shell_and_run_job_see_same_env() {
 fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
     let tmp = tempfile::tempdir().unwrap();
     let counter = tmp.path().join("prepare-count");
-    #[cfg(windows)]
     let init_script = format!(
-        "$n = 0\ntry {{ $n = [int](Get-Content -Raw {}) }} catch {{ }}\n\
-         $n = $n + 1\nSet-Content -Path {} -Value $n\n{}",
-        shell_tree_quote(&counter.to_string_lossy()),
-        shell_tree_quote(&counter.to_string_lossy()),
+        "count=$(cat {:?} 2>/dev/null || echo 0)\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > {:?}\n{}",
+        counter.to_string_lossy(),
+        counter.to_string_lossy(),
         profile_init_export("WEBCODEX_TEST_PROFILE", "counted"),
     );
-    #[cfg(not(windows))]
-    let init_script = format!(
-            "count=$(cat {:?} 2>/dev/null || echo 0)\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > {:?}\n{}",
-            counter.to_string_lossy(),
-            counter.to_string_lossy(),
-            profile_init_export("WEBCODEX_TEST_PROFILE", "counted"),
-        );
     let shell = shell_with_profiles(
         Some("test"),
         vec![(
@@ -341,10 +327,6 @@ fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
 #[test]
 fn prepared_profile_init_script_stdout_noise_does_not_break_env_capture() {
     let tmp = tempfile::tempdir().unwrap();
-    #[cfg(windows)]
-    let init_script =
-        "Write-Output 'noise before env'\n$env:WEBCODEX_TEST_PROFILE = 'ok'".to_string();
-    #[cfg(not(windows))]
     let init_script = "echo noise before env\nexport WEBCODEX_TEST_PROFILE=ok".to_string();
     let shell = shell_with_profiles(
         Some("test"),
@@ -443,9 +425,6 @@ fn prepared_profile_prepare_reaps_background_pipe_holder() {
 fn prepared_profile_errors_do_not_leak_init_script_body() {
     let tmp = tempfile::tempdir().unwrap();
     let secret = "DO_NOT_LEAK_THIS_INLINE_SCRIPT_BODY";
-    #[cfg(windows)]
-    let failing_init = format!("$env:SECRET = '{secret}'\nexit 1");
-    #[cfg(not(windows))]
     let failing_init = format!("export SECRET={secret}\nfalse");
     let shell = shell_with_profiles(
         Some("test"),
@@ -479,12 +458,6 @@ fn prepared_profile_filters_webcodex_token_env() {
             let tmp = tempfile::tempdir().unwrap();
             let shell =
                 shell_with_profiles(Some("test"), vec![("test", ShellProfileConfig::default())]);
-            // Windows environment names are case-insensitive, so mixed-case spellings
-            // must be filtered too; Unix is case-sensitive and only the exact name
-            // can be inherited or configured.
-            #[cfg(windows)]
-            let spellings = ["WEBCODEX_TOKEN", "WebCodex_Token", "authorization"];
-            #[cfg(not(windows))]
             let spellings = ["WEBCODEX_TOKEN"];
             for spelling in spellings {
                 let result = run_profile_shell(
@@ -504,12 +477,6 @@ fn prepared_profile_filters_webcodex_token_env() {
 fn prepared_profile_missing_marker_is_reported_without_script_body() {
     let tmp = tempfile::tempdir().unwrap();
     let secret = "DO_NOT_LEAK_THIS_INLINE_SCRIPT_BODY";
-    // Windows: `exit 0` ends the prepare shell successfully before the marker
-    // can be written. Unix: redirecting stdout away makes the marker
-    // unreachable. Both report "env marker not found" without the body.
-    #[cfg(windows)]
-    let init_script = format!("$env:SECRET = '{secret}'\nexit 0");
-    #[cfg(not(windows))]
     let init_script = format!("export SECRET={secret}\nexec >/dev/null");
     let shell = shell_with_profiles(
         Some("test"),

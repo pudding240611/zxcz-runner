@@ -309,8 +309,6 @@ use lifecycle::{
     job_prestart_lifecycle, post_spawn_interruption_lifecycle, process_running_activity,
     raw_shell_job_terminal_lifecycle, runner_job_is_active, runner_job_is_terminal,
 };
-#[cfg(all(test, windows))]
-use lifecycle::{post_spawn_interruption_delta, post_spawn_interruption_reason};
 mod lifecycle;
 mod local_shell;
 mod process;

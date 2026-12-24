@@ -5,8 +5,6 @@ use super::config::{
     RunnerConfig,
 };
 use super::contains_any;
-#[cfg(windows)]
-use super::exit_diagnostics::RunnerExitDiagnostics;
 use super::job_manager::JobManager;
 use super::projects::RunnerProjectCache;
 use super::shutdown::{
@@ -154,8 +152,6 @@ pub(crate) struct RunnerRuntimeState {
     background_threads: Arc<BackgroundThreads>,
     initial_project_scan: Arc<std::sync::Mutex<InitialProjectScanState>>,
     dispatches: ActivityTracker,
-    #[cfg(windows)]
-    exit_diagnostics: Option<Arc<RunnerExitDiagnostics>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,15 +213,10 @@ use diagnostics::{
 };
 #[cfg(unix)]
 pub(crate) use listeners::install_reload_listener;
-#[cfg(windows)]
-use listeners::install_service_stop_listener;
 use listeners::{
     async_sleep_or_shutdown, future_or_shutdown, install_parent_liveness_listener,
     install_shutdown_listener,
 };
-#[cfg(windows)]
-#[cfg(test)]
-use listeners::{spawn_windows_pipe_parent_liveness_listener, PARENT_PIPE_POLL_INTERVAL};
 #[cfg(test)]
 use metrics::{
     bounded_stream_envelope_kind, observe_runtime_metric_fail_open, successful_stream_duration,

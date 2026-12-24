@@ -50,9 +50,6 @@ fn user_scope_cannot_request_system_identity_or_socket_behaviors() {
     });
     assert!(validate_spec(&wrong).is_err());
     let mut wrong = user.clone();
-    wrong.args.push("--windows-service".into());
-    assert!(validate_spec(&wrong).is_err());
-    let mut wrong = user.clone();
     wrong.account = ServiceAccount::WindowsVirtual {
         name: "NT SERVICE\\other".into(),
     };

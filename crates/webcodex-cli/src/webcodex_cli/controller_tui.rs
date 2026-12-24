@@ -571,7 +571,7 @@ fn draw(frame: &mut Frame, app: &mut Overview) {
         Paragraph::new(overview).block(panel("WebCodex Controller · read only", false)),
         areas[0],
     );
-    let rows = ["server", "runner", "tunnel"].into_iter().map(|name| {
+    let rows = ["server", "runner"].into_iter().map(|name| {
         let component = &runtime[name];
         let phase = if runtime.is_null() {
             "unavailable".into()

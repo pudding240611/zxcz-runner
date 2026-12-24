@@ -43,15 +43,7 @@ fn leaf(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 fn link(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.is_symlink() || metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.is_symlink()
-    }
+    metadata.is_symlink()
 }
 
 impl PrivateUpdateCache {
@@ -286,10 +278,6 @@ fn remove_tree(path: &Path, depth: usize, remaining: &mut usize) -> UpdateResult
         }
     }
     if link(&metadata) || !metadata.is_dir() {
-        #[cfg(windows)]
-        if metadata.is_dir() {
-            return std::fs::remove_dir(path).map_err(failed);
-        }
         return std::fs::remove_file(path).map_err(failed);
     }
     for entry in std::fs::read_dir(path).map_err(failed)? {

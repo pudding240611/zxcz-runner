@@ -30,8 +30,6 @@ impl RunnerRuntimeState {
                 InitialProjectScanState::default(),
             )),
             dispatches: ActivityTracker::default(),
-            #[cfg(windows)]
-            exit_diagnostics: None,
         }
     }
 
@@ -44,10 +42,6 @@ impl RunnerRuntimeState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
         );
-        #[cfg(windows)]
-        if let Some(diagnostics) = self.exit_diagnostics.as_ref() {
-            diagnostics.mark_shutdown_signal_received();
-        }
         self.config.begin_shutdown();
         self.jobs.stop_accepting_work();
     }

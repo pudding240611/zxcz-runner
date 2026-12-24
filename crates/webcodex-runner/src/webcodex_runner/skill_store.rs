@@ -2114,37 +2114,7 @@ fn replace_file_atomic(temp: &Path, path: &Path) -> Result<(), String> {
     fs::rename(temp, path).map_err(|_| "skill_store_json_commit_failed".to_string())
 }
 
-#[cfg(windows)]
-fn replace_file_atomic(temp: &Path, path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-    let from = temp
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let to = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    if unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } != 0
-    {
-        Ok(())
-    } else {
-        Err("skill_store_json_commit_failed".to_string())
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(unix))]
 fn replace_file_atomic(_temp: &Path, _path: &Path) -> Result<(), String> {
     Err("skill_store_atomic_replace_unsupported".to_string())
 }

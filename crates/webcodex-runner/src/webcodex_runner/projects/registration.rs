@@ -41,42 +41,8 @@ pub(super) fn validate_model_network_project_ingress_authority(
     policy: &RunnerPolicy,
     path: &Path,
 ) -> Result<(), &'static str> {
-    #[cfg(windows)]
-    {
-        if !webcodex_runner_config::paths::is_windows_network_share_path(path) {
-            return Ok(());
-        }
-        // Containment below is lexical: a parent component could escape an
-        // authorized directory before the canonical policy gets a chance to run.
-        if webcodex_runner_config::paths::project_path_has_parent_traversal(path) {
-            return Err("path_outside_allowed_roots");
-        }
-        if policy.allowed_roots.iter().any(|root| {
-            root.is_absolute() && webcodex_runner_config::paths::path_is_within(path, root)
-        }) {
-            return Ok(());
-        }
-        // A configured mapped drive may canonicalize to the same UNC share. It is
-        // safe to resolve configured roots here because those roots are already
-        // user-authorized; never canonicalize the untrusted target before this gate.
-        let canonical_roots = webcodex_runner_config::paths::canonicalize_usable_allowed_roots(
-            &policy.allowed_roots,
-            path,
-        );
-        if canonical_roots
-            .iter()
-            .any(|root| webcodex_runner_config::paths::path_is_within(path, root))
-        {
-            return Ok(());
-        }
-        return Err("path_outside_allowed_roots");
-    }
-
-    #[cfg(not(windows))]
-    {
-        let _ = (policy, path);
-        Ok(())
-    }
+    let _ = (policy, path);
+    Ok(())
 }
 
 /// Escape a string for use as a TOML basic string (double-quoted). NUL is
@@ -251,23 +217,9 @@ pub(super) fn sync_parent_dir(path: &Path) -> Result<(), String> {
 }
 
 pub(super) fn sync_dir(dir: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        // Opening a directory with `File::open` fails on Windows (it needs
-        // FILE_FLAG_BACKUP_SEMANTICS, which std does not expose), and NTFS
-        // metadata durability does not rely on directory fsync the way
-        // POSIX filesystems do. The rename is already atomic; skip the
-        // directory sync here.
-        let _ = dir;
-        Ok(())
-    }
-
-    #[cfg(not(windows))]
-    {
-        std::fs::File::open(dir)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| format!("failed to sync project registry directory: {e}"))
-    }
+    std::fs::File::open(dir)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("failed to sync project registry directory: {e}"))
 }
 
 pub(super) fn unique_registry_temp(dir: &Path, id: &str, suffix: &str) -> PathBuf {

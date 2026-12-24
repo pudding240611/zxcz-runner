@@ -2,14 +2,6 @@ use super::*;
 use std::sync::{Arc, OnceLock};
 use webcodex_core::runner_protocol::ShellCommandExecutionState;
 
-#[cfg(windows)]
-#[test]
-fn inherited_environment_drops_windows_drive_current_directory_entries() {
-    assert!(!should_inherit_env_key("=E:"));
-    assert!(should_inherit_env_key("PATH"));
-    assert!(!should_inherit_env_key("WebCodex_Token"));
-}
-
 struct ProcessArgvHelper {
     _temp: tempfile::TempDir,
     path: PathBuf,
@@ -51,9 +43,6 @@ fn process_argv_helper() -> PathBuf {
 }
 
 fn create_fake_native_executable(path: &Path) {
-    #[cfg(windows)]
-    std::fs::copy(process_argv_helper(), path).unwrap();
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -188,79 +177,6 @@ fn process_preparation_fence_controls_effects_and_start_notification() {
     }
 }
 
-#[cfg(windows)]
-fn compile_internal_posix_test_executable(path: &Path) {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/internal_posix_bash_helper.rs");
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let compiled = Command::new(rustc)
-        .arg("--edition=2021")
-        .arg("--crate-name=webcodex_internal_posix_bash_helper")
-        .arg(source)
-        .arg("-o")
-        .arg(path)
-        .output()
-        .expect("compile internal POSIX test executable");
-    assert!(
-        compiled.status.success(),
-        "internal POSIX test executable compilation failed: {}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn internal_posix_interpreter_prefers_git_toolchain_over_wsl_bash() {
-    let root = tempfile::tempdir().unwrap();
-    let wsl_dir = root.path().join("Windows").join("System32");
-    let git_root = root.path().join("Git");
-    let git_cmd = git_root.join("cmd");
-    let git_bin = git_root.join("bin");
-    std::fs::create_dir_all(&wsl_dir).unwrap();
-    std::fs::create_dir_all(&git_cmd).unwrap();
-    std::fs::create_dir_all(&git_bin).unwrap();
-    compile_internal_posix_test_executable(&wsl_dir.join("bash.exe"));
-    compile_internal_posix_test_executable(&git_cmd.join("git.exe"));
-    let git_bash = git_bin.join("bash.exe");
-    compile_internal_posix_test_executable(&git_bash);
-
-    let mut shell = ShellConfig {
-        program: "powershell.exe".to_string(),
-        dialect: Some(ShellDialect::PowerShell),
-        ..Default::default()
-    };
-    shell.env.insert(
-        "PATH".to_string(),
-        std::env::join_paths([&wsl_dir, &git_cmd])
-            .unwrap()
-            .to_string_lossy()
-            .into_owned(),
-    );
-
-    assert_eq!(
-        resolve_windows_internal_posix_interpreter(&shell, None).unwrap(),
-        git_bash.into_os_string()
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn internal_posix_interpreter_rejects_wsl_only_bash() {
-    let root = tempfile::tempdir().unwrap();
-    let wsl_dir = root.path().join("Windows").join("System32");
-    std::fs::create_dir_all(&wsl_dir).unwrap();
-    compile_internal_posix_test_executable(&wsl_dir.join("bash.exe"));
-    let mut shell = ShellConfig::default();
-    shell
-        .env
-        .insert("PATH".to_string(), wsl_dir.to_string_lossy().into_owned());
-    let error = resolve_windows_internal_posix_interpreter(&shell, None).unwrap_err();
-    assert!(
-        error.contains("WSL bash launchers are not valid"),
-        "{error}"
-    );
-}
-
 #[test]
 fn bounded_search_fast_poll_only_applies_during_initial_window() {
     use super::execution::child_poll_interval;
@@ -278,76 +194,6 @@ fn bounded_search_fast_poll_only_applies_during_initial_window() {
             Duration::from_millis(expected_ms),
         );
     }
-}
-#[cfg(windows)]
-#[test]
-fn native_search_spec_builds_bounded_rg_argv() {
-    let payload = serde_json::json!({
-        "pattern": "needle\\.literal",
-        "path": "src/lib.rs",
-        "limit": 7,
-        "context_before": 3,
-        "context_after": 4,
-        "include_globs": [],
-        "exclude_globs": [],
-        "result_mode": "matches",
-        "timeout_secs": 30
-    })
-    .to_string();
-    let spec = native_search_spec(&payload).expect("eligible single-file search");
-    assert_eq!(spec.path, "src/lib.rs");
-    assert_eq!(spec.line_limit, 73);
-    assert!(!spec.args.iter().any(|arg| arg == "--max-count"));
-    assert!(spec.args.windows(2).any(|pair| pair == ["-B", "3"]));
-    assert!(spec.args.windows(2).any(|pair| pair == ["-A", "4"]));
-    assert!(spec
-        .args
-        .windows(2)
-        .any(|pair| pair == ["-e", "needle\\.literal"]));
-    assert_eq!(spec.args.last().map(String::as_str), Some("src/lib.rs"));
-}
-
-#[cfg(windows)]
-#[test]
-fn native_search_count_keeps_filename_for_parser() {
-    let payload = serde_json::json!({
-        "pattern": "needle", "path": "file.txt", "limit": 8,
-        "context_before": 0, "context_after": 0, "result_mode": "count"
-    })
-    .to_string();
-    let spec = native_search_spec(&payload).unwrap();
-    assert!(spec.args.iter().any(|arg| arg == "--with-filename"));
-    assert!(spec.args.iter().any(|arg| arg == "--null"));
-}
-
-#[cfg(windows)]
-#[test]
-fn native_search_spec_rejects_malformed_globs_and_absolute_paths() {
-    let with_glob = serde_json::json!({
-        "pattern": "needle",
-        "path": "src/lib.rs",
-        "limit": 1,
-        "context_before": 0,
-        "context_after": 0,
-        "include_globs": [42],
-        "exclude_globs": [],
-        "result_mode": "matches"
-    })
-    .to_string();
-    assert!(native_search_spec(&with_glob).is_none());
-
-    let absolute = serde_json::json!({
-        "pattern": "needle",
-        "path": "C:\\secret.txt",
-        "limit": 1,
-        "context_before": 0,
-        "context_after": 0,
-        "include_globs": [],
-        "exclude_globs": [],
-        "result_mode": "matches"
-    })
-    .to_string();
-    assert!(native_search_spec(&absolute).is_none());
 }
 
 #[test]
@@ -384,7 +230,7 @@ fn native_search_prefix_bounds_lines_bytes_and_utf8() {
         &reached,
     )
     .unwrap();
-    assert_eq!(captured.normalize_as_windows_for_test(100), "中�");
+    assert_eq!(captured.normalize_with_truncation(100).0, "中�");
     assert!(reached.load(Ordering::SeqCst));
     let input = format!("{}\nsecond\nthird", "x".repeat(8192));
     let captured = read_bounded_search_prefix(
@@ -478,51 +324,6 @@ fn exact_utf8_early_zero_exit_without_complete_stdin_fails_closed() {
         ShellCommandExecutionState::OutcomeUnknown,
         "a child that did not accept complete formatter stdin cannot claim success"
     );
-}
-
-#[cfg(windows)]
-#[test]
-fn internal_posix_runtime_uses_git_bash_stdin_with_powershell_configured() {
-    let cwd = tempfile::tempdir().unwrap();
-    let project_registry_dir = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let git_root = root.path().join("Git");
-    let git_cmd = git_root.join("cmd");
-    let git_bin = git_root.join("bin");
-    std::fs::create_dir_all(&git_cmd).unwrap();
-    std::fs::create_dir_all(&git_bin).unwrap();
-    compile_internal_posix_test_executable(&git_cmd.join("git.exe"));
-    compile_internal_posix_test_executable(&git_bin.join("bash.exe"));
-
-    let mut shell = ShellConfig {
-        program: "powershell.exe".to_string(),
-        dialect: Some(ShellDialect::PowerShell),
-        ..Default::default()
-    };
-    shell
-        .env
-        .insert("PATH".to_string(), git_cmd.to_string_lossy().into_owned());
-    let script =
-        "n=0\nwhile [ \"$n\" -lt 1 ]; do n=$((n + 1)); done\nprintf 'internal-posix-ok\\n'\n";
-    let result = (ShellExecutionContext {
-        generation: 1,
-        policy: &unrestricted_policy(),
-        shell: &shell,
-        project_registry_dir: project_registry_dir.path(),
-        cache: &PreparedShellProfileCache::default(),
-        cwd: Some(cwd.path().to_string_lossy().as_ref()),
-        timeout_secs: 10,
-        stop_requested: None,
-    })
-    .run_internal_posix_script(script);
-
-    assert_eq!(
-        result.execution_state,
-        ShellCommandExecutionState::Completed
-    );
-    assert_eq!(result.result.exit_code, Some(0));
-    assert_eq!(result.result.stdout.as_deref(), Some(script));
-    assert!(result.result.error.is_none());
 }
 
 #[cfg(unix)]
@@ -622,14 +423,9 @@ fn phase_f_bounded_raw_tail_aligns_complete_utf8_before_windows_decode() {
     assert_eq!(captured.encoding.leading_bom, LeadingBom::None);
     assert_eq!(captured.bytes, &bytes[aligned_offset..]);
     assert!(captured.bytes.len() <= max + RAW_TAIL_CAPTURE_ALLOWANCE);
-    assert!(
-        !crate::webcodex_runner::output_text::captured_windows_output_uses_oem_for_test(
-            &captured.bytes,
-            captured.encoding,
-        )
-    );
 
-    let normalized = captured.normalize_as_windows_for_test(max);
+    let (normalized, truncated) = captured.normalize_with_truncation(max);
+    assert!(truncated);
     assert!(normalized.len() <= max);
     assert!(std::str::from_utf8(normalized.as_bytes()).is_ok());
     assert!(normalized.starts_with("[output truncated]\n"));
@@ -705,41 +501,16 @@ fn phase_f_bounded_raw_tail_restores_utf8_bom_after_scalar_alignment() {
     assert_eq!(captured.bytes, expected);
     assert!(captured.bytes.len() <= max + RAW_TAIL_CAPTURE_ALLOWANCE);
 
-    let normalized = captured.normalize_as_windows_for_test(max);
+    let (normalized, truncated) = captured.normalize_with_truncation(max);
+    assert!(truncated);
     assert!(normalized.len() <= max);
     assert!(normalized.starts_with("[output truncated]\n"));
-    assert!(!normalized.contains('\u{feff}'));
     assert!(!normalized.contains('\u{fffd}'));
     let retained = normalized.strip_prefix("[output truncated]\n").unwrap();
     assert!(!retained.is_empty());
     assert!(text.ends_with(retained), "{retained:?}");
     assert!(retained.contains('中'));
     assert!(retained.contains('🙂'));
-}
-
-#[test]
-fn phase_f_invalid_full_stream_keeps_oem_classification_when_suffix_is_utf8() {
-    let max = 32;
-    let mut bytes = vec![0xFF];
-    bytes.extend(std::iter::repeat_n(b'x', 100));
-    let captured = read_bounded_pipe_tail(std::io::Cursor::new(bytes), max, "stderr").unwrap();
-    assert!(captured.raw_truncated);
-    assert_eq!(
-        captured.encoding,
-        CapturedOutputEncoding {
-            full_stream_utf8: FullStreamUtf8Validity::Invalid,
-            leading_bom: LeadingBom::None,
-        }
-    );
-    assert!(std::str::from_utf8(&captured.bytes).is_ok());
-    assert!(
-        crate::webcodex_runner::output_text::captured_windows_output_uses_oem_for_test(
-            &captured.bytes,
-            captured.encoding,
-        )
-    );
-    assert!(captured.bytes.len() <= max + RAW_TAIL_CAPTURE_ALLOWANCE);
-    assert!(captured.normalize_as_windows_for_test(max).len() <= max);
 }
 
 #[test]
@@ -811,9 +582,6 @@ fn phase_f_bounded_raw_tail_preserves_utf16_bom_and_unit_alignment() {
         read_bounded_pipe_tail(std::io::Cursor::new(surrogate_utf16), max, "stderr").unwrap();
     let first_retained_unit = u16::from_le_bytes([captured.bytes[2], captured.bytes[3]]);
     assert!((0xD800..=0xDBFF).contains(&first_retained_unit));
-    let normalized = captured.normalize_as_windows_for_test(max);
-    assert!(!normalized.contains('\u{fffd}'));
-    assert!(normalized.ends_with("🙂🙂🙂"));
 }
 
 #[test]
@@ -991,22 +759,6 @@ fn structured_process_supports_empty_args_and_bounded_stdin() {
     assert_eq!(with_stdin.result.stdout.as_deref(), Some(stdin));
 }
 
-#[cfg(windows)]
-#[test]
-fn structured_process_without_stdin_receives_eof_instead_of_runner_parent_lease() {
-    let cwd = tempfile::tempdir().unwrap();
-    let helper = process_argv_helper();
-    let result = run_direct_process(cwd.path(), &helper, &["stdin".to_string()], None, 10);
-    assert_eq!(
-        result.execution_state,
-        ShellCommandExecutionState::Completed,
-        "{:?}",
-        result.result
-    );
-    assert_eq!(result.result.exit_code, Some(0));
-    assert_eq!(result.result.stdout.as_deref(), Some(""));
-}
-
 #[test]
 fn structured_process_preserves_large_literal_argv_without_shell_parsing() {
     let cwd = tempfile::tempdir().unwrap();
@@ -1091,14 +843,6 @@ fn structured_script_continuously_drains_large_stdout_and_stderr() {
     policy.max_output_bytes = 16 * 1024;
     let stdout_payload = "x".repeat(4096);
     let stderr_payload = "y".repeat(4096);
-    #[cfg(windows)]
-    let (language, script) = (
-        ShellScriptLanguage::Powershell,
-        format!(
-            "$out = '{stdout_payload}'\n$err = '{stderr_payload}'\nfor ($i = 0; $i -lt 512; $i++) {{ [Console]::Out.Write($out); [Console]::Error.Write($err) }}\n"
-        ),
-    );
-    #[cfg(not(windows))]
     let (language, script) = (
         ShellScriptLanguage::Sh,
         format!(
@@ -1873,18 +1617,16 @@ fn powershell_plan_uses_ps1_file_and_never_command_text_mode() {
     let command = build_script_command(&plan, script_path, &args);
     assert_eq!(command.get_program(), OsStr::new("pwsh"));
     let actual = command.get_args().collect::<Vec<_>>();
-    let mut expected = vec![OsStr::new("-NoProfile"), OsStr::new("-NonInteractive")];
-    if cfg!(windows) {
-        expected.extend([OsStr::new("-ExecutionPolicy"), OsStr::new("Bypass")]);
-    }
-    expected.extend([
+    let expected = vec![
+        OsStr::new("-NoProfile"),
+        OsStr::new("-NonInteractive"),
         OsStr::new("-File"),
         script_path.as_os_str(),
         OsStr::new(""),
         OsStr::new("two words"),
         OsStr::new("$(literal)"),
         OsStr::new("; literal"),
-    ]);
+    ];
     assert_eq!(actual, expected);
     assert!(!actual.iter().any(|arg| {
         let arg = arg.to_string_lossy();
@@ -1913,7 +1655,7 @@ fn javascript_temp_file_uses_mjs_and_exact_script_bytes() {
 fn python_script_uses_runner_resolved_interpreter_and_py_file() {
     use std::ffi::OsStr;
     let temp = crate::tests::executable_tempdir();
-    let candidate = if cfg!(windows) { "python" } else { "python3" };
+    let candidate = "python3";
     let interpreter = temp
         .path()
         .join(format!("{candidate}{}", std::env::consts::EXE_SUFFIX));
@@ -2091,287 +1833,6 @@ stop_requested: None,
         .contains("two words"));
 }
 
-#[cfg(windows)]
-#[test]
-fn phase_f_windows_native_utf8_and_utf16_stdout_stderr_normalize() {
-    let cwd = tempfile::tempdir().unwrap();
-    let helper = process_argv_helper();
-
-    let utf8 = run_direct_process(
-        cwd.path(),
-        &helper,
-        &["windows-utf8-output".to_string()],
-        None,
-        10,
-    );
-    assert_eq!(utf8.execution_state, ShellCommandExecutionState::Completed);
-    assert_eq!(utf8.result.exit_code, Some(17));
-    assert_eq!(utf8.result.stdout.as_deref(), Some("UTF8 中文 🙂\n"));
-    assert_eq!(utf8.result.stderr.as_deref(), Some("UTF8 中文 🙂\n"));
-
-    let utf16 = run_direct_process(
-        cwd.path(),
-        &helper,
-        &["windows-utf16-output".to_string()],
-        None,
-        10,
-    );
-    assert_eq!(utf16.execution_state, ShellCommandExecutionState::Completed);
-    assert_eq!(utf16.result.exit_code, Some(0));
-    assert_eq!(utf16.result.stdout.as_deref(), Some("UTF16 中文 🙂\n"));
-    assert_eq!(utf16.result.stderr.as_deref(), Some("UTF16 中文 🙂\n"));
-}
-
-#[cfg(windows)]
-#[test]
-fn phase_f_windows_native_oem_stdout_stderr_use_active_oem_page() {
-    let cwd = tempfile::tempdir().unwrap();
-    let expected_path = cwd.path().join("expected.txt");
-    let result = run_direct_process(
-        cwd.path(),
-        &process_argv_helper(),
-        &[
-            "windows-oem-output".to_string(),
-            expected_path.to_string_lossy().into_owned(),
-        ],
-        None,
-        10,
-    );
-    let expected = std::fs::read_to_string(expected_path).unwrap();
-    assert!(!expected.is_ascii());
-    assert_eq!(
-        result.execution_state,
-        ShellCommandExecutionState::Completed
-    );
-    assert_eq!(result.result.exit_code, Some(23));
-    assert_eq!(result.result.stdout.as_deref(), Some(expected.as_str()));
-    assert_eq!(result.result.stderr.as_deref(), Some(expected.as_str()));
-    assert!(!result
-        .result
-        .stdout
-        .as_deref()
-        .unwrap_or_default()
-        .contains('\u{fffd}'));
-
-    let bounded_expected_path = cwd.path().join("bounded-expected.txt");
-    let project_registry_dir = tempfile::tempdir().unwrap();
-    let mut policy = unrestricted_policy();
-    policy.max_output_bytes = 64;
-    let bounded = (ShellExecutionContext {
-        generation: 1,
-        policy: &policy,
-        shell: &ShellConfig::default(),
-        project_registry_dir: project_registry_dir.path(),
-        cache: &PreparedShellProfileCache::default(),
-        cwd: Some(cwd.path().to_string_lossy().as_ref()),
-        timeout_secs: 10,
-        stop_requested: None,
-    })
-    .run_process(
-        &process_argv_helper().to_string_lossy(),
-        &[
-            "windows-oem-output".to_string(),
-            bounded_expected_path.to_string_lossy().into_owned(),
-            "1000".to_string(),
-        ],
-        None,
-        &[],
-        None,
-        None,
-    );
-    for output in [bounded.result.stdout, bounded.result.stderr] {
-        let output = output.unwrap();
-        assert!(output.len() <= policy.max_output_bytes);
-        assert!(output.starts_with("[output truncated]\n"), "{output:?}");
-        assert!(std::str::from_utf8(output.as_bytes()).is_ok());
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn phase_f_windows_powershell_shell_and_param_script_keep_semantics() {
-    let cwd = tempfile::tempdir().unwrap();
-    let shell = ShellConfig::default();
-    let shell_result = run_shell_impl(
-        &unrestricted_policy(),
-        &shell,
-        None,
-        Some(cwd.path().to_string_lossy().as_ref()),
-        "[Console]::Out.WriteLine('shell 中文 🙂'); [Console]::Error.WriteLine('error 中文 🙂'); exit 19",
-        None,
-        false,
-        None,
-        10,
-        None,
-    );
-    assert_eq!(
-        shell_result.execution_state,
-        ShellCommandExecutionState::Completed
-    );
-    assert_eq!(shell_result.result.exit_code, Some(19));
-    assert_eq!(
-        shell_result.result.stdout.as_deref(),
-        Some("shell 中文 🙂\n")
-    );
-    assert_eq!(
-        shell_result.result.stderr.as_deref(),
-        Some("error 中文 🙂\n")
-    );
-
-    let script_result = run_direct_script(
-        cwd.path(),
-        ShellScriptLanguage::Powershell,
-        "param([string]$Value)\n\
-         $out = [Text.Encoding]::UTF8.GetBytes('script ' + $Value + \"`n\")\n\
-         [Console]::OpenStandardOutput().Write($out, 0, $out.Length)\n\
-         $err = [Text.Encoding]::UTF8.GetBytes('script-error ' + $Value + \"`n\")\n\
-         [Console]::OpenStandardError().Write($err, 0, $err.Length)"
-            .to_string(),
-        vec!["中文 🙂".to_string()],
-        None,
-        10,
-    );
-    assert_eq!(
-        script_result.execution_state,
-        ShellCommandExecutionState::Completed
-    );
-    assert_eq!(script_result.result.exit_code, Some(0));
-    assert_eq!(
-        script_result.result.stdout.as_deref(),
-        Some("script 中文 🙂\n")
-    );
-    assert_eq!(
-        script_result.result.stderr.as_deref(),
-        Some("script-error 中文 🙂\n")
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn phase_f_windows_timeout_retains_unicode_and_runs_child_once() {
-    let cwd = tempfile::tempdir().unwrap();
-    let marker = cwd.path().join("execution-marker");
-    let result = run_direct_process(
-        cwd.path(),
-        &process_argv_helper(),
-        &[
-            "windows-mark-output-sleep".to_string(),
-            marker.to_string_lossy().into_owned(),
-            "10000".to_string(),
-        ],
-        None,
-        1,
-    );
-    assert_eq!(result.execution_state, ShellCommandExecutionState::TimedOut);
-    assert_eq!(result.result.exit_code, Some(-1));
-    assert!(result
-        .result
-        .stdout
-        .as_deref()
-        .unwrap_or_default()
-        .contains("partial 中文 🙂\n"));
-    assert!(result
-        .result
-        .stderr
-        .as_deref()
-        .unwrap_or_default()
-        .contains("partial 中文 🙂\n"));
-    assert_eq!(std::fs::read_to_string(marker).unwrap().lines().count(), 1);
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_run_process_preserves_native_argv_and_rejects_unsafe_batch_argv() {
-    let temp = tempfile::tempdir().unwrap();
-    let native = temp.path().join("native.exe");
-    std::fs::write(&native, b"MZ").unwrap();
-    let args = vec![
-        "space value".to_string(),
-        "\"quotes\"".to_string(),
-        r"backslash\\".to_string(),
-        "&|;".to_string(),
-    ];
-
-    let command = configured_process_command(
-        &ShellConfig::default(),
-        None,
-        &native.to_string_lossy(),
-        &args,
-        Some(temp.path()),
-    )
-    .unwrap();
-    assert_eq!(command.get_program(), native.as_os_str());
-    assert_eq!(
-        command.get_args().collect::<Vec<_>>(),
-        args.iter().map(OsStr::new).collect::<Vec<_>>()
-    );
-
-    let marker = temp.path().join("batch-started");
-    let batch = temp.path().join("script.cmd");
-    std::fs::write(
-        &batch,
-        format!("@echo off\r\ncopy nul \"{}\"\r\n", marker.display()),
-    )
-    .unwrap();
-    let shell = ShellConfig {
-        env: HashMap::from([("PATH".into(), temp.path().to_string_lossy().into_owned())]),
-        ..ShellConfig::default()
-    };
-    let resolved =
-        configured_process_command(&shell, None, "script", &["test".into()], Some(temp.path()))
-            .unwrap();
-    assert!(Path::new(resolved.get_program()).ends_with("cmd.exe"));
-    let batch_result = run_direct_process(temp.path(), &batch, &args, None, 10);
-    assert_eq!(
-        batch_result.execution_state,
-        ShellCommandExecutionState::NotStarted
-    );
-    let batch_error = batch_result.result.error.as_deref().unwrap_or_default();
-    assert!(batch_error.contains("invalid_arguments"), "{batch_error}");
-    assert!(batch_error.contains("native runtime"), "{batch_error}");
-    assert!(
-        !marker.exists(),
-        "run_process must reject Batch before child spawn"
-    );
-
-    let unsupported = temp.path().join("script.vbs");
-    std::fs::write(&unsupported, b"WScript.Echo 1\r\n").unwrap();
-    let unsupported_result = run_direct_process(temp.path(), &unsupported, &[], None, 10);
-    assert_eq!(
-        unsupported_result.execution_state,
-        ShellCommandExecutionState::NotStarted
-    );
-    assert!(unsupported_result
-        .result
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("unsupported Windows extension"));
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_batch_shim_forwards_supported_argv_to_native_child() {
-    let temp = tempfile::tempdir().unwrap();
-    let batch = temp.path().join("package shim.cmd");
-    std::fs::write(
-        &batch,
-        format!(
-            "@echo off\r\n\"{}\" %*\r\n",
-            process_argv_helper().display()
-        ),
-    )
-    .unwrap();
-    let args = ["argv", "space value", "&", "|", "(value)", ""].map(String::from);
-    let result = run_direct_process(temp.path(), &batch, &args, None, 10);
-    assert_eq!(result.result.exit_code, Some(0), "{:?}", result.result);
-    let expected = args[1..]
-        .iter()
-        .map(|arg| format!("{}:{arg}\n", arg.len()))
-        .collect::<String>();
-    assert_eq!(result.result.stdout.as_deref(), Some(expected.as_str()));
-}
-
 #[test]
 fn execution_environment_inherits_path_filters_credentials_and_honors_overrides() {
     let temp = tempfile::tempdir().unwrap();
@@ -2435,7 +1896,6 @@ fn isolated_environment_is_explicit_and_does_not_inherit_user_path() {
     let env = base_shell_env(&shell, &ShellProfileConfig::default()).unwrap();
     assert!(!env.contains_key("HOME"));
     assert!(!env.contains_key("USERPROFILE"));
-    #[cfg(not(windows))]
     assert_eq!(
         env_lookup(&env, "PATH").map(String::as_str),
         Some("/usr/bin:/bin")

@@ -36,7 +36,6 @@ pub struct LaunchRequest<'a> {
     pub target: unified::InstallerTarget,
     pub installer_sha256: &'a str,
     pub environment_root: &'a std::path::Path,
-    pub windows_handoff: Option<&'a super::WindowsHandoff>,
 }
 pub trait LaunchAdapter: Send + Sync {
     fn supported(&self, target: unified::InstallerTarget) -> bool;
@@ -227,7 +226,6 @@ impl UpdateManager {
                     target,
                     installer_sha256: &entry.sha256,
                     environment_root: store.root(),
-                    windows_handoff: None,
                 })
                 .await;
             match outcome {
@@ -241,52 +239,7 @@ impl UpdateManager {
                 }
             }
         }
-        #[cfg(windows)]
-        {
-            // The verified *outer* NSIS bootstrap owns canonical extraction,
-            // preflight/prepare, inner package invocation, finish and rollback.
-            // Desktop must not duplicate a weaker preflight from the bare .exe.
-            if !release.source.supports_guarded_windows_handoff() {
-                return Err(UpdateError::GuardedHandoffUnavailable);
-            }
-            let handoff = super::WindowsHandoff::create(&target_cache, target_identity)?;
-            self.remember_pending(cache, context)?;
-            let receipt = store.root().join("upgrade-prepared.json");
-            match adapter
-                .launch(LaunchRequest {
-                    cli: &context.binaries.cli,
-                    receipt: &receipt,
-                    candidate: store.root(),
-                    installer: &package,
-                    version,
-                    operation_id: "",
-                    target,
-                    installer_sha256: &entry.sha256,
-                    environment_root: store.root(),
-                    windows_handoff: Some(&handoff),
-                })
-                .await
-            {
-                LaunchOutcome::StartedWithOperation(operation_id) => {
-                    self.change(|state| {
-                        if let Some(pending) = &mut state.pending {
-                            pending.operation_id = Some(operation_id.clone());
-                        }
-                    });
-                    self.persist(cache)?;
-                    handoff.accept_prepared(&operation_id)?;
-                    self.handed_off(cache)
-                }
-                LaunchOutcome::Started => Err(UpdateError::RecoveryRequired),
-                LaunchOutcome::NotStarted(error) => {
-                    self.change(|state| state.pending = None);
-                    self.persist(cache)?;
-                    Err(error)
-                }
-                LaunchOutcome::Unknown => Err(UpdateError::RecoveryRequired),
-            }
-        }
-        #[cfg(not(any(unix, windows)))]
+        #[cfg(not(unix))]
         {
             let _ = package;
             Err(UpdateError::UnsupportedPlatform)

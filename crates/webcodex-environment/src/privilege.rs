@@ -166,57 +166,17 @@ fn apply(
     credential: Option<&ServiceCredential>,
     project: Option<&Path>,
 ) -> SetupResultValue<ServiceStatus> {
-    #[cfg(windows)]
-    let prompted = if matches!(
-        operation,
-        ServiceOperation::PrepareRunner
-            | ServiceOperation::Install
-            | ServiceOperation::UpdateCredential
-    ) && spec.scope.is_system()
-        && matches!(spec.account, ServiceAccount::SystemUser { .. })
-        && credential.is_none()
-        && (operation == ServiceOperation::UpdateCredential
-            || !ServiceManager::inspect(spec)
-                .map_err(service_error)?
-                .installed)
-    {
-        Some(prompt_windows_credential(spec)?)
-    } else {
-        None
-    };
-    #[cfg(windows)]
-    let credential = credential.or(prompted.as_ref());
-    #[cfg(windows)]
-    if let Some(credential) = credential {
-        ServiceManager::preflight(spec).map_err(service_error)?;
-        ServiceManager::validate_credential(spec, credential, project).map_err(service_error)?;
-    }
-    #[cfg(not(windows))]
     let _ = project;
 
     match operation {
-        ServiceOperation::PrepareRunner => {
-            #[cfg(windows)]
-            {
-                ServiceManager::prepare_runner(spec, credential).map_err(service_error)
-            }
-            #[cfg(not(windows))]
-            {
-                Err(SetupDiagnostic::new(
-                    "unsupported_operation",
-                    "Account provisioning is a Windows SCM operation",
-                    "Install the platform service through setup",
-                ))
-            }
-        }
+        ServiceOperation::PrepareRunner => Err(SetupDiagnostic::new(
+            "unsupported_operation",
+            "Account provisioning is a Windows SCM operation",
+            "Install the platform service through setup",
+        )),
         ServiceOperation::Install => {
             let status = ServiceManager::install(spec, credential).map_err(service_error)?;
-            #[cfg(windows)]
-            if spec.component != Component::Runner {
-                crate::service::grant_service_directory(spec, &spec.working_directory)
-                    .map_err(service_error)?;
-            }
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(target_os = "macos")]
             if spec.component == Component::Runner && spec.scope.is_system() {
                 let dir = spec
                     .args
@@ -239,7 +199,7 @@ fn apply(
                     "Stop this component explicitly, then retry",
                 ));
             }
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(target_os = "macos")]
             if spec.component == Component::Runner && spec.scope.is_system() {
                 let dir = spec
                     .args
@@ -254,7 +214,7 @@ fn apply(
             let credential = credential.ok_or_else(|| {
                 SetupDiagnostic::new(
                     "service_credential_required",
-                    "A Windows service account credential is required",
+                    "A service account credential is required",
                     "Update the service credential through the native credential prompt",
                 )
             })?;
@@ -305,18 +265,6 @@ pub fn run_privileged_service_request(
     verify_request_owner(&request_file, requester)?;
     if let Some(request) = &service {
         verify_requester(&request_file, request)?;
-    }
-    #[cfg(windows)]
-    {
-        if crate::storage::windows_path_owner(request_path)? != requester.identity
-            || crate::storage::windows_path_owner(response_path)? != requester.identity
-        {
-            return Err(SetupDiagnostic::io());
-        }
-        crate::runtime_entry::validate_windows_env_acl(request_path)
-            .map_err(|_| SetupDiagnostic::io())?;
-        crate::runtime_entry::validate_windows_env_acl(response_path)
-            .map_err(|_| SetupDiagnostic::io())?;
     }
     let mut response = open_exchange(response_path, true)?;
     #[cfg(unix)]
@@ -371,13 +319,6 @@ fn open_exchange(path: &Path, write: bool) -> SetupResultValue<std::fs::File> {
         let metadata = std::fs::symlink_metadata(ancestor).map_err(|_| SetupDiagnostic::io())?;
         if metadata.is_symlink() {
             return Err(SetupDiagnostic::io());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err(SetupDiagnostic::io());
-            }
         }
     }
     let mut options = std::fs::OpenOptions::new();
@@ -471,36 +412,9 @@ fn elevated() -> SetupResultValue<bool> {
     {
         Ok(unsafe { libc::geteuid() } == 0)
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        use windows_sys::Win32::{
-            Foundation::CloseHandle,
-            Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
-            System::Threading::{GetCurrentProcess, OpenProcessToken},
-        };
-        let mut handle = std::ptr::null_mut();
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) } == 0 {
-            return Err(elevation_required());
-        }
-        let mut value = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut length = 0;
-        let ok = unsafe {
-            GetTokenInformation(
-                handle,
-                TokenElevation,
-                (&mut value as *mut TOKEN_ELEVATION).cast(),
-                std::mem::size_of_val(&value) as u32,
-                &mut length,
-            )
-        };
-        unsafe {
-            CloseHandle(handle);
-        }
-        if ok == 0 {
-            Err(elevation_required())
-        } else {
-            Ok(value.TokenIsElevated != 0)
-        }
+        Err(elevation_required())
     }
 }
 
@@ -557,191 +471,9 @@ async fn elevate(cli: &Path, request: &Path, response: &Path) -> SetupResultValu
             Err(elevation_required())
         }
     }
-    #[cfg(windows)]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let cli = cli.to_path_buf();
-        let request = request.to_path_buf();
-        let response = response.to_path_buf();
-        tokio::task::spawn_blocking(move || elevate_windows(&cli, &request, &response))
-            .await
-            .map_err(|_| elevation_required())?
-    }
-}
-
-#[cfg(windows)]
-fn elevate_windows(cli: &Path, request: &Path, response: &Path) -> SetupResultValue<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, WAIT_OBJECT_0},
-        System::Threading::{GetExitCodeProcess, WaitForSingleObject},
-        UI::{
-            Shell::{
-                ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-            },
-            WindowsAndMessaging::SW_SHOWNORMAL,
-        },
-    };
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<u16>>()
-    };
-    let program = wide(cli);
-    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
-    let quote = |value: &Path| -> SetupResultValue<String> {
-        let value = value.to_str().ok_or_else(SetupDiagnostic::io)?;
-        if value.contains(['"', '\0', '\r', '\n']) {
-            return Err(SetupDiagnostic::io());
-        }
-        Ok(format!("\"{}\"", value.trim_end_matches('\\')))
-    };
-    let parameters: Vec<u16> = format!(
-        "environment __service-operation {} {}",
-        quote(request)?,
-        quote(response)?
-    )
-    .encode_utf16()
-    .chain(Some(0))
-    .collect();
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = std::mem::size_of_val(&info) as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = program.as_ptr();
-    info.lpParameters = parameters.as_ptr();
-    info.nShow = SW_SHOWNORMAL;
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err(elevation_required());
-    }
-    let waited = unsafe { WaitForSingleObject(info.hProcess, 600_000) };
-    let mut code = 1;
-    unsafe {
-        GetExitCodeProcess(info.hProcess, &mut code);
-        CloseHandle(info.hProcess);
-    }
-    if waited == WAIT_OBJECT_0 && code == 0 {
-        Ok(())
-    } else {
+        let _ = (cli, request, response);
         Err(elevation_required())
     }
-}
-
-#[cfg(windows)]
-fn prompt_windows_credential(spec: &ServiceSpec) -> SetupResultValue<ServiceCredential> {
-    use std::io::IsTerminal;
-    use windows_sys::Win32::Security::Credentials::*;
-    if std::io::stdin().is_terminal() {
-        return prompt_windows_console_credential(spec);
-    }
-    let ServiceAccount::SystemUser { name, .. } = &spec.account else {
-        return Err(elevation_required());
-    };
-    let mut username = vec![0u16; 514];
-    let mut password = vec![0u16; 257];
-    let name_wide: Vec<u16> = name.encode_utf16().collect();
-    if name_wide.len() >= username.len() {
-        return Err(SetupDiagnostic::io());
-    }
-    username[..name_wide.len()].copy_from_slice(&name_wide);
-    let target: Vec<u16> = "WebCodex Runner service\0".encode_utf16().collect();
-    let mut save = 0;
-    let result = unsafe {
-        CredUIPromptForCredentialsW(
-            std::ptr::null(),
-            target.as_ptr(),
-            std::ptr::null(),
-            0,
-            username.as_mut_ptr(),
-            username.len() as u32,
-            password.as_mut_ptr(),
-            password.len() as u32,
-            &mut save,
-            CREDUI_FLAGS_GENERIC_CREDENTIALS
-                | CREDUI_FLAGS_DO_NOT_PERSIST
-                | CREDUI_FLAGS_ALWAYS_SHOW_UI
-                | CREDUI_FLAGS_KEEP_USERNAME,
-        )
-    };
-    if result != 0 {
-        password.fill(0);
-        return Err(SetupDiagnostic::new("service_credential_required", "Windows service login credentials were not supplied", "Use the project user's account password; a Windows Hello PIN is not a service password"));
-    }
-    let supplied = String::from_utf16_lossy(
-        &username[..username
-            .iter()
-            .position(|n| *n == 0)
-            .unwrap_or(username.len())],
-    );
-    if !supplied.eq_ignore_ascii_case(name) {
-        password.fill(0);
-        return Err(SetupDiagnostic::new(
-            "service_owner_conflict",
-            "The credential prompt selected another account",
-            "Use the project owner's Windows account",
-        ));
-    }
-    let secret = Secret::new(String::from_utf16_lossy(
-        &password[..password
-            .iter()
-            .position(|n| *n == 0)
-            .unwrap_or(password.len())],
-    ));
-    password.fill(0);
-    Ok(ServiceCredential::from_password(secret.expose()))
-}
-
-#[cfg(windows)]
-fn prompt_windows_console_credential(spec: &ServiceSpec) -> SetupResultValue<ServiceCredential> {
-    use std::io::{BufRead, Write};
-    use windows_sys::Win32::System::Console::{
-        GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
-    };
-    let ServiceAccount::SystemUser { name, .. } = &spec.account else {
-        return Err(elevation_required());
-    };
-    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-    let mut mode = 0;
-    if unsafe { GetConsoleMode(input, &mut mode) } == 0
-        || unsafe { SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT) } == 0
-    {
-        return Err(SetupDiagnostic::new(
-            "service_credential_input",
-            "Secure console credential input is unavailable",
-            "Configure this Runner from Desktop's native credential prompt",
-        ));
-    }
-    struct Restore(windows_sys::Win32::Foundation::HANDLE, u32);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            unsafe {
-                SetConsoleMode(self.0, self.1);
-            }
-            eprintln!();
-        }
-    }
-    let _restore = Restore(input, mode);
-    eprint!("Windows service password for {name} (not a Hello PIN): ");
-    std::io::stderr()
-        .flush()
-        .map_err(|_| SetupDiagnostic::io())?;
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take(8193)
-        .read_until(b'\n', &mut bytes)
-        .map_err(|_| SetupDiagnostic::io())?;
-    if bytes.len() > 8192 {
-        return Err(SetupDiagnostic::io());
-    }
-    let value = String::from_utf8(bytes).map_err(|_| SetupDiagnostic::io())?;
-    let secret = Secret::new(value.trim_end_matches(['\r', '\n']).to_owned());
-    if secret.expose().is_empty() {
-        return Err(SetupDiagnostic::new(
-            "service_credential_required",
-            "A service account password is required",
-            "Windows Hello PIN cannot be used for a persistent service",
-        ));
-    }
-    Ok(ServiceCredential::from_password(secret.expose()))
 }

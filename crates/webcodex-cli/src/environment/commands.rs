@@ -1,7 +1,7 @@
 //! Parsed commands with only the options needed by their execution path.
 //!
-//! Setup, provider configuration and installer authorization retain their current
-//! adapter while command families migrate. No raw Input reaches these handlers.
+//! Setup and installer authorization retain their current adapter while command
+//! families migrate. No raw Input reaches these handlers.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -26,19 +26,9 @@ pub(super) struct EnvironmentOptions {
     pub(super) json: bool,
 }
 
-pub(super) struct ExplicitTunnel {
-    pub(super) directory: PathBuf,
-    pub(super) profile: String,
-    pub(super) json: bool,
-}
-
 pub(super) enum ServiceTarget {
     Server,
     Runner,
-    Tunnel {
-        profile: String,
-        expected_revision: Option<u64>,
-    },
 }
 
 pub(super) struct ServiceCommand {
@@ -49,16 +39,6 @@ pub(super) struct ServiceCommand {
 
 pub(super) enum ControlCommand {
     Service(ServiceCommand),
-    DiagnoseTunnel(ExplicitTunnel),
-    RecoverTunnel {
-        target: ExplicitTunnel,
-        request: TunnelRecoveryRequest,
-    },
-    SetTunnelHost {
-        environment: EnvironmentOptions,
-        profile: String,
-        mode: TunnelHostMode,
-    },
 }
 
 // Reuse the options recorded by the lexical parser; do not rescan argv or
@@ -71,28 +51,8 @@ pub(super) fn validate_options(input: &Input, options: &BTreeSet<&str>) -> Resul
             "paths and backup-manifest accept only --environment-dir and --json",
         ),
         "start" | "stop" | "restart" | "repair-credential" | "uninstall-service" => (
-            &["--environment-dir", "--json", "--profile", "--expected-revision"],
-            "Service control accepts only a component, --profile, --expected-revision, --environment-dir and --json",
-        ),
-        "tunnel-host" => (
-            &["--environment-dir", "--json", "--host"],
-            "tunnel-host accepts only PROFILE, --host, --environment-dir and --json",
-        ),
-        "tunnel-diagnose" => (
             &["--environment-dir", "--json"],
-            "tunnel-diagnose accepts only PROFILE, --environment-dir and --json",
-        ),
-        "recover-tunnel" => (
-            &[
-                "--environment-dir",
-                "--json",
-                "--apply",
-                "--accept-uncertain-effects",
-                "--expected-environment-id",
-                "--expected-revision",
-                "--expected-run-id",
-            ],
-            "recover-tunnel accepts only PROFILE, --environment-dir, --json and its recovery confirmation options",
+            "Service control accepts only a component, --environment-dir and --json",
         ),
         _ => return Ok(()),
     };
@@ -117,16 +77,9 @@ pub(super) fn parse(args: &[String]) -> Result<Command, String> {
         }),
         "start" | "stop" | "restart" | "repair-credential" | "uninstall-service" => {
             let target = match input.operand.as_deref() {
-                Some("server") if input.profile.is_none() => ServiceTarget::Server,
-                Some("runner") if input.profile.is_none() => ServiceTarget::Runner,
-                Some("server" | "runner") => {
-                    return Err("--profile identifies a Tunnel profile".into())
-                }
-                Some("tunnel") => ServiceTarget::Tunnel {
-                    profile: input.profile.unwrap_or_else(|| "default".into()),
-                    expected_revision: input.expected_revision,
-                },
-                _ => return Err("Specify server, runner or tunnel".into()),
+                Some("server") => ServiceTarget::Server,
+                Some("runner") => ServiceTarget::Runner,
+                _ => return Err("Specify server or runner".into()),
             };
             let operation = match input.command.as_str() {
                 "start" => ServiceOperation::Start,
@@ -144,45 +97,6 @@ pub(super) fn parse(args: &[String]) -> Result<Command, String> {
                 operation,
             }))
         }
-        "tunnel-host" => Command::Control(ControlCommand::SetTunnelHost {
-            environment: EnvironmentOptions {
-                directory: input.directory,
-                json: input.json,
-            },
-            profile: input.operand.ok_or("Specify an exact Tunnel profile")?,
-            mode: input
-                .tunnel_host
-                .ok_or("Specify --host embedded or standalone")?,
-        }),
-        "tunnel-diagnose" => Command::Control(ControlCommand::DiagnoseTunnel(ExplicitTunnel {
-            directory: input
-                .directory
-                .ok_or("tunnel-diagnose requires an explicit PROFILE and --environment-dir PATH")?,
-            profile: input
-                .operand
-                .ok_or("tunnel-diagnose requires an explicit PROFILE and --environment-dir PATH")?,
-            json: input.json,
-        })),
-        "recover-tunnel" => Command::Control(ControlCommand::RecoverTunnel {
-            target: ExplicitTunnel {
-                directory: input
-                    .directory
-                    .ok_or("recover-tunnel requires PROFILE and --environment-dir PATH")?,
-                profile: input
-                    .operand
-                    .ok_or("recover-tunnel requires PROFILE and --environment-dir PATH")?,
-                json: input.json,
-            },
-            // This remains the authoritative Core request. The lexical boundary
-            // retains its existing apply, confirmation and exact run-ID checks.
-            request: TunnelRecoveryRequest {
-                apply: input.apply_recovery,
-                accept_uncertain_effects: input.accept_uncertain_effects,
-                expected_revision: input.expected_revision,
-                expected_environment_id: input.expected_environment_id,
-                expected_run_id: input.expected_run_id,
-            },
-        }),
         _ => Command::Other(Box::new(input)),
     })
 }
@@ -242,83 +156,24 @@ impl EnvironmentOptions {
     }
 }
 
-impl ExplicitTunnel {
-    fn open_existing(&self) -> Result<EnvironmentStore, String> {
-        EnvironmentStore::open_existing(absolute(&self.directory)?)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Selected Environment is no longer available".into())
-    }
-}
-
 impl ServiceCommand {
     async fn run(self) -> Result<String, String> {
         let store = self.environment.open()?;
         let backend = NativeEnvironment::new().map_err(|error| error.to_string())?;
         let operation = self.operation;
         let status = match self.target {
-                ServiceTarget::Tunnel { profile, expected_revision } => {
-                let profile = profile.as_str();
-                let environment_id = store
-                    .load_environment()
-                    .map_err(|error| error.to_string())?
-                    .ok_or("No saved environment is available")?
-                    .environment_id;
-                let saved = tunnel_profiles(&store)
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .find(|entry| entry.profile_id == profile);
-                if saved
-                    .as_ref()
-                    .is_some_and(|entry| entry.provider != TunnelProvider::Openai)
-                {
-                    if expected_revision.is_some_and(|revision| saved.as_ref().is_none_or(|entry| entry.revision != revision)) {
-                        return Err("The Cloudflare profile changed; reload it before controlling its service".into());
-                    }
-                    if saved
-                        .as_ref()
-                        .is_some_and(|entry| entry.host_mode == TunnelHostMode::Embedded)
-                        && matches!(operation, ServiceOperation::Start | ServiceOperation::Stop)
-                    {
-                        return cloudflare::run_profile_action(
-                            &store,
-                            &backend,
-                            profile,
-                            if operation == ServiceOperation::Start {
-                                "start"
-                            } else {
-                                "stop"
-                            },
-                            expected_revision,
-                            self.environment.json,
-                        )
-                        .await;
-                    }
-                    let observed = cloudflare_tunnel_profile(&store, profile)
-                        .map_err(|error| error.to_string())?;
-                    if saved.as_ref().is_none_or(|entry| {
-                        entry.revision != observed.revision
-                            || entry.provider != observed.provider
-                            || entry.host_mode != observed.host_mode
-                            || entry.effective_configuration_id().as_deref()
-                                != Some(observed.configuration_id.as_str())
-                    }) {
-                        return Err("The Cloudflare profile changed; reload it before controlling its service".into());
-                    }
-                    backend
-                        .control_cloudflare_tunnel(&store, &environment_id, &observed, operation)
-                        .await
-                } else if operation == ServiceOperation::Start {
-                    backend.configure_tunnel(&store, profile, None).await
-                } else {
-                    backend
-                        .control_tunnel(&store, profile, operation)
-                        .await
-                }
-                }
-                ServiceTarget::Server => backend.control_service(&store, service::Component::Server, operation).await,
-                ServiceTarget::Runner => backend.control_service(&store, service::Component::Runner, operation).await,
+            ServiceTarget::Server => {
+                backend
+                    .control_service(&store, service::Component::Server, operation)
+                    .await
             }
-            .map_err(|e| e.to_string())?;
+            ServiceTarget::Runner => {
+                backend
+                    .control_service(&store, service::Component::Runner, operation)
+                    .await
+            }
+        }
+        .map_err(|e| e.to_string())?;
         if self.environment.json {
             serde_json::to_string_pretty(&status)
                 .map_err(|_| "Could not encode service status".into())
@@ -332,61 +187,6 @@ impl ControlCommand {
     pub(super) async fn run(self) -> Result<String, String> {
         match self {
             Self::Service(command) => command.run().await,
-            Self::SetTunnelHost {
-                environment,
-                profile,
-                mode,
-            } => {
-                let store = environment.open()?;
-                let backend = NativeEnvironment::new().map_err(|error| error.to_string())?;
-                backend
-                    .set_tunnel_host(&store, &profile, mode)
-                    .map_err(|error| error.to_string())?;
-                if environment.json {
-                    Ok(serde_json::json!({"profile_id":profile,"host_mode":mode,"restart_required":true}).to_string())
-                } else {
-                    Ok(format!(
-                        "{profile}: host={mode:?}; start the selected owner explicitly"
-                    ))
-                }
-            }
-            Self::RecoverTunnel { target, request } => {
-                let store = target.open_existing()?;
-                let backend = NativeEnvironment::new().map_err(|error| error.to_string())?;
-                let status = backend
-                    .recover_tunnel(&store, &target.profile, request)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if target.json {
-                    serde_json::to_string_pretty(&status)
-                        .map_err(|_| "Could not encode recovery diagnosis".into())
-                } else {
-                    Ok(format!(
-                        "{}: {}; Environment={}, revision={}, run={}\n{}",
-                        status.profile_id,
-                        status.status,
-                        status.environment_id.as_deref().unwrap_or("unconfigured"),
-                        status.revision,
-                        status.run_id.as_deref().unwrap_or("unavailable"),
-                        status.next_action
-                    ))
-                }
-            }
-            Self::DiagnoseTunnel(target) => {
-                let store = target.open_existing()?;
-                let backend = NativeEnvironment::new().map_err(|error| error.to_string())?;
-                let status = backend
-                    .diagnose_tunnel(&store, &target.profile)
-                    .map_err(|e| e.to_string())?;
-                if target.json {
-                    serde_json::to_string_pretty(&status)
-                        .map_err(|_| "Could not encode Tunnel diagnostics".into())
-                } else {
-                    Ok(format!("{}: observed state={:?}, readiness={}, tunnel_ready={}, local_mcp_ready={}, diagnostic={}\n{}",
-                status.profile_id, status.observed_state, status.readiness_status, status.tunnel_ready, status.local_mcp_ready,
-                status.diagnostic.as_deref().unwrap_or("none"), status.next_action))
-                }
-            }
         }
     }
 }

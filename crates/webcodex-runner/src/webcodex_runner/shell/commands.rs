@@ -210,32 +210,8 @@ pub(super) fn resolve_process_program(
     program: &str,
     cwd: Option<&Path>,
 ) -> Result<OsString, String> {
-    #[cfg(windows)]
-    {
-        let path = configured_process_path(shell, profile)?;
-        let program_path = Path::new(program);
-        let resolved_input = if !program_path.is_absolute() && program_path.components().count() > 1
-        {
-            cwd.map(|cwd| cwd.join(program_path))
-                .unwrap_or_else(|| program_path.to_path_buf())
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            program.to_string()
-        };
-        match crate::webcodex_runner::util::resolve_program_in_path(&resolved_input, &path) {
-            Some(crate::webcodex_runner::util::ResolvedProgram::Native(path)) => Ok(path.into_os_string()),
-            Some(crate::webcodex_runner::util::ResolvedProgram::Batch(path)) => Ok(path.into_os_string()),
-            None => Err(format!(
-                "structured process executable is unavailable or has an unsupported Windows extension: {program}"
-            )),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (shell, profile, cwd);
-        Ok(OsString::from(program))
-    }
+    let _ = (shell, profile, cwd);
+    Ok(OsString::from(program))
 }
 
 pub(super) fn configured_process_path(

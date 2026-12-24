@@ -160,21 +160,7 @@ fn package_layout(target: InstallerTarget, executable: &Path, runtime: &Path) ->
             && runtime == Path::new("/usr/lib/webcodex/webcodex-runtime")
             && provenance.is_file()
     }
-    #[cfg(windows)]
-    {
-        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-        let installed = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(
-                "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\WebCodex Desktop",
-            )
-            .and_then(|key| key.get_value::<String, _>("InstallLocation"))
-            .ok()
-            .and_then(|value| PathBuf::from(value.trim_matches('"')).canonicalize().ok());
-        installed.is_some_and(|root| {
-            executable == root.join("WebCodex.exe") && runtime == root.join("webcodex-runtime")
-        })
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (executable, runtime);
         false
@@ -551,20 +537,7 @@ pub fn installed_desktop_path(target: InstallerTarget) -> Option<PathBuf> {
             "/Applications/WebCodex Desktop.app/Contents/MacOS/WebCodex",
         ))
     }
-    #[cfg(windows)]
-    {
-        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-        let _ = target;
-        RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(
-                "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\WebCodex Desktop",
-            )
-            .and_then(|key| key.get_value::<String, _>("InstallLocation"))
-            .ok()
-            .and_then(|root| PathBuf::from(root.trim_matches('"')).canonicalize().ok())
-            .map(|root| root.join("WebCodex.exe"))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = target;
         None
@@ -582,8 +555,6 @@ pub async fn probe_installed_build(path: &Path, binary: &str) -> UpdateResult<Ma
         return Err(UpdateError::ProvenanceFailed);
     }
     let mut command = tokio::process::Command::new(path);
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     command
         .arg("--build-info-json")
         .stdin(std::process::Stdio::null())

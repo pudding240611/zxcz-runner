@@ -1,9 +1,6 @@
 pub(crate) fn usage() -> &'static str {
     "Usage: webcodex [COMMAND]\n\n\
 Unified command-line interface for WebCodex.\n\n\
-Quick trial:\n\
-  share                         Temporarily share one project; ends when the command exits\n\
-  (no command)                  Interactive Git repo shortcut for `share` on Linux/macOS\n\n\
 Daily self-hosted setup:\n\
   environment configure         Create or join an environment; optionally select local projects\n\
   environment add-project       Add a project using this machine's existing Runner identity\n\
@@ -11,21 +8,13 @@ Daily self-hosted setup:\n\
   See `webcodex environment --help` for services, invitations, recovery and upgrades.\n\n\
 Advanced component commands:\n\
   server                        Configure and operate the Server\n\
-  controller                    CLI/TUI management for Server, Runner, and Tunnel\n\
+  controller                    CLI/TUI management for Server and Runner\n\
   pairing create                Create a one-time login code\n\
   login                         Log the project machine in with that code\n\
   project register              Add an existing project for a stopped/legacy Runner\n\
   project activate              Activate an existing project on the current Runner\n\
   runner                        Configure and operate the Runner\n\
   See `webcodex server --help` and `webcodex runner --help` for full lifecycle commands.\n\n\
-Existing Server:\n\
-  connect                       Connect the current project to an existing Server\n\n\
-Project / diagnostics:\n\
-  status                        Show concise project coding readiness\n\
-  doctor                        Diagnose project readiness\n\
-  setup                         Configure the current Git project without starting it\n\
-  run                           Run the project-bound Server and Runner locally\n\
-  disconnect                    Disconnect a local project from its hosted Server\n\
 Account:\n\
   auth status                   Show login status\n\
   logout                        Remove this device's credentials\n\n\
@@ -42,14 +31,14 @@ Options:\n\
 
 pub(crate) fn controller_usage() -> &'static str {
     "Usage: webcodex controller <COMMAND> [OPTIONS]\n\n\
-CLI management tool for a local or remote WebCodex Server, local Runner, and optional local OpenAI Tunnel on WSL/Linux/Unix.\n\n\
+CLI management tool for a local or remote WebCodex Server and local Runner on Linux/Unix.\n\n\
 Commands:\n\
   init       Create controller.toml with local defaults\n\
   run        Run the Controller in the foreground and own child processes\n\
   install    Install and optionally start the systemd user service\n\
   start      Start the installed systemd user service\n\
   status     Show live runtime state or installed systemd user-service state\n\
-  doctor     Validate topology, config, binaries, Runner target, and Tunnel credentials\n\
+  doctor     Validate topology, config, binaries, and Runner target\n\
   stop       Stop a foreground Controller or installed systemd user service\n\
   restart    Restart the systemd Controller/foreground runtime, or one managed component\n\
   logs       Read live in-memory logs, falling back to the systemd user journal\n\
@@ -57,7 +46,7 @@ Commands:\n\
   uninstall  Stop/disable/remove only the Controller systemd user service (--confirm)\n\
   project    List, register, or unregister projects through an online Runner\n\n\
 Project commands: project list | project register PATH | project remove ID-OR-PATH\n\
-  --user-token-file PATH   User API credential [default: runner.user_token_file, matching connection, then Runner sibling]\n\
+  --user-token-file PATH   User API credential [default: runner.user_token_file, matching enrollment, then Runner sibling]\n\
   All project commands require the configured Runner online; no local registry fallback.\n\n\
 Common options:\n\
   --config PATH   Controller config [default: ~/.config/webcodex/controller.toml]\n\
@@ -72,62 +61,7 @@ Common options:\n\
   -h, --help      Print help and exit\n\n\
 TUI: tui [--config PATH] [--service-file PATH] [--user-token-file PATH]\n\
   Tab switches project/log focus; arrows/PageUp/PageDown scroll; Space toggles log following; r refreshes; q/Ctrl+C exits.\n\
-Controller provides CLI and TUI management only and uses existing Server, Runner, and Tunnel process contracts.\n"
-}
-
-pub(crate) fn connect_usage() -> &'static str {
-    "Usage: webcodex connect <SERVER_URL> [OPTIONS]\n\n\
-Connect a local project to a hosted WebCodex Server. Shared-key auth is the default;\n\
-`--auth oauth` bridges that same shared-key identity through browser OAuth for ChatGPT.\n\
-`--auth managed-oauth` retains the advanced managed-user OAuth flow.\n\
-The command writes a reusable local profile, starts one background Runner,\n\
-and waits until the Runner and project are visible through the Server.\n\n\
-Options:\n\
-  --proxy http://HOST:PORT   Override standard proxy environment for CLI Server requests\n\
-  --no-system-proxy          Ignore proxy environment and connect directly\n\
-  --auth bearer|oauth|managed-oauth\n\
-                             MCP authentication mode [default: bearer]\n\
-  --oauth-redirect-uri URL   Exact OAuth callback URL; required with OAuth modes\n\
-  --oauth-browser-permissions\n\
-  --oauth-computer-permissions\n\
-                             Allow ordinary OAuth browser consent to offer optional Computer permissions\n\
-  --oauth-local-mcp           Explicitly allow this OAuth client to request mcp:local authority\n\
-  --oauth-local-plugins       Explicitly allow this OAuth client to request plugin:inspect + plugin:invoke authority\n\
-  --oauth-local-ssh           Explicitly allow this OAuth client to request ssh:local authority\n\
-  --oauth-coding-agent        Explicitly allow this OAuth client to request coding_agent:run authority\n\
-  --user USER                Select a logged-in managed user; managed-oauth only\n\
-  --key KEY                  Shared key (use --key-file to avoid shell history)\n\
-  --key-file PATH            Read the shared key from a file\n\
-  --project PATH             Local project directory [default: .]\n\
-  --profile NAME             Override the derived local profile name\n\
-  --client-id ID             Override the persistent Runner client id\n\
-  --project-id ID            Override the derived project id\n\
-  -h, --help                 Print help and exit\n\n\
-In bearer mode, omitting --key/--key-file generates a strong hosted shared key.\n\
-OAuth mode uses that same key for Runner transport and provisions a bridge client only\n\
-after the matching Runner group is connected. Enter the shared key only on WebCodex's\n\
-browser authorize page; ChatGPT receives OAuth client credentials/tokens, never the key.\n\
-Without explicit opt-ins the bridge keeps the direct shared-key model-facing baseline.\n\
---oauth-browser-permissions adds only browser:read, browser:control, and browser:launch.\n\
-Existing clients require explicit opt-in and reauthorization when their scope ceiling changes.\n\
---oauth-computer-permissions adds only the fixed launch/display/pointer/clipboard Computer\n\
-ceiling; browser checkboxes decide the actual grant. --oauth-local-mcp adds class-level\n\
-mcp:local authority for Runner-owned MCP providers in this shared-key group.\n\
---oauth-local-plugins independently adds plugin:inspect + plugin:invoke authority for Runner-owned native Tool Plugins; it never grants plugin:manage.\n\
---oauth-local-ssh independently adds ssh:local authority for Runner-local managed SSH resources.\n\
---oauth-coding-agent adds only coding_agent:run delegated coding-agent authority. Existing\n\
-clients are never widened implicitly. managed-oauth remains a separate managed-user flow.\n"
-}
-
-pub(crate) fn disconnect_usage() -> &'static str {
-    "Usage: webcodex disconnect [OPTIONS]\n\n\
-Disconnect exactly one local repository registered by hosted `webcodex connect`.\n\
-The source repository and .git are never removed or modified. A live Runner is\n\
-unregistered through the Server first; an offline hosted Runner is updated locally.\n\n\
-Options:\n\
-  --project PATH             Local project directory [default: .]\n\
-  --profile NAME             Select an exact hosted profile when more than one matches\n\
-  -h, --help                 Print help and exit\n"
+Controller provides CLI and TUI management only and uses existing Server and Runner process contracts.\n"
 }
 
 pub(crate) fn project_register_usage() -> &'static str {
@@ -350,29 +284,13 @@ Commands:\n\
   init        Initialize or update Server configuration\n\
   install     Install, enable, and start the Linux systemd socket/service pair\n\
   run         Run webcodex-server directly in the foreground\n\
-  tunnel      Run a regular local Server OpenAI Secure Tunnel in the foreground\n\
   start       Start the Linux listener socket, then the Server service\n\
   stop        Stop Linux socket activation and the Server service\n\
   restart     Restart only the Linux Server service while the socket stays active\n\
   status      Check socket/service state, HTTP reachability, and build revisions\n\
   logs        Read bounded Linux Server service journal logs or explicitly follow them\n\
   uninstall   Remove only the Linux systemd socket/service pair; requires --confirm\n\n\
-Windows supports `server init`, foreground `server run`, and `server tunnel`; WebCodex-managed Windows Server services are not supported yet.\n\
 For start/stop/restart/logs/uninstall, --service-file PATH targets a custom managed service unit and derives its sibling .socket.\n"
-}
-
-pub(crate) fn server_tunnel_usage() -> &'static str {
-    "Usage: webcodex server tunnel --provider openai --env-file PATH --json [--stop-on-stdin-eof]\n\
-       webcodex server tunnel --provider cloudflare_named|cloudflare_quick --runtime-binding PATH --json [--stop-on-stdin-eof]\n\n\
-Run an owned Tunnel for an already-running local WebCodex Server.\n\n\
-Options:\n\
-  --provider KIND            openai, cloudflare_named or cloudflare_quick\n\
-  --env-file PATH            OpenAI local Server address and bootstrap authority\n\
-  --runtime-binding PATH     Protected Environment Cloudflare launch binding\n\
-  --json                     Emit safe machine lifecycle events\n\
-  --stop-on-stdin-eof        Stop when the owning integration closes stdin (default: keep running)\n\
-  -h, --help                 Print help and exit\n\n\
-OpenAI retains its native Secure Tunnel behavior and effective bootstrap credential precedence. Cloudflare uses the dedicated loopback OAuth/MCP ingress and the selected profile's protected launch binding. Named tokens are passed only through protected token files; Quick origins last only for the current process. Public readiness and authorized OAuth use are separate observations.\n"
 }
 
 pub(crate) fn server_init_usage() -> &'static str {
@@ -432,15 +350,13 @@ Commands:\n\
   init        Generate a Runner config (`runner.toml`)\n\
   install     Install, enable, and start the Linux systemd Runner service\n\
   run         Run webcodex-runner directly in the foreground (all supported platforms). Without --profile or --config, the Runner resolves its own config, including WEBCODEX_RUNNER_CONFIG.\n\
-  start       Start a hosted background Runner or installed Linux service\n\
-  stop        Stop a hosted background Runner or installed Linux service\n\
-  restart     Restart a hosted background Runner or installed Linux service\n\
+  start       Start the installed Linux Runner service\n\
+  stop        Stop the installed Linux Runner service\n\
+  restart     Restart the installed Linux Runner service\n\
   status      Check Runner lifecycle, safe config metadata, and connectivity\n\
-  logs        Read hosted Runner logs or the installed Linux service journal\n\
+  logs        Read the installed Linux service journal\n\
   uninstall   Remove only the Linux systemd unit; requires --confirm\n\n\
-Linux systemd service commands accept --scope user|system. Non-root users default to user; root defaults to system.\n\
-Profiles created by `connect` keep their detached-process behavior when --scope is omitted.\n\n\
-`webcodex run` is the current-project runtime coordinator. `webcodex runner run` directly executes the standalone Runner.\n"
+Linux systemd service commands accept --scope user|system. Non-root users default to user; root defaults to system.\n"
 }
 pub(crate) fn runner_init_usage() -> &'static str {
     "Usage: webcodex runner init --server-url URL [--token TOKEN|--token-file PATH] --client-id ID --owner USER [OPTIONS]\n\n\
@@ -507,8 +423,7 @@ pub(crate) fn runner_status_usage() -> &'static str {
      $HOME/.config/webcodex) and units under $XDG_CONFIG_HOME/systemd/user\n\
      (or $HOME/.config/systemd/user). System scope uses /etc/webcodex and\n\
      /etc/systemd/system. Explicit path flags override profile-derived defaults.\n\
-     Profiles created by `connect` report their detached process when --scope\n\
-     is omitted; an explicit scope checks systemd instead. Status prints safe metadata only:\n\
+     Status prints safe metadata only:\n\
      no tokens, Authorization headers, full Runner config, env files, or secrets.\n"
 }
 
@@ -525,7 +440,7 @@ pub(crate) fn login_usage() -> &'static str {
      \x20\x20--allowed-root PATH  Repeatable location under which projects may be added later\n\
      \x20\x20--project PATH       Existing workspace to register with this login\n\
      \x20\x20--transport NAME     websocket|polling|quic|auto [default: websocket]\n\
-     \x20\x20--dir PATH           Where connections are stored [default: root /etc/webcodex;\n\
+     \x20\x20--dir PATH           Where enrollments are stored [default: root /etc/webcodex;\n\
      \x20\x20                       non-root ~/.config/webcodex]\n\
      \x20\x20--overwrite          Replace an existing login for this server and user\n\
      \x20\x20--json               Print machine-readable output (no credentials)\n\
@@ -544,7 +459,7 @@ pub(crate) fn logout_usage() -> &'static str {
      Options:\n\
      \x20\x20--user NAME    Log out one saved user\n\
      \x20\x20--all          Log out every saved user on this server (mutually exclusive with --user)\n\
-     \x20\x20--dir PATH     Where connections are stored [default: ~/.config/webcodex]\n\
+     \x20\x20--dir PATH     Where enrollments are stored [default: ~/.config/webcodex]\n\
      \x20\x20-y, --yes      Confirm removal\n\
      \x20\x20--json         Print machine-readable output\n\
      \x20\x20-h, --help     Print help and exit\n\n\
@@ -556,7 +471,7 @@ pub(crate) fn status_usage() -> &'static str {
     "Usage: webcodex auth status [OPTIONS]\n\n\
      Show which servers this device is logged in to.\n\n\
      Options:\n\
-     \x20\x20--dir PATH     Where connections are stored [default: ~/.config/webcodex]\n\
+     \x20\x20--dir PATH     Where enrollments are stored [default: ~/.config/webcodex]\n\
      \x20\x20--json         Print machine-readable output\n\
      \x20\x20-h, --help     Print help and exit\n"
 }

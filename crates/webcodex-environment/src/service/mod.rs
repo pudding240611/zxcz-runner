@@ -13,14 +13,7 @@ mod scope;
 pub use scope::ServiceScope;
 #[cfg(target_os = "macos")]
 mod macos;
-pub mod runtime;
-#[cfg(any(windows, test))]
-mod windows_user;
 pub use log::{ServiceLog, ServiceLogEvent, ServiceLogGuard, SERVICE_LOG_NAME};
-#[cfg(windows)]
-pub use windows_user::run_desktop_user_task;
-#[cfg(windows)]
-mod windows;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Component {
@@ -110,11 +103,6 @@ pub struct ServiceCredential(Vec<u16>);
 impl ServiceCredential {
     pub fn from_password(password: &str) -> Self {
         Self(password.encode_utf16().chain(std::iter::once(0)).collect())
-    }
-
-    #[cfg(windows)]
-    fn as_ptr(&self) -> *const u16 {
-        self.0.as_ptr()
     }
 }
 
@@ -257,79 +245,27 @@ pub fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result<(), Se
 }
 
 impl ServiceManager {
-    /// Provision the Windows account in SCM before consuming a pairing code.
-    /// The service remains disabled until configuration has been committed.
-    #[cfg(windows)]
-    pub fn prepare_runner(
-        spec: &ServiceSpec,
-        credential: Option<&ServiceCredential>,
-    ) -> Result<ServiceStatus, ServiceError> {
-        validate_spec(spec)?;
-        if spec.scope == ServiceScope::User {
-            return Err(ServiceError::new(
-                ServiceErrorCode::Unsupported,
-                "User services do not prepare an SCM account",
-            ));
-        }
-        platform::prepare_runner(spec, credential)
-    }
-
-    #[cfg(windows)]
-    pub fn validate_credential(
-        spec: &ServiceSpec,
-        credential: &ServiceCredential,
-        project: Option<&Path>,
-    ) -> Result<(), ServiceError> {
-        validate_spec(spec)?;
-        if spec.scope == ServiceScope::User {
-            return Err(ServiceError::new(
-                ServiceErrorCode::Unsupported,
-                "User services do not accept an SCM password",
-            ));
-        }
-        platform::validate_credential(spec, credential, project)
-    }
     pub fn inspect(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::inspect(spec);
-        }
         platform::inspect(spec)
     }
 
-    /// Fresh service checks for lifecycle decisions. Windows user tasks use
-    /// the bounded control subprocess, independently of the observer.
+    /// Fresh service checks for lifecycle decisions.
     pub(crate) fn inspect_for_control(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            validate_spec(spec)?;
-            return windows_user::inspect_for_control(spec, false).map(|(status, _)| status);
-        }
         Self::inspect(spec)
     }
 
     pub(crate) fn inspect_with_pid_for_control(
         spec: &ServiceSpec,
     ) -> Result<(ServiceStatus, Option<u32>), ServiceError> {
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            validate_spec(spec)?;
-            return windows_user::inspect_for_control(spec, true);
-        }
         Self::inspect_with_pid(spec)
     }
 
-    /// Observe the owner and its live action PID in one user Task Scheduler
-    /// request. Other managers keep their platform-specific PID verification.
+    /// Observe the owner and its live action PID.
     pub fn inspect_with_pid(
         spec: &ServiceSpec,
     ) -> Result<(ServiceStatus, Option<u32>), ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::inspect_with_pid(spec);
-        }
         let status = Self::inspect(spec)?;
         let pid = if status.ownership == Ownership::Owned && status.running == Some(true) {
             Self::running_pid(spec)?
@@ -339,8 +275,7 @@ impl ServiceManager {
         Ok((status, pid))
     }
 
-    /// Read one bounded presentation snapshot. Windows user tasks share a
-    /// native scheduler connection; this never caches mutation authorization.
+    /// Read one bounded presentation snapshot.
     pub(crate) fn inspect_many(
         probes: &[(&ServiceSpec, bool)],
     ) -> Vec<Result<(ServiceStatus, Option<u32>), ServiceError>> {
@@ -355,64 +290,31 @@ impl ServiceManager {
                 })
                 .collect();
         }
-        #[cfg(windows)]
-        let (mut user_indices, mut user_probes) = (Vec::new(), Vec::new());
-        let results: Vec<_> = probes
+        probes
             .iter()
-            .enumerate()
-            .map(|(_index, (spec, with_pid))| {
+            .map(|(spec, with_pid)| {
                 validate_spec(spec)?;
-                #[cfg(windows)]
-                if spec.scope == ServiceScope::User {
-                    user_indices.push(_index);
-                    user_probes.push((*spec, *with_pid));
-                    // Replaced by the native batch below, including failures.
-                    return Err(ServiceError::new(
-                        ServiceErrorCode::OwnershipUnknown,
-                        "Native service status has not been observed",
-                    ));
-                }
                 if *with_pid {
                     Self::inspect_with_pid(spec)
                 } else {
                     Self::inspect(spec).map(|status| (status, None))
                 }
             })
-            .collect();
-        #[cfg(windows)]
-        {
-            let mut results = results;
-            // Unfilled positions retain the unknown result assigned above.
-            for (index, observation) in user_indices
-                .into_iter()
-                .zip(windows_user::inspect_many(&user_probes))
-            {
-                results[index] = observation;
-            }
-            results
-        }
-        #[cfg(not(windows))]
-        results
+            .collect()
     }
 
     /// Current manager-owned process only. Unsupported managers fail closed.
     pub fn running_pid(spec: &ServiceSpec) -> Result<Option<u32>, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            // The adapter independently verifies the task and its exact live
-            // action PID; a separate inspect would duplicate the observation.
-            return windows_user::running_pid(spec);
-        }
         let status = Self::inspect(spec)?;
         if status.ownership != Ownership::Owned || status.running != Some(true) {
             return Ok(None);
         }
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             platform::running_pid(spec)
         }
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             Ok(None)
         }
@@ -420,10 +322,6 @@ impl ServiceManager {
 
     pub fn preflight(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::preflight(spec);
-        }
         platform::preflight(spec)
     }
 
@@ -438,52 +336,29 @@ impl ServiceManager {
         credential: Option<&ServiceCredential>,
     ) -> Result<ServiceStatus, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::install(spec, credential);
-        }
         platform::install(spec, credential)
     }
 
     pub fn start(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::control(spec, "start");
-        }
         platform::start(spec)
     }
 
     pub fn stop(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::control(spec, "stop");
-        }
         platform::stop(spec)
     }
 
     pub fn restart(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::control(spec, "restart");
-        }
         platform::restart(spec)
     }
 
     pub fn uninstall(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         validate_spec(spec)?;
-        #[cfg(windows)]
-        if spec.scope == ServiceScope::User {
-            return windows_user::control(spec, "uninstall");
-        }
         platform::uninstall(spec)
     }
 
-    /// Explicit Windows project-account credential rotation. The password
-    /// goes to SCM only; successful configuration should be followed by a
-    /// separately authorized restart to verify next-boot logon.
     pub fn update_credential(
         spec: &ServiceSpec,
         credential: &ServiceCredential,
@@ -503,10 +378,8 @@ impl ServiceManager {
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
-#[cfg(windows)]
-use windows as platform;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
     use super::*;
     pub(super) fn inspect(_: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
@@ -602,10 +475,10 @@ fn validate_spec(spec: &ServiceSpec) -> Result<(), ServiceError> {
     }
     if spec.scope == ServiceScope::User {
         scope::user_account(spec)?;
-        if spec.linux_socket.is_some() || spec.args.iter().any(|arg| arg == "--windows-service") {
+        if spec.linux_socket.is_some() {
             return Err(ServiceError::new(
                 ServiceErrorCode::InvalidSpec,
-                "User services cannot select SCM entrypoints or system socket activation",
+                "User services cannot select system socket activation",
             ));
         }
     }
@@ -908,21 +781,7 @@ pub(crate) fn diagnostic_service_name(spec: &ServiceSpec) -> String {
     {
         linux::unit_name(spec)
     }
-    #[cfg(windows)]
-    {
-        if spec.scope == ServiceScope::User {
-            let identity = match &spec.account {
-                ServiceAccount::SystemUser {
-                    expected_identity, ..
-                } => expected_identity.as_str(),
-                _ => return spec.id.clone(),
-            };
-            windows_user::task_name(spec, identity)
-        } else {
-            spec.id.clone()
-        }
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(target_os = "linux"))]
     {
         spec.id.clone()
     }

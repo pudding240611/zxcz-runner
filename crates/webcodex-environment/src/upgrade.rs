@@ -21,7 +21,6 @@ mod observation;
 #[cfg(all(test, target_os = "linux"))]
 mod runtime_package_tests;
 mod status;
-pub mod windows_package;
 pub(crate) use observation::upgrade_observation_under_lock;
 pub use observation::{upgrade_observation, UpgradeObservation, UpgradeOutcome};
 pub use status::{
@@ -149,12 +148,7 @@ fn managed_desktop_target(binaries: &RuntimeBinaries) -> Option<PathBuf> {
         (runtime == Path::new("/Library/Application Support/WebCodex/runtime"))
             .then(|| PathBuf::from("/Applications/WebCodex Desktop.app"))
     }
-    #[cfg(windows)]
-    {
-        (runtime.file_name().and_then(|part| part.to_str()) == Some("webcodex-runtime"))
-            .then(|| runtime.parent().unwrap().join("WebCodex.exe"))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         None
     }
@@ -168,11 +162,7 @@ fn desktop_installed_hash(path: &Path) -> SetupResultValue<String> {
     {
         desktop_tree::digest(path)
     }
-    #[cfg(windows)]
-    {
-        digest(path)
-    }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
         Err(SetupDiagnostic::io())
@@ -207,15 +197,6 @@ fn snapshot_desktop(
             ));
         }
     }
-    #[cfg(windows)]
-    if crate::storage::windows_path_owner(&target)?
-        != crate::storage::windows_path_owner(&binaries.cli)?
-    {
-        return Err(error(
-            "upgrade_desktop_owner",
-            "The managed Desktop executable belongs to another owner",
-        ));
-    }
     let backup = backup_root.join(if cfg!(target_os = "macos") {
         "desktop.app"
     } else {
@@ -223,11 +204,6 @@ fn snapshot_desktop(
     });
     #[cfg(unix)]
     desktop_tree::copy(&target, &backup)?;
-    #[cfg(windows)]
-    {
-        let mut remaining = SNAPSHOT_LIMIT;
-        copy_bounded(&target, &backup, &mut remaining)?;
-    }
     let sha256 = desktop_installed_hash(&backup)?;
     let directory_modes_sha256 = desktop_directory_modes_hash(&backup)?;
     if desktop_installed_hash(&target)? != sha256
@@ -318,12 +294,10 @@ fn verify_service_inventory(journal: &UpgradeJournal) -> SetupResultValue<()> {
     for spec in &journal.all_services {
         let expected_program = match spec.component {
             Component::Runner => &journal.record.request.binaries.runner,
-            Component::Server if cfg!(windows) => &journal.record.request.binaries.server,
             Component::Server | Component::Tunnel => &journal.record.request.binaries.cli,
         };
         let identity_matches = if spec.component == Component::Tunnel {
-            spec.config_identity
-                .starts_with(&format!("{}-tunnel-", journal.record.environment_id))
+            is_valid_legacy_tunnel_identity(&spec.config_identity, &journal.record.environment_id)
         } else {
             spec.config_identity == journal.record.environment_id
         };
@@ -346,16 +320,6 @@ fn checked_owner(path: &Path, identity: &str) -> SetupResultValue<()> {
                 "The prepared installation path contains a link",
             ));
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err(error(
-                    "upgrade_receipt_owner",
-                    "The prepared installation path contains a reparse point",
-                ));
-            }
-        }
     }
     let metadata = std::fs::symlink_metadata(path).map_err(|_| SetupDiagnostic::io())?;
     if metadata.is_symlink() {
@@ -373,21 +337,6 @@ fn checked_owner(path: &Path, identity: &str) -> SetupResultValue<()> {
                 "The prepared installation is not private to the original owner",
             ));
         }
-    }
-    #[cfg(windows)]
-    {
-        if crate::storage::windows_path_owner(path)? != identity {
-            return Err(error(
-                "upgrade_receipt_owner",
-                "The prepared installation belongs to another account",
-            ));
-        }
-        crate::runtime_entry::validate_windows_env_acl(path).map_err(|_| {
-            error(
-                "upgrade_receipt_owner",
-                "The prepared installation ACL is not private",
-            )
-        })?;
     }
     Ok(())
 }
@@ -755,7 +704,6 @@ fn error(code: &str, message: &str) -> SetupDiagnostic {
 /// Call while holding `EnvironmentStore::lock()` before any non-upgrade
 /// operation can mutate services, projects, credentials, or setup state.
 pub fn ensure_upgrade_idle_under_lock(store: &EnvironmentStore) -> SetupResultValue<()> {
-    windows_package::ensure_idle(store)?;
     ensure_upgrade_idle_environment(store)
 }
 
@@ -932,10 +880,7 @@ fn parse_desktop_payload(
     let payload = manifest
         .get("desktop_payload")
         .ok_or_else(|| error("candidate_manifest", "Desktop payload evidence is missing"))?;
-    if payload
-        .as_object()
-        .is_none_or(|object| object.len() != if cfg!(windows) { 4 } else { 3 })
-    {
+    if payload.as_object().is_none_or(|object| object.len() != 3) {
         return Err(error(
             "candidate_manifest",
             "Desktop payload evidence has an unexpected shape",
@@ -1008,62 +953,8 @@ fn parse_desktop_payload(
             "Desktop payload tree differs from the published manifest",
         ));
     }
-    let mut managed_files = BTreeMap::new();
-    if cfg!(windows) {
-        let entries = payload
-            .get("managed_files")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                error(
-                    "candidate_manifest",
-                    "Windows managed Desktop files are missing",
-                )
-            })?;
-        if entries.len() != 4 {
-            return Err(error(
-                "candidate_manifest",
-                "Windows managed Desktop file list is incomplete",
-            ));
-        }
-        for entry in entries {
-            if entry.as_object().is_none_or(|object| object.len() != 2) {
-                return Err(error(
-                    "candidate_manifest",
-                    "A Windows managed file has an unexpected shape",
-                ));
-            }
-            let relative = string(entry, "path")?;
-            let hash = string(entry, "sha256")?;
-            if hash.len() != 64
-                || !hash
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                || managed_files
-                    .insert(relative.to_string(), hash.to_string())
-                    .is_some()
-            {
-                return Err(error(
-                    "candidate_manifest",
-                    "Windows managed Desktop file evidence is invalid",
-                ));
-            }
-        }
-        for (relative, component) in [
-            ("WebCodex.exe", "webcodex-desktop"),
-            ("webcodex-runtime/webcodex.exe", "webcodex"),
-            ("webcodex-runtime/webcodex-server.exe", "webcodex-server"),
-            ("webcodex-runtime/webcodex-runner.exe", "webcodex-runner"),
-        ] {
-            if managed_files.get(relative).map(String::as_str)
-                != artifacts.get(component).map(|item| item.sha256.as_str())
-            {
-                return Err(error(
-                    "candidate_identity",
-                    "Windows managed Desktop files differ from the component artifacts",
-                ));
-            }
-        }
-    } else if payload.get("managed_files").is_some() {
+    let managed_files = BTreeMap::new();
+    if payload.get("managed_files").is_some() {
         return Err(error(
             "candidate_manifest",
             "Unexpected managed Desktop file list",
@@ -1122,21 +1013,13 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
         return Err(error("candidate_source", "Candidate source SHA is invalid"));
     }
     let workflow = string(&manifest, "source_workflow_ref")?;
-    let local_preview = cfg!(all(windows, feature = "local-preview-installer"))
-        && workflow == "webcodex/local-preview"
-        && manifest.get("local_preview") == Some(&Value::Bool(true))
-        && manifest
-            .get("source_workflow_run_id")
-            .and_then(Value::as_u64)
-            == Some(0);
-    if !local_preview
-        && (manifest.get("local_preview").is_some()
-            || ![
-                "yyjeqhc/webcodex/.github/workflows/release-build.yml@",
-                "Xiiiing/webcodex/.github/workflows/release-build.yml@",
-            ]
-            .iter()
-            .any(|prefix| workflow.starts_with(prefix)))
+    if manifest.get("local_preview").is_some()
+        || ![
+            "yyjeqhc/webcodex/.github/workflows/release-build.yml@",
+            "Xiiiing/webcodex/.github/workflows/release-build.yml@",
+        ]
+        .iter()
+        .any(|prefix| workflow.starts_with(prefix))
     {
         return Err(error(
             "candidate_provenance",
@@ -1146,7 +1029,7 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
     let run = manifest
         .get("source_workflow_run_id")
         .and_then(Value::as_u64)
-        .filter(|run| local_preview || *run > 0)
+        .filter(|run| *run > 0)
         .ok_or_else(|| {
             error(
                 "candidate_provenance",
@@ -1256,13 +1139,7 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
                 "The candidate Runner protocol is incompatible",
             ));
         }
-        if string(item, "probe")?
-            != if local_preview {
-                "local-preview-host"
-            } else {
-                "native-build-job"
-            }
-        {
+        if string(item, "probe")? != "native-build-job" {
             return Err(error(
                 "candidate_provenance",
                 "A component has no matching native build verification",
@@ -1318,13 +1195,9 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
     })
 }
 
-/// Whether a candidate is explicitly marked as an offline, same-machine
-/// Preview. This must never be confused with published HTTPS provenance.
-pub(crate) fn local_preview_candidate(candidate: &UpgradeCandidate) -> bool {
-    cfg!(all(windows, feature = "local-preview-installer"))
-        && candidate.source_workflow_ref == "webcodex/local-preview"
-        && candidate.source_workflow_run_id == 0
-        && !candidate.provenance_verified
+/// Local preview candidates are not enabled on Unix.
+pub(crate) fn local_preview_candidate(_candidate: &UpgradeCandidate) -> bool {
+    false
 }
 
 /// Proves that reinstalling this published package would not replace any
@@ -1360,17 +1233,6 @@ pub async fn verify_same_installed_package(
         return Err(error(
             "installer_targets",
             "The macOS package runtime target differs",
-        ));
-    }
-    #[cfg(windows)]
-    if expected_runtime_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        != Some("webcodex-runtime")
-    {
-        return Err(error(
-            "installer_targets",
-            "The Windows package runtime target differs",
         ));
     }
     let installed = package::verify_candidate_flavor(
@@ -1421,29 +1283,12 @@ pub async fn verify_same_installed_package(
     let desktop_target = PathBuf::from("/usr/lib/webcodex/webcodex-desktop");
     #[cfg(target_os = "macos")]
     let desktop_target = PathBuf::from("/Applications/WebCodex Desktop.app");
-    #[cfg(windows)]
-    let desktop_target = expected_runtime_dir
-        .parent()
-        .ok_or_else(SetupDiagnostic::io)?
-        .join("WebCodex.exe");
     verify_installed_target_path(&desktop_target)?;
     #[cfg(unix)]
     if desktop_installed_hash(&desktop_target)? != desktop.sha256 {
         return Err(error(
             "installer_not_same",
             "The installed Desktop tree differs from the published package",
-        ));
-    }
-    #[cfg(windows)]
-    if digest(&desktop_target)?
-        != *desktop
-            .managed_files
-            .get("WebCodex.exe")
-            .ok_or_else(|| SetupDiagnostic::io())?
-    {
-        return Err(error(
-            "installer_not_same",
-            "The installed Desktop executable differs from the published package",
         ));
     }
     Ok(())
@@ -1456,13 +1301,6 @@ fn verify_installed_target_path(path: &Path) -> SetupResultValue<()> {
             return Err(error(
                 "installer_targets",
                 "An installed package path contains a link",
-            ));
-        }
-        #[cfg(windows)]
-        if std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0 {
-            return Err(error(
-                "installer_targets",
-                "An installed package path contains a reparse point",
             ));
         }
     }
@@ -2087,15 +1925,7 @@ impl NativeEnvironment {
                     "The candidate has no Desktop payload evidence",
                 )
             })?;
-            #[cfg(unix)]
             let expected = &candidate.sha256;
-            #[cfg(windows)]
-            let expected = candidate.managed_files.get("WebCodex.exe").ok_or_else(|| {
-                error(
-                    "candidate_manifest",
-                    "The Windows Desktop executable hash is missing",
-                )
-            })?;
             if desktop_installed_hash(&desktop.target)? != *expected {
                 return Err(error(
                     "upgrade_installed_hash",
@@ -2348,13 +2178,6 @@ impl NativeEnvironment {
                 Err(error) => return Err(error),
             }
         }
-        for spec in journal
-            .services
-            .iter()
-            .filter(|spec| spec.component == Component::Tunnel)
-        {
-            crate::tunnel::wait_tunnel_readiness(spec).await?;
-        }
         Ok(())
     }
 
@@ -2441,21 +2264,121 @@ fn persist_final_decision(
     journal.phase = decision;
     save(store, journal)
 }
+fn is_valid_legacy_tunnel_profile_id(profile_id: &str) -> bool {
+    !profile_id.is_empty()
+        && profile_id.len() <= 64
+        && profile_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn is_valid_legacy_tunnel_identity(config_identity: &str, environment_id: &str) -> bool {
+    config_identity
+        .strip_prefix(&format!("{environment_id}-tunnel-"))
+        .is_some_and(is_valid_legacy_tunnel_profile_id)
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyTunnelProfileEntry {
+    profile_id: String,
+    #[serde(default)]
+    installed: bool,
+    #[serde(default)]
+    started: bool,
+    #[serde(default)]
+    host_mode: Option<String>,
+}
+
+fn legacy_tunnel_service_spec(
+    store: &EnvironmentStore,
+    record: &EnvironmentRecord,
+    profile_id: &str,
+) -> ServiceSpec {
+    let directory = store.root().join("server/tunnels").join(profile_id);
+    let env_file = directory.join("webcodex.env");
+    ServiceSpec {
+        scope: record.request.service_scope,
+        id: format!("webcodex-tunnel-{profile_id}"),
+        component: Component::Tunnel,
+        program: record.request.binaries.cli.clone(),
+        args: Vec::new(),
+        working_directory: directory,
+        account: crate::service::ServiceAccount::SystemUser {
+            name: record.request.account.name.clone(),
+            group: None,
+            expected_identity: record.request.account.identity.clone(),
+            home: Some(record.request.account.home.clone()),
+        },
+        config_identity: format!("{}-tunnel-{profile_id}", record.environment_id),
+        env_file: Some(env_file),
+        environment: BTreeMap::new(),
+        linux_socket: None,
+    }
+}
+
+fn legacy_tunnel_probe_allows_upgrade(
+    probe: Result<crate::service::ServiceStatus, crate::service::ServiceError>,
+) -> bool {
+    matches!(
+        probe,
+        Ok(status)
+            if status.ownership == Ownership::Absent
+                && !status.installed
+                && status.running != Some(true)
+    )
+}
+
+fn reject_active_or_installed_legacy_tunnels(
+    store: &EnvironmentStore,
+    record: &EnvironmentRecord,
+) -> SetupResultValue<()> {
+    let Some(profiles) = store.read_json::<Vec<LegacyTunnelProfileEntry>>("tunnel.json")? else {
+        return Ok(());
+    };
+    for profile in profiles {
+        if !is_valid_legacy_tunnel_profile_id(&profile.profile_id) {
+            return Err(SetupDiagnostic::new(
+                "upgrade_retired_tunnel",
+                "Legacy tunnel.json contains an invalid Tunnel profile entry",
+                "Remove legacy webcodex-tunnel-* services and tunnel.json before running upgrade",
+            ));
+        }
+        let is_standalone = profile
+            .host_mode
+            .as_deref()
+            .is_none_or(|mode| mode == "standalone");
+        if profile.installed || profile.started {
+            return Err(SetupDiagnostic::new(
+                "upgrade_retired_tunnel",
+                "Installed standalone Tunnel services are retired and must be removed before upgrading",
+                "Stop and uninstall legacy webcodex-tunnel-<profile> services and remove tunnel.json before running upgrade",
+            ));
+        }
+        if is_standalone && record.request.local_server() {
+            let spec = legacy_tunnel_service_spec(store, record, &profile.profile_id);
+            if !legacy_tunnel_probe_allows_upgrade(ServiceManager::inspect_for_control(&spec)) {
+                return Err(SetupDiagnostic::new(
+                    "upgrade_retired_tunnel",
+                    "A legacy standalone Tunnel service is still present or could not be verified absent",
+                    "Stop and uninstall legacy webcodex-tunnel-<profile> services and remove tunnel.json before running upgrade",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn configured_specs(
     store: &EnvironmentStore,
     record: &EnvironmentRecord,
 ) -> SetupResultValue<Vec<ServiceSpec>> {
+    reject_active_or_installed_legacy_tunnels(store, record)?;
     let mut out = Vec::new();
     if record.request.local_server() {
         out.push(service_spec(store, record, Component::Server)?);
     }
     if record.request.local_runner() {
         out.push(service_spec(store, record, Component::Runner)?);
-    }
-    for profile in tunnel_profiles(store)?.into_iter().filter(|profile| {
-        profile.installed && profile.host_mode == crate::TunnelHostMode::Standalone
-    }) {
-        out.push(tunnel_service_spec(store, record, &profile.profile_id)?);
     }
     Ok(out)
 }
@@ -2485,22 +2408,10 @@ fn copy_bounded(source: &Path, target: &Path, remaining: &mut u64) -> SetupResul
         use std::os::unix::fs::OpenOptionsExt;
         source_options.custom_flags(libc::O_NOFOLLOW);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        source_options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
     let input = source_options
         .open(source)
         .map_err(|_| SetupDiagnostic::io())?;
     let opened = input.metadata().map_err(|_| SetupDiagnostic::io())?;
-    #[cfg(windows)]
-    if std::os::windows::fs::MetadataExt::file_attributes(&opened) & 0x400 != 0 {
-        return Err(error(
-            "upgrade_snapshot",
-            "Snapshot source became a reparse point",
-        ));
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -2765,16 +2676,6 @@ fn authorize_restore_destinations(root: &Path, journal: &UpgradeJournal) -> Setu
                 }
             }
         }
-        #[cfg(windows)]
-        for path in [parent, target] {
-            if crate::storage::windows_path_owner(path)? != journal.record.request.account.identity
-            {
-                return Err(error(
-                    "upgrade_restore_authorization",
-                    "A restore destination is not owned by the original user",
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -2805,13 +2706,6 @@ fn restore_desktop(
                 "The Desktop target became a link",
             ));
         }
-        #[cfg(windows)]
-        if crate::storage::windows_path_owner(&backup.target)? != owner {
-            return Err(error(
-                "upgrade_restore_authorization",
-                "The Desktop target belongs to another account",
-            ));
-        }
     }
     let _ = owner;
     if desktop_installed_hash(&backup.target).ok().as_deref() == Some(&backup.sha256)
@@ -2819,15 +2713,6 @@ fn restore_desktop(
             == Some(&backup.directory_modes_sha256)
     {
         return Ok(());
-    }
-    #[cfg(windows)]
-    {
-        return restore_program(&ProgramBackup {
-            target: backup.target.clone(),
-            backup: backup.backup.clone(),
-            sha256: backup.sha256.clone(),
-            name: "webcodex-desktop".into(),
-        });
     }
     #[cfg(unix)]
     {
@@ -2882,37 +2767,7 @@ fn restore_program(backup: &ProgramBackup) -> SetupResultValue<()> {
         std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755))
             .map_err(|_| SetupDiagnostic::io())?;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        };
-        let wide = |path: &Path| {
-            path.as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect::<Vec<u16>>()
-        };
-        if unsafe {
-            MoveFileExW(
-                wide(&temporary).as_ptr(),
-                wide(&backup.target).as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
-        {
-            return Err(error(
-                "upgrade_restore_authorization",
-                "Windows could not atomically replace the stopped runtime program",
-            ));
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(&temporary, &backup.target).map_err(|_| SetupDiagnostic::io())
-    }
+    std::fs::rename(&temporary, &backup.target).map_err(|_| SetupDiagnostic::io())
 }
 
 fn native_executable_architecture(bytes: &[u8]) -> SetupResultValue<&'static str> {
@@ -2932,22 +2787,6 @@ fn native_executable_architecture(bytes: &[u8]) -> SetupResultValue<&'static str
         match u16::from_le_bytes([bytes[18], bytes[19]]) {
             62 => "x86_64",
             183 => "aarch64",
-            _ => return Err(mismatch()),
-        }
-    } else if bytes.starts_with(b"MZ") && bytes.len() >= 64 {
-        if !cfg!(windows) {
-            return Err(mismatch());
-        }
-        let offset =
-            u32::from_le_bytes(bytes[0x3c..0x40].try_into().map_err(|_| mismatch())?) as usize;
-        if offset.checked_add(6).is_none_or(|end| end > bytes.len())
-            || &bytes[offset..offset + 4] != b"PE\0\0"
-        {
-            return Err(mismatch());
-        }
-        match u16::from_le_bytes([bytes[offset + 4], bytes[offset + 5]]) {
-            0x8664 => "x86_64",
-            0xaa64 => "aarch64",
             _ => return Err(mismatch()),
         }
     } else if bytes.len() >= 8 && &bytes[..4] == b"\xcf\xfa\xed\xfe" {
@@ -3497,5 +3336,76 @@ mod tests {
         .unwrap();
         assert_eq!(desktop_installed_hash(&target).unwrap(), sha256);
         assert_eq!(std::fs::read(&target).unwrap(), b"old executable");
+    }
+
+    #[test]
+    fn legacy_tunnel_identity_check_preserves_rollback_and_rejects_bad_ids() {
+        assert!(is_valid_legacy_tunnel_identity(
+            "env1-tunnel-openai_1",
+            "env1"
+        ));
+        assert!(!is_valid_legacy_tunnel_identity("env2-tunnel-openai", "env1"));
+        assert!(!is_valid_legacy_tunnel_identity("env1-tunnel-", "env1"));
+        assert!(!is_valid_legacy_tunnel_identity(
+            "env1-tunnel-bad/path",
+            "env1"
+        ));
+    }
+
+    #[test]
+    fn legacy_tunnel_probe_allows_upgrade_only_when_absent() {
+        let status = |ownership, installed, running| crate::service::ServiceStatus {
+            id: "webcodex-tunnel-primary".into(),
+            ownership,
+            installed,
+            enabled: None,
+            running,
+            detail: None,
+        };
+        assert!(legacy_tunnel_probe_allows_upgrade(Ok(status(
+            Ownership::Absent,
+            false,
+            Some(false)
+        ))));
+        assert!(legacy_tunnel_probe_allows_upgrade(Ok(status(
+            Ownership::Absent,
+            false,
+            None
+        ))));
+        for blocked in [
+            Ok(status(Ownership::Foreign, false, Some(false))),
+            Ok(status(Ownership::Owned, false, Some(false))),
+            Ok(status(Ownership::Unknown, false, Some(false))),
+            Ok(status(Ownership::Absent, true, Some(false))),
+            Ok(status(Ownership::Absent, false, Some(true))),
+            Err(crate::service::ServiceError::new(
+                crate::service::ServiceErrorCode::OwnershipUnknown,
+                "failed",
+            )),
+        ] {
+            assert!(!legacy_tunnel_probe_allows_upgrade(blocked));
+        }
+    }
+
+    #[test]
+    fn configured_specs_rejects_installed_legacy_tunnel_profile() {
+        let dir = crate::test_tempdir().unwrap();
+        let store = EnvironmentStore::open(dir.path().join("environment")).unwrap();
+        store
+            .write_json(
+                "tunnel.json",
+                &serde_json::json!([
+                    {
+                        "profile_id": "primary",
+                        "host_mode": "standalone",
+                        "installed": true,
+                        "started": false
+                    }
+                ]),
+            )
+            .unwrap();
+        let journal = fixture(store.root(), Phase::Verifying);
+        let err = configured_specs(&store, &journal.record).unwrap_err();
+        assert_eq!(err.code, "upgrade_retired_tunnel");
     }
 }

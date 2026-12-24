@@ -204,7 +204,6 @@ fn user_plans_keep_all_components_on_the_same_manager_without_system_entrypoints
     for spec in [
         service_spec(&store, &saved, Component::Server).unwrap(),
         service_spec(&store, &saved, Component::Runner).unwrap(),
-        crate::tunnel_service_spec(&store, &saved, "default").unwrap(),
     ] {
         assert_eq!(spec.scope, service::ServiceScope::User);
         assert!(spec.linux_socket.is_none());
@@ -212,11 +211,10 @@ fn user_plans_keep_all_components_on_the_same_manager_without_system_entrypoints
             spec.account,
             ServiceAccount::SystemUser { group: None, .. }
         ));
-        for arg in ["--windows-service", "--computer-session-dir"] {
-            assert!(!spec.args.iter().any(|value| value == arg));
-        }
-        #[cfg(windows)]
-        assert!(spec.environment.is_empty());
+        assert!(!spec
+            .args
+            .iter()
+            .any(|value| value == "--computer-session-dir"));
     }
     assert!(!store.root().join("runner.toml").exists());
     assert!(!store.root().join("webcodex-user-token").exists());

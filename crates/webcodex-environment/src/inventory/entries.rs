@@ -170,57 +170,6 @@ pub(super) fn server_entries(
     add(inventory, locations.data);
     add(inventory, locations.trace);
     service_log(inventory, &directory, "server", record);
-    add(
-        inventory,
-        file(
-            root,
-            "tunnel.json",
-            "tunnel.profiles",
-            "tunnel",
-            SafetyCategory::Metadata,
-        ),
-    );
-    match load::<Vec<crate::TunnelRecord>>(root, "tunnel.json") {
-        Ok(Some(profiles)) => {
-            if profiles.len() > 16 {
-                issue(inventory, "tunnel_profiles_truncated", "tunnel.profiles");
-            }
-            for profile in profiles.into_iter().take(16) {
-                if profile.profile_id.is_empty()
-                    || profile.profile_id.len() > 64
-                    || !profile
-                        .profile_id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    || !safe_identifier(&profile.profile_id)
-                {
-                    issue(inventory, "tunnel_profile_invalid", "tunnel.profiles");
-                    continue;
-                }
-                let directory = directory.join("tunnels").join(&profile.profile_id);
-                add(
-                    inventory,
-                    local_path_entry(
-                        &format!("tunnel.{}.configuration", profile.profile_id),
-                        "tunnel",
-                        "tunnel_configuration",
-                        "saved_record",
-                        &directory.join("webcodex.env"),
-                        PathKind::File,
-                        SafetyCategory::MixedConfiguration,
-                    ),
-                );
-                service_log(
-                    inventory,
-                    &directory,
-                    &format!("tunnel.{}", profile.profile_id),
-                    record,
-                );
-            }
-        }
-        Ok(None) => {}
-        Err(_) => issue(inventory, "tunnel_profiles_unavailable", "tunnel.profiles"),
-    }
 }
 
 fn service_log(
@@ -230,11 +179,7 @@ fn service_log(
     record: &EnvironmentRecord,
 ) {
     let id = format!("{component}.lifecycle_log");
-    let component_name = if component.starts_with("tunnel.") {
-        "tunnel"
-    } else {
-        component
-    };
+    let component_name = component;
     let root = inventory
         .roots
         .first()
@@ -242,20 +187,16 @@ fn service_log(
     let spec = root
         .and_then(|root| crate::EnvironmentStore::existing(root.clone()).ok())
         .and_then(|store| {
-            if let Some(profile) = component.strip_prefix("tunnel.") {
-                crate::tunnel_service_spec(&store, record, profile).ok()
-            } else {
-                crate::service_spec(
-                    &store,
-                    record,
-                    if component == "runner" {
-                        crate::service::Component::Runner
-                    } else {
-                        crate::service::Component::Server
-                    },
-                )
-                .ok()
-            }
+            crate::service_spec(
+                &store,
+                record,
+                if component == "runner" {
+                    crate::service::Component::Runner
+                } else {
+                    crate::service::Component::Server
+                },
+            )
+            .ok()
         });
     let unit_name = spec
         .as_ref()
@@ -279,8 +220,7 @@ fn service_log(
             ),
             LogSourceKind::SystemdJournal,
         )
-    } else if cfg!(target_os = "macos") || cfg!(windows) && record.request.service_scope.is_system()
-    {
+    } else {
         (
             local_path_entry(
                 &id,
@@ -292,19 +232,6 @@ fn service_log(
                 SafetyCategory::Log,
             ),
             LogSourceKind::LifecycleFile,
-        )
-    } else {
-        (
-            reference_entry(
-                &id,
-                component_name,
-                "service_diagnostics",
-                "platform",
-                PathKind::SystemLog,
-                SafetyCategory::Log,
-                PathStatus::Unconfirmed,
-            ),
-            LogSourceKind::TaskScheduler,
         )
     };
     entry.log_source = Some(LogSource {

@@ -12,33 +12,6 @@ struct ProcessOutputOptions<'a> {
 }
 
 impl ShellExecutionContext<'_> {
-    #[cfg(windows)]
-    pub(crate) fn resolve_process_executable(&self, executable: &str) -> Result<String, String> {
-        if !self.policy.allow_raw_shell {
-            return Err("structured process execution is disabled by local Runner policy".into());
-        }
-        let cwd_path = self
-            .cwd
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
-        cwd_allowed(self.policy, &cwd_path)?;
-        let profile = resolve_prepared_shell_profile_with_deadline(
-            self.generation,
-            self.shell,
-            self.project_registry_dir,
-            &cwd_path,
-            self.cwd.is_some(),
-            self.cache,
-            self.stop_requested,
-            None,
-        )?;
-        let resolved =
-            resolve_process_program(self.shell, profile.as_deref(), executable, Some(&cwd_path))?;
-        resolved
-            .into_string()
-            .map_err(|_| "structured process executable path is not valid UTF-8".to_string())
-    }
-
     /// Apply Runner-owned semantic environment overrides after shell/profile
     /// preparation and before native spawn. These values are internal invariants,
     /// never caller/model-provided environment input.

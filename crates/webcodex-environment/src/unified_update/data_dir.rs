@@ -121,100 +121,6 @@ pub fn resolve_with_override_detailed(
         physical_resolution_changed,
     })
 }
-#[cfg(windows)]
-fn resolve_physical_path(path: &Path) -> Result<PathBuf, DesktopDataDirError> {
-    if !path.is_absolute() {
-        return Err(invalid_data_dir(
-            path,
-            DesktopDataDirFailureReason::NotAbsolute,
-        ));
-    }
-
-    // Resolve only ancestors, not the final Desktop-owned directory itself.
-    // This is the important security boundary: a redirected Windows profile or
-    // LocalAppData ancestor may legitimately be a Junction, but an existing
-    // WebCodex data root that was replaced with a Junction/symlink must remain
-    // visible to the credential-path safety checks instead of being
-    // canonicalized away here.
-    let leaf = path.file_name().ok_or_else(|| {
-        invalid_data_dir(path, DesktopDataDirFailureReason::MissingFinalComponent)
-    })?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid_data_dir(path, DesktopDataDirFailureReason::MissingParent))?;
-
-    let mut resolved_parent = resolve_existing_ancestor(parent, path)?;
-    resolved_parent.push(leaf);
-    validate_effective_root(&resolved_parent, path)?;
-    Ok(resolved_parent)
-}
-
-#[cfg(windows)]
-fn resolve_existing_ancestor(path: &Path, original: &Path) -> Result<PathBuf, DesktopDataDirError> {
-    let mut existing = path.to_path_buf();
-    let mut tail = Vec::new();
-    loop {
-        match std::fs::symlink_metadata(&existing) {
-            Ok(_) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let name = existing.file_name().ok_or_else(|| {
-                    invalid_data_dir(original, DesktopDataDirFailureReason::NoExistingAncestor)
-                })?;
-                tail.push(name.to_os_string());
-                if !existing.pop() {
-                    return Err(invalid_data_dir(
-                        original,
-                        DesktopDataDirFailureReason::NoExistingAncestor,
-                    ));
-                }
-            }
-            Err(_) => {
-                return Err(invalid_data_dir(
-                    original,
-                    DesktopDataDirFailureReason::CannotInspect,
-                ))
-            }
-        }
-    }
-
-    let metadata = std::fs::metadata(&existing)
-        .map_err(|_| invalid_data_dir(original, DesktopDataDirFailureReason::CannotInspect))?;
-    if !metadata.is_dir() {
-        return Err(invalid_data_dir(
-            original,
-            DesktopDataDirFailureReason::NonDirectoryAncestor,
-        ));
-    }
-
-    let mut resolved = std::fs::canonicalize(&existing)
-        .map_err(|_| invalid_data_dir(original, DesktopDataDirFailureReason::CannotResolve))?;
-    resolved = normalize_windows_canonical_path(resolved);
-    for component in tail.iter().rev() {
-        resolved.push(component);
-    }
-    Ok(resolved)
-}
-
-#[cfg(windows)]
-fn validate_effective_root(path: &Path, original: &Path) -> Result<(), DesktopDataDirError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_symlink() => Err(invalid_data_dir(
-            original,
-            DesktopDataDirFailureReason::RootReparsePoint,
-        )),
-        Ok(metadata) if metadata.is_dir() => Ok(()),
-        Ok(_) => Err(invalid_data_dir(
-            original,
-            DesktopDataDirFailureReason::RootNotDirectory,
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(invalid_data_dir(
-            original,
-            DesktopDataDirFailureReason::CannotInspect,
-        )),
-    }
-}
-#[cfg(not(windows))]
 fn resolve_physical_path(path: &Path) -> Result<PathBuf, DesktopDataDirError> {
     if !path.is_absolute() {
         return Err(invalid_data_dir(
@@ -223,25 +129,6 @@ fn resolve_physical_path(path: &Path) -> Result<PathBuf, DesktopDataDirError> {
         ));
     }
     Ok(path.to_path_buf())
-}
-
-#[cfg(windows)]
-fn normalize_windows_canonical_path(path: PathBuf) -> PathBuf {
-    let value = path.to_string_lossy();
-    if let Some(rest) = value.strip_prefix(r"\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = value.strip_prefix(r"\?\") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'\\' | b'/')
-        {
-            return PathBuf::from(rest);
-        }
-    }
-    path
 }
 
 fn invalid_data_dir(path: &Path, reason: DesktopDataDirFailureReason) -> DesktopDataDirError {

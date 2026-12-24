@@ -28,16 +28,6 @@ fn register_project_rejects_dangerous_subpaths_without_explicit_root() {
         ..RunnerPolicy::default()
     };
 
-    // Dangerous system roots are platform-specific: the well-known Unix trees,
-    // or the Windows OS trees (which must still be local-disk paths to reach
-    // the dangerous-root check at all).
-    #[cfg(windows)]
-    let dangerous_paths: &[&str] = &[
-        r"C:\Windows\System32\drivers\etc",
-        r"C:\Program Files\WebCodex",
-        r"C:\Program Files (x86)\something",
-    ];
-    #[cfg(not(windows))]
     let dangerous_paths: &[&str] = &[
         "/etc/nginx",
         "/usr/local",
@@ -50,9 +40,6 @@ fn register_project_rejects_dangerous_subpaths_without_explicit_root() {
         assert!(err.contains("dangerous system root"), "{path}: {err}");
     }
 
-    #[cfg(windows)]
-    let safe_path = r"C:\Users\alice\projects";
-    #[cfg(not(windows))]
     let safe_path = "/usr2/local";
     validate_project_path_policy(&policy, Path::new(safe_path)).unwrap();
 }

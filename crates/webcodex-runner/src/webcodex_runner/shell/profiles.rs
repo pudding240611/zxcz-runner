@@ -323,20 +323,7 @@ impl PreparedExecutionEnvironment {
             .ok_or_else(|| {
                 format!("plugin executable is unavailable in prepared PATH: {program}")
             })?;
-        #[cfg(windows)]
-        let native = match resolved {
-            crate::webcodex_runner::util::ResolvedProgram::Native(path) => path,
-            crate::webcodex_runner::util::ResolvedProgram::Batch(_) => {
-                return Err(
-                    "unsupported_executable_type: native Tool Plugins cannot launch Windows .cmd/.bat files; configure a native runtime executable instead"
-                        .to_string(),
-                )
-            }
-        };
-        #[cfg(not(windows))]
-        let native = match resolved {
-            crate::webcodex_runner::util::ResolvedProgram::Native(path) => path,
-        };
+        let crate::webcodex_runner::util::ResolvedProgram::Native(native) = resolved;
         let mut command = Command::new(native);
         command.args(args);
         command.current_dir(cwd);

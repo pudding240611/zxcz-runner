@@ -244,11 +244,7 @@ pub(crate) fn dialect_for_program(program: &str) -> Option<ShellDialect> {
 }
 
 pub(crate) fn platform_default_dialect() -> ShellDialect {
-    if cfg!(windows) {
-        ShellDialect::PowerShell
-    } else {
-        ShellDialect::Posix
-    }
+    ShellDialect::Posix
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -747,52 +743,10 @@ pub(crate) fn restart_required_fields(
 }
 
 /// Windows default shell: prefer PowerShell 7 when `pwsh.exe` is available on
-/// the Runner process PATH, while retaining Windows PowerShell 5.1 as the
-/// compatibility fallback. No sh/Git Bash/WSL is required.
-/// `-NoProfile` skips the user's interactive profile, `-NonInteractive` never
-/// prompts, `-ExecutionPolicy Bypass` is process-scoped and lets configured
-/// init/profile scripts dot-source `.ps1` files even under the stock
-/// Restricted machine policy, and `-Command` accepts the full script text as a
-/// single argument. stdout/stderr are captured through the Runner pipes and the
-/// script text appends an explicit `exit $LASTEXITCODE`.
-#[cfg(windows)]
-fn default_shell_program() -> String {
-    default_windows_shell_program_for_path(std::env::var_os("PATH").as_deref())
-}
-
-#[cfg(windows)]
-pub(crate) fn default_windows_shell_program_for_path(path: Option<&std::ffi::OsStr>) -> String {
-    if windows_program_on_path("pwsh.exe", path) {
-        "pwsh.exe".to_string()
-    } else {
-        "powershell.exe".to_string()
-    }
-}
-
-#[cfg(windows)]
-fn windows_program_on_path(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
-    path.into_iter()
-        .flat_map(std::env::split_paths)
-        .any(|directory| directory.join(program).is_file())
-}
-
-#[cfg(windows)]
-fn default_shell_args() -> Vec<String> {
-    vec![
-        "-NoProfile".to_string(),
-        "-NonInteractive".to_string(),
-        "-ExecutionPolicy".to_string(),
-        "Bypass".to_string(),
-        "-Command".to_string(),
-    ]
-}
-
-#[cfg(not(windows))]
 fn default_shell_program() -> String {
     "sh".to_string()
 }
 
-#[cfg(not(windows))]
 fn default_shell_args() -> Vec<String> {
     vec!["-c".to_string()]
 }
@@ -864,15 +818,12 @@ pub(crate) fn default_config_path() -> Result<PathBuf, String> {
     if let Some(path) = webcodex_runner_config::paths::existing_runner_config_path(&user_dir)? {
         return Ok(path);
     }
-    #[cfg(not(windows))]
-    {
-        let system_dir = PathBuf::from(DEFAULT_SYSTEM_CONFIG_DIR);
-        if system_dir != user_dir {
-            if let Some(path) =
-                webcodex_runner_config::paths::existing_runner_config_path(&system_dir)?
-            {
-                return Ok(path);
-            }
+    let system_dir = PathBuf::from(DEFAULT_SYSTEM_CONFIG_DIR);
+    if system_dir != user_dir {
+        if let Some(path) =
+            webcodex_runner_config::paths::existing_runner_config_path(&system_dir)?
+        {
+            return Ok(path);
         }
     }
     Ok(user_dir.join(webcodex_runner_config::paths::RUNNER_CONFIG_FILE))
@@ -1242,73 +1193,12 @@ fn validate_instructions_config(config: &InstructionsConfig) -> Result<(), Strin
                     .to_string(),
             );
         }
-        #[cfg(windows)]
-        if webcodex_runner_config::paths::windows_project_path_kind(path)
-            == Some(webcodex_runner_config::paths::WindowsProjectPathKind::UnsupportedNamespace)
-        {
-            return Err(
-                "instructions.files contains an unsupported Windows path namespace".to_string(),
-            );
-        }
         let identity = configured_skill_root_identity(path);
         if !identities.insert(identity) {
             return Err("instructions.files contains duplicate path identities".to_string());
         }
     }
     Ok(())
-}
-
-#[cfg(all(test, windows))]
-mod instruction_windows_path_tests {
-    use super::*;
-
-    #[test]
-    fn instruction_paths_follow_windows_namespace_and_traversal_rules() {
-        let valid = InstructionsConfig {
-            files: vec![PathBuf::from(r"C:\Users\alice\.codex\AGENTS.md")],
-        };
-        assert!(validate_instructions_config(&valid).is_ok());
-
-        let parent = InstructionsConfig {
-            files: vec![PathBuf::from(r"C:\Users\alice\..\bob\AGENTS.md")],
-        };
-        assert!(validate_instructions_config(&parent)
-            .unwrap_err()
-            .contains("without parent traversal"));
-
-        // Canonical Windows paths use the supported verbatim disk/UNC forms.
-        // Only device and generic verbatim namespaces are outside the contract.
-        for path in [
-            r"\\?\C:\Users\alice\.codex\AGENTS.md",
-            r"\\server\share\AGENTS.md",
-            r"\\?\UNC\server\share\AGENTS.md",
-        ] {
-            let config = InstructionsConfig {
-                files: vec![PathBuf::from(path)],
-            };
-            assert!(validate_instructions_config(&config).is_ok(), "{path}");
-        }
-        for path in [r"\\.\device\AGENTS.md", r"\\?\GLOBALROOT\Device\AGENTS.md"] {
-            let config = InstructionsConfig {
-                files: vec![PathBuf::from(path)],
-            };
-            assert!(
-                validate_instructions_config(&config)
-                    .unwrap_err()
-                    .contains("unsupported Windows path namespace"),
-                "{path}"
-            );
-        }
-        let aliases = InstructionsConfig {
-            files: vec![
-                PathBuf::from(r"C:\Users\alice\.codex\AGENTS.md"),
-                PathBuf::from(r"\\?\C:\Users\alice\.codex\AGENTS.md"),
-            ],
-        };
-        assert!(validate_instructions_config(&aliases)
-            .unwrap_err()
-            .contains("duplicate"));
-    }
 }
 
 fn validate_skills_config(config: &SkillsConfig) -> Result<(), String> {
@@ -1336,12 +1226,6 @@ fn validate_skills_config(config: &SkillsConfig) -> Result<(), String> {
             return Err(
                 "skills.roots entries must be absolute paths without parent traversal".to_string(),
             );
-        }
-        #[cfg(windows)]
-        if webcodex_runner_config::paths::windows_project_path_kind(root)
-            == Some(webcodex_runner_config::paths::WindowsProjectPathKind::UnsupportedNamespace)
-        {
-            return Err("skills.roots contains an unsupported Windows path namespace".to_string());
         }
         let identity = configured_skill_root_identity(root);
         if !identities.insert(identity) {

@@ -22,14 +22,8 @@ fn run_command_sync_with_shell(
     shell: &Path,
 ) -> (i32, String, String, u64) {
     let mut command = std::process::Command::new(shell);
-    #[cfg(windows)]
-    command.arg("-s");
-    #[cfg(not(windows))]
     command.arg("-c").arg(cmd);
     command.current_dir(cwd);
-    #[cfg(windows)]
-    let stdin_payload = Some(cmd.as_bytes());
-    #[cfg(not(windows))]
     let stdin_payload: Option<&[u8]> = None;
     let (exit_code, stdout, stderr, elapsed_ms, _timed_out) =
         run_test_command_with_timeout(command, stdin_payload, timeout_secs);
@@ -240,31 +234,9 @@ pub(crate) fn run_test_command_with_timeout(
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 pub(crate) fn test_shell() -> PathBuf {
     PathBuf::from("sh")
-}
-
-#[cfg(all(test, windows))]
-pub(crate) fn test_shell() -> PathBuf {
-    git_for_windows_shell().unwrap_or_else(|| PathBuf::from("sh"))
-}
-
-#[cfg(all(test, windows))]
-fn git_for_windows_shell() -> Option<PathBuf> {
-    let output = std::process::Command::new("git")
-        .arg("--exec-path")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let exec_path = String::from_utf8_lossy(&output.stdout);
-    let exec_path = PathBuf::from(exec_path.trim());
-    exec_path.ancestors().find_map(|ancestor| {
-        let candidate = ancestor.join("bin").join("sh.exe");
-        candidate.is_file().then_some(candidate)
-    })
 }
 
 /// Best-effort SIGKILL of an entire process group (`kill(-pgid, SIGKILL)`; a

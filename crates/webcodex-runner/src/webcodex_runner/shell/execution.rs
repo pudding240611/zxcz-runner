@@ -39,36 +39,6 @@ pub(super) fn execute_configured_command(
     )
 }
 
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn execute_configured_command_with_prefix(
-    policy: &RunnerPolicy,
-    cmd: Command,
-    cwd_path: &Path,
-    stdin: Option<&str>,
-    timeout_secs: u64,
-    stop_requested: Option<&AtomicBool>,
-    start: Instant,
-    spawn_error_prefix: &str,
-    on_started: Option<&dyn Fn()>,
-    prefix: Option<super::drains::StdoutPrefixLimit>,
-) -> ShellCommandResult {
-    execute_configured_command_impl(
-        policy,
-        cmd,
-        cwd_path,
-        stdin,
-        timeout_secs,
-        stop_requested,
-        start,
-        spawn_error_prefix,
-        on_started,
-        prefix,
-        false,
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_configured_command_with_output(
     policy: &RunnerPolicy,

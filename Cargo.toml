@@ -6,7 +6,6 @@ members = [
     "crates/webcodex-cli",
     "crates/webcodex-core",
     "crates/webcodex-environment",
-    "crates/webcodex-openai-tunnel",
     "crates/webcodex-process",
     "crates/webcodex-runner",
     "crates/webcodex-runner-registry",
@@ -37,7 +36,6 @@ name = "webcodex-server"
 path = "src/bin/webcodex-server.rs"
 
 [dependencies]
-webcodex-openai-tunnel = { path = "crates/webcodex-openai-tunnel", version = "0.1.0", default-features = false }
 webcodex-admin = { path = "crates/webcodex-admin" }
 webcodex-build-info = { path = "crates/webcodex-build-info" }
 webcodex-runner-config = { path = "crates/webcodex-runner-config" }
@@ -91,18 +89,6 @@ rustls-pemfile = "2"
 # Already present transitively; pinned to the resolved 0.2 line.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# Narrow Windows-native ACL support for project/share private state and managed
-# tunnel executable caches. This is intentionally not a generic filesystem API.
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-] }
 
 # Developer builds favor iteration speed and compact artifacts. WebCodex does
 # not rely on source-line debug information in ordinary local/CI diagnostics;

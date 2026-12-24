@@ -120,46 +120,6 @@ impl NativeEnvironment {
                 "This component is not configured on this machine",
             ));
         }
-        if component == Component::Server
-            && matches!(
-                operation,
-                ServiceOperation::Install | ServiceOperation::Start | ServiceOperation::Restart
-            )
-            && tunnel_profiles(store)?
-                .iter()
-                .any(|profile| profile.provider != TunnelProvider::Openai)
-        {
-            #[cfg(windows)]
-            if record.request.service_scope.is_system() && operation != ServiceOperation::Install {
-                let spec = service_spec(store, &record, component)?;
-                if operation == ServiceOperation::Restart {
-                    crate::privilege::service_operation(
-                        store,
-                        &record,
-                        component,
-                        ServiceOperation::Stop,
-                        None,
-                    )
-                    .await?;
-                }
-                let status = ServiceManager::inspect(&spec).map_err(service_error)?;
-                if status.ownership != Ownership::Owned || status.running != Some(false) {
-                    return Err(diagnostic("tunnel_host_busy", "Stop the owning Server before applying private Cloudflare runtime bindings"));
-                }
-                materialize_cloudflare_tunnel_profiles(store)?;
-                crate::service::grant_service_directory(&spec, &spec.working_directory)
-                    .map_err(service_error)?;
-                return crate::privilege::service_operation(
-                    store,
-                    &record,
-                    component,
-                    ServiceOperation::Start,
-                    None,
-                )
-                .await;
-            }
-            materialize_cloudflare_tunnel_profiles(store)?;
-        }
         crate::privilege::service_operation(store, &record, component, operation, None).await
     }
 
@@ -633,36 +593,6 @@ impl NativeEnvironment {
     }
 
     pub async fn status(&mut self, store: &EnvironmentStore) -> SetupResultValue<SetupResult> {
-        self.status_and_owners(store)
-            .await
-            .map(|(status, _)| status)
-    }
-
-    /// One fresh Desktop refresh, sharing the sampled owners with Connections.
-    pub async fn status_with_tunnels(
-        &mut self,
-        store: &EnvironmentStore,
-    ) -> SetupResultValue<(SetupResult, SetupResultValue<crate::ObservedTunnelProfiles>)> {
-        let (status, owners) = self.status_and_owners(store).await?;
-        let store = store.clone();
-        let record = status.environment.clone();
-        let profiles = tokio::task::spawn_blocking(move || {
-            crate::tunnel::observe_tunnel_profiles(&store, Some(&record), owners)
-        })
-        .await
-        .unwrap_or_else(|_| {
-            Err(diagnostic(
-                "local_observation_unavailable",
-                "Tunnel status could not be observed",
-            ))
-        });
-        Ok((status, profiles))
-    }
-
-    async fn status_and_owners(
-        &mut self,
-        store: &EnvironmentStore,
-    ) -> SetupResultValue<(SetupResult, crate::local_status::ObservedOwners)> {
         let record = store
             .load_environment()?
             .or_else(|| {
@@ -678,30 +608,25 @@ impl NativeEnvironment {
         let record_copy = record.clone();
         let api_ready = observation.server_reachable && observation.authenticated;
         let runner_online = observation.runner_online;
-        let owners = match tokio::task::spawn_blocking(move || {
+        match tokio::task::spawn_blocking(move || {
             crate::local_status::collect(&store_copy, &record_copy, api_ready, runner_online)
         })
         .await
         {
-            Ok((local, owners)) => {
+            Ok(local) => {
                 observation.local = Some(local);
-                owners
             }
             Err(_) => {
                 observation.diagnostics.push(diagnostic(
                     "local_observation_unavailable",
                     "Native service status could not be observed",
                 ));
-                Vec::new()
             }
-        };
-        Ok((
-            SetupResult {
-                environment: record,
-                observation,
-            },
-            owners,
-        ))
+        }
+        Ok(SetupResult {
+            environment: record,
+            observation,
+        })
     }
 
     /// Read-only diagnosis for the CLI and Desktop. Each local service is
@@ -710,7 +635,7 @@ impl NativeEnvironment {
         let mut result = self.status(store).await?;
         let record = &result.environment;
         // Reuse the native observations collected by status on its blocking
-        // worker. Doctor must not re-query every manager/profile synchronously
+        // worker. Doctor must not re-query every manager synchronously
         // or mix a second service snapshot into the same readiness summary.
         if let Some(local) = &result.observation.local {
             for row in &local.components {
@@ -723,33 +648,11 @@ impl NativeEnvironment {
                 if let Some(error) = &row.diagnostic {
                     result.observation.diagnostics.push(error.clone());
                 }
-                if row.component == "tunnel" {
-                    let ready = row.tunnel_ready == Some(true) && row.local_mcp_ready == Some(true);
-                    result.observation.diagnostics.push(SetupDiagnostic::new(
-                        if ready {
-                            "tunnel_ready"
-                        } else {
-                            "tunnel_not_ready"
-                        },
-                        &format!(
-                            "Tunnel profile {}: tunnel_ready={:?}, local_mcp_ready={:?}",
-                            row.profile.as_deref().unwrap_or("unobserved"),
-                            row.tunnel_ready,
-                            row.local_mcp_ready
-                        ),
-                        "Check the observed service and private readiness marker before retrying",
-                    ));
-                }
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(target_os = "macos")]
                 {
                     let spec = match row.component.as_str() {
                         "server" => service_spec(store, record, Component::Server),
                         "runner" => service_spec(store, record, Component::Runner),
-                        "tunnel" => crate::tunnel_service_spec(
-                            store,
-                            record,
-                            row.profile.as_deref().unwrap_or("default"),
-                        ),
                         _ => continue,
                     };
                     if let Ok(spec) = spec {
@@ -761,7 +664,7 @@ impl NativeEnvironment {
                 }
             }
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         if record.request.local_runner() && record.request.service_scope.is_system() {
             let spec = service_spec(store, record, Component::Runner)?;
             let session_directory = store.root().join("cu");
@@ -1544,7 +1447,7 @@ impl EnvironmentBackend for NativeEnvironment {
                     Ownership::Owned
                         if matches!(step, ServerServiceInstall | RunnerServiceInstall) =>
                     {
-                        #[cfg(any(windows, target_os = "macos"))]
+                        #[cfg(target_os = "macos")]
                         if component == Component::Runner
                             && record.request.service_scope.is_system()
                         {
@@ -1650,23 +1553,6 @@ impl EnvironmentBackend for NativeEnvironment {
                     ServiceManager::preflight(&service_spec(store, record, component)?)
                         .map_err(service_error)?;
                 }
-                #[cfg(windows)]
-                if record.request.local_runner() && record.request.service_scope.is_system() {
-                    // SCM holds the only retained account password. Reserve a
-                    // disabled definition before spending a one-time code.
-                    let credential = secrets
-                        .service_password
-                        .as_ref()
-                        .map(|secret| ServiceCredential::from_password(secret.expose()));
-                    crate::privilege::service_operation(
-                        store,
-                        record,
-                        Component::Runner,
-                        ServiceOperation::PrepareRunner,
-                        credential.as_ref(),
-                    )
-                    .await?;
-                }
                 Ok(())
             }
             ServerConfiguration => {
@@ -1733,11 +1619,6 @@ impl EnvironmentBackend for NativeEnvironment {
                 } else {
                     Component::Runner
                 };
-                if component == Component::Server
-                    && record.request.service_scope == service::ServiceScope::User
-                {
-                    crate::cloudflare_tunnel::prepare_user_ingress(store)?;
-                }
                 let credential = secrets
                     .service_password
                     .as_ref()
@@ -1924,34 +1805,24 @@ fn service_diagnostic(name: &str, status: &service::ServiceStatus) -> SetupDiagn
     // Only fixed lifecycle events go into the bounded private service log.
     // Runtime stdout/stderr and tracing fields can contain secrets and are
     // intentionally not copied into it.
-    #[cfg(windows)]
-    let recovery = "Inspect the private service-events.log, named SCM service with sc.exe queryex, and Windows System Event Log; arbitrary runtime stdout is not retained";
     #[cfg(target_os = "macos")]
     let recovery = "Inspect the private service-events.log and named LaunchDaemon with launchctl print system/org.webcodex.<id>; arbitrary runtime stdout is not retained";
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     let recovery = "Inspect the named systemd unit with systemctl status and journalctl -u; check Runtime Console for authenticated Runner/project state";
     SetupDiagnostic::new(&code, &message, recovery)
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn service_log_diagnostic(name: &str, spec: &ServiceSpec) -> SetupDiagnostic {
     let path = spec.working_directory.join(service::SERVICE_LOG_NAME);
     let code = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => {
-            let mut safe = metadata.is_file()
+            use std::os::unix::fs::MetadataExt;
+            let safe = metadata.is_file()
                 && !metadata.file_type().is_symlink()
-                && metadata.len() <= 256 * 1024;
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                safe &= metadata.file_attributes() & 0x400 == 0;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                safe &=
-                    metadata.mode() & 0o077 == 0 && metadata.uid() == unsafe { libc::geteuid() };
-            }
+                && metadata.len() <= 256 * 1024
+                && metadata.mode() & 0o077 == 0
+                && metadata.uid() == unsafe { libc::geteuid() };
             if safe {
                 "service_log_present"
             } else {
@@ -2299,38 +2170,23 @@ pub fn service_spec(
     component: Component,
 ) -> SetupResultValue<ServiceSpec> {
     if component == Component::Tunnel {
-        return crate::tunnel_service_spec(store, record, "default");
+        return Err(diagnostic(
+            "unsupported_component",
+            "Tunnel services are not supported",
+        ));
     }
     let account = &record.request.account;
-    let server = component == Component::Server;
     let scope = record.request.service_scope;
-    let id = if cfg!(windows) {
-        match component {
-            Component::Server => "WebCodexServer".into(),
-            Component::Runner => format!(
-                "WebCodexRunner-{}",
-                &format!("{:x}", Sha256::digest(account.identity.as_bytes()))[..12]
-            ),
-            Component::Tunnel => "WebCodexTunnel".into(),
-        }
-    } else {
-        match component {
-            Component::Server => "webcodex".into(),
-            Component::Runner => format!("webcodex-runner-{}", account.identity),
-            Component::Tunnel => "webcodex-tunnel".into(),
-        }
+    let id = match component {
+        Component::Server => "webcodex".into(),
+        Component::Runner => format!("webcodex-runner-{}", account.identity),
+        Component::Tunnel => "webcodex-tunnel".into(),
     };
-    let account = if cfg!(windows) && component != Component::Runner && scope.is_system() {
-        ServiceAccount::WindowsVirtual {
-            name: format!("NT SERVICE\\{id}"),
-        }
-    } else {
-        ServiceAccount::SystemUser {
-            name: account.name.clone(),
-            group: None,
-            expected_identity: account.identity.clone(),
-            home: Some(account.home.clone()),
-        }
+    let account = ServiceAccount::SystemUser {
+        name: account.name.clone(),
+        group: None,
+        expected_identity: account.identity.clone(),
+        home: Some(account.home.clone()),
     };
     let env_file =
         (component != Component::Runner).then(|| store.root().join("server/webcodex.env"));
@@ -2348,31 +2204,18 @@ pub fn service_spec(
                 store.root().join("cu").to_string_lossy().into_owned(),
             ],
         ),
-        Component::Server if cfg!(windows) => (
-            record.request.binaries.server.clone(),
-            vec![
-                "--env-file".into(),
-                env_file.as_ref().unwrap().to_string_lossy().into_owned(),
-            ],
-        ),
         Component::Server | Component::Tunnel => (
             record.request.binaries.cli.clone(),
             vec![
                 "server".into(),
-                if server { "run" } else { "tunnel" }.into(),
+                "run".into(),
                 "--env-file".into(),
                 env_file.as_ref().unwrap().to_string_lossy().into_owned(),
             ],
         ),
     };
-    if component == Component::Tunnel {
-        args.extend(["--provider".into(), "openai".into(), "--json".into()]);
-    }
     if scope == service::ServiceScope::User && component == Component::Runner {
         args.truncate(2); // A signed-in user process does not use the system-service GUI relay.
-    }
-    if cfg!(windows) && scope.is_system() {
-        args.splice(0..0, ["--windows-service".into(), id.clone()]);
     }
     let working_directory = if component != Component::Runner {
         store.root().join("server")
@@ -2398,7 +2241,10 @@ pub fn service_spec(
         config_identity: record.environment_id.clone(),
         env_file,
         environment,
-        linux_socket: if cfg!(target_os = "linux") && server && scope.is_system() {
+        linux_socket: if cfg!(target_os = "linux")
+            && component == Component::Server
+            && scope.is_system()
+        {
             match &record.request.mode {
                 EnvironmentMode::Create { listen } => Some(LinuxSocketSpec {
                     listen: listen.clone(),

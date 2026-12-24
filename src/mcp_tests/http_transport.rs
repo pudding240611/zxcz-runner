@@ -941,43 +941,6 @@ async fn mcp_pat_tools_call_persists_user_attribution() {
     assert_eq!(attrs.2, None);
 }
 
-#[tokio::test]
-async fn mcp_oauth_tools_call_persists_user_and_client_attribution() {
-    let config = test_config_oauth2(Some("secret"));
-    let (_tmp, db) = test_db();
-    let user = seed_user(&db, "alice");
-    let client = seed_oauth_client(&db, &user);
-    let token = seed_oauth_access_token(&db, &client, &user, "runtime:read");
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db.clone(), runtime));
-
-    let resp = TestClient::post("http://localhost/mcp")
-        .bearer_auth(&token)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME,
-                "arguments": {"tool": "list_tools", "arguments": {}}
-            }
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(resp.status_code, Some(StatusCode::OK));
-
-    let attrs: (Option<String>, Option<String>, Option<String>) = db
-        .conn_for_tests()
-        .query_row(
-            "SELECT principal_kind, principal_user_id, oauth_client_id FROM action_events",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(attrs.0.as_deref(), Some("oauth2"));
-    assert_eq!(attrs.1.as_deref(), Some(user.id.as_str()));
-    assert_eq!(attrs.2.as_deref(), Some(client.client_id.as_str()));
-}
 async fn authority_probe(
     service: &Service,
     host: &str,
@@ -1112,6 +1075,102 @@ async fn http_mcp_rejects_malformed_host_and_origin() {
         authority_probe(&service, "localhost", Some("http://localhost/extra"), None,).await,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn http_mcp_authority_and_auth_contract_matrix() {
+    let env = crate::auth::AuthEnvGuard::auth_required();
+    let config = test_config(Some("secret"));
+    let (_tmp, db) = test_db();
+    let user = seed_user(&db, "mcp-contract-alice");
+    let pat = crate::test_support::seed_user_token_with_scopes(&db, &user, "runtime:read");
+    let runtime = Arc::new(test_runtime());
+    let service = Service::new(build_test_router(config, db, runtime));
+
+    let init_payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+    });
+
+    // Duplicate Host header -> 400
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&pat)
+        .add_header("host", "localhost", true)
+        .add_header("host", "127.0.0.1", false)
+        .json(&init_payload)
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::BAD_REQUEST);
+
+    // Duplicate Origin header -> 400
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&pat)
+        .add_header("host", "localhost", true)
+        .add_header("origin", "http://localhost", true)
+        .add_header("origin", "http://localhost", false)
+        .json(&init_payload)
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::BAD_REQUEST);
+
+    // Untrusted Host -> 403
+    assert_eq!(
+        authority_probe(&service, "evil.example", None, None).await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Cross-origin Origin -> 403
+    assert_eq!(
+        authority_probe(&service, "localhost", Some("https://evil.example"), None).await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Non-application/json POST -> 415
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&pat)
+        .add_header("host", "localhost", true)
+        .add_header("content-type", "text/plain", true)
+        .body("not-json")
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // Missing or invalid Bearer token -> 401 (with no OAuth WWW-Authenticate header)
+    for token in [None, Some("wc_pat_invalid"), Some("wc_oat_removed")] {
+        let mut req = TestClient::post("http://localhost/mcp")
+            .add_header("host", "localhost", true)
+            .json(&init_payload);
+        if let Some(t) = token {
+            req = req.bearer_auth(t);
+        }
+        let resp = req.send(&service).await;
+        assert_eq!(effective_status(&resp), StatusCode::UNAUTHORIZED);
+        assert!(
+            !resp.headers().contains_key("www-authenticate"),
+            "removed OAuth challenge must not appear on 401"
+        );
+    }
+
+    // Valid loopback Host + Bearer PAT -> 200
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&pat)
+        .add_header("host", "localhost", true)
+        .json(&init_payload)
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::OK);
+
+    // Valid loopback Host + direct shared key (when enabled) -> 200
+    env.enable_direct_shared_key();
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth("local-shared-key")
+        .add_header("host", "127.0.0.1", true)
+        .json(&init_payload)
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::OK);
 }
 
 #[tokio::test]

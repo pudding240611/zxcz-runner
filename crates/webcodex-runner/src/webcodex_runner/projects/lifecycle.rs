@@ -815,12 +815,6 @@ pub(crate) fn handle_project_operation(
             return project_error_cmd(start, error_kind);
         }
     }
-    #[cfg(windows)]
-    if create && webcodex_runner_config::paths::is_windows_network_share_path(Path::new(&path)) {
-        // Network project creation is deliberately outside this phase. Existing
-        // network directories can be registered when RunnerPolicy already grants them.
-        return project_error_cmd(start, "windows_project_path_unsupported");
-    }
 
     let client_id = client_id.to_string();
     let runtime_id = format!("agent:{}:{}", client_id, id);
@@ -972,12 +966,6 @@ pub(crate) fn handle_project_operation(
     };
     if let Err(error_kind) = validate_windows_project_root(&canonical_for_policy) {
         return project_error_cmd(start, error_kind);
-    }
-    #[cfg(windows)]
-    if webcodex_runner_config::paths::is_windows_network_share_path(&canonical_for_policy) {
-        // A mapped drive may canonicalize to VerbatimUNC. Keep create_project
-        // local-only even when the raw spelling looked like a drive letter.
-        return project_error_cmd(start, "windows_project_path_unsupported");
     }
     if validate_project_path_policy(policy, &canonical_for_policy).is_err() {
         return project_error_cmd(start, "path_outside_allowed_roots");

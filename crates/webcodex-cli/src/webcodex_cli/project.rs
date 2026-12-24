@@ -1,13 +1,306 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use webcodex_admin::ServerHttpOptions;
 
-use super::connect::profile::{atomic_write, render_project_file, resolve_project};
 use super::{
     call_runtime_tool_status, http_post_json_status, read_optional_token, shell_command,
     validate_user_api_token,
 };
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct ProjectFile {
+    pub(crate) id: String,
+    pub(crate) path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shell_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registration_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default = "default_true")]
+    allow_patch: bool,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hooks: BTreeMap<String, Vec<String>>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn sha256_hex(value: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(value))
+}
+
+fn sanitize_project_id(value: &str) -> String {
+    let mut output = String::new();
+    let mut previous_separator = false;
+    for character in value.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            output.push(character.to_ascii_lowercase());
+            previous_separator = false;
+        } else if !previous_separator && !output.is_empty() {
+            output.push('-');
+            previous_separator = true;
+        }
+        if output.len() == 64 {
+            break;
+        }
+    }
+    output.truncate(output.trim_end_matches('-').len());
+    if output.is_empty() {
+        "project".to_string()
+    } else {
+        output
+    }
+}
+
+fn validate_project_id(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("project id cannot be empty".to_string());
+    }
+    if value.len() > 64 {
+        return Err("project id must be at most 64 characters".to_string());
+    }
+    if !value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("project id may only contain ASCII letters, digits, '-', and '_'".to_string());
+    }
+    Ok(value.to_string())
+}
+
+fn validate_existing_regular_file(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("failed to inspect {}: {error}", path.display()))?;
+    if metadata.is_symlink() || !metadata.is_file() {
+        return Err(format!(
+            "{} is not a regular file; refusing to read or replace it",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn protect_secret_file(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("failed to protect {}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn atomic_write(path: &Path, content: &[u8], secret: bool) -> Result<bool, String> {
+    if path.exists() {
+        validate_existing_regular_file(path)?;
+        let existing = std::fs::read(path)
+            .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        if existing == content {
+            if secret {
+                protect_secret_file(path)?;
+            }
+            return Ok(false);
+        }
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("{} has no valid file name", path.display()))?;
+    let temporary = parent.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let result = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("failed to create {}: {error}", temporary.display()))?;
+        file.write_all(content)
+            .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("failed to sync {}: {error}", temporary.display()))?;
+        std::fs::rename(&temporary, path).map_err(|error| {
+            format!(
+                "failed to atomically replace {} with {}: {error}",
+                path.display(),
+                temporary.display()
+            )
+        })?;
+        if secret {
+            protect_secret_file(path)?;
+        }
+        Ok(true)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+pub(crate) fn read_project_files(
+    project_registry_dir: &Path,
+) -> Result<Vec<(PathBuf, ProjectFile)>, String> {
+    match std::fs::symlink_metadata(project_registry_dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Runner project registry {} is not a real directory; refusing to follow it",
+                project_registry_dir.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "failed to inspect Runner project registry {}: {error}",
+                project_registry_dir.display()
+            ))
+        }
+    }
+    let entries = match std::fs::read_dir(project_registry_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "failed to read Runner project registry {}: {error}",
+                project_registry_dir.display()
+            ))
+        }
+    };
+    let mut paths = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("toml"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    let mut projects = Vec::new();
+    for path in paths {
+        validate_existing_regular_file(&path)?;
+        let content = std::fs::read_to_string(&path)
+            .map_err(|error| format!("failed to read project file {}: {error}", path.display()))?;
+        let project: ProjectFile = toml::from_str(&content)
+            .map_err(|error| format!("failed to parse project file {}: {error}", path.display()))?;
+        validate_project_id(&project.id).map_err(|error| {
+            format!(
+                "invalid project id in project file {}: {error}",
+                path.display()
+            )
+        })?;
+        projects.push((path, project));
+    }
+    Ok(projects)
+}
+
+pub(crate) fn read_enabled_project_count(project_registry_dir: &Path) -> Result<usize, String> {
+    read_project_files(project_registry_dir).map(|projects| {
+        projects
+            .into_iter()
+            .filter(|(_, project)| !project.disabled)
+            .count()
+    })
+}
+
+fn stored_project_matches(project: &ProjectFile, canonical_project: &Path) -> bool {
+    webcodex_runner_config::paths::canonicalize_project_candidate(
+        Path::new(&project.path),
+        canonical_project,
+    )
+    .is_some_and(|path| webcodex_runner_config::paths::paths_equal(&path, canonical_project))
+}
+
+pub(crate) fn render_project_file(project: &ProjectFile) -> Result<String, String> {
+    toml::to_string(project).map_err(|error| format!("failed to render project config: {error}"))
+}
+
+pub(crate) fn resolve_project(
+    project_registry_dir: &Path,
+    canonical_project: &Path,
+    explicit_id: Option<&str>,
+) -> Result<(PathBuf, ProjectFile, bool), String> {
+    let existing = read_project_files(project_registry_dir)?;
+    if let Some((path, project)) = existing
+        .iter()
+        .find(|(_, project)| stored_project_matches(project, canonical_project))
+    {
+        if explicit_id.is_some_and(|id| id.trim() != project.id) {
+            return Err(format!(
+                "project {} is already registered as {}; refusing to create a duplicate",
+                canonical_project.display(),
+                project.id
+            ));
+        }
+        return Ok((path.clone(), project.clone(), true));
+    }
+
+    let basename = canonical_project
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("project");
+    let explicit = explicit_id.map(validate_project_id).transpose()?;
+    let mut id = explicit
+        .clone()
+        .unwrap_or_else(|| sanitize_project_id(basename));
+    if let Some((_, collision)) = existing.iter().find(|(_, project)| project.id == id) {
+        if explicit.is_some() {
+            return Err(format!(
+                "project id {} is already registered for a different path; choose another --project-id",
+                collision.id
+            ));
+        }
+        let path_hash = sha256_hex(canonical_project.to_string_lossy().as_bytes());
+        let suffix = &path_hash[..8];
+        let budget = 64usize.saturating_sub(suffix.len() + 1);
+        id = format!(
+            "{}-{suffix}",
+            id.chars()
+                .take(budget)
+                .collect::<String>()
+                .trim_end_matches('-')
+        );
+        if existing.iter().any(|(_, project)| project.id == id) {
+            return Err(format!(
+                "derived project id {id} is already registered for a different path; use --project-id"
+            ));
+        }
+    }
+    let project_path = project_registry_dir.join(format!("{id}.toml"));
+    Ok((
+        project_path,
+        ProjectFile {
+            id,
+            path: canonical_project.to_string_lossy().to_string(),
+            shell_profile: None,
+            name: Some(basename.to_string()),
+            kind: None,
+            registration_source: None,
+            description: None,
+            allow_patch: true,
+            disabled: false,
+            hooks: BTreeMap::new(),
+        },
+        false,
+    ))
+}
 
 #[cfg(test)]
 #[path = "tests/project_activation_identity.rs"]
@@ -1853,126 +2146,11 @@ mod tests {
     #[test]
     fn local_selection_rejects_parent_traversal() {
         let tmp = canonical_test_tempdir();
-        #[cfg(windows)]
-        let traversal = PathBuf::from(format!(r"{}\..", tmp.path().display()));
-        #[cfg(not(windows))]
         let traversal = tmp.path().join("../");
         let error =
             register_existing_project(&tmp.path().join("registry"), &traversal, &[], false, None)
                 .unwrap_err();
         assert!(error.contains("parent traversal"), "{error}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn raw_unc_and_verbatim_unc_proceed_to_project_canonicalization() {
-        let tmp = canonical_test_tempdir();
-        let registry = tmp.path().join("registry");
-        for network in [
-            PathBuf::from(r"\\server\share\webcodex-unreachable-repo"),
-            PathBuf::from(r"\\?\UNC\server\share\webcodex-unreachable-repo"),
-        ] {
-            let error =
-                register_existing_project(&registry, &network, &[], true, None).unwrap_err();
-            assert!(
-                error.contains("does not exist or cannot be resolved"),
-                "supported network ingress must reach canonicalization: {error}"
-            );
-            assert!(
-                !error.contains("unsupported Windows project namespace"),
-                "{error}"
-            );
-        }
-        assert!(!registry.exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn unsupported_windows_namespaces_still_fail_before_filesystem_resolution() {
-        let tmp = canonical_test_tempdir();
-        let registry = tmp.path().join("registry");
-        for unsupported in [
-            PathBuf::from(r"\\.\device\repo"),
-            PathBuf::from(r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\repo"),
-        ] {
-            let error =
-                register_existing_project(&registry, &unsupported, &[], true, None).unwrap_err();
-            assert!(
-                error.contains("unsupported Windows project namespace"),
-                "{error}"
-            );
-            assert!(
-                !error.contains("does not exist or cannot be resolved"),
-                "{error}"
-            );
-        }
-        assert!(!registry.exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn user_selected_network_project_authorizes_only_the_exact_canonical_root() {
-        let network = PathBuf::from(r"\\?\UNC\NAS\work\repo");
-        let configured = vec![PathBuf::from(r"C:\stale-local-root")];
-        let (roots, changed) = authorize_canonical_project(&network, &configured, true).unwrap();
-        assert!(
-            changed,
-            "explicit network project selection must extend local authority"
-        );
-        assert_eq!(roots.len(), configured.len() + 1);
-        assert!(roots
-            .iter()
-            .any(|root| webcodex_runner_config::paths::paths_equal(root, &network)));
-        assert!(!roots.iter().any(|root| {
-            webcodex_runner_config::paths::paths_equal(root, Path::new(r"\\nas\work"))
-                || webcodex_runner_config::paths::paths_equal(root, Path::new(r"\\nas\share"))
-        }));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn persisted_network_authority_keeps_the_exact_root_in_runner_config() {
-        let tmp = canonical_test_tempdir();
-        let registry = tmp.path().join("registry");
-        let config_path = tmp.path().join("runner.toml");
-        config_with_policy(
-            &config_path,
-            &registry,
-            &[PathBuf::from(r"C:\existing")],
-            false,
-        );
-        let network = PathBuf::from(r"\\?\UNC\NAS\work\repo");
-        persist_registration_allowed_roots(
-            &config_path,
-            &[PathBuf::from(r"C:\existing"), network.clone()],
-        )
-        .unwrap();
-        let content = std::fs::read_to_string(&config_path).unwrap();
-        assert!(content.contains("secret-not-printed"));
-        let parsed: toml::Value = toml::from_str(&content).unwrap();
-        let roots = parsed["policy"]["allowed_roots"].as_array().unwrap();
-        assert_eq!(roots.len(), 2);
-        assert!(roots.iter().any(|value| {
-            value.as_str().is_some_and(|root| {
-                webcodex_runner_config::paths::paths_equal(Path::new(root), &network)
-            })
-        }));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn raw_local_disk_path_proceeds_to_project_canonicalization() {
-        let tmp = canonical_test_tempdir();
-        let registry = tmp.path().join("registry");
-        let missing = PathBuf::from(r"C:\webcodex-definitely-missing-p2-regression\repo");
-
-        let error = register_existing_project(&registry, &missing, &[], true, None).unwrap_err();
-        assert!(
-            error.contains("does not exist or cannot be resolved"),
-            "local-disk ingress should proceed to canonicalization: {error}"
-        );
-        assert!(!error.contains("not on a local disk drive"), "{error}");
-        assert!(!registry.exists());
     }
 
     #[cfg(unix)]

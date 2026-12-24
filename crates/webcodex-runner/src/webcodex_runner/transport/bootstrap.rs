@@ -56,7 +56,6 @@ pub(crate) fn run_runner(
     config_path: PathBuf,
     once: bool,
     stop_on_stdin_eof: bool,
-    #[cfg(windows)] service_stop: Option<webcodex_environment::service::runtime::ServiceStop>,
 ) -> Result<(), String> {
     // Generate the per-process agent instance identity once. It is stable for
     // the whole process lifetime, including across WebSocket reconnects, so the
@@ -69,69 +68,12 @@ pub(crate) fn run_runner(
         .filter(|s| !s.is_empty())
         .unwrap_or(TRANSPORT_WEBSOCKET)
         .to_string();
-    #[cfg(windows)]
-    let exit_diagnostics = {
-        let build = super::registration::runner_build_info();
-        match RunnerExitDiagnostics::start(
-            &cfg.client_id,
-            &cfg.server_url,
-            &transport,
-            super::registration::process_started_at(),
-            build.version.as_deref(),
-            build.git_commit.as_deref(),
-            build.git_dirty,
-        ) {
-            Ok(diagnostics) => {
-                diagnostics.install_panic_hook();
-                Some(diagnostics)
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, "Windows Runner exit diagnostics unavailable; Runner continues");
-                None
-            }
-        }
-    };
     let runtime = RunnerRuntimeState::new(&cfg, config_path.clone());
-    #[cfg(windows)]
-    let runtime = {
-        let mut runtime = runtime;
-        runtime.exit_diagnostics = exit_diagnostics.clone();
-        runtime
-    };
     if stop_on_stdin_eof {
-        if let Err(error) = install_parent_liveness_listener(runtime.clone()) {
-            #[cfg(windows)]
-            if let Some(diagnostics) = exit_diagnostics.as_ref() {
-                diagnostics.mark_terminal(false, "parent_liveness_listener_install_failed", None);
-            }
-            return Err(error);
-        }
+        install_parent_liveness_listener(runtime.clone())?;
     }
-    let shutdown_listener = match install_shutdown_listener(runtime.clone()) {
-        Ok(listener) => listener,
-        Err(error) => {
-            #[cfg(windows)]
-            if let Some(diagnostics) = exit_diagnostics.as_ref() {
-                diagnostics.mark_terminal(false, "shutdown_listener_install_failed", None);
-            }
-            return Err(error);
-        }
-    };
+    let shutdown_listener = install_shutdown_listener(runtime.clone())?;
     runtime.register_background_thread(shutdown_listener);
-    #[cfg(windows)]
-    if let Some(stop) = service_stop {
-        match install_service_stop_listener(runtime.clone(), stop) {
-            Ok(listener) => runtime.register_background_thread(listener),
-            Err(error) => {
-                runtime.shutdown();
-                return Err(error);
-            }
-        }
-    }
-    #[cfg(windows)]
-    if let Some(diagnostics) = exit_diagnostics.as_ref() {
-        diagnostics.mark_running();
-    }
     #[cfg(unix)]
     match install_reload_listener(Arc::clone(&runtime.config)) {
         Ok(reload_listener) => runtime.register_reload_thread(reload_listener),
@@ -146,23 +88,7 @@ pub(crate) fn run_runner(
         TRANSPORT_AUTO => run_auto_runner(cfg, once, &runner_instance_id, &runtime),
         _ => run_polling_runner(cfg, once, &runner_instance_id, &runtime),
     };
-    #[cfg(windows)]
-    if let Some(diagnostics) = exit_diagnostics.as_ref() {
-        diagnostics.mark_transport_returned(result.is_ok());
-    }
     let _shutdown = runtime.shutdown();
-    #[cfg(windows)]
-    if let Some(diagnostics) = exit_diagnostics.as_ref() {
-        diagnostics.mark_terminal(
-            result.is_ok(),
-            if result.is_ok() {
-                "transport_completed"
-            } else {
-                "transport_returned_error"
-            },
-            Some(&_shutdown),
-        );
-    }
     result
 }
 

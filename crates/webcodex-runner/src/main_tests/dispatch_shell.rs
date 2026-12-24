@@ -133,11 +133,7 @@ fn dispatch_request_internal_search_uses_posix_runtime_not_configured_shell_pars
     // The generated search program is POSIX shell. It must not inherit an
     // arbitrary configured shell parser (PowerShell is the Windows production
     // case); use a guaranteed-failing program here to prove the bypass.
-    cfg.shell.program = if cfg!(windows) {
-        "powershell".to_string()
-    } else {
-        "/bin/false".to_string()
-    };
+    cfg.shell.program = "/bin/false".to_string();
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
@@ -168,7 +164,7 @@ fn dispatch_request_internal_search_uses_posix_runtime_not_configured_shell_pars
         process: None,
         script: None,
         stdin: Some("{}".to_string()),
-        timeout_secs: if cfg!(windows) { 30 } else { 10 },
+        timeout_secs: 10,
         requested_by: "tester".to_string(),
         created_at: 0,
         validation: None,

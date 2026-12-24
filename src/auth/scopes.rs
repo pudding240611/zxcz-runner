@@ -228,19 +228,9 @@ mod tests {
 
     #[test]
     fn oauth_mcp_security_scheme_scope_options_preserve_any_and_all() {
-        // A control or launch credential can authorize control_browser;
-        // requiring both in a single OAuth scheme misrepresents that choice.
         assert_eq!(
-            serde_json::json!(oauth_mcp_security_scheme_scopes("control_browser")),
-            serde_json::json!([[SCOPE_BROWSER_CONTROL], [SCOPE_BROWSER_LAUNCH]])
-        );
-        assert_eq!(
-            serde_json::json!(oauth_mcp_security_scheme_scopes("control_computer")),
-            serde_json::json!([[SCOPE_COMPUTER_CONTROL], [SCOPE_COMPUTER_LAUNCH]])
-        );
-        assert_eq!(
-            serde_json::json!(oauth_mcp_security_scheme_scopes("save_computer_snapshot")),
-            serde_json::json!([[SCOPE_PROJECT_WRITE, SCOPE_COMPUTER_READ]])
+            serde_json::json!(oauth_mcp_security_scheme_scopes("read_files")),
+            serde_json::json!([[SCOPE_PROJECT_READ]])
         );
         assert_eq!(
             serde_json::json!(oauth_mcp_security_scheme_scopes("definitely_not_a_tool")),
@@ -278,57 +268,31 @@ mod tests {
         assert_eq!(s, "runtime:read project:read");
     }
     #[test]
-    fn oauth_route_policy_public_endpoints() {
+    fn removed_oauth_routes_have_no_scope_policy() {
         for (method, path) in [
             ("GET", "/.well-known/oauth-protected-resource"),
             ("GET", "/.well-known/oauth-authorization-server"),
+            ("GET", "/oauth/authorize"),
             ("POST", "/oauth/token"),
             ("POST", "/oauth/register"),
             ("POST", "/oauth/revoke"),
             ("POST", "/oauth/authorize/login"),
             ("POST", "/oauth/authorize/consent"),
             ("POST", "/oauth/authorize/bridge"),
+            ("POST", "/api/oauth/clients/create"),
+            ("POST", "/api/oauth/clients/list"),
+            ("POST", "/api/oauth/clients/update_scopes"),
+            ("POST", "/api/oauth/clients/add_redirect_uri"),
+            ("POST", "/api/oauth/clients/remove_redirect_uri"),
+            ("POST", "/api/oauth/clients/revoke"),
+            ("POST", "/api/connections/cloudflare"),
         ] {
             assert_eq!(
                 oauth_route_scope_policy_for_path_method(method, path),
-                OAuthRouteScopePolicy::Public,
+                OAuthRouteScopePolicy::Unknown,
                 "{method} {path}"
             );
             assert_eq!(required_oauth_scope_for_path_method(method, path), None);
-        }
-    }
-
-    #[test]
-    fn oauth_route_policy_authorize_is_first_party_only() {
-        assert_eq!(
-            oauth_route_scope_policy_for_path_method("GET", "/oauth/authorize"),
-            OAuthRouteScopePolicy::FirstPartyOnly
-        );
-        assert_eq!(
-            required_oauth_scope_for_path_method("GET", "/oauth/authorize"),
-            None
-        );
-    }
-
-    #[test]
-    fn oauth_route_policy_oauth_client_management_is_first_party_only() {
-        for path in [
-            "/api/oauth/clients/create",
-            "/api/oauth/clients/list",
-            "/api/oauth/clients/update_scopes",
-            "/api/oauth/clients/add_redirect_uri",
-            "/api/oauth/clients/remove_redirect_uri",
-            "/api/oauth/clients/revoke",
-        ] {
-            assert_eq!(
-                oauth_route_scope_policy_for_path_method("POST", path),
-                OAuthRouteScopePolicy::FirstPartyRequire(SCOPE_ACCOUNT_MANAGE),
-                "POST {path}"
-            );
-            assert_eq!(
-                required_oauth_scope_for_path_method("POST", path),
-                Some(SCOPE_ACCOUNT_MANAGE)
-            );
         }
     }
 
@@ -356,45 +320,7 @@ mod tests {
         for (method, path, scope) in [
             ("GET", "/mcp", SCOPE_RUNTIME_READ),
             ("POST", "/api/runtime/status", SCOPE_RUNTIME_READ),
-            ("POST", "/api/runtime-console/overview", SCOPE_RUNTIME_READ),
-            ("POST", "/api/runtime-console/runner", SCOPE_RUNTIME_READ),
-            (
-                "POST",
-                "/api/runtime-console/workflow-session-messages",
-                SCOPE_RUNTIME_READ,
-            ),
-            (
-                "POST",
-                "/api/runtime-console/workflow-session-observe",
-                SCOPE_RUNTIME_READ,
-            ),
-            (
-                "POST",
-                "/api/runtime-console/workflow-session-post-message",
-                SCOPE_SESSION_COLLABORATE,
-            ),
-            (
-                "POST",
-                "/api/runtime-console/workflow-session-withdraw-message",
-                SCOPE_SESSION_COLLABORATE,
-            ),
-            (
-                "POST",
-                "/api/runtime-console/workflow-session-replace-message",
-                SCOPE_SESSION_COLLABORATE,
-            ),
             ("POST", "/api/tools/list", SCOPE_RUNTIME_READ),
-            ("POST", "/api/runtime-console/projects", SCOPE_PROJECT_READ),
-            (
-                "POST",
-                "/api/runtime-console/workflow-sessions",
-                SCOPE_PROJECT_READ,
-            ),
-            (
-                "POST",
-                "/api/runtime-console/workflow-session",
-                SCOPE_PROJECT_READ,
-            ),
             ("POST", "/api/users/me", SCOPE_ACCOUNT_MANAGE),
             ("POST", "/api/tokens/list", SCOPE_ACCOUNT_MANAGE),
             ("POST", "/api/audit/stats", SCOPE_ACCOUNT_MANAGE),
@@ -451,13 +377,7 @@ mod tests {
         let shared = crate::auth::shared_key_context("scope-matrix");
         let bootstrap = crate::auth::bootstrap_context();
 
-        for path in [
-            "/api/runtime/status",
-            "/api/runtime-console/overview",
-            "/api/runtime-console/runner",
-            "/api/runtime-console/workflow-session-messages",
-            "/api/runtime-console/workflow-session-observe",
-        ] {
+        for path in ["/api/runtime/status", "/api/tools/list"] {
             for (label, auth) in [("pat", &pat), ("oauth", &oauth), ("shared", &shared)] {
                 assert!(
                     enforce_route_scope(auth, "POST", path).is_ok(),
@@ -465,53 +385,32 @@ mod tests {
                 );
             }
         }
-        for path in [
-            "/api/runtime-console/workflow-session-post-message",
-            "/api/runtime-console/workflow-session-withdraw-message",
-            "/api/runtime-console/workflow-session-replace-message",
-        ] {
-            for (label, auth) in [("pat", &pat), ("oauth", &oauth)] {
-                assert_eq!(
-                    enforce_route_scope(auth, "POST", path),
-                    Err((
-                        Some(SCOPE_SESSION_COLLABORATE),
-                        "missing required scope: session:collaborate".to_string()
-                    )),
-                    "{label} runtime:read must not mutate Session collaboration on {path}"
-                );
-            }
-            assert!(
-                enforce_route_scope(&shared, "POST", path).is_ok(),
-                "direct shared key should retain Session collaboration on {path}"
-            );
-        }
         for (label, auth) in [("pat", &pat), ("oauth", &oauth)] {
             assert_eq!(
-                enforce_route_scope(auth, "POST", "/api/runtime-console/projects"),
+                enforce_route_scope(auth, "POST", "/api/projects/resolve-or-register"),
                 Err((
-                    Some(SCOPE_PROJECT_READ),
-                    "missing required scope: project:read".to_string()
+                    Some(SCOPE_PROJECT_WRITE),
+                    "missing required scope: project:write".to_string()
                 )),
-                "{label} must not use Runtime Console without project:read"
+                "{label} runtime:read must not access /api/projects/resolve-or-register"
+            );
+            assert_eq!(
+                enforce_route_scope(auth, "POST", "/api/users/me"),
+                Err((
+                    Some(SCOPE_ACCOUNT_MANAGE),
+                    "missing required scope: account:manage".to_string()
+                )),
+                "{label} runtime:read must not access /api/users/me"
             );
         }
-        assert!(
-            enforce_route_scope(&shared, "POST", "/api/runtime-console/projects").is_ok(),
-            "direct shared key should retain its existing project:read Runtime Console access"
-        );
+        assert!(enforce_route_scope(&shared, "POST", "/api/projects/resolve-or-register").is_ok());
         assert_eq!(
-            enforce_route_scope(&pat, "POST", "/api/oauth/clients/list")
-                .unwrap_err()
-                .0,
-            Some(SCOPE_ACCOUNT_MANAGE),
-            "PAT identity alone must not grant client management"
-        );
-        let mut account_pat = pat.clone();
-        account_pat.scopes.push(SCOPE_ACCOUNT_MANAGE.to_string());
-        assert!(enforce_route_scope(&account_pat, "POST", "/api/oauth/clients/list").is_ok());
-        assert!(
-            enforce_route_scope(&oauth, "POST", "/api/oauth/clients/list").is_err(),
-            "OAuth delegation cannot become first-party client management"
+            enforce_route_scope(&shared, "POST", "/api/users/me"),
+            Err((
+                Some(SCOPE_ACCOUNT_MANAGE),
+                "missing required scope: account:manage".to_string()
+            )),
+            "shared key must stay below account:manage on /api/users/me"
         );
         assert!(
             enforce_route_scope(&shared, "POST", "/api/future/authenticated-route").is_err(),

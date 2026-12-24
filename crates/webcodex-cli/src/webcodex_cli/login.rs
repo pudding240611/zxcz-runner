@@ -18,9 +18,9 @@
 use std::path::{Path, PathBuf};
 use webcodex_admin::ServerHttpOptions;
 
-use super::connections::{
-    canonical_server_url, connections_for_server, default_base_dir, descriptor_toml,
-    list_connections, resolve_connection_parent, user_slug, Connection, ConnectionPaths,
+use super::enrollments::{
+    canonical_server_url, default_base_dir, descriptor_toml, enrollments_for_server,
+    list_enrollments, resolve_enrollment_parent, user_slug, Enrollment, EnrollmentPaths,
     INTERNAL_DIR_PREFIX,
 };
 use super::{
@@ -36,26 +36,8 @@ pub(crate) fn default_device_name() -> String {
         .unwrap_or_else(|| "device".to_string())
 }
 
-/// The machine-name source for the default device name.
-///
-/// - Windows: `COMPUTERNAME` — the OS-owned machine name set at logon — then
-///   `HOSTNAME` as a fallback for shells that export it. The default never
-///   depends on `HOSTNAME` alone: on a plain Windows machine `HOSTNAME` is
-///   absent and `COMPUTERNAME` is the reliable source.
-/// - Unix: `HOSTNAME`, then `/etc/hostname` (historical behavior preserved).
-#[cfg(windows)]
-fn default_hostname() -> Option<String> {
-    std::env::var("COMPUTERNAME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var("HOSTNAME")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-}
-
-#[cfg(not(windows))]
+/// The machine-name source for the default device name: `HOSTNAME`, then
+/// `/etc/hostname`.
 fn default_hostname() -> Option<String> {
     std::env::var("HOSTNAME")
         .ok()
@@ -132,7 +114,7 @@ pub(crate) fn validate_client_id(value: &str) -> Result<String, String> {
 /// Runner transport token stays usable.
 ///
 /// `base` must already be a verified real directory tree (login resolves it
-/// through `resolve_connection_parent` before calling this). The file is
+/// through `resolve_enrollment_parent` before calling this). The file is
 /// created atomically with `create_new` so concurrent logins race cleanly:
 /// whoever wins, the loser re-reads the winner's value. Every failure mode —
 /// a symlink, a non-regular file, loose permissions, empty or malformed
@@ -514,12 +496,12 @@ pub(crate) fn resolve_destination(
     base: &Path,
     server_url: &str,
     username: &str,
-) -> Result<ConnectionPaths, String> {
-    ConnectionPaths::resolve(base, server_url, username)
+) -> Result<EnrollmentPaths, String> {
+    EnrollmentPaths::resolve(base, server_url, username)
 }
 
 pub(crate) fn write_descriptor(
-    paths: &ConnectionPaths,
+    paths: &EnrollmentPaths,
     server_url: &str,
     username: &str,
     device: &str,
@@ -546,7 +528,7 @@ pub(crate) fn stage_connection(
     device: &str,
     now: &str,
 ) -> Result<(), String> {
-    let paths = ConnectionPaths::new(staging.to_path_buf());
+    let paths = EnrollmentPaths::new(staging.to_path_buf());
     std::fs::create_dir_all(&paths.project_registry_dir).map_err(|error| {
         format!(
             "failed to create {}: {error}",
@@ -585,11 +567,10 @@ pub(crate) fn stage_connection(
 }
 
 const ROOT_RUNNER_WARNING: &str = "Warning: this Runner will execute project commands as root.";
-const WINDOWS_RUNNER_INSTALL_REASON: &str = "automatic Windows Runner service installation is not supported in this release; start the foreground Runner shown above instead";
 const NON_LINUX_RUNNER_INSTALL_REASON: &str = "managed Runner service installation is supported only on Linux; start the foreground Runner shown above instead";
 
 pub(crate) fn render_login_result(
-    paths: &ConnectionPaths,
+    paths: &EnrollmentPaths,
     server_url: &str,
     username: &str,
     device: &str,
@@ -619,9 +600,7 @@ pub(crate) fn render_login_result(
         }
         argv
     });
-    let runner_install_reason = if cfg!(windows) {
-        Some(WINDOWS_RUNNER_INSTALL_REASON)
-    } else if !cfg!(target_os = "linux") {
+    let runner_install_reason = if !cfg!(target_os = "linux") {
         Some(NON_LINUX_RUNNER_INSTALL_REASON)
     } else {
         None
@@ -791,51 +770,51 @@ pub(crate) fn render_recovery_error(
     )
 }
 
-pub(crate) fn render_status(connections: &[Connection], json: bool) -> Result<String, String> {
+pub(crate) fn render_status(enrollments: &[Enrollment], json: bool) -> Result<String, String> {
     if json {
-        let rows: Vec<_> = connections
+        let rows: Vec<_> = enrollments
             .iter()
-            .map(|connection| {
+            .map(|enrollment| {
                 serde_json::json!({
-                    "server_url": connection.server_url,
-                    "username": connection.username,
-                    "device": connection.device,
-                    "logged_in_at": connection.logged_in_at,
-                    "dir": connection.paths.dir.to_string_lossy(),
+                    "server_url": enrollment.server_url,
+                    "username": enrollment.username,
+                    "device": enrollment.device,
+                    "logged_in_at": enrollment.logged_in_at,
+                    "dir": enrollment.paths.dir.to_string_lossy(),
                 })
             })
             .collect();
-        return serde_json::to_string_pretty(&serde_json::json!({ "connections": rows }))
+        return serde_json::to_string_pretty(&serde_json::json!({ "enrollments": rows }))
             .map_err(|error| error.to_string());
     }
-    if connections.is_empty() {
+    if enrollments.is_empty() {
         return Ok(
             "Not logged in to any server.\n\nRun: webcodex login <server-url> --code <pairing-code>\n"
                 .to_string(),
         );
     }
-    let width = connections
+    let width = enrollments
         .iter()
-        .map(|connection| connection.server_url.len())
+        .map(|enrollment| enrollment.server_url.len())
         .max()
         .unwrap_or(0)
         .max(6);
     let mut out = String::from("Logged in:\n\n");
-    for connection in connections {
+    for enrollment in enrollments {
         out.push_str(&format!(
             "  {:width$}  {}  ({})\n",
-            connection.server_url,
-            connection.username,
-            connection.device,
+            enrollment.server_url,
+            enrollment.username,
+            enrollment.device,
             width = width
         ));
     }
     Ok(out)
 }
 
-/// Connections a logout would remove.
-pub(crate) fn logout_targets(opts: &LogoutOptions) -> Vec<Connection> {
-    let candidates = connections_for_server(&opts.base_dir, &opts.server_url);
+/// Enrollments a logout would remove.
+pub(crate) fn logout_targets(opts: &LogoutOptions) -> Vec<Enrollment> {
+    let candidates = enrollments_for_server(&opts.base_dir, &opts.server_url);
     if let Some(username) = opts.username.as_deref() {
         return candidates
             .into_iter()
@@ -853,7 +832,7 @@ pub(crate) fn logout_targets(opts: &LogoutOptions) -> Vec<Connection> {
 /// The path is re-checked against the base directory immediately before the
 /// delete, and the directory itself must still be a real directory rather than
 /// a symlink, so a link swapped in after listing cannot redirect the removal.
-pub(crate) fn remove_connection(base: &Path, connection: &Connection) -> Result<(), String> {
+pub(crate) fn remove_connection(base: &Path, connection: &Enrollment) -> Result<(), String> {
     let dir = &connection.paths.dir;
     let base = base
         .canonicalize()
@@ -903,8 +882,8 @@ pub(crate) fn remove_connection(base: &Path, connection: &Connection) -> Result<
     Ok(())
 }
 
-pub(crate) fn all_connections(base: &Path) -> Vec<Connection> {
-    list_connections(base)
+pub(crate) fn all_enrollments(base: &Path) -> Vec<Enrollment> {
+    list_enrollments(base)
 }
 
 pub(crate) fn base_dir_or_default(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -954,7 +933,7 @@ pub(crate) async fn run_login(opts: LoginOptions) -> Result<String, String> {
     // code is gone.
     let canonical = canonical_server_url(&opts.server_url)?;
     let server_url = canonical.url.clone();
-    let parent = resolve_connection_parent(&opts.base_dir, &canonical)?;
+    let parent = resolve_enrollment_parent(&opts.base_dir, &canonical)?;
 
     // The device name and effective filesystem authority are settled before the
     // one-shot pairing code is redeemed. In particular, a missing HOME with no
@@ -1027,7 +1006,7 @@ pub(crate) async fn run_login(opts: LoginOptions) -> Result<String, String> {
         }
     };
     let user = user_slug(&identity.username)?;
-    let paths = ConnectionPaths::new(parent.join(user));
+    let paths = EnrollmentPaths::new(parent.join(user));
 
     let (staging, mut registration) = if let Some((staging, registration)) = prestaged {
         (staging, Some(registration))
@@ -1094,7 +1073,7 @@ pub(crate) async fn run_login(opts: LoginOptions) -> Result<String, String> {
 
 pub(crate) fn run_logout(opts: LogoutOptions) -> Result<String, String> {
     canonical_server_url(&opts.server_url)?;
-    let candidates = connections_for_server(&opts.base_dir, &opts.server_url);
+    let candidates = enrollments_for_server(&opts.base_dir, &opts.server_url);
     if opts.username.is_none() && !opts.all && candidates.len() > 1 {
         let mut users = candidates
             .iter()
@@ -1156,7 +1135,7 @@ pub(crate) fn run_logout(opts: LogoutOptions) -> Result<String, String> {
 }
 
 pub(crate) fn run_status(opts: StatusOptions) -> Result<String, String> {
-    render_status(&all_connections(&opts.base_dir), opts.json)
+    render_status(&all_enrollments(&opts.base_dir), opts.json)
 }
 
 #[cfg(test)]
@@ -1225,8 +1204,8 @@ mod tests {
         let opts = login_opts(base, server_url, overwrite);
         let canonical = canonical_server_url(server_url).unwrap();
         let identity = identity();
-        let parent = resolve_connection_parent(base, &canonical)?;
-        let paths = ConnectionPaths::new(parent.join(user_slug(&identity.username).unwrap()));
+        let parent = resolve_enrollment_parent(base, &canonical)?;
+        let paths = EnrollmentPaths::new(parent.join(user_slug(&identity.username).unwrap()));
         let staging = create_staging_dir(&parent)?;
         if let Err(error) = stage_connection(
             &staging,
@@ -1244,7 +1223,7 @@ mod tests {
         publish_connection(&staging, &paths.dir, overwrite)
     }
 
-    fn seed_connection(base: &Path, server_url: &str, username: &str) -> ConnectionPaths {
+    fn seed_connection(base: &Path, server_url: &str, username: &str) -> EnrollmentPaths {
         let canonical = canonical_server_url(server_url).unwrap();
         let paths = resolve_destination(base, &canonical.url, username).unwrap();
         std::fs::create_dir_all(&paths.dir).unwrap();
@@ -1278,48 +1257,16 @@ mod tests {
     #[test]
     fn default_device_name_uses_the_platform_hostname_source() {
         let _guard = crate::webcodex_cli::test_support::env_test_guard();
-        #[cfg(windows)]
-        let env = crate::webcodex_cli::test_support::EnvGuard::new()
-            .remove("COMPUTERNAME")
-            .remove("HOSTNAME");
-        #[cfg(not(windows))]
-        let env = crate::webcodex_cli::test_support::EnvGuard::new().remove("HOSTNAME");
-        let _env = env;
+        let _env = crate::webcodex_cli::test_support::EnvGuard::new().remove("HOSTNAME");
 
-        #[cfg(windows)]
-        {
-            // COMPUTERNAME is the OS-owned source and wins over HOSTNAME.
-            let _c = crate::webcodex_cli::test_support::EnvGuard::new()
-                .set("COMPUTERNAME", "DESKTOP-ABC123")
-                .set("HOSTNAME", "msys-host");
-            assert_eq!(default_device_name(), "desktop-abc123");
-            // Without COMPUTERNAME, HOSTNAME is the fallback.
-            let _c2 = crate::webcodex_cli::test_support::EnvGuard::new()
-                .remove("COMPUTERNAME")
-                .set("HOSTNAME", "Msys-Host");
-            assert_eq!(default_device_name(), "msys-host");
-            // Neither: the stable fallback.
-            let _c3 = crate::webcodex_cli::test_support::EnvGuard::new()
-                .remove("COMPUTERNAME")
-                .remove("HOSTNAME");
-            assert_eq!(default_device_name(), "device");
-            // An empty COMPUTERNAME is treated as missing.
-            let _c4 = crate::webcodex_cli::test_support::EnvGuard::new()
-                .set("COMPUTERNAME", "  ")
-                .remove("HOSTNAME");
-            assert_eq!(default_device_name(), "device");
-        }
-        #[cfg(not(windows))]
-        {
-            // Unix keeps the historical HOSTNAME-first behavior.
-            let _h = crate::webcodex_cli::test_support::EnvGuard::new().set("HOSTNAME", "web-1");
-            assert_eq!(default_device_name(), "web-1");
-            // COMPUTERNAME is a foreign variable on Unix and must not win.
-            let _h2 = crate::webcodex_cli::test_support::EnvGuard::new()
-                .set("HOSTNAME", "web-2")
-                .set("COMPUTERNAME", "desktop-x");
-            assert_eq!(default_device_name(), "web-2");
-        }
+        // Unix keeps the historical HOSTNAME-first behavior.
+        let _h = crate::webcodex_cli::test_support::EnvGuard::new().set("HOSTNAME", "web-1");
+        assert_eq!(default_device_name(), "web-1");
+        // COMPUTERNAME is a foreign variable on Unix and must not win.
+        let _h2 = crate::webcodex_cli::test_support::EnvGuard::new()
+            .set("HOSTNAME", "web-2")
+            .set("COMPUTERNAME", "desktop-x");
+        assert_eq!(default_device_name(), "web-2");
     }
 
     #[test]
@@ -1342,7 +1289,7 @@ mod tests {
             PublishOutcome::Published
         );
 
-        let listed = all_connections(base);
+        let listed = all_enrollments(base);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].username, "alice");
         assert_eq!(listed[0].server_url, "https://api.example.com");
@@ -1391,8 +1338,8 @@ mod tests {
         opts.allowed_roots = vec![allowed_root.clone()];
         let canonical = canonical_server_url(&opts.server_url).unwrap();
         let identity = identity();
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
-        let paths = ConnectionPaths::new(parent.join(user_slug(&identity.username).unwrap()));
+        let parent = resolve_enrollment_parent(&base, &canonical).unwrap();
+        let paths = EnrollmentPaths::new(parent.join(user_slug(&identity.username).unwrap()));
         let staging = create_staging_dir(&parent).unwrap();
         stage_connection(
             &staging,
@@ -1433,51 +1380,13 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn staged_login_persists_exact_network_project_authority_override() {
-        let temp = canonical_test_tempdir();
-        let base = temp.path().join("config");
-        let opts = login_opts(&base, "https://api.example.com", false);
-        let canonical = canonical_server_url(&opts.server_url).unwrap();
-        let identity = identity();
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
-        let paths = ConnectionPaths::new(parent.join(user_slug(&identity.username).unwrap()));
-        let staging = create_staging_dir(&parent).unwrap();
-        let network_project = PathBuf::from(r"\\?\UNC\NAS\work\repo");
-        stage_connection(
-            &staging,
-            &paths.project_registry_dir,
-            &opts,
-            std::slice::from_ref(&network_project),
-            &canonical.url,
-            &identity,
-            &opts.device,
-            "t",
-        )
-        .unwrap();
-        let runner_config = std::fs::read_to_string(staging.join("runner.toml")).unwrap();
-        let parsed: toml::Value = toml::from_str(&runner_config).unwrap();
-        let roots = parsed["policy"]["allowed_roots"].as_array().unwrap();
-        assert_eq!(roots.len(), 1);
-        assert!(webcodex_runner_config::paths::paths_equal(
-            Path::new(roots[0].as_str().unwrap()),
-            &network_project
-        ));
-        assert!(!webcodex_runner_config::paths::paths_equal(
-            Path::new(roots[0].as_str().unwrap()),
-            Path::new(r"\\nas\work")
-        ));
-        let _ = discard_internal_dir(&staging);
-    }
-
     #[cfg(unix)]
     #[test]
     fn published_secrets_are_not_world_readable() {
         use std::os::unix::fs::PermissionsExt;
         let temp = canonical_test_tempdir();
         publish_login(temp.path(), "https://api.example.com", false).unwrap();
-        let paths = all_connections(temp.path())[0].paths.clone();
+        let paths = all_enrollments(temp.path())[0].paths.clone();
         for secret in [&paths.runner_config, &paths.user_token] {
             let mode = std::fs::metadata(secret).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{} has mode {mode:o}", secret.display());
@@ -1523,7 +1432,7 @@ mod tests {
         assert!(result.is_err(), "staging should have failed");
         let _ = discard_internal_dir(&staging);
 
-        assert!(all_connections(base).is_empty());
+        assert!(all_enrollments(base).is_empty());
         assert!(!paths.dir.exists(), "no connection may have been published");
         assert!(!staging.exists(), "staging must be cleaned up");
     }
@@ -1533,7 +1442,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         publish_login(base, "https://api.example.com", false).unwrap();
-        let paths = all_connections(base)[0].paths.clone();
+        let paths = all_enrollments(base)[0].paths.clone();
         std::fs::write(paths.dir.join("marker"), "old").unwrap();
 
         assert_eq!(
@@ -1544,7 +1453,7 @@ mod tests {
             !paths.dir.join("marker").exists(),
             "the old connection should have been replaced"
         );
-        assert_eq!(all_connections(base).len(), 1);
+        assert_eq!(all_enrollments(base).len(), 1);
         assert_no_internal_residue(paths.dir.parent().unwrap());
     }
 
@@ -1553,7 +1462,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         publish_login(base, "https://api.example.com", false).unwrap();
-        let paths = all_connections(base)[0].paths.clone();
+        let paths = all_enrollments(base)[0].paths.clone();
         std::fs::write(paths.dir.join("marker"), "old").unwrap();
 
         // A staging path that cannot be renamed into place.
@@ -1561,7 +1470,7 @@ mod tests {
         let error = publish_connection(&missing, &paths.dir, true).unwrap_err();
         assert!(error.contains("restored"), "{error}");
 
-        let listed = all_connections(base);
+        let listed = all_enrollments(base);
         assert_eq!(listed.len(), 1, "the old connection must survive");
         assert_eq!(
             std::fs::read_to_string(paths.dir.join("marker")).unwrap(),
@@ -1574,7 +1483,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         publish_login(base, "https://api.example.com", false).unwrap();
-        let paths = all_connections(base)[0].paths.clone();
+        let paths = all_enrollments(base)[0].paths.clone();
         std::fs::write(paths.dir.join("marker"), "old").unwrap();
 
         let outcome = publish_login(base, "https://api.example.com", false).unwrap();
@@ -1593,7 +1502,7 @@ mod tests {
             .unwrap()
             .contains(AGENT_TOKEN));
         // ...and `status` shows one connection, not two.
-        assert_eq!(all_connections(base).len(), 1);
+        assert_eq!(all_enrollments(base).len(), 1);
 
         let message = render_recovery_error(&paths.dir, &path, "https://api.example.com", "alice");
         assert!(!message.contains(CODE), "message leaked the pairing code");
@@ -1617,7 +1526,7 @@ mod tests {
         )
         .unwrap();
 
-        let listed = all_connections(base);
+        let listed = all_enrollments(base);
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(listed[0].paths.dir, server_dir.join("alice"));
     }
@@ -1645,7 +1554,7 @@ mod tests {
         assert!(error.contains("bob"));
         assert!(error.contains("--user <USER>"));
         assert!(error.contains("--all"));
-        assert_eq!(all_connections(base).len(), 3);
+        assert_eq!(all_enrollments(base).len(), 3);
 
         let scoped = LogoutOptions {
             username: Some("bob".to_string()),
@@ -1662,7 +1571,7 @@ mod tests {
         assert_eq!(targets[0].username, "alice");
         run_logout(all).unwrap();
 
-        let left = all_connections(base);
+        let left = all_enrollments(base);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].server_url, "https://other.example.com");
     }
@@ -1690,7 +1599,7 @@ mod tests {
         assert!(value.get("path").is_none());
         assert!(!error.contains(USER_TOKEN));
         assert!(!error.contains(AGENT_TOKEN));
-        assert_eq!(all_connections(base).len(), 2);
+        assert_eq!(all_enrollments(base).len(), 2);
     }
 
     #[test]
@@ -1699,7 +1608,7 @@ mod tests {
         let base = temp.path();
         seed_connection(base, "http://api.example.com", "alice");
         seed_connection(base, "https://api.example.com", "alice");
-        assert_eq!(all_connections(base).len(), 2);
+        assert_eq!(all_enrollments(base).len(), 2);
 
         run_logout(LogoutOptions {
             server_url: "https://api.example.com".to_string(),
@@ -1711,7 +1620,7 @@ mod tests {
         })
         .unwrap();
 
-        let left = all_connections(base);
+        let left = all_enrollments(base);
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(left[0].server_url, "http://api.example.com");
     }
@@ -1733,7 +1642,7 @@ mod tests {
         })
         .unwrap();
 
-        let left = all_connections(base);
+        let left = all_enrollments(base);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].server_url, "https://api.example.com");
     }
@@ -1752,15 +1661,15 @@ mod tests {
         std::os::unix::fs::symlink(&outside, server_dir.join("alice")).unwrap();
 
         // A symlinked user directory is not a connection to begin with.
-        assert!(all_connections(&base).is_empty());
+        assert!(all_enrollments(&base).is_empty());
 
         // Even handed a hand-built Connection pointing at it, removal refuses.
-        let connection = Connection {
+        let connection = Enrollment {
             server_url: "https://api.example.com".to_string(),
             username: "alice".to_string(),
             device: "laptop".to_string(),
             logged_in_at: None,
-            paths: ConnectionPaths::new(server_dir.join("alice")),
+            paths: EnrollmentPaths::new(server_dir.join("alice")),
         };
         let error = remove_connection(&base, &connection).unwrap_err();
         assert!(error.contains("refusing to remove"), "{error}");
@@ -1778,12 +1687,12 @@ mod tests {
         let outside = temp.path().join("elsewhere/https_api.example.com/alice");
         std::fs::create_dir_all(&outside).unwrap();
 
-        let connection = Connection {
+        let connection = Enrollment {
             server_url: "https://api.example.com".to_string(),
             username: "alice".to_string(),
             device: "laptop".to_string(),
             logged_in_at: None,
-            paths: ConnectionPaths::new(outside.clone()),
+            paths: EnrollmentPaths::new(outside.clone()),
         };
         let error = remove_connection(&base, &connection).unwrap_err();
         assert!(error.contains("outside"), "{error}");
@@ -1794,21 +1703,21 @@ mod tests {
     fn status_lists_every_connection_and_guides_when_empty() {
         let temp = canonical_test_tempdir();
         let base = temp.path();
-        let empty = render_status(&all_connections(base), false).unwrap();
+        let empty = render_status(&all_enrollments(base), false).unwrap();
         assert!(empty.contains("Not logged in"), "{empty}");
         assert!(empty.contains("login"), "{empty}");
 
         publish_login(base, "https://api.example.com", false).unwrap();
         publish_login(base, "https://other.example.com", false).unwrap();
-        let listed = render_status(&all_connections(base), false).unwrap();
+        let listed = render_status(&all_enrollments(base), false).unwrap();
         assert!(listed.contains("https://api.example.com"), "{listed}");
         assert!(listed.contains("https://other.example.com"), "{listed}");
         assert!(!listed.contains(AGENT_TOKEN), "status leaked a token");
         assert!(!listed.contains(USER_TOKEN), "status leaked a token");
 
-        let json = render_status(&all_connections(base), true).unwrap();
+        let json = render_status(&all_enrollments(base), true).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["connections"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["enrollments"].as_array().unwrap().len(), 2);
         assert!(!json.contains(AGENT_TOKEN), "status json leaked a token");
     }
 
@@ -1818,9 +1727,9 @@ mod tests {
         let base = temp.path();
         publish_login(base, "https://s1.example.com", false).unwrap();
         publish_login(base, "https://s2.example.com", false).unwrap();
-        assert_eq!(all_connections(base).len(), 2);
+        assert_eq!(all_enrollments(base).len(), 2);
         assert_eq!(
-            connections_for_server(base, "https://s1.example.com").len(),
+            enrollments_for_server(base, "https://s1.example.com").len(),
             1
         );
     }
@@ -1858,7 +1767,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &base).unwrap();
 
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let error = resolve_connection_parent(&base, &canonical).unwrap_err();
+        let error = resolve_enrollment_parent(&base, &canonical).unwrap_err();
         assert!(!error.contains(CODE), "{error}");
         assert_no_credentials_in(&outside);
     }
@@ -1875,7 +1784,7 @@ mod tests {
         let canonical = canonical_server_url("https://api.example.com").unwrap();
         std::os::unix::fs::symlink(&outside, base.join(&canonical.slug)).unwrap();
 
-        let error = resolve_connection_parent(&base, &canonical).unwrap_err();
+        let error = resolve_enrollment_parent(&base, &canonical).unwrap_err();
         assert!(error.contains("not a directory"), "{error}");
         assert!(!error.contains(CODE), "{error}");
         assert_no_credentials_in(&outside);
@@ -1894,7 +1803,7 @@ mod tests {
         std::os::unix::fs::symlink(&missing, base.join(&canonical.slug)).unwrap();
         assert!(!base.join(&canonical.slug).exists());
 
-        let error = resolve_connection_parent(&base, &canonical).unwrap_err();
+        let error = resolve_enrollment_parent(&base, &canonical).unwrap_err();
         assert!(error.contains("not a directory"), "{error}");
         assert!(!missing.exists(), "the dangling target was created");
     }
@@ -1916,7 +1825,7 @@ mod tests {
         let error = run_login(opts).await.unwrap_err();
         assert!(!error.contains(CODE), "{error}");
         assert_no_credentials_in(&outside);
-        assert!(all_connections(&base).is_empty());
+        assert!(all_enrollments(&base).is_empty());
     }
 
     #[cfg(unix)]
@@ -1934,7 +1843,7 @@ mod tests {
         let base = safe.join("link").join("config");
 
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let error = resolve_connection_parent(&base, &canonical).unwrap_err();
+        let error = resolve_enrollment_parent(&base, &canonical).unwrap_err();
         assert!(error.contains("symlink"), "{error}");
         assert!(!error.contains(CODE), "{error}");
         assert!(
@@ -1979,7 +1888,7 @@ mod tests {
         let base = safe.join("link").join("config");
 
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let error = resolve_connection_parent(&base, &canonical).unwrap_err();
+        let error = resolve_enrollment_parent(&base, &canonical).unwrap_err();
         assert!(error.contains("symlink"), "{error}");
         assert!(
             !nowhere.exists(),
@@ -1997,7 +1906,7 @@ mod tests {
         let base = safe.join("blocker").join("config");
 
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let error = resolve_connection_parent(&base, &canonical).unwrap_err();
+        let error = resolve_enrollment_parent(&base, &canonical).unwrap_err();
         assert!(error.contains("not a directory"), "{error}");
         assert_eq!(
             std::fs::read_to_string(safe.join("blocker")).unwrap(),
@@ -2017,7 +1926,7 @@ mod tests {
         let base = temp.path().join("a/b/c/config");
 
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
+        let parent = resolve_enrollment_parent(&base, &canonical).unwrap();
 
         // Every level exists as a real directory, none of them a symlink.
         let mut walk = temp.path().to_path_buf();
@@ -2039,7 +1948,7 @@ mod tests {
         // `.` components are skipped and `..` is resolved lexically against
         // components already verified to be real directories.
         let base = anchor.join("./nested/./deeper/../deeper/config");
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
+        let parent = resolve_enrollment_parent(&base, &canonical).unwrap();
         assert_eq!(
             parent,
             anchor
@@ -2052,16 +1961,16 @@ mod tests {
     }
 
     #[test]
-    fn resolve_connection_parent_creates_a_missing_base_and_server_directory() {
+    fn resolve_enrollment_parent_creates_a_missing_base_and_server_directory() {
         let temp = canonical_test_tempdir();
         let base = temp.path().join("nested/config");
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
+        let parent = resolve_enrollment_parent(&base, &canonical).unwrap();
         assert_eq!(parent, base.canonicalize().unwrap().join(&canonical.slug));
         assert!(parent.is_dir());
         // Re-resolving an existing directory is fine.
         assert_eq!(
-            resolve_connection_parent(&base, &canonical).unwrap(),
+            resolve_enrollment_parent(&base, &canonical).unwrap(),
             parent
         );
     }
@@ -2095,7 +2004,7 @@ mod tests {
         };
         assert!(path.exists(), "the reported residue should still be there");
         // The new connection is nonetheless live and is the only one listed.
-        let listed = all_connections(base);
+        let listed = all_enrollments(base);
         assert_eq!(listed.len(), 1, "{listed:?}");
     }
 
@@ -2104,7 +2013,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let parent = resolve_connection_parent(base, &canonical).unwrap();
+        let parent = resolve_enrollment_parent(base, &canonical).unwrap();
         let final_dir = parent.join("alice");
         std::fs::create_dir_all(&final_dir).unwrap();
 
@@ -2122,7 +2031,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         let canonical = canonical_server_url("https://api.example.com").unwrap();
-        let parent = resolve_connection_parent(base, &canonical).unwrap();
+        let parent = resolve_enrollment_parent(base, &canonical).unwrap();
         let final_dir = parent.join("alice");
 
         // Build a real staging directory holding real tokens, then force every
@@ -2176,7 +2085,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(!error.contains(CODE), "error leaked the pairing code");
-            assert!(all_connections(temp.path()).is_empty());
+            assert!(all_enrollments(temp.path()).is_empty());
         }
     }
 
@@ -2375,12 +2284,11 @@ mod tests {
         assert!(!output.contains(USER_TOKEN));
         assert!(!output.contains(AGENT_TOKEN));
 
-        let connections = all_connections(&base);
-        assert_eq!(connections.len(), 1);
-        let paths = &connections[0].paths;
+        let enrollments = all_enrollments(&base);
+        assert_eq!(enrollments.len(), 1);
+        let paths = &enrollments[0].paths;
         let records =
-            crate::webcodex_cli::connect::profile::read_project_files(&paths.project_registry_dir)
-                .unwrap();
+            crate::webcodex_cli::project::read_project_files(&paths.project_registry_dir).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].1.id, "my-repo");
         assert_eq!(
@@ -2446,7 +2354,7 @@ mod tests {
         let error = run_login(opts).await.unwrap_err();
         assert!(error.contains("request failed"), "{error}");
         let canonical = canonical_server_url(&format!("http://{address}")).unwrap();
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
+        let parent = resolve_enrollment_parent(&base, &canonical).unwrap();
         assert_no_internal_residue(&parent);
     }
 
@@ -2459,9 +2367,6 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        #[cfg(windows)]
-        let dangerous_project = PathBuf::from(r"C:\");
-        #[cfg(not(windows))]
         let dangerous_project = PathBuf::from("/etc").canonicalize().unwrap();
         let opts = LoginOptions {
             server_url: format!("http://{address}"),
@@ -2483,51 +2388,7 @@ mod tests {
         let error = run_login(opts).await.unwrap_err();
         assert!(error.contains("request failed"), "{error}");
         let canonical = canonical_server_url(&format!("http://{address}")).unwrap();
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
-        assert_no_internal_residue(&parent);
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn login_project_allows_raw_unc_to_reach_canonicalization_before_redemption() {
-        let temp = canonical_test_tempdir();
-        let base = temp.path().join("config");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        let unc = PathBuf::from(r"\\server\share\webcodex-unreachable-repo");
-        let opts = LoginOptions {
-            server_url: format!("http://{address}"),
-            server_http: ServerHttpOptions {
-                proxy: None,
-                no_system_proxy: true,
-            },
-            code: CODE.to_string(),
-            device: "project-device".to_string(),
-            device_explicit: true,
-            base_dir: base.clone(),
-            transport: "websocket".to_string(),
-            allowed_roots: vec![unc.clone()],
-            project: Some(unc),
-            overwrite: false,
-            json: false,
-            print_mcp_config: false,
-        };
-        let error = run_login(opts).await.unwrap_err();
-        assert!(
-            error.contains("does not exist or cannot be resolved"),
-            "raw UNC ingress must reach project canonicalization: {error}"
-        );
-        assert!(
-            !error.contains("unsupported Windows project namespace"),
-            "{error}"
-        );
-        assert!(
-            !error.contains("failed to send"),
-            "filesystem resolution must still happen before the one-shot pairing request: {error}"
-        );
-        let canonical = canonical_server_url(&format!("http://{address}")).unwrap();
-        let parent = resolve_connection_parent(&base, &canonical).unwrap();
+        let parent = resolve_enrollment_parent(&base, &canonical).unwrap();
         assert_no_internal_residue(&parent);
     }
 
@@ -2566,7 +2427,7 @@ mod tests {
         let base = temp.path();
         publish_login(base, "https://api.example.com", false).unwrap();
         std::fs::write(base.join(DEVICE_ID_FILE), "aabbccddeeff0011\n").unwrap();
-        let listed = all_connections(base);
+        let listed = all_enrollments(base);
         assert_eq!(listed.len(), 1, "{listed:?}");
     }
 
@@ -2694,7 +2555,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         publish_login(base, "https://api.example.com", false).unwrap();
-        let paths = all_connections(base)[0].paths.clone();
+        let paths = all_enrollments(base)[0].paths.clone();
         let text = render_login_result(
             &paths,
             "https://api.example.com",
@@ -2777,25 +2638,13 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             paths.user_token.to_str()
         );
-        if cfg!(windows) {
-            assert_eq!(
-                json_value["runner_install_available"],
-                serde_json::json!(false)
-            );
-            assert!(json_value["runner_install_argv"].is_null());
-            assert_eq!(
-                json_value["runner_install_reason"],
-                serde_json::json!(WINDOWS_RUNNER_INSTALL_REASON)
-            );
-            assert_eq!(json_value["next_steps"].as_array().unwrap().len(), 2);
-        }
         assert!(!json.contains(USER_TOKEN), "json leaked a token");
         assert!(!json.contains(AGENT_TOKEN), "json leaked a token");
     }
 
     #[test]
     fn render_login_result_with_project_gives_runner_next_action() {
-        let paths = ConnectionPaths::new(PathBuf::from("/tmp/login-with-project"));
+        let paths = EnrollmentPaths::new(PathBuf::from("/tmp/login-with-project"));
         let project = ProjectRegistration {
             id: "demo".to_string(),
             path: PathBuf::from("/tmp/demo"),
@@ -2833,7 +2682,7 @@ mod tests {
 
     #[test]
     fn render_login_result_quotes_config_paths_and_exposes_argv() {
-        let paths = ConnectionPaths::new(PathBuf::from("/tmp/path with 'quote/$value/`tick`;semi"));
+        let paths = EnrollmentPaths::new(PathBuf::from("/tmp/path with 'quote/$value/`tick`;semi"));
         let foreground_argv = vec![
             "webcodex-runner".to_string(),
             "--config".to_string(),
@@ -2912,12 +2761,7 @@ mod tests {
             value["runner_install_available"],
             serde_json::json!(cfg!(target_os = "linux"))
         );
-        if cfg!(windows) {
-            assert_eq!(
-                value["runner_install_reason"],
-                serde_json::json!(WINDOWS_RUNNER_INSTALL_REASON)
-            );
-        } else if cfg!(target_os = "linux") {
+        if cfg!(target_os = "linux") {
             assert!(value["runner_install_reason"].is_null());
         } else {
             assert_eq!(
@@ -2954,8 +2798,6 @@ mod tests {
         };
         let parser_env = canonical_test_tempdir();
         std::fs::write(parser_env.path().join("webcodex-runner"), "").unwrap();
-        #[cfg(windows)]
-        std::fs::write(parser_env.path().join("webcodex-runner.exe"), "").unwrap();
         let _guard = crate::webcodex_cli::test_support::env_test_guard();
         let _env = crate::webcodex_cli::test_support::EnvGuard::new()
             .set_os("HOME", parser_env.path().as_os_str().to_owned())
@@ -2971,7 +2813,7 @@ mod tests {
 
     #[test]
     fn render_login_result_root_has_usable_commands_and_warning() {
-        let paths = ConnectionPaths::new(PathBuf::from("/tmp/root-login"));
+        let paths = EnrollmentPaths::new(PathBuf::from("/tmp/root-login"));
         let foreground_argv = vec![
             "webcodex-runner".to_string(),
             "--config".to_string(),
@@ -3055,7 +2897,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         publish_login(base, "https://api.example.com", false).unwrap();
-        let paths = all_connections(base)[0].paths.clone();
+        let paths = all_enrollments(base)[0].paths.clone();
         let text = render_login_result(
             &paths,
             "https://api.example.com",
@@ -3090,7 +2932,7 @@ mod tests {
     #[test]
     fn print_mcp_config_rejects_a_runner_transport_token_in_the_user_token_file() {
         let temp = canonical_test_tempdir();
-        let paths = ConnectionPaths::new(temp.path().join("connection"));
+        let paths = EnrollmentPaths::new(temp.path().join("connection"));
         std::fs::create_dir_all(&paths.dir).unwrap();
         let secret = "wc_agent_do_not_echo_login_0123456789";
         std::fs::write(&paths.user_token, format!("{secret}\n")).unwrap();
@@ -3116,7 +2958,7 @@ mod tests {
         let temp = canonical_test_tempdir();
         let base = temp.path();
         publish_login(base, "https://api.example.com", false).unwrap();
-        let paths = all_connections(base)[0].paths.clone();
+        let paths = all_enrollments(base)[0].paths.clone();
         std::fs::write(paths.dir.join("marker"), "old").unwrap();
         // A second login without --overwrite parks a recovery directory; the
         // recovery error must not contain a token even when print_mcp_config
@@ -3128,8 +2970,8 @@ mod tests {
         };
         let canonical = canonical_server_url("https://api.example.com").unwrap();
         let identity = identity();
-        let parent = resolve_connection_parent(base, &canonical).unwrap();
-        let paths = ConnectionPaths::new(parent.join(user_slug(&identity.username).unwrap()));
+        let parent = resolve_enrollment_parent(base, &canonical).unwrap();
+        let paths = EnrollmentPaths::new(parent.join(user_slug(&identity.username).unwrap()));
         let staging = create_staging_dir(&parent).unwrap();
         stage_connection(
             &staging,

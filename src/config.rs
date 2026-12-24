@@ -279,6 +279,8 @@ pub(crate) struct EnvFileLoad {
 
 pub(crate) use webcodex_core::server_environment::parse_env_file_line;
 
+const RETIRED_TUNNEL_ENV_KEYS: &[&str] = &["CONTROL_PLANE_TUNNEL_ID", "CONTROL_PLANE_API_KEY"];
+
 pub(crate) fn load_env_file(path: &Path) -> Result<EnvFileLoad, String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read env file {}: {}", path.display(), e))?;
@@ -299,6 +301,9 @@ pub(crate) fn load_env_file(path: &Path) -> Result<EnvFileLoad, String> {
     }
     let mut loaded_count = 0;
     for (key, value) in values {
+        if RETIRED_TUNNEL_ENV_KEYS.contains(&key.as_str()) {
+            continue;
+        }
         if std::env::var_os(&key).is_none() {
             std::env::set_var(&key, value);
             loaded_count += 1;
@@ -569,82 +574,7 @@ fn normalize_trusted_mcp_file_client_id(value: &str) -> Option<String> {
     Some(value)
 }
 
-pub(crate) struct RegistrationTarget<'a> {
-    pub owner: &'a str,
-    pub issuer: &'a str,
-    pub fence: Option<webcodex_store::PublicIngressFence>,
-}
-
 impl OAuth2Config {
-    /// Return the RFC 9207 authorization-response issuer when the configured
-    /// public issuer is suitable for Internet OAuth interoperability. Local HTTP
-    /// development keeps legacy redirects and does not advertise issuer binding.
-    pub(crate) fn https_issuer(&self) -> Option<&str> {
-        let issuer = self.issuer.as_deref()?;
-        let parsed = url::Url::parse(issuer).ok()?;
-        if parsed.scheme() != "https"
-            || parsed.host_str().is_none()
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return None;
-        }
-        Some(issuer)
-    }
-
-    /// On the dedicated listener only its admitted entry can supply registration
-    /// authority. The private Server's configured owner is never a fallback.
-    pub(crate) fn registration_target<'a>(
-        &'a self,
-        ingress: Option<&'a webcodex_store::PublicIngressEntry>,
-    ) -> Option<RegistrationTarget<'a>> {
-        if !self.enabled
-            || self.project_share_grant_id.is_some()
-            || self.project_share_session_id.is_some()
-        {
-            return None;
-        }
-        let issuer = self.https_issuer()?;
-        match ingress {
-            Some(entry)
-                if entry.active
-                    && entry.admission_open
-                    && !entry.attempt_closed
-                    && entry.oauth_dynamic_registration_enabled
-                    && entry.origin == issuer =>
-            {
-                Some(RegistrationTarget {
-                    owner: &entry.owner_user_id,
-                    issuer,
-                    fence: Some(entry.fence()),
-                })
-            }
-            Some(_) => None,
-            None => Some(RegistrationTarget {
-                owner: self.dcr_owner_user_id.as_deref()?,
-                issuer,
-                fence: None,
-            }),
-        }
-    }
-
-    pub(crate) fn accepts_client_registration(
-        &self,
-        client: &crate::models::OAuthClientRecord,
-        ingress: Option<&webcodex_store::PublicIngressEntry>,
-    ) -> bool {
-        client.dynamic_registration.as_ref().is_none_or(|d| {
-            self.registration_target(ingress).is_some_and(|target| {
-                client.owner_user_id.as_deref() == Some(target.owner)
-                    && d.issuer == target.issuer
-                    && (ingress.is_none()
-                        || webcodex_store::valid_dynamic_client_scopes(&client.allowed_scopes))
-            })
-        })
-    }
-
     pub fn from_env() -> Self {
         let enabled = env_flag("WEBCODEX_OAUTH2_ENABLED").unwrap_or(false);
         // OAuth2-specific issuer takes precedence over the generic public URL.
@@ -1102,6 +1032,26 @@ mod tests {
         env.remove("WEBCODEX_TOKEN");
         assert!(load_env_file(&file).is_err());
         assert!(std::env::var_os("WEBCODEX_TOKEN").is_none());
+    }
+
+    #[test]
+    fn load_env_file_skips_retired_tunnel_credentials() {
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("webcodex.env");
+        std::fs::write(
+            &file,
+            "WEBCODEX_PORT=19090\nCONTROL_PLANE_TUNNEL_ID=legacy_tunnel\nCONTROL_PLANE_API_KEY=legacy_secret\n",
+        )
+        .unwrap();
+        env.remove("WEBCODEX_PORT");
+        env.remove("CONTROL_PLANE_TUNNEL_ID");
+        env.remove("CONTROL_PLANE_API_KEY");
+        let loaded = load_env_file(&file).unwrap();
+        assert_eq!(loaded.loaded_count, 1);
+        assert_eq!(std::env::var("WEBCODEX_PORT").unwrap(), "19090");
+        assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
+        assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
     }
 
     #[test]

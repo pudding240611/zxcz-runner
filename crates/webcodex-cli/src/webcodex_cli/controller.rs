@@ -16,7 +16,7 @@ use tokio::process::Command;
 #[cfg(unix)]
 use tokio::process::{Child, ChildStdin};
 #[cfg(unix)]
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 
 #[path = "controller_projects.rs"]
 mod projects;
@@ -28,15 +28,6 @@ mod runner_observation;
 mod runner_query;
 #[cfg(unix)]
 use runner_observation::RunnerMonitor;
-
-#[cfg(target_os = "linux")]
-#[path = "controller_wsl2_nat.rs"]
-mod wsl2_nat;
-#[cfg(unix)]
-#[path = "controller_wsl2_nat_startup.rs"]
-mod wsl2_startup;
-#[cfg(unix)]
-use wsl2_startup::{Wsl2NatSnapshot, Wsl2NatStartup};
 
 #[cfg(unix)]
 #[path = "controller_tui.rs"]
@@ -127,7 +118,6 @@ pub(crate) enum ProjectAction {
 pub(crate) enum Component {
     Server,
     Runner,
-    Tunnel,
 }
 
 impl Component {
@@ -135,8 +125,7 @@ impl Component {
         match value {
             "server" => Ok(Self::Server),
             "runner" => Ok(Self::Runner),
-            "tunnel" => Ok(Self::Tunnel),
-            _ => Err("component must be one of: server, runner, tunnel".to_string()),
+            _ => Err("component must be one of: server, runner".to_string()),
         }
     }
     #[cfg(unix)]
@@ -144,7 +133,6 @@ impl Component {
         match self {
             Self::Server => "server",
             Self::Runner => "runner",
-            Self::Tunnel => "tunnel",
         }
     }
 }
@@ -158,8 +146,16 @@ struct ControllerConfig {
     controller: ControllerSettings,
     server: ServerSettings,
     runner: RunnerSettings,
-    #[serde(default)]
-    tunnel: TunnelSettings,
+    #[serde(default, skip_serializing)]
+    tunnel: Option<LegacyTunnelSettings>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LegacyTunnelSettings {
+    enabled: bool,
+    provider: Option<String>,
+    server_env_file: Option<PathBuf>,
 }
 
 fn config_version() -> u32 {
@@ -191,7 +187,8 @@ enum ServerMode {
     #[default]
     Local,
     Remote,
-    Wsl2Nat,
+    #[serde(rename = "wsl2_nat")]
+    LegacyWsl2Nat,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -204,11 +201,11 @@ struct ServerSettings {
     url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     interface: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     scheme: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     port: Option<u16>,
 }
 impl Default for ServerSettings {
@@ -243,23 +240,6 @@ impl Default for RunnerSettings {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-struct TunnelSettings {
-    enabled: bool,
-    provider: String,
-    server_env_file: Option<PathBuf>,
-}
-impl Default for TunnelSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            provider: "openai".to_string(),
-            server_env_file: None,
-        }
-    }
-}
-
 #[cfg(unix)]
 #[derive(Debug, Clone, Serialize)]
 struct ComponentSnapshot {
@@ -279,9 +259,6 @@ struct ControllerSnapshot {
     server_mode: ServerMode,
     server: ComponentSnapshot,
     runner: ComponentSnapshot,
-    tunnel: ComponentSnapshot,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    wsl2_nat_target: Option<Wsl2NatSnapshot>,
 }
 
 #[cfg(unix)]
@@ -323,12 +300,9 @@ struct ControllerRuntime {
     config: ControllerConfig,
     server: RuntimeComponent,
     runner: RuntimeComponent,
-    tunnel: RuntimeComponent,
     log: Arc<Mutex<ControllerLog>>,
     log_followers: tokio::task::JoinSet<()>,
     shutdown: bool,
-    tunnel_ready_rx: Option<watch::Receiver<bool>>,
-    wsl2_startup: Wsl2NatStartup,
     runner_monitor: RunnerMonitor,
 }
 
@@ -575,13 +549,6 @@ fn controller_socket(config: &ControllerConfig) -> Result<PathBuf, String> {
 }
 
 impl ServerSettings {
-    fn wsl2_interface(&self) -> &str {
-        self.interface.as_deref().unwrap_or("eth0")
-    }
-    fn wsl2_scheme(&self) -> &str {
-        self.scheme.as_deref().unwrap_or("http")
-    }
-
     fn is_local(&self) -> bool {
         self.mode == ServerMode::Local
     }
@@ -605,7 +572,7 @@ impl ServerSettings {
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "server.url is required when server.mode=\"remote\"".to_string())?;
-        super::connections::canonical_server_url(raw).map(|server| server.url)
+        super::enrollments::canonical_server_url(raw).map(|server| server.url)
     }
 }
 
@@ -624,12 +591,30 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if cfg.server.mode != ServerMode::Wsl2Nat
-        && (cfg.server.interface.is_some()
-            || cfg.server.scheme.is_some()
-            || cfg.server.port.is_some())
+    if cfg
+        .tunnel
+        .as_ref()
+        .is_some_and(|tunnel| tunnel.enabled)
     {
-        return Err("server.interface/scheme/port require server.mode=\"wsl2_nat\"".into());
+        return Err(
+            "controller [tunnel] has been retired; set tunnel.enabled = false or remove [tunnel] from controller.toml"
+                .to_string(),
+        );
+    }
+    if cfg.server.mode == ServerMode::LegacyWsl2Nat {
+        return Err(
+            "server.mode = \"wsl2_nat\" has been retired; configure server.mode = \"local\" or \"remote\""
+                .to_string(),
+        );
+    }
+    if cfg.server.interface.is_some()
+        || cfg.server.scheme.is_some()
+        || cfg.server.port.is_some()
+    {
+        return Err(
+            "server.interface, server.scheme, and server.port belonged to retired wsl2_nat mode; remove them from controller.toml"
+                .to_string(),
+        );
     }
     match cfg.server.mode {
         ServerMode::Local => {
@@ -641,36 +626,6 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
                 .is_some_and(|url| !url.trim().is_empty())
             {
                 return Err("server.url must be omitted when server.mode=\"local\"".to_string());
-            }
-        }
-        ServerMode::Wsl2Nat => {
-            if !cfg!(target_os = "linux") {
-                return Err("wsl2_nat requires a Linux Runner inside WSL2 NAT".into());
-            }
-            let interface = cfg.server.wsl2_interface();
-            if interface.is_empty()
-                || interface.len() > 15
-                || interface == "."
-                || interface == ".."
-                || !interface
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-            {
-                return Err("server.interface must be a valid Linux interface name".into());
-            }
-            if !matches!(cfg.server.wsl2_scheme(), "http" | "https") {
-                return Err("server.scheme must be http or https".into());
-            }
-            if cfg.server.port.is_none_or(|port| port == 0) {
-                return Err("server.port is required and must be in 1..=65535".into());
-            }
-            if cfg.server.env_file.is_some() || cfg.server.url.is_some() {
-                return Err("server.env_file and server.url must be omitted for wsl2_nat".into());
-            }
-            if cfg.tunnel.enabled || !cfg.runner.enabled {
-                return Err(
-                    "wsl2_nat requires runner.enabled=true and tunnel.enabled=false".into(),
-                );
             }
         }
         ServerMode::Remote => {
@@ -685,16 +640,11 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
                     "server.env_file must be omitted when server.mode=\"remote\"".to_string(),
                 );
             }
-            if cfg.tunnel.enabled {
-                return Err("local Tunnel is not supported when server.mode=\"remote\"".to_string());
-            }
         }
+        ServerMode::LegacyWsl2Nat => unreachable!("handled above"),
     }
     if cfg.runner.enabled && cfg.runner.config.as_os_str().is_empty() {
         return Err("runner.config is required when runner.enabled=true".to_string());
-    }
-    if cfg.tunnel.enabled && cfg.tunnel.provider != "openai" {
-        return Err("Controller supports only tunnel.provider=\"openai\"".to_string());
     }
     if cfg.controller.max_restart_attempts == 0 {
         return Err("controller.max_restart_attempts must be greater than zero".to_string());
@@ -756,7 +706,7 @@ fn read_config(path: &Path) -> Result<ControllerConfig, String> {
 }
 
 fn server_base_url(env_file: &Path) -> Result<String, String> {
-    super::server::derive_regular_tunnel_server_url(env_file)
+    super::server::derive_local_server_url(env_file)
         .map_err(|error| format!("Controller requires a loopback Server: {error}"))
 }
 
@@ -764,9 +714,10 @@ fn configured_server_url(config: &ControllerConfig) -> Result<String, String> {
     match config.server.mode {
         ServerMode::Local => server_base_url(config.server.local_env_file()?),
         ServerMode::Remote => config.server.remote_url(),
-        ServerMode::Wsl2Nat => {
-            Err("wsl2_nat_target_unresolved: use the active Controller target".into())
-        }
+        ServerMode::LegacyWsl2Nat => Err(
+            "server.mode = \"wsl2_nat\" has been retired; configure server.mode = \"local\" or \"remote\""
+                .to_string(),
+        ),
     }
 }
 
@@ -789,8 +740,8 @@ fn runner_view(path: &Path) -> Result<RunnerConfigView, String> {
 
 fn same_server_origin(left: &str, right: &str) -> bool {
     match (
-        super::connections::canonical_server_url(left),
-        super::connections::canonical_server_url(right),
+        super::enrollments::canonical_server_url(left),
+        super::enrollments::canonical_server_url(right),
     ) {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
@@ -808,31 +759,6 @@ fn validate_runner_target(
     Err("Runner server_url does not match Controller Server".into())
 }
 
-fn controller_environment_value(path: &Path, key: &str) -> Result<Option<String>, String> {
-    if let Ok(value) = std::env::var(key) {
-        if !value.trim().is_empty() {
-            return Ok(Some(value));
-        }
-    }
-    if !path.exists() {
-        return Ok(None);
-    }
-    super::read_env_file_value(path, key)
-}
-
-fn tunnel_credentials_present(environment_file: &Path) -> Result<bool, String> {
-    let tunnel_id = controller_environment_value(environment_file, "CONTROL_PLANE_TUNNEL_ID")?;
-    let api_key = controller_environment_value(environment_file, "CONTROL_PLANE_API_KEY")?;
-    Ok(tunnel_id.is_some_and(|value| !value.trim().is_empty())
-        && api_key.is_some_and(|value| !value.trim().is_empty()))
-}
-
-#[cfg(any(unix, test))]
-fn remove_controller_tunnel_credentials(command: &mut Command) {
-    command
-        .env_remove("CONTROL_PLANE_TUNNEL_ID")
-        .env_remove("CONTROL_PLANE_API_KEY");
-}
 #[cfg(unix)]
 struct ControllerLog {
     lines: VecDeque<String>,
@@ -858,48 +784,40 @@ fn log_line(log: &Arc<Mutex<ControllerLog>>, source: &str, line: impl AsRef<str>
     let _ = guard.updates.send(line);
 }
 #[cfg(unix)]
-fn spawn_log_reader<R>(
-    reader: R,
-    source: &'static str,
-    log: Arc<Mutex<ControllerLog>>,
-    tunnel_tx: Option<watch::Sender<bool>>,
-) where
+fn spawn_log_reader<R>(reader: R, source: &'static str, log: Arc<Mutex<ControllerLog>>)
+where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(tx) = tunnel_tx.as_ref() {
-                if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                    let ready = value.get("event").and_then(Value::as_str) == Some("ready")
-                        || (value.get("event").and_then(Value::as_str) == Some("health")
-                            && value.get("tunnel_ready").and_then(Value::as_bool) == Some(true)
-                            && value.get("local_mcp_ready").and_then(Value::as_bool) == Some(true));
-                    if ready {
-                        let _ = tx.send(true);
-                    }
-                }
-            }
             log_line(&log, source, &line);
         }
     });
 }
+#[cfg(any(unix, test))]
+fn remove_controller_tunnel_credentials(command: &mut Command) {
+    command
+        .env_remove("CONTROL_PLANE_TUNNEL_ID")
+        .env_remove("CONTROL_PLANE_API_KEY");
+}
+
 #[cfg(unix)]
 fn spawn_process(
     mut command: Command,
     source: &'static str,
     log: Arc<Mutex<ControllerLog>>,
-    tunnel_tx: Option<watch::Sender<bool>>,
 ) -> Result<ManagedProcess, String> {
+    remove_controller_tunnel_credentials(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to start {source}: {e}"))?;
     let stdin = child.stdin.take();
     if let Some(stdout) = child.stdout.take() {
-        spawn_log_reader(stdout, source, log.clone(), tunnel_tx);
+        spawn_log_reader(stdout, source, log.clone());
     }
     if let Some(stderr) = child.stderr.take() {
-        spawn_log_reader(stderr, source, log, None);
+        spawn_log_reader(stderr, source, log);
     }
     Ok(ManagedProcess { child, stdin })
 }
@@ -973,13 +891,10 @@ impl ControllerRuntime {
         Self {
             server,
             runner: RuntimeComponent::new(config.runner.enabled),
-            tunnel: RuntimeComponent::new(config.tunnel.enabled),
             config,
             log: Arc::new(Mutex::new(ControllerLog::new())),
             log_followers: tokio::task::JoinSet::new(),
             shutdown: false,
-            tunnel_ready_rx: None,
-            wsl2_startup: Wsl2NatStartup::default(),
             runner_monitor: RunnerMonitor::default(),
         }
     }
@@ -991,15 +906,9 @@ impl ControllerRuntime {
             server_mode: self.config.server.mode,
             server: self.server.snapshot(),
             runner,
-            tunnel: self.tunnel.snapshot(),
-            wsl2_nat_target: (self.config.server.mode == ServerMode::Wsl2Nat)
-                .then(|| self.wsl2_startup.snapshot.clone()),
         }
     }
     async fn start_all(&mut self) -> Result<(), String> {
-        if self.config.server.mode == ServerMode::Wsl2Nat {
-            return self.schedule_wsl2_start();
-        }
         if self.config.server.is_local() {
             self.start_component(Component::Server).await?;
         } else {
@@ -1009,9 +918,6 @@ impl ControllerRuntime {
         }
         if self.runner.enabled {
             self.start_component(Component::Runner).await?;
-        }
-        if self.tunnel.enabled {
-            self.start_component(Component::Tunnel).await?;
         }
         Ok(())
     }
@@ -1038,28 +944,15 @@ impl ControllerRuntime {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
-                remove_controller_tunnel_credentials(&mut command);
-                self.server.process =
-                    Some(spawn_process(command, "server", self.log.clone(), None)?);
+                self.server.process = Some(spawn_process(command, "server", self.log.clone())?);
                 self.wait_server_ready().await?;
                 self.server.phase = "ready";
             }
             Component::Runner => {
                 let view = runner_view(&self.config.runner.config)?;
-                let server_url = if self.config.server.mode == ServerMode::Wsl2Nat {
-                    self.wsl2_startup
-                        .snapshot
-                        .effective_url
-                        .clone()
-                        .ok_or("wsl2_nat_target_unresolved")?
-                } else {
-                    let url = configured_server_url(&self.config)?;
-                    validate_runner_target(&view, &url)?;
-                    url
-                };
-                if self.config.server.mode != ServerMode::Wsl2Nat {
-                    self.stop_component(Component::Runner).await;
-                }
+                let server_url = configured_server_url(&self.config)?;
+                validate_runner_target(&view, &server_url)?;
+                self.stop_component(Component::Runner).await;
                 self.runner.phase = "starting";
                 let bin = super::discover_internal_binary("webcodex-runner").ok_or_else(|| {
                     "webcodex-runner was not found beside webcodex or in PATH".to_string()
@@ -1073,59 +966,14 @@ impl ControllerRuntime {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
-                if self.config.server.mode == ServerMode::Wsl2Nat {
-                    wsl2_startup::configure_runner_command(&mut command, &server_url)?;
-                }
-                remove_controller_tunnel_credentials(&mut command);
-                self.runner.process =
-                    Some(spawn_process(command, "runner", self.log.clone(), None)?);
-                self.runner_monitor.start(
-                    server_url,
-                    view,
-                    self.wsl2_startup.snapshot.generation.clone(),
-                );
+                self.runner.process = Some(spawn_process(command, "runner", self.log.clone())?);
+                self.runner_monitor.start(server_url, view);
                 self.poll_runner_observation().await;
-            }
-            Component::Tunnel => {
-                if !self.config.server.is_local() {
-                    return Err("local Tunnel cannot be started for a remote Server".to_string());
-                }
-                self.stop_component(Component::Tunnel).await;
-                self.tunnel.phase = "starting";
-                let exe = std::env::current_exe()
-                    .map_err(|e| format!("cannot resolve webcodex executable: {e}"))?;
-                let default_env = self.config.server.local_env_file()?;
-                let env_file = self
-                    .config
-                    .tunnel
-                    .server_env_file
-                    .as_deref()
-                    .unwrap_or(default_env);
-                let mut command = Command::new(exe);
-                command
-                    .args(["server", "tunnel", "--provider", "openai", "--env-file"])
-                    .arg(env_file)
-                    .args(["--json", "--stop-on-stdin-eof"])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true);
-                let (tx, rx) = watch::channel(false);
-                self.tunnel.process = Some(spawn_process(
-                    command,
-                    "tunnel",
-                    self.log.clone(),
-                    Some(tx),
-                )?);
-                self.tunnel_ready_rx = Some(rx);
-                self.wait_tunnel_ready().await?;
-                self.tunnel.phase = "ready";
             }
         }
         let phase = match component {
             Component::Server => self.server.phase,
             Component::Runner => self.runner.phase,
-            Component::Tunnel => self.tunnel.phase,
         };
         log_line(
             &self.log,
@@ -1138,9 +986,6 @@ impl ControllerRuntime {
         if component == Component::Runner {
             self.runner_monitor.reset();
         }
-        if component == Component::Runner && self.config.server.mode == ServerMode::Wsl2Nat {
-            self.wsl2_startup.cancel();
-        }
         if component == Component::Server && !self.config.server.is_local() {
             self.server.phase = "remote";
             return;
@@ -1148,7 +993,6 @@ impl ControllerRuntime {
         let target = match component {
             Component::Server => &mut self.server,
             Component::Runner => &mut self.runner,
-            Component::Tunnel => &mut self.tunnel,
         };
         if let Some(mut process) = target.process.take() {
             target.phase = "stopping";
@@ -1169,7 +1013,6 @@ impl ControllerRuntime {
     }
     async fn stop_all(&mut self) {
         self.shutdown = true;
-        self.stop_component(Component::Tunnel).await;
         self.stop_component(Component::Runner).await;
         self.stop_component(Component::Server).await;
     }
@@ -1184,7 +1027,6 @@ impl ControllerRuntime {
             let enabled = match component {
                 Component::Server => self.server.enabled,
                 Component::Runner => self.runner.enabled,
-                Component::Tunnel => self.tunnel.enabled,
             };
             if !enabled {
                 return Err(format!(
@@ -1195,17 +1037,11 @@ impl ControllerRuntime {
         }
         match component {
             None | Some(Component::Server) => {
-                self.stop_component(Component::Tunnel).await;
                 self.stop_component(Component::Runner).await;
                 self.stop_component(Component::Server).await;
                 self.start_all().await
             }
-            Some(Component::Runner) if self.config.server.mode == ServerMode::Wsl2Nat => {
-                self.stop_component(Component::Runner).await;
-                self.schedule_wsl2_start()
-            }
             Some(Component::Runner) => self.start_component(Component::Runner).await,
-            Some(Component::Tunnel) => self.start_component(Component::Tunnel).await,
         }
     }
     async fn wait_server_ready(&self) -> Result<(), String> {
@@ -1217,37 +1053,11 @@ impl ControllerRuntime {
             wait_remote_server_reachable(&base).await
         }
     }
-    async fn wait_tunnel_ready(&mut self) -> Result<(), String> {
-        let Some(mut rx) = self.tunnel_ready_rx.clone() else {
-            return Err("Tunnel readiness channel unavailable".to_string());
-        };
-        if *rx.borrow() {
-            return Ok(());
-        }
-        tokio::time::timeout(READY_TIMEOUT, async {
-            while rx.changed().await.is_ok() {
-                if *rx.borrow() {
-                    return;
-                }
-            }
-        })
-        .await
-        .map_err(|_| "Tunnel did not become ready within 30 seconds".to_string())?;
-        if *rx.borrow() {
-            Ok(())
-        } else {
-            Err("Tunnel exited before readiness".to_string())
-        }
-    }
     async fn reap_and_recover(&mut self) {
-        if self.config.server.mode == ServerMode::Wsl2Nat {
-            self.poll_wsl2_start().await;
-        }
-        for component in [Component::Server, Component::Runner, Component::Tunnel] {
+        for component in [Component::Server, Component::Runner] {
             let target = match component {
                 Component::Server => &mut self.server,
                 Component::Runner => &mut self.runner,
-                Component::Tunnel => &mut self.tunnel,
             };
             let exited = target
                 .process
@@ -1260,29 +1070,6 @@ impl ControllerRuntime {
             target.phase = "failed";
             if component == Component::Runner {
                 self.runner_monitor.reset();
-            }
-            if component == Component::Runner && self.config.server.mode == ServerMode::Wsl2Nat {
-                self.wsl2_startup.cancel();
-                if matches!(status.code(), Some(2 | 77 | 78)) {
-                    self.wsl2_startup.snapshot.error = Some(
-                        if status.code() == Some(77) {
-                            "runner_auth_failed"
-                        } else {
-                            "runner_configuration_failed"
-                        }
-                        .into(),
-                    );
-                    log_line(
-                        &self.log,
-                        "controller",
-                        self.wsl2_startup
-                            .snapshot
-                            .error
-                            .as_deref()
-                            .unwrap_or("runner_failed"),
-                    );
-                    continue;
-                }
             }
             log_line(
                 &self.log,
@@ -1298,25 +1085,6 @@ impl ControllerRuntime {
             }
             target.restart_count += 1;
             target.phase = "restarting";
-            if component == Component::Runner && self.config.server.mode == ServerMode::Wsl2Nat {
-                match self.schedule_wsl2_start() {
-                    Ok(()) => {
-                        self.wsl2_startup.retry_at = Some(
-                            Instant::now()
-                                + Duration::from_secs(
-                                    self.config.controller.restart_delay_secs.min(30),
-                                ),
-                        )
-                    }
-                    Err(error) => {
-                        log_line(&self.log, "controller", error);
-                        self.wsl2_startup.snapshot.error =
-                            Some("runner_configuration_failed".into());
-                        self.runner.phase = "failed";
-                    }
-                }
-                continue;
-            }
             tokio::time::sleep(Duration::from_secs(
                 self.config.controller.restart_delay_secs,
             ))
@@ -1354,7 +1122,7 @@ fn render_default_config() -> Result<String, String> {
             enabled: true,
             config: home.join(".config/webcodex/runner.toml"),
         },
-        tunnel: TunnelSettings::default(),
+        tunnel: None,
     })
     .map_err(|e| e.to_string())
 }
@@ -1383,18 +1151,15 @@ fn doctor_report(config: &ControllerConfig, environment_file: &Path) -> Result<V
     } else {
         None
     };
-    let tunnel_credentials =
-        !config.tunnel.enabled || tunnel_credentials_present(environment_file)?;
     let service_conflicts = existing_service_conflicts(config);
     let server_ok = match config.server.mode {
         ServerMode::Local => server_env && server_url.is_some() && server_bin == Some(true),
         ServerMode::Remote => server_url.is_some(),
-        ServerMode::Wsl2Nat => false,
+        ServerMode::LegacyWsl2Nat => false,
     };
     let ok = server_ok
         && (!config.runner.enabled
             || (runner_config && runner_bin && runner_server_matches_controller == Some(true)))
-        && tunnel_credentials
         && service_conflicts.is_empty();
     Ok(json!({
         "ok": ok,
@@ -1410,12 +1175,7 @@ fn doctor_report(config: &ControllerConfig, environment_file: &Path) -> Result<V
             "binary":runner_bin,
             "server_matches_controller":runner_server_matches_controller
         },
-        "tunnel": {
-            "enabled":config.tunnel.enabled,
-            "provider":config.tunnel.provider,
-            "credentials_present":tunnel_credentials,
-            "environment_file": environment_file.is_file()
-        },
+        "environment_file": environment_file.is_file(),
         "existing_service_conflicts": service_conflicts
     }))
 }
@@ -1448,26 +1208,6 @@ fn runner_doctor_text(report: &Value) -> String {
     format!(
         "{} (configuration: {configuration})",
         runner["phase"].as_str().unwrap_or("unknown")
-    )
-}
-
-fn wsl2_target_text(report: &Value) -> String {
-    let Some(target) = report
-        .get("wsl2_nat_target")
-        .filter(|value| value.is_object())
-    else {
-        return String::new();
-    };
-    format!(
-        "WSL2 NAT target: {} ({})\nDiscovery: {} / {}\n{}",
-        target["effective_url"].as_str().unwrap_or("unresolved"),
-        target["source"].as_str().unwrap_or("unknown"),
-        target["resolution_state"].as_str().unwrap_or("unknown"),
-        target["probe_state"].as_str().unwrap_or("unknown"),
-        target["error"]
-            .as_str()
-            .map(|error| format!("Error: {error}\n"))
-            .unwrap_or_default(),
     )
 }
 
@@ -2005,26 +1745,21 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(unix)]
             let report = {
                 let mut report = report;
-                if cfg.server.mode == ServerMode::Wsl2Nat {
-                    wsl2_startup::doctor(&cfg, &mut report).await?;
-                } else {
-                    let runtime = runner_observation::live_snapshot(&cfg).await?;
-                    runner_observation::attach_runtime(&mut report, runtime);
-                }
+                let runtime = runner_observation::live_snapshot(&cfg).await?;
+                runner_observation::attach_runtime(&mut report, runtime);
                 report
             };
             if as_json {
                 return serde_json::to_string_pretty(&report).map_err(|e| e.to_string());
             }
             Ok(format!(
-                "Controller doctor: {}\nServer: {}\nRunner: {}\nTunnel: {}\n{}",
+                "Controller doctor: {}\nServer: {}\nRunner: {}\n{}",
                 if report["ok"].as_bool() == Some(true) {
                     "PASS"
                 } else {
                     "FAIL"
                 },
                 match report["server"]["mode"].as_str() {
-                    Some("wsl2_nat") if report["server"]["url"].as_str().is_some() => "wsl2_nat",
                     Some("remote") if report["server"]["url"].as_str().is_some() => "remote",
                     Some("local")
                         if report["server"]["env_file"].as_bool() == Some(true)
@@ -2035,18 +1770,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
                     _ => "check required",
                 },
                 runner_doctor_text(&report),
-                if report["tunnel"]["enabled"].as_bool() == Some(false) {
-                    "disabled"
-                } else if report["tunnel"]["credentials_present"].as_bool() == Some(true) {
-                    "ok"
-                } else {
-                    "credentials missing"
-                },
-                format!(
-                    "{}{}",
-                    wsl2_target_text(&report),
-                    runner_observation_text(&report["runtime"])
-                ),
+                runner_observation_text(&report["runtime"]),
             ))
         }
         ControllerCommand::Run { config } => {
@@ -2113,15 +1837,14 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
                             .map_err(|e| e.to_string());
                         }
                         return Ok(format!(
-                            "Controller: {}\nMode: {}\nServer: {}\nRunner: {}\nTunnel: {}\nService: {} / {}\n{}",
+                            "Controller: {}\nMode: {}\nServer: {}\nRunner: {}\nService: {} / {}\n{}",
                             result["controller"].as_str().unwrap_or("unknown"),
                             source,
                             result["server"]["phase"].as_str().unwrap_or("unknown"),
                             result["runner"]["phase"].as_str().unwrap_or("unknown"),
-                            result["tunnel"]["phase"].as_str().unwrap_or("unknown"),
                             service.active,
                             service.enabled,
-                            format!("{}{}", wsl2_target_text(result), runner_observation_text(result)),
+                            runner_observation_text(result),
                         ));
                     }
                 }
@@ -2305,7 +2028,7 @@ mod tests {
     fn parses_restart_component() {
         let cmd = parse_controller_command(&[
             "restart".into(),
-            "tunnel".into(),
+            "runner".into(),
             "--config".into(),
             "/tmp/controller.toml".into(),
             "--service-file".into(),
@@ -2317,7 +2040,7 @@ mod tests {
             ControllerCommand::Restart {
                 config: PathBuf::from("/tmp/controller.toml"),
                 service_file: PathBuf::from("/tmp/webcodex-controller.service"),
-                component: Some(Component::Tunnel)
+                component: Some(Component::Runner)
             }
         );
     }
@@ -2340,61 +2063,6 @@ mod tests {
         assert!(unit.contains("KillMode=mixed"));
         assert!(unit.contains("TimeoutStopSec=30s"));
         assert!(unit.contains("WantedBy=default.target"));
-    }
-    #[test]
-    fn config_rejects_non_openai_tunnel() {
-        let cfg = ControllerConfig {
-            version: 1,
-            controller: ControllerSettings::default(),
-            server: ServerSettings {
-                mode: ServerMode::Local,
-                env_file: Some("/tmp/server.env".into()),
-                url: None,
-                enabled: None,
-                interface: None,
-                scheme: None,
-                port: None,
-            },
-            runner: RunnerSettings {
-                user_token_file: None,
-                enabled: false,
-                config: PathBuf::new(),
-            },
-            tunnel: TunnelSettings {
-                enabled: true,
-                provider: "cloudflare".into(),
-                server_env_file: None,
-            },
-        };
-        assert!(validate_config(&cfg).unwrap_err().contains("openai"));
-    }
-
-    #[test]
-    fn config_rejects_local_tunnel_for_remote_server() {
-        let cfg = ControllerConfig {
-            version: 1,
-            controller: ControllerSettings::default(),
-            server: ServerSettings {
-                mode: ServerMode::Remote,
-                env_file: None,
-                url: Some("https://runtime.example.test".into()),
-                enabled: None,
-                interface: None,
-                scheme: None,
-                port: None,
-            },
-            runner: RunnerSettings {
-                user_token_file: None,
-                enabled: true,
-                config: "/tmp/runner.toml".into(),
-            },
-            tunnel: TunnelSettings {
-                enabled: true,
-                provider: "openai".into(),
-                server_env_file: None,
-            },
-        };
-        assert!(validate_config(&cfg).unwrap_err().contains("remote"));
     }
 
     #[test]
@@ -2481,6 +2149,83 @@ mod tests {
         assert_eq!(env.get("CONTROL_PLANE_API_KEY"), Some(&None));
     }
 
+    #[test]
+    fn legacy_disabled_tunnel_block_is_accepted_without_reserializing() {
+        let cfg: ControllerConfig = toml::from_str(
+            r#"
+version = 1
+[server]
+mode = "remote"
+url = "https://runtime.example.test"
+[runner]
+enabled = true
+config = "/tmp/runner.toml"
+[tunnel]
+enabled = false
+provider = "openai"
+"#,
+        )
+        .unwrap();
+        validate_config(&cfg).unwrap();
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!serialized.contains("[tunnel]"));
+    }
+
+    #[test]
+    fn legacy_enabled_tunnel_and_wsl2_nat_fail_with_migration_guidance() {
+        let enabled_tunnel: ControllerConfig = toml::from_str(
+            r#"
+version = 1
+[server]
+mode = "remote"
+url = "https://runtime.example.test"
+[runner]
+enabled = true
+config = "/tmp/runner.toml"
+[tunnel]
+enabled = true
+provider = "openai"
+"#,
+        )
+        .unwrap();
+        let err = validate_config(&enabled_tunnel).unwrap_err();
+        assert!(err.contains("retired"), "{err}");
+        assert!(err.contains("[tunnel]"), "{err}");
+
+        let wsl2_nat: ControllerConfig = toml::from_str(
+            r#"
+version = 1
+[server]
+mode = "wsl2_nat"
+port = 8080
+[runner]
+enabled = true
+config = "/tmp/runner.toml"
+"#,
+        )
+        .unwrap();
+        let err = validate_config(&wsl2_nat).unwrap_err();
+        assert!(err.contains("wsl2_nat"), "{err}");
+        assert!(err.contains("retired"), "{err}");
+
+        let leftover_fields: ControllerConfig = toml::from_str(
+            r#"
+version = 1
+[server]
+mode = "remote"
+url = "https://runtime.example.test"
+port = 8080
+[runner]
+enabled = true
+config = "/tmp/runner.toml"
+"#,
+        )
+        .unwrap();
+        let err = validate_config(&leftover_fields).unwrap_err();
+        assert!(err.contains("server.port"), "{err}");
+        assert!(err.contains("retired"), "{err}");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn component_restart_rejects_disabled_component() {
@@ -2501,11 +2246,11 @@ mod tests {
                 enabled: false,
                 config: PathBuf::new(),
             },
-            tunnel: TunnelSettings::default(),
+            tunnel: None,
         };
         let mut runtime = ControllerRuntime::new(cfg);
         assert!(runtime
-            .restart_component(Some(Component::Tunnel))
+            .restart_component(Some(Component::Runner))
             .await
             .unwrap_err()
             .contains("disabled"));

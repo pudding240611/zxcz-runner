@@ -11,8 +11,6 @@ use super::output_text::{
 };
 use super::projects::find_project_shell_context;
 use std::collections::HashMap;
-#[cfg(windows)]
-use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,8 +18,6 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use webcodex_core::runner_protocol::ShellCommandExecutionState;
 use webcodex_core::runner_protocol::{ShellScriptLanguage, ShellScriptPayload};
 
 use webcodex_core::workflow_session_contract::ExecutionShell;
@@ -93,19 +89,8 @@ pub(crate) struct ShellExecutionContext<'a> {
 mod desktop_mcp_env_tests;
 
 pub(crate) fn canonicalize_existing(path: &Path) -> Result<PathBuf, String> {
-    let result = path.canonicalize();
-    #[cfg(windows)]
-    let result = result.or_else(|error| {
-        // The first UNC open can start a stopped WSL2 distribution and still
-        // return ERROR_BAD_NET_NAME. Reopen only that share, before any effect.
-        if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_BAD_NET_NAME as i32)
-            && webcodex_runner_config::paths::wsl_distribution(path).is_some()
-        {
-            return path.canonicalize();
-        }
-        Err(error)
-    });
-    result.map_err(|e| format!("failed to access {}: {}", path.display(), e))
+    path.canonicalize()
+        .map_err(|e| format!("failed to access {}: {}", path.display(), e))
 }
 
 pub(crate) fn cwd_allowed(policy: &RunnerPolicy, cwd: &Path) -> Result<(), String> {
@@ -141,11 +126,7 @@ mod process_tree;
 mod profiles;
 mod run;
 mod scripts;
-#[cfg(windows)]
-mod search;
 
-#[cfg(windows)]
-pub(crate) use commands::shell_quote_powershell;
 pub(crate) use commands::{
     configured_explicit_shell_command, configured_prepared_shell_job_command,
     configured_shell_job_command, explicit_shell_available, shell_quote,
@@ -195,11 +176,6 @@ use scripts::{
     typescript_node_probe_error, NodeVersion, ScriptRuntimePlan,
 };
 
-#[cfg(windows)]
-#[cfg(test)]
-use search::native_search_spec;
-#[cfg(windows)]
-use search::resolve_windows_internal_posix_interpreter;
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod runner_lifecycle_tests;

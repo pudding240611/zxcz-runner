@@ -328,42 +328,9 @@ mod zxcz_v1;
 // Service, and dispatch TestClient requests through it.
 // =========================================================================
 
-use crate::test_support::{seed_oauth_client, seed_user, test_config, test_config_oauth2, test_db};
+use crate::test_support::{seed_user, test_config, test_config_oauth2, test_db};
 use salvo::test::{ResponseExt, TestClient};
 use salvo::Service;
-
-fn seed_oauth_access_token(
-    db: &crate::Database,
-    client: &crate::models::OAuthClientRecord,
-    user: &crate::models::UserRecord,
-    scopes: &str,
-) -> String {
-    let now = chrono::Utc::now().timestamp();
-    let plaintext = crate::auth::generate_oauth_access_token();
-    let record = crate::models::OAuthAccessTokenRecord {
-        // Fixture input describes effective authority; public storage excludes admin.
-        admin_authority: scopes.split_whitespace().any(|scope| scope == "admin"),
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: crate::auth::hash_token(&plaintext),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: scopes
-            .split_whitespace()
-            .filter(|scope| *scope != "admin")
-            .collect::<Vec<_>>()
-            .join(" "),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&record).unwrap();
-    plaintext
-}
 
 /// Build a minimal Router matching the production /mcp wiring: Config,
 /// Database, and ToolRuntime are injected so AuthMiddleware and mcp_post

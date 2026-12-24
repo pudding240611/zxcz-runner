@@ -3,8 +3,6 @@ pub(crate) mod config;
 pub(crate) mod configured_skills;
 pub(crate) mod dispatch;
 pub(crate) mod execution_io;
-#[cfg(windows)]
-pub(crate) mod exit_diagnostics;
 pub(crate) mod external_tools;
 pub(crate) mod file_access;
 pub(crate) mod file_dispatch;
@@ -22,10 +20,8 @@ pub(crate) mod skill_store;
 mod string_match;
 pub(crate) mod transport;
 pub(crate) mod util {
-    #[cfg(not(windows))]
-    pub(crate) use webcodex_process::is_executable_file;
     pub(crate) use webcodex_process::{
-        find_executable_in_path, resolve_program_in_path, ResolvedProgram,
+        find_executable_in_path, is_executable_file, resolve_program_in_path, ResolvedProgram,
     };
 }
 

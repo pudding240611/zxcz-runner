@@ -174,7 +174,7 @@ The new binding permanently requires a trustworthy original enqueue timestamp
 after an operator-attested future UTC cutoff; response deadlines stay unchanged.
 Automatic restart cannot authorize this transition. Its full-intent recovery,
 configuration-update order and compatible-build rollback requirements are owned
-by the [native Tunnel contract](../../crates/webcodex-openai-tunnel/README.md#explicit-local-credential-transition).
+by the native Tunnel contract (`crates/webcodex-openai-tunnel/README.md`, removed in Phase 4).
 Unknown clock or enqueue-time trust must block the operator action, rather than
 be replaced by an empty poll or a fixed wait. No Host review is bypassed.
 
@@ -193,15 +193,15 @@ unprotected/manual recovery behavior. Share credentials intentionally change on
 every invocation: a clean stop allows another share, while an uncertain share
 still requires explicit reconciliation. This never downgrades protected history.
 
-## Source ownership
+## Source ownership (historical — removed in Phase 4)
 
-[`server_tunnels.rs`](../../src/server_tunnels.rs) owns the startup snapshot,
+`src/server_tunnels.rs` owned the startup snapshot,
 `autostart` selection, local readiness, task lifetime and status projection.
-[`embedded_tunnel.rs`](../../crates/webcodex-environment/src/embedded_tunnel.rs)
-and [`tunnel.rs`](../../crates/webcodex-environment/src/tunnel.rs) own Environment
+`crates/webcodex-environment/src/embedded_tunnel.rs`
+and `crates/webcodex-environment/src/tunnel.rs` owned Environment
 profile validation, exact credential bindings, catalog bounds and ownership
-transfer. The adapter delegates Tunnel protocol behavior to
-[`webcodex-openai-tunnel`](../../crates/webcodex-openai-tunnel/src/lib.rs).
+transfer. The adapter delegated Tunnel protocol behavior to
+`crates/webcodex-openai-tunnel/src/lib.rs`.
 
 ## Focused validation
 

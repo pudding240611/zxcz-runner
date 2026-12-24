@@ -225,26 +225,7 @@ pub(crate) fn handle_project_lifecycle_op(
 
 #[cfg(test)]
 mod durability_tests {
-    #[cfg(windows)]
-    use super::managed_worktree::managed_worktree_git_cli_path;
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn managed_worktree_git_cli_path_normalizes_only_verbatim_local_disk_paths() {
-        assert_eq!(
-            managed_worktree_git_cli_path(Path::new(r"\\?\C:\workspace\managed")),
-            r"C:\workspace\managed"
-        );
-        assert_eq!(
-            managed_worktree_git_cli_path(Path::new(r"C:\workspace\managed")),
-            r"C:\workspace\managed"
-        );
-        assert_eq!(
-            managed_worktree_git_cli_path(Path::new(r"\\server\share\managed")),
-            r"\\server\share\managed"
-        );
-    }
 
     /// Unix-only: verifies the POSIX directory-fsync contract (opening a
     /// directory as a file). On Windows directory sync is intentionally

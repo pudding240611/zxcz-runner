@@ -2,7 +2,7 @@ use super::{
     configured_server_url, runner_view, ControllerConfig, ProjectAction, RunnerConfigView,
 };
 use crate::webcodex_cli::{
-    connections, http, project, read_optional_token, validate_user_api_token,
+    enrollments, http, project, read_optional_token, validate_user_api_token,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ mod tests;
 
 fn default_token_file(config_path: &Path, view: &RunnerConfigView) -> Result<PathBuf, String> {
     let config_identity = config_path.canonicalize().map_err(|e| e.to_string())?;
-    let default_base = connections::default_base_dir()?;
+    let default_base = enrollments::default_base_dir()?;
     let mut bases = vec![default_base];
     // Also support a connection stored under an explicitly chosen login base.
     // Keep the caller-visible spelling for that base: on Windows, canonicalizing
@@ -61,13 +61,13 @@ fn select_default_token(
 ) -> Result<Option<PathBuf>, String> {
     let mut candidates = Vec::new();
     for base in bases {
-        for connection in connections::connections_for_server(base, &view.server_url) {
-            if runner_view(&connection.paths.runner_config).is_ok_and(|candidate| {
+        for enrollment in enrollments::enrollments_for_server(base, &view.server_url) {
+            if runner_view(&enrollment.paths.runner_config).is_ok_and(|candidate| {
                 candidate.client_id == view.client_id
-                    && connections::canonical_server_url(&candidate.server_url).ok()
-                        == connections::canonical_server_url(&view.server_url).ok()
+                    && enrollments::canonical_server_url(&candidate.server_url).ok()
+                        == enrollments::canonical_server_url(&view.server_url).ok()
             }) {
-                candidates.push(connection.paths);
+                candidates.push(enrollment.paths);
             }
         }
     }
@@ -117,26 +117,9 @@ struct ProjectClient {
     client_id: String,
     token: String,
     http: ServerHttpOptions,
-    #[cfg(unix)]
-    target_fence: Option<(ControllerConfig, String)>,
 }
 
 impl ProjectClient {
-    async fn check_target(&self) -> Result<(), String> {
-        #[cfg(unix)]
-        if let Some((config, generation)) = &self.target_fence {
-            let state = super::wsl2_startup::active_target(config).await?;
-            if state.generation.as_ref() != Some(generation)
-                || state.effective_url.as_deref() != Some(&self.server)
-            {
-                return Err(
-                    "controller_target_changed: observe the active target before retrying".into(),
-                );
-            }
-        }
-        Ok(())
-    }
-
     async fn call(&self, tool: &str, params: Value, mutation: bool) -> Result<Value, String> {
         self.request(
             "/api/tools/call",
@@ -147,7 +130,6 @@ impl ProjectClient {
     }
 
     async fn request(&self, path: &str, body: Value, mutation: bool) -> Result<Value, String> {
-        self.check_target().await?;
         let response = tokio::time::timeout(
             // The Server's project-op wait is 32 seconds; leave time for its terminal response.
             Duration::from_secs(45),
@@ -195,7 +177,6 @@ impl ProjectClient {
     }
 
     async fn require_online(&self) -> Result<Value, String> {
-        self.check_target().await?;
         let observed =
             super::runner_query::query(&self.server, &self.client_id, &self.token, &self.http)
                 .await
@@ -380,29 +361,16 @@ async fn run_inner(
         return Err("runner_disabled: project commands require runner.enabled=true".to_string());
     }
     let view = runner_view(&config.runner.config)?;
-    let server = connections::canonical_server_url(&view.server_url)?.url;
+    let server = enrollments::canonical_server_url(&view.server_url)?.url;
     #[cfg(unix)]
-    let (server, target_fence) = if config.server.mode == super::ServerMode::Wsl2Nat {
-        let state = super::wsl2_startup::active_target(config).await?;
-        (
-            state.effective_url.ok_or("wsl2_nat_target_unresolved")?,
-            Some((
-                config.clone(),
-                state.generation.ok_or("wsl2_nat_target_unresolved")?,
-            )),
-        )
-    } else {
-        super::validate_runner_target(&view, &configured_server_url(config)?)?;
-        (server, None)
-    };
+    super::validate_runner_target(&view, &configured_server_url(config)?)?;
     #[cfg(not(unix))]
-    if server != connections::canonical_server_url(&configured_server_url(config)?)?.url {
+    if server != enrollments::canonical_server_url(&configured_server_url(config)?)?.url {
         return Err("Runner server_url does not match the Controller Server".into());
     }
     let token = read_user_token(config, &view, token_file)?;
     let http = ServerHttpOptions {
-        no_system_proxy: config.server.mode == super::ServerMode::Wsl2Nat
-            || project::server_url_is_loopback(&server),
+        no_system_proxy: project::server_url_is_loopback(&server),
         ..ServerHttpOptions::default()
     };
     ProjectClient {
@@ -410,8 +378,6 @@ async fn run_inner(
         client_id: view.client_id,
         token,
         http,
-        #[cfg(unix)]
-        target_fence,
     }
     .execute(action)
     .await

@@ -1163,10 +1163,6 @@ fn is_trusted_search_record_path(path: &str) -> bool {
 }
 
 fn normalize_search_record_path(path: &str) -> Option<String> {
-    #[cfg(windows)]
-    let normalized = path.replace('\\', "/");
-    #[cfg(windows)]
-    let path = normalized.as_str();
     let path = path.strip_prefix("./").unwrap_or(path);
     if !is_trusted_search_record_path(path) {
         return None;

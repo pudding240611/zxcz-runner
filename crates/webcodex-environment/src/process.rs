@@ -5,8 +5,6 @@ use std::time::Duration;
 
 #[cfg(unix)]
 mod unix;
-#[cfg(windows)]
-mod windows;
 
 pub(crate) trait CommandOutputExt {
     fn bounded_output(&mut self) -> io::Result<Output>;
@@ -24,13 +22,9 @@ impl CommandOutputExt for Command {
         {
             unix::capture(self, timeout, limit)
         }
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         {
-            windows::capture(self, timeout, limit)
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            compile_error!("native capture requires Unix or Windows");
+            compile_error!("native capture requires Unix");
         }
     }
 }

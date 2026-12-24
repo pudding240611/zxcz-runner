@@ -3,11 +3,10 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use webcodex_environment::*;
 
-mod cloudflare;
 mod commands;
 mod update;
 
-const USAGE: &str = "webcodex environment <COMMAND>\n\nconfigure [--create | --join URL] [--runner] [--runner-name NAME] [--project PATH | --no-project]\n          [--scope user|system]\n          [--code-stdin | --token-file PATH] [--new-pairing-code]\nresume    [--code-stdin] [--new-pairing-code] [--token-file PATH]\ninvite\nadd-project PATH [--code-stdin] [--new-pairing-code]\nremove-project PROJECT_ID\nstatus|doctor\npaths|backup-manifest (read-only metadata; no files or restore)\nstart|stop|restart <server|runner|tunnel> [--profile PROFILE]\nrepair-credential runner\nrepair-user-credential [--token-file PATH]\nuninstall-service <server|runner|tunnel> [--profile PROFILE]\nconfigure-tunnel [PROFILE] [--provider openai|cloudflare_named|cloudflare_quick]\n                 [--host embedded|standalone] [--name NAME] [--autostart true|false]\n                 [--expected-revision N] [--credentials-file PATH | --token-file PATH]\n                 [--public-origin HTTPS_ORIGIN --tunnel-id ID] [--ingress-port PORT] [--oauth-dcr true|false]\nprepare-cloudflared --json (prepare and verify the component for the current user)\ncloudflare-status|cloudflare-start|cloudflare-stop PROFILE\ncloudflare-oauth PROFILE --redirect-uri URL [--scopes JSON_ARRAY] [--replace]\ntunnel-status [PROFILE]\ntunnel-diagnose PROFILE --environment-dir PATH (read-only, including catalog-only configurations)\nrecover-tunnel PROFILE --environment-dir PATH [--apply --accept-uncertain-effects\n               --expected-environment-id ID --expected-revision N --expected-run-id ID]\ntunnel-host PROFILE --host embedded|standalone\nremove-tunnel [PROFILE] [--expected-revision N]\nupdate status|check|download|apply|resume|rollback (use update --help)\nupgrade-preflight|upgrade-prepare --candidate-dir PATH [--development-build]\nupgrade-finish|upgrade-rollback\ninstaller-authorize --upgrade-receipt PATH --candidate-dir PATH\ninstaller-apply --upgrade-receipt PATH --candidate-dir PATH --installer-file PATH --installer-target TARGET (OS authorization required)\ninstaller-verify --candidate-dir PATH [--installer-target TARGET]\ninstaller-verify-same --candidate-dir PATH --expected-runtime-dir PATH [--installer-target TARGET]\ninstaller-classify --expected-runtime-dir PATH (Windows)\npackage-upgrade-preflight|package-upgrade-prepare|package-upgrade-verify --candidate-dir PATH --expected-runtime-dir PATH (Windows)\npackage-upgrade-finish|package-upgrade-rollback --expected-runtime-dir PATH (Windows)\ninstaller-finish|installer-cancel\n\nPublic environment commands accept --json and --environment-dir PATH.\nInstaller finalization uses only the fixed owner authorization.\nAdvanced: --bin-dir PATH (configure only).\n--runner enables local work without requiring an initial project.\nNew environments default to user services; saved environments retain their manager.\nUser scope: Linux systemd user manager (linger-dependent), macOS login LaunchAgent, Windows signed-in user task.\nSystem scope: boot services with explicit OS authorization; no automatic fallback.\nSame-machine creation issues separate local credentials automatically, without pairing input.\nViewer-only uses a user credential; pairing codes are only for Runner machines.\nOpenAI credentials use hidden input or protected JSON with tunnel_id and api_key.\nNamed Cloudflare uses protected JSON with tunnel_id, public_origin and token, or --token-file plus identity/origin options. Quick Tunnel takes no credentials or saved origin.\nNew Cloudflare profiles default to embedded Server ownership; OpenAI retains its standalone default.\nExisting Cloudflare edits require --expected-revision. Separate Cloudflare services must be selected for startup before installation; stop and uninstall before deselecting them.\nCloudflare OAuth configuration returns a newly issued client secret once; repeat configuration retains the existing secret. Use --replace explicitly to recover a lost secret or change the callback; replacement revokes the previous client authorization.\nRuntime Join: configure --join URL --runner --no-project (hidden terminal pairing input, or --code-stdin).\nJoining starts only this machine’s Runner; it never creates or starts the central Server.\n";
+const USAGE: &str = "webcodex environment <COMMAND>\n\nconfigure [--create | --join URL] [--runner] [--runner-name NAME] [--project PATH | --no-project]\n          [--scope user|system]\n          [--code-stdin | --token-file PATH] [--new-pairing-code]\nresume    [--code-stdin] [--new-pairing-code] [--token-file PATH]\ninvite\nadd-project PATH [--code-stdin] [--new-pairing-code]\nremove-project PROJECT_ID\nstatus|doctor\npaths|backup-manifest (read-only metadata; no files or restore)\nstart|stop|restart <server|runner>\nrepair-credential runner\nrepair-user-credential [--token-file PATH]\nuninstall-service <server|runner>\nupdate status|check|download|apply|resume|rollback (use update --help)\nupgrade-preflight|upgrade-prepare --candidate-dir PATH [--development-build]\nupgrade-finish|upgrade-rollback\ninstaller-authorize --upgrade-receipt PATH --candidate-dir PATH\ninstaller-apply --upgrade-receipt PATH --candidate-dir PATH --installer-file PATH --installer-target TARGET (OS authorization required)\ninstaller-verify --candidate-dir PATH [--installer-target TARGET]\ninstaller-verify-same --candidate-dir PATH --expected-runtime-dir PATH [--installer-target TARGET]\ninstaller-finish|installer-cancel\n\nPublic environment commands accept --json and --environment-dir PATH.\nInstaller finalization uses only the fixed owner authorization.\nAdvanced: --bin-dir PATH (configure only).\n--runner enables local work without requiring an initial project.\nNew environments default to user services; saved environments retain their manager.\nUser scope: Linux systemd user manager (linger-dependent), macOS login LaunchAgent.\nSystem scope: boot services with explicit OS authorization; no automatic fallback.\nSame-machine creation issues separate local credentials automatically, without pairing input.\nViewer-only uses a user credential; pairing codes are only for Runner machines.\nRuntime Join: configure --join URL --runner --no-project (hidden terminal pairing input, or --code-stdin).\nJoining starts only this machine’s Runner; it never creates or starts the central Server.\n";
 #[derive(Default)]
 struct Input {
     command: String,
@@ -27,32 +26,10 @@ struct Input {
     operand: Option<String>,
     candidate_dir: Option<PathBuf>,
     development_build: bool,
-    local_preview: bool,
-    credentials_file: Option<PathBuf>,
-    profile: Option<String>,
-    tunnel_host: Option<TunnelHostMode>,
-    tunnel_provider: Option<crate::ServerTunnelProvider>,
-    public_origin: Option<String>,
-    tunnel_id: Option<String>,
-    name: Option<String>,
-    autostart: Option<bool>,
-    expected_revision: Option<u64>,
-    apply_recovery: bool,
-    accept_uncertain_effects: bool,
-    expected_run_id: Option<String>,
-    expected_environment_id: Option<String>,
-    ingress_port: Option<u16>,
-    oauth_dynamic_registration_enabled: Option<bool>,
-    redirect_uri: Option<String>,
-    scopes: Option<Vec<String>>,
-    replace: bool,
     upgrade_receipt: Option<PathBuf>,
     installer_file: Option<PathBuf>,
     installer_target: Option<String>,
     expected_runtime_dir: Option<PathBuf>,
-    upgrade_target_file: Option<PathBuf>,
-    operation_id: Option<String>,
-    operation_id_output: bool,
 }
 
 fn parse(args: &[String]) -> Result<Input, String> {
@@ -74,10 +51,6 @@ fn parse(args: &[String]) -> Result<Input, String> {
             };
         match arg.as_str() {
             "--create" => input.create = true,
-            "--apply" => input.apply_recovery = true,
-            "--accept-uncertain-effects" => input.accept_uncertain_effects = true,
-            "--expected-run-id" => input.expected_run_id = Some(value(&mut iter)?),
-            "--expected-environment-id" => input.expected_environment_id = Some(value(&mut iter)?),
             "--join" => input.join = Some(value(&mut iter)?),
             "--project" => input.project = Some(PathBuf::from(value(&mut iter)?)),
             "--no-project" => input.no_project = true,
@@ -88,63 +61,6 @@ fn parse(args: &[String]) -> Result<Input, String> {
             "--bin-dir" => input.bin_dir = Some(PathBuf::from(value(&mut iter)?)),
             "--candidate-dir" => input.candidate_dir = Some(PathBuf::from(value(&mut iter)?)),
             "--token-file" => input.token_file = Some(PathBuf::from(value(&mut iter)?)),
-            "--credentials-file" => input.credentials_file = Some(PathBuf::from(value(&mut iter)?)),
-            "--profile" => input.profile = Some(value(&mut iter)?),
-            "--provider" => {
-                input.tunnel_provider =
-                    Some(crate::ServerTunnelProvider::parse(&value(&mut iter)?)?)
-            }
-            "--public-origin" => input.public_origin = Some(value(&mut iter)?),
-            "--tunnel-id" => input.tunnel_id = Some(value(&mut iter)?),
-            "--name" => input.name = Some(value(&mut iter)?),
-            "--autostart" => {
-                input.autostart = Some(
-                    value(&mut iter)?
-                        .parse()
-                        .map_err(|_| "--autostart must be true or false")?,
-                )
-            }
-            "--oauth-dcr" => {
-                input.oauth_dynamic_registration_enabled = Some(
-                    value(&mut iter)?
-                        .parse()
-                        .map_err(|_| "--oauth-dcr must be true or false")?,
-                )
-            }
-            "--expected-revision" => {
-                input.expected_revision = Some(
-                    value(&mut iter)?
-                        .parse()
-                        .map_err(|_| "--expected-revision must be a positive integer")?,
-                )
-            }
-            "--ingress-port" => {
-                input.ingress_port = Some(
-                    value(&mut iter)?
-                        .parse()
-                        .map_err(|_| "--ingress-port must be a nonzero port number")?,
-                )
-            }
-            "--redirect-uri" => input.redirect_uri = Some(value(&mut iter)?),
-            "--replace" => input.replace = true,
-            "--scopes" => {
-                input.scopes = Some(
-                    serde_json::from_str(&value(&mut iter)?)
-                        .map_err(|_| "--scopes must be a JSON string array")?,
-                )
-            }
-            "--host" => {
-                input.tunnel_host = Some(match value(&mut iter)?.as_str() {
-                    "embedded" => TunnelHostMode::Embedded,
-                    "standalone" => TunnelHostMode::Standalone,
-                    _ => return Err("--host must be embedded or standalone".into()),
-                })
-            }
-            "--upgrade-target-file" => {
-                input.upgrade_target_file = Some(PathBuf::from(value(&mut iter)?))
-            }
-            "--operation-id" => input.operation_id = Some(value(&mut iter)?),
-            "--operation-id-output" => input.operation_id_output = true,
             "--upgrade-receipt" => input.upgrade_receipt = Some(PathBuf::from(value(&mut iter)?)),
             "--installer-file" => input.installer_file = Some(PathBuf::from(value(&mut iter)?)),
             "--installer-target" => input.installer_target = Some(value(&mut iter)?),
@@ -155,7 +71,6 @@ fn parse(args: &[String]) -> Result<Input, String> {
             "--new-pairing-code" => input.new_code = true,
             "--json" => input.json = true,
             "--development-build" => input.development_build = true,
-            "--local-preview" => input.local_preview = true,
             _ if !arg.starts_with('-') && input.operand.is_none() => {
                 input.operand = Some(arg.clone())
             }
@@ -198,111 +113,11 @@ fn parse(args: &[String]) -> Result<Input, String> {
     {
         return Err("--development-build applies only to upgrade candidate verification".into());
     }
-    if input.local_preview
-        && (!cfg!(all(windows, feature = "local-preview-installer"))
-            || !matches!(
-                input.command.as_str(),
-                "package-upgrade-preflight" | "package-upgrade-prepare" | "package-upgrade-verify"
-            )
-            || input.development_build
-            || input.upgrade_target_file.is_some())
-    {
-        return Err("--local-preview is restricted to the feature-built Windows package preflight/prepare/verify commands".into());
-    }
     if input.installer_file.is_some() && input.command != "installer-apply" {
         return Err("--installer-file applies only to verified unified installer handoff".into());
     }
-    if input.tunnel_host.is_some()
-        && !matches!(input.command.as_str(), "configure-tunnel" | "tunnel-host")
-    {
-        return Err("--host applies only to configure-tunnel or tunnel-host".into());
-    }
-    if input.credentials_file.is_some() && input.command != "configure-tunnel" {
-        return Err("--credentials-file applies only to configure-tunnel".into());
-    }
-    if input.command == "tunnel-diagnose" && (input.directory.is_none() || input.operand.is_none())
-    {
-        return Err(
-            "tunnel-diagnose requires an explicit PROFILE and --environment-dir PATH".into(),
-        );
-    }
-    if (input.apply_recovery
-        || input.accept_uncertain_effects
-        || input.expected_run_id.is_some()
-        || input.expected_environment_id.is_some())
-        && input.command != "recover-tunnel"
-    {
-        return Err("Recovery options apply only to recover-tunnel".into());
-    }
-    if input.command == "recover-tunnel" {
-        if input.directory.is_none() || input.operand.is_none() {
-            return Err("recover-tunnel requires PROFILE and --environment-dir PATH".into());
-        }
-        if input.apply_recovery
-            && (!input.accept_uncertain_effects
-                || input.expected_revision.is_none()
-                || input.expected_run_id.is_none()
-                || input.expected_environment_id.is_none())
-        {
-            return Err("--apply requires --accept-uncertain-effects, --expected-revision, --expected-run-id and --expected-environment-id from diagnosis".into());
-        }
-    }
-    if input
-        .expected_run_id
-        .as_ref()
-        .is_some_and(|value| !uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == *value))
-    {
-        return Err(
-            "--expected-run-id must be the exact canonical run ID returned by diagnosis".into(),
-        );
-    }
-    cloudflare::validate_input(&input)?;
-    if input.upgrade_target_file.is_some() {
-        if !matches!(
-            input.command.as_str(),
-            "upgrade-prepare"
-                | "upgrade-finish"
-                | "upgrade-rollback"
-                | "installer-verify"
-                | "installer-classify"
-        ) || input.directory.is_none()
-            || input.development_build
-            || input.upgrade_receipt.is_some()
-        {
-            return Err("Guarded installer handoff requires an explicit Environment and a supported command".into());
-        }
-        if input.operation_id_output != (input.command == "upgrade-prepare")
-            || input.operation_id.is_some()
-                != matches!(
-                    input.command.as_str(),
-                    "upgrade-finish" | "upgrade-rollback" | "installer-verify"
-                )
-            || input.operation_id_output && input.json
-        {
-            return Err(
-                "Guarded installer handoff requires an exact operation for follow-up commands"
-                    .into(),
-            );
-        }
-        if input
-            .operation_id
-            .as_ref()
-            .is_some_and(|id| !uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id))
-        {
-            return Err("Invalid guarded installer operation".into());
-        }
-    } else if input.operation_id.is_some() || input.operation_id_output {
-        return Err("Guarded installer operation options require --upgrade-target-file".into());
-    }
     commands::validate_options(&input, &options)?;
     Ok(input)
-}
-
-fn configure_tunnel_host_mode(
-    requested: Option<TunnelHostMode>,
-    existing: Option<TunnelHostMode>,
-) -> TunnelHostMode {
-    requested.or(existing).unwrap_or(TunnelHostMode::Standalone)
 }
 
 pub(crate) async fn run(args: &[String]) -> Result<String, String> {
@@ -320,12 +135,6 @@ pub(crate) async fn run(args: &[String]) -> Result<String, String> {
 }
 
 async fn run_inner(args: &[String]) -> Result<String, String> {
-    if args == ["prepare-cloudflared", "--json"] {
-        webcodex::prepare_user_cloudflare_component()
-            .await
-            .map_err(|code| serde_json::json!({"code":code}).to_string())?;
-        return Ok("true".into());
-    }
     if args.first().map(String::as_str) == Some("update") {
         return update::run(&args[1..]).await;
     }
@@ -362,113 +171,77 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
         commands::Command::Control(command) => return command.run().await,
         commands::Command::Other(input) => *input,
     };
-    let guarded_handoff = input
-        .upgrade_target_file
-        .as_deref()
-        .map(|path| {
-            webcodex_environment::unified_update::WindowsHandoff::from_request_file(path)
-                .map_err(|_| "Invalid guarded installer handoff".to_owned())
-        })
-        .transpose()?;
-    if let (Some(handoff), Some(operation)) = (&guarded_handoff, &input.operation_id) {
-        if handoff
-            .prepared_operation()
-            .map_err(|_| "Invalid guarded installer acknowledgement")?
-            .as_deref()
-            != Some(operation)
-            || handoff
-                .accepted_operation()
-                .map_err(|_| "Invalid guarded installer acknowledgement")?
-                .as_deref()
-                != Some(operation)
-        {
-            return Err(
-                "Guarded installer follow-up does not match the acknowledged operation".into(),
-            );
-        }
-    }
-    let guarded_target = guarded_handoff.as_ref().map(|handoff| {
-        let mut target = handoff.selected_target().clone();
-        if let Some(operation) = &input.operation_id {
-            target.operation_id = Some(operation.clone());
-        }
-        target
-    });
     if input.command == "installer-apply" {
-        #[cfg(unix)]
-        {
-            use webcodex_environment::unified_update::{
-                apply_verified_installer, InstallerLaunchNotice, UpdateError,
-            };
-            let mut options = args.iter().skip(1);
-            while let Some(option) = options.next() {
-                match option.as_str() {
-                    "--json" => {},
-                    "--upgrade-receipt" | "--candidate-dir" | "--installer-file" | "--installer-target" => {
-                        options.next().ok_or("Missing installer handoff argument")?;
-                    }
-                    _ => return Err("installer-apply accepts only an owner receipt, candidate directory, verified installer file and exact installer target".into()),
+        use webcodex_environment::unified_update::{
+            apply_verified_installer, InstallerLaunchNotice, UpdateError,
+        };
+        let mut options = args.iter().skip(1);
+        while let Some(option) = options.next() {
+            match option.as_str() {
+                "--json" => {}
+                "--upgrade-receipt"
+                | "--candidate-dir"
+                | "--installer-file"
+                | "--installer-target" => {
+                    options.next().ok_or("Missing installer handoff argument")?;
                 }
+                _ => return Err("installer-apply accepts only an owner receipt, candidate directory, verified installer file and exact installer target".into()),
             }
-            let receipt = absolute(
-                &input
-                    .upgrade_receipt
-                    .take()
-                    .ok_or("--upgrade-receipt is required")?,
-            )?;
-            let candidate = absolute(
-                &input
-                    .candidate_dir
-                    .take()
-                    .ok_or("--candidate-dir is required")?,
-            )?;
-            let installer = absolute(
-                &input
-                    .installer_file
-                    .take()
-                    .ok_or("--installer-file is required")?,
-            )?;
-            let target = webcodex_environment::unified_update::InstallerTarget::parse(
-                input
-                    .installer_target
-                    .as_deref()
-                    .ok_or("--installer-target is required")?,
-            )
-            .ok_or("invalid --installer-target")?;
-            let emit = |notice: &InstallerLaunchNotice| {
-                if let Ok(mut bytes) = serde_json::to_vec(notice) {
-                    bytes.push(b'\n');
-                    let mut stdout = std::io::stdout().lock();
-                    // Losing the Desktop acknowledgement must not abort an
-                    // already-running package transaction or its recovery.
-                    let _ = stdout.write_all(&bytes);
-                    let _ = stdout.flush();
-                }
-            };
-            let mut acknowledged = false;
-            let result =
-                apply_verified_installer(&receipt, &candidate, &installer, target, |notice| {
-                    acknowledged = true;
-                    emit(&notice);
-                })
-                .await;
-            if !acknowledged {
-                emit(&InstallerLaunchNotice::not_started(
-                    result
-                        .as_ref()
-                        .err()
-                        .copied()
-                        .unwrap_or(UpdateError::RecoveryRequired),
-                ));
-            }
-            return result
-                .map(|()| String::new())
-                .map_err(|kind| serde_json::json!({"ok":false,"error_kind":kind}).to_string());
         }
-        #[cfg(not(unix))]
-        return Err(
-            "Windows upgrade orchestration belongs to the verified unified NSIS installer".into(),
-        );
+        let receipt = absolute(
+            &input
+                .upgrade_receipt
+                .take()
+                .ok_or("--upgrade-receipt is required")?,
+        )?;
+        let candidate = absolute(
+            &input
+                .candidate_dir
+                .take()
+                .ok_or("--candidate-dir is required")?,
+        )?;
+        let installer = absolute(
+            &input
+                .installer_file
+                .take()
+                .ok_or("--installer-file is required")?,
+        )?;
+        let target = webcodex_environment::unified_update::InstallerTarget::parse(
+            input
+                .installer_target
+                .as_deref()
+                .ok_or("--installer-target is required")?,
+        )
+        .ok_or("invalid --installer-target")?;
+        let emit = |notice: &InstallerLaunchNotice| {
+            if let Ok(mut bytes) = serde_json::to_vec(notice) {
+                bytes.push(b'\n');
+                let mut stdout = std::io::stdout().lock();
+                // Losing the Desktop acknowledgement must not abort an
+                // already-running package transaction or its recovery.
+                let _ = stdout.write_all(&bytes);
+                let _ = stdout.flush();
+            }
+        };
+        let mut acknowledged = false;
+        let result =
+            apply_verified_installer(&receipt, &candidate, &installer, target, |notice| {
+                acknowledged = true;
+                emit(&notice);
+            })
+            .await;
+        if !acknowledged {
+            emit(&InstallerLaunchNotice::not_started(
+                result
+                    .as_ref()
+                    .err()
+                    .copied()
+                    .unwrap_or(UpdateError::RecoveryRequired),
+            ));
+        }
+        return result
+            .map(|()| String::new())
+            .map_err(|kind| serde_json::json!({"ok":false,"error_kind":kind}).to_string());
     }
     #[cfg(unix)]
     if input.command == "installer-finish" {
@@ -555,16 +328,6 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
             verify_prepared_installation(&root.join("upgrade-prepared.json"), &candidate).await
         }
         .map_err(|error| error.to_string())?;
-        if let Some(target) = &guarded_target {
-            if receipt.environment_id != target.environment_id
-                || receipt.manifest_sha256 != target.manifest_sha256
-                || Some(receipt.operation_id.as_str()) != target.operation_id.as_deref()
-            {
-                return Err(
-                    "Guarded installer receipt does not match the selected operation".into(),
-                );
-            }
-        }
         if input.command == "installer-verify" {
             verify_installer_package_target(&receipt, package_target)
                 .map_err(|error| error.to_string())?;
@@ -582,105 +345,11 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
         .map(Ok)
         .unwrap_or_else(default_environment_dir)
         .map_err(|e| e.to_string())?;
-    let store = if guarded_target.is_some() {
-        EnvironmentStore::open_existing(absolute(&root)?)
-            .map_err(|e| e.to_string())?
-            .ok_or("Selected Environment is no longer available")?
-    } else {
-        EnvironmentStore::open(absolute(&root)?).map_err(|e| e.to_string())?
-    };
-    if input.command == "installer-classify" || input.command.starts_with("package-upgrade-") {
-        let runtime = absolute(
-            input
-                .expected_runtime_dir
-                .as_deref()
-                .ok_or("Specify --expected-runtime-dir PATH")?,
-        )?;
-        if input.command == "installer-classify" {
-            let kind = windows_package::classify(&store, &runtime)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Ok(serde_json::json!({"kind":kind}).to_string());
-        }
-        match input.command.as_str() {
-            "package-upgrade-preflight" | "package-upgrade-prepare" | "package-upgrade-verify" => {
-                let candidate = absolute(
-                    input
-                        .candidate_dir
-                        .as_deref()
-                        .ok_or("Specify --candidate-dir PATH")?,
-                )?;
-                match input.command.as_str() {
-                    "package-upgrade-preflight" => {
-                        let result = if input.local_preview {
-                            windows_package::preflight_local_preview(&store, &candidate, &runtime)
-                                .await
-                        } else {
-                            windows_package::preflight(&store, &candidate, &runtime).await
-                        }
-                        .map_err(|e| e.to_string())?;
-                        if !result.ready {
-                            return Err(serde_json::to_string(&result).unwrap_or_default());
-                        }
-                    }
-                    "package-upgrade-prepare" => if input.local_preview {
-                        windows_package::prepare_local_preview(&store, &candidate, &runtime).await
-                    } else {
-                        windows_package::prepare(&store, &candidate, &runtime).await
-                    }
-                    .map_err(|e| e.to_string())?,
-                    _ => {
-                        if input.local_preview {
-                            windows_package::verify_local_preview(&store, &candidate, &runtime)
-                                .await
-                        } else {
-                            windows_package::verify(&store, &candidate, &runtime).await
-                        }
-                        .map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-            "package-upgrade-finish" => windows_package::finish(&store, &runtime)
-                .await
-                .map_err(|e| e.to_string())?,
-            "package-upgrade-rollback" => {
-                windows_package::rollback(&store, &runtime).map_err(|e| e.to_string())?
-            }
-            _ => return Err("Unknown package upgrade command".into()),
-        }
-        return Ok("{\"ready\":true}".into());
-    }
+    let store = EnvironmentStore::open(absolute(&root)?).map_err(|e| e.to_string())?;
     let mut core = EnvironmentSetup::new(NativeEnvironment::new().map_err(|e| e.to_string())?);
     match input.command.as_str() {
         "upgrade-preflight" | "upgrade-prepare" => {
             let candidate = input.candidate_dir.ok_or("Specify --candidate-dir PATH")?;
-            if let (Some(handoff), Some(target)) = (&guarded_handoff, &guarded_target) {
-                let (result, receipt) = core
-                    .backend
-                    .upgrade_prepare_guarded_with_receipt(&store, &candidate, target)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let mut exact = target.clone();
-                exact.operation_id = Some(receipt.operation_id.clone());
-                if handoff.report_prepared(&receipt).is_err()
-                    || handoff
-                        .wait_for_acceptance(&receipt.operation_id)
-                        .await
-                        .is_err()
-                {
-                    // This preparing process owns the operation. The launching
-                    // adapter never races an unknown outer installer with rollback.
-                    core.backend
-                        .upgrade_rollback_guarded(&store, &exact)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    return Err("Guarded installer handoff was not acknowledged".into());
-                }
-                if !result.ready {
-                    return Err("Guarded installer preparation was rejected".into());
-                }
-                return Ok(receipt.operation_id);
-            }
             let result = match (input.command.as_str(), input.development_build) {
                 ("upgrade-preflight", false) => {
                     core.backend.upgrade_preflight(&store, &candidate).await
@@ -707,13 +376,7 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
             }
         }
         "upgrade-finish" | "upgrade-rollback" => {
-            if let Some(target) = &guarded_target {
-                if input.command == "upgrade-finish" {
-                    core.backend.upgrade_finish_guarded(&store, target).await
-                } else {
-                    core.backend.upgrade_rollback_guarded(&store, target).await
-                }
-            } else if input.command == "upgrade-finish" {
+            if input.command == "upgrade-finish" {
                 core.backend.upgrade_finish(&store).await
             } else {
                 core.backend.upgrade_rollback(&store).await
@@ -876,135 +539,6 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
                 "Server user credential restored; Runner identity and services retained".into()
             })
         }
-        "cloudflare-status" | "cloudflare-start" | "cloudflare-stop" | "cloudflare-oauth" => {
-            cloudflare::run_control(&store, &core.backend, &input).await
-        }
-        "configure-tunnel" => {
-            let profile = input.operand.as_deref().unwrap_or("default");
-            if cloudflare::selected_provider(&store, &input)? != crate::ServerTunnelProvider::Openai
-            {
-                return cloudflare::configure(&store, &core.backend, &input).await;
-            }
-            let profiles = tunnel_profiles(&store).map_err(|e| e.to_string())?;
-            let existing = profiles.iter().find(|entry| entry.profile_id == profile);
-            let credentials = if let Some(path) = input.credentials_file {
-                Some(read_tunnel_credentials(&absolute(&path)?)?)
-            } else if existing.is_some() {
-                None
-            } else if std::io::stdin().is_terminal() {
-                Some(TunnelCredentials {
-                    tunnel_id: Secret::new(secret_prompt("Existing ChatGPT Tunnel ID: ")?),
-                    api_key: Secret::new(secret_prompt("Existing Tunnel API credential: ")?),
-                })
-            } else {
-                return Err(
-                    "Supply the protected --credentials-file for this Tunnel profile".into(),
-                );
-            };
-            let host_mode = configure_tunnel_host_mode(
-                input.tunnel_host,
-                existing.map(|entry| entry.host_mode),
-            );
-            let result = core
-                .backend
-                .configure_tunnel_profile(
-                    &store,
-                    profile,
-                    input.name.as_deref(),
-                    host_mode,
-                    input.autostart,
-                    input.expected_revision,
-                    credentials.as_ref(),
-                    host_mode == TunnelHostMode::Standalone,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            if input.json {
-                serde_json::to_string_pretty(&result)
-                    .map_err(|_| "Could not encode Tunnel status".into())
-            } else {
-                Ok(match result.next_action {
-                    TunnelConfigurationNextAction::None
-                        if result.profile.host_mode == TunnelHostMode::Embedded =>
-                    {
-                        format!(
-                            "{profile}: saved for WebCodex Server; no Server restart is required"
-                        )
-                    }
-                    TunnelConfigurationNextAction::None => format!(
-                        "{}: Tunnel and local MCP are ready",
-                        result.owner_status.id
-                    ),
-                    TunnelConfigurationNextAction::StartServer => format!(
-                        "{profile}: saved for WebCodex Server; start the Server to supervise it"
-                    ),
-                    TunnelConfigurationNextAction::RestartServer => format!(
-                        "{profile}: saved for WebCodex Server; restart the Server once after configuring all profiles"
-                    ),
-                    TunnelConfigurationNextAction::StartStandalone => format!(
-                        "{profile}: saved; start the separate Tunnel service explicitly"
-                    ),
-                    TunnelConfigurationNextAction::RestartStandalone => format!(
-                        "{profile}: saved; restart the separate Tunnel service explicitly"
-                    ),
-                })
-            }
-        }
-        "tunnel-status" => {
-            let profile = input.operand.as_deref().unwrap_or("default");
-            if tunnel_profiles(&store)
-                .map_err(|error| error.to_string())?
-                .iter()
-                .any(|entry| {
-                    entry.profile_id == profile && entry.provider != TunnelProvider::Openai
-                })
-            {
-                return cloudflare::run_profile_action(
-                    &store,
-                    &core.backend,
-                    profile,
-                    "status",
-                    input.expected_revision,
-                    input.json,
-                )
-                .await;
-            }
-            let status = core
-                .backend
-                .tunnel_status(&store, input.operand.as_deref().unwrap_or("default"))
-                .map_err(|e| e.to_string())?;
-            if input.json {
-                serde_json::to_string_pretty(&status)
-                    .map_err(|_| "Could not encode Tunnel status".into())
-            } else {
-                Ok(format!(
-                    "{} (Tunnel {}): host={:?}, autostart={}, running={:?}, Tunnel ready={}, local MCP ready={}, Server restart required={}",
-                    status.profile_id,
-                    status.tunnel_id,
-                    status.host_mode,
-                    status.autostart,
-                    status.service_status.running,
-                    status.tunnel_ready,
-                    status.local_mcp_ready,
-                    status.server_restart_required
-                ))
-            }
-        }
-        "remove-tunnel" => {
-            core.backend
-                .remove_tunnel_at_revision(
-                    &store,
-                    input.operand.as_deref().unwrap_or("default"),
-                    input.expected_revision,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(if input.json {
-                "{\"removed\":true}".into()
-            } else {
-                "Tunnel profile removed".into()
-            })
-        }
         "remove-project" => {
             let project = input.operand.ok_or("Specify the local project ID")?;
             let result = core
@@ -1135,28 +669,9 @@ fn render(result: &SetupResult, json: bool) -> Result<String, String> {
             } else {
                 lines.push(format!("{name}: status unobserved"));
             }
-            if row.component == "tunnel" {
-                lines.push(format!(
-                    "  Observed state: {:?}; Control plane ready: {}; local MCP ready: {}",
-                    row.observed_tunnel_state,
-                    observed_boolean(row.tunnel_ready),
-                    observed_boolean(row.local_mcp_ready)
-                ));
-            }
             if let Some(error) = &row.diagnostic {
                 lines.push(error.to_string());
             }
-        }
-        lines.push(match local.local_connection_ready {
-            Some(ready) => format!(
-                "Ready for ChatGPT connection: {} (local evidence only)",
-                observed_boolean(Some(ready))
-            ),
-            None => "Remote Server exposure: not checked by local environment status".into(),
-        });
-        lines.push("ChatGPT tool scan/use: not observed by environment status".into());
-        if local.profiles_truncated {
-            lines.push("Tunnel profiles truncated at 16; inspect exact profiles separately".into());
         }
     }
     if let Some(fleet) = &result.observation.fleet {
@@ -1201,22 +716,6 @@ fn render(result: &SetupResult, json: bool) -> Result<String, String> {
             .map(ToString::to_string),
     );
     Ok(lines.join("\n"))
-}
-
-fn read_tunnel_credentials(path: &Path) -> Result<TunnelCredentials, String> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct InputCredentials {
-        tunnel_id: String,
-        api_key: String,
-    }
-    let content = read_secret(path).map_err(|error| error.to_string())?;
-    let credentials: InputCredentials = serde_json::from_str(content.expose())
-        .map_err(|_| "Tunnel credential file must contain only tunnel_id and api_key strings")?;
-    Ok(TunnelCredentials {
-        tunnel_id: Secret::new(credentials.tunnel_id),
-        api_key: Secret::new(credentials.api_key),
-    })
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, String> {
@@ -1284,49 +783,29 @@ fn read_stdin_secret() -> Result<String, String> {
     Ok(value.trim().to_string())
 }
 fn secret_prompt(message: &str) -> Result<String, String> {
-    #[cfg(unix)]
-    {
-        struct Restore(libc::termios);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                unsafe {
-                    libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0);
-                }
-                eprintln!();
+    struct Restore(libc::termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0);
             }
+            eprintln!();
         }
-        let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
-        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } != 0 {
-            return Err(
-                "Secure terminal input unavailable; use --token-file or --code-stdin".into(),
-            );
-        }
-        let original = unsafe { original.assume_init() };
-        let _restore = Restore(original);
-        let mut hidden = original;
-        hidden.c_lflag &= !libc::ECHO;
-        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &hidden) } != 0 {
-            return Err("Could not hide credential input".into());
-        }
-        prompt(message)
     }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Console::*;
-        let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-        let mut mode = 0;
-        if unsafe { GetConsoleMode(input, &mut mode) } == 0
-            || unsafe { SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT) } == 0
-        {
-            return Err("Secure console input unavailable".into());
-        }
-        let value = prompt(message);
-        unsafe {
-            SetConsoleMode(input, mode);
-        }
-        eprintln!();
-        value
+    let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
+    if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } != 0 {
+        return Err(
+            "Secure terminal input unavailable; use --token-file or --code-stdin".into(),
+        );
     }
+    let original = unsafe { original.assume_init() };
+    let _restore = Restore(original);
+    let mut hidden = original;
+    hidden.c_lflag &= !libc::ECHO;
+    if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &hidden) } != 0 {
+        return Err("Could not hide credential input".into());
+    }
+    prompt(message)
 }
 
 fn progress_sink(json: bool) -> impl FnMut(SetupProgress) {

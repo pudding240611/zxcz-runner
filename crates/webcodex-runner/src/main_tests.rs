@@ -238,88 +238,39 @@ mod write_project_file;
 // variable syntax.
 // ---------------------------------------------------------------------------
 
-/// Command text that writes `text` to stdout with no trailing newline, using
-/// this platform's default shell dialect.
-#[cfg(windows)]
-fn shell_echo(text: &str) -> String {
-    format!("[Console]::Out.Write('{}')", text.replace('\'', "''"))
-}
-
-#[cfg(not(windows))]
+/// Command text that writes `text` to stdout with no trailing newline.
 fn shell_echo(text: &str) -> String {
     format!("printf %s '{}'", text.replace('\'', "'\\''"))
 }
 
 /// Command text that writes `text` to stderr with no trailing newline.
-#[cfg(windows)]
-fn shell_echo_err(text: &str) -> String {
-    format!("[Console]::Error.Write('{}')", text.replace('\'', "''"))
-}
-
-#[cfg(not(windows))]
 fn shell_echo_err(text: &str) -> String {
     format!("printf %s '{}' >&2", text.replace('\'', "'\\''"))
 }
 
 /// Command text that writes the value of environment variable `name`.
-#[cfg(windows)]
-fn shell_env_var(name: &str) -> String {
-    format!("[Console]::Out.Write($env:{name})")
-}
-
-#[cfg(not(windows))]
 fn shell_env_var(name: &str) -> String {
     format!("printf %s \"${}\"", name)
 }
 
 /// Command text that echoes stdin back to stdout.
-#[cfg(windows)]
-fn shell_stdin_cat() -> String {
-    "[Console]::Out.Write([Console]::In.ReadToEnd())".to_string()
-}
-
-#[cfg(not(windows))]
 fn shell_stdin_cat() -> String {
     "cat".to_string()
 }
 
 /// Command text that writes `ran` into `path` (a side-effect marker proving a
 /// command executed).
-#[cfg(windows)]
-fn shell_write_file(path: &Path) -> String {
-    format!(
-        "[IO.File]::WriteAllText({}, 'ran')",
-        shell_tree_quote(&path.to_string_lossy())
-    )
-}
-
-#[cfg(not(windows))]
 fn shell_write_file(path: &Path) -> String {
     format!("printf ran > {}", shell_tree_quote(&path.to_string_lossy()))
 }
 
 /// Command text that prints `absent` when `name` is not set and `present`
 /// when it is set (even to an empty value).
-#[cfg(windows)]
-fn shell_if_else_env_present(name: &str) -> String {
-    format!(
-        "if ($null -eq $env:{name}) {{ [Console]::Out.Write('absent') }} else {{ [Console]::Out.Write('present') }}"
-    )
-}
-
-#[cfg(not(windows))]
 fn shell_if_else_env_present(name: &str) -> String {
     format!("if [ -z \"${{{name}+x}}\" ]; then printf absent; else printf present; fi")
 }
 
-/// Profile init-script snippet that exports `name=value`, matching this
-/// platform's default shell dialect.
-#[cfg(windows)]
-fn profile_init_export(name: &str, value: &str) -> String {
-    format!("$env:{name} = '{}'", value.replace('\'', "''"))
-}
-
-#[cfg(not(windows))]
+/// Profile init-script snippet that exports `name=value`.
 fn profile_init_export(name: &str, value: &str) -> String {
     format!("export {name}={value}")
 }
@@ -638,47 +589,9 @@ fn assert_descendant_reaped(pid_file: &Path) {
     cleanup.disarm();
 }
 
-/// Single-quote `value` for the platform test shell. Windows uses PowerShell
-/// ('' escapes an embedded quote); Unix uses POSIX sh ('\'' escapes one).
-#[cfg(windows)]
-fn shell_tree_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-#[cfg(not(windows))]
+/// Single-quote `value` for POSIX sh ('\'' escapes an embedded quote).
 fn shell_tree_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-#[cfg(windows)]
-fn shell_tree_test_shell() -> ShellConfig {
-    ShellConfig {
-        program: "powershell.exe".to_string(),
-        args: vec!["-NoProfile".to_string(), "-Command".to_string()],
-        ..ShellConfig::default()
-    }
-}
-
-/// Platform-native liveness probe, so the tree tests never shell out to
-/// `tasklist` / `ps` / PowerShell / wmic and never depend on shell quoting.
-#[cfg(windows)]
-fn shell_tree_process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    // SAFETY: OpenProcess returns a handle or NULL; NULL means the pid no
-    // longer exists (or is inaccessible, which also means not ours).
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        return false;
-    }
-    let mut exit_code = 0u32;
-    // SAFETY: `handle` is valid; `exit_code` is a valid out-param.
-    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
-    // SAFETY: close the handle we opened.
-    unsafe { CloseHandle(handle) };
-    ok == 1 && exit_code == 259 // 259 == STILL_ACTIVE
 }
 
 #[cfg(target_os = "linux")]
@@ -723,144 +636,6 @@ fn wait_until_process_dead(pid: u32, timeout: Duration, tag: &str) -> bool {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-// ---------------------------------------------------------------------------
-// Stage 2G: Windows-native PowerShell shell semantics.
-// ---------------------------------------------------------------------------
-
-#[cfg(windows)]
-#[test]
-fn shell_job_native_exe_nonzero_exit_code_is_preserved() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cwd = tmp.path().to_string_lossy().to_string();
-    // Use the OS-owned command processor instead of the rustc-built process-tree
-    // fixture. This test only verifies PowerShell native-exit propagation; a freshly
-    // generated EXE can be delayed by Windows malware scanning under parallel CI and
-    // would turn that unrelated startup latency into a false shell timeout.
-    // Allow time for PowerShell startup on a busy Windows CI host as well.
-    let command_processor = std::env::var_os("ComSpec")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .expect("Windows ComSpec must name the native command processor");
-    // No fixture-level `exit $LASTEXITCODE`: the PowerShell command wrapper
-    // must propagate the native executable's exit code on its own.
-    let command = format!(
-        "& {} /d /c {}",
-        shell_tree_quote(&command_processor.to_string_lossy()),
-        shell_tree_quote("exit /b 3")
-    );
-    let result = run_shell(
-        &unrestricted_test_policy(),
-        &shell_tree_test_shell(),
-        Some(&cwd),
-        &command,
-        None,
-        30,
-        None,
-    );
-    assert_eq!(result.exit_code, Some(3), "{result:?}");
-    assert!(result.error.is_none(), "{result:?}");
-}
-
-#[cfg(windows)]
-#[test]
-fn shell_job_unicode_stdout_stderr_env_and_cwd() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cfg = test_config(tmp.path().join("config/project-registry"));
-    let unicode_cwd = tmp.path().join("unicode cwd 测试");
-    std::fs::create_dir_all(&unicode_cwd).unwrap();
-    let cwd = unicode_cwd.to_string_lossy().to_string();
-
-    // Unicode stdout and stderr. The PowerShell wrapper installs the UTF-8
-    // console encodings before the command, so this never depends on the
-    // machine's legacy console code page.
-    let result = run_shell(
-        &cfg.policy,
-        &ShellConfig::default(),
-        Some(&cwd),
-        "[Console]::Out.Write('café ☃ 测试'); [Console]::Error.Write('err 測試')",
-        None,
-        10,
-        None,
-    );
-    assert_eq!(result.exit_code, Some(0), "{result:?}");
-    assert_eq!(result.stdout.as_deref(), Some("café ☃ 测试"));
-    assert_eq!(result.stderr.as_deref(), Some("err 測試"));
-
-    // Unicode environment value inherited from the parent process.
-    IsolatedEnv::new()
-        .set("WEBCODEX_UNICODE_ENV", "值 测试")
-        .run("inherited", || {
-            let result = run_shell(
-                &cfg.policy,
-                &ShellConfig::default(),
-                Some(&cwd),
-                &shell_env_var("WEBCODEX_UNICODE_ENV"),
-                None,
-                10,
-                None,
-            );
-            assert_eq!(result.exit_code, Some(0), "{result:?}");
-            assert_eq!(result.stdout.as_deref(), Some("值 测试"));
-
-            // Unicode cwd: the shell reports its working directory verbatim.
-            let result = run_shell(
-                &cfg.policy,
-                &ShellConfig::default(),
-                Some(&cwd),
-                "[Console]::Out.Write((Get-Location).Path)",
-                None,
-                10,
-                None,
-            );
-            assert_eq!(result.exit_code, Some(0), "{result:?}");
-            assert!(
-                result
-                    .stdout
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("测试"),
-                "{result:?}"
-            );
-        });
-}
-#[cfg(windows)]
-#[test]
-fn prepared_profile_unicode_env_round_trip_and_unicode_init_path() {
-    let tmp = tempfile::tempdir().unwrap();
-    // The init script lives in a directory with spaces and non-ASCII
-    // characters, and exports a Unicode value that must survive the whole
-    // snapshot pipeline: PowerShell `Get-ChildItem Env:` -> UTF-8 NUL
-    // payload -> Runner parse -> environment of later commands.
-    let init_dir = tmp.path().join("init 目录");
-    std::fs::create_dir_all(&init_dir).unwrap();
-    let init = init_dir.join("profile 脚本.ps1");
-    // UTF-8 BOM: PowerShell 5.1 otherwise decodes .ps1 files with the system
-    // ANSI code page and corrupts the non-ASCII value.
-    let mut content = "\u{FEFF}".to_string();
-    content.push_str("$env:WEBCODEX_TEST_PROFILE = 'café 值'\n");
-    std::fs::write(&init, content).unwrap();
-    let shell = shell_with_profiles(
-        Some("test"),
-        vec![(
-            "test",
-            ShellProfileConfig {
-                init_script: Some(format!(". {}", shell_tree_quote(&init.to_string_lossy()))),
-                ..ShellProfileConfig::default()
-            },
-        )],
-    );
-    let result = run_profile_shell(
-        &unrestricted_test_policy(),
-        &shell,
-        tmp.path(),
-        &PreparedShellProfileCache::default(),
-        tmp.path(),
-        &shell_env_var("WEBCODEX_TEST_PROFILE"),
-    );
-    assert_eq!(result.exit_code, Some(0), "{result:?}");
-    assert_eq!(result.stdout.as_deref(), Some("café 值"), "{result:?}");
 }
 
 // ------------------------------------------------------------------------
@@ -1124,17 +899,6 @@ fn managed_worktree_request_with_source_identity(
 
 #[test]
 fn project_root_fingerprint_uses_platform_path_identity_rules() {
-    #[cfg(windows)]
-    {
-        assert_eq!(
-            project_root_fingerprint(Path::new(r"C:\Foo\Repo")),
-            project_root_fingerprint(Path::new(r"\\?\c:\foo\repo\"))
-        );
-        assert_eq!(
-            project_root_fingerprint(Path::new(r"\\SERVER\Share\Repo")),
-            project_root_fingerprint(Path::new(r"\\?\UNC\server\share\repo"))
-        );
-    }
     #[cfg(unix)]
     {
         assert_ne!(
@@ -1142,29 +906,6 @@ fn project_root_fingerprint_uses_platform_path_identity_rules() {
             project_root_fingerprint(Path::new("/tmp/repo"))
         );
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn managed_worktree_network_source_requires_runner_authority_before_resolution() {
-    let tmp = tempfile::tempdir().unwrap();
-    let registry = tmp.path().join("project-registry");
-    let source = Path::new(r"\\untrusted-host\share\webcodex-unreachable-repo");
-    let policy = RunnerPolicy {
-        allow_cwd_anywhere: true,
-        allowed_roots: Vec::new(),
-        ..RunnerPolicy::default()
-    };
-    let request = managed_worktree_request(
-        source,
-        serde_json::Value::Null,
-        "77777777-7777-4777-8777-777777777777",
-        None,
-    );
-
-    let result = handle_prepare_managed_worktree(&policy, &registry, &request);
-    assert_eq!(project_err(result), "path_outside_allowed_roots");
-    assert!(!registry.exists());
 }
 
 #[test]

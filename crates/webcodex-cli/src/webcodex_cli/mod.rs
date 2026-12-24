@@ -1,6 +1,5 @@
-pub(crate) mod connect;
-pub(crate) mod connections;
 pub(crate) mod controller;
+pub(crate) mod enrollments;
 pub(crate) mod env;
 pub(crate) mod http;
 pub(crate) mod login;
@@ -48,12 +47,6 @@ pub(crate) fn shell_command(args: &[String]) -> String {
         .join(" ")
 }
 
-// Only the Unix systemd service tests consume this re-export.
-pub(crate) use connect::{
-    local_runner_profile_marker, local_runner_state_summary, run_connect, run_disconnect,
-    run_hosted_log_writer, run_local_runner_logs, run_local_runner_service, write_connect_result,
-    ConnectAuth, ConnectOptions, DisconnectOptions, LocalRunnerServiceAction,
-};
 pub(crate) use controller::{parse_controller_command, run_controller_command, ControllerCommand};
 pub(crate) use env::is_effective_root;
 #[cfg(test)]
@@ -90,9 +83,9 @@ pub(crate) use profiles::{client_output_dir_for_profile, CLIENT_PROFILE_ERROR};
 pub(crate) use profiles::{
     client_profile_project_registry_dir, client_profile_runner_config,
     client_profile_runner_token_file, client_profile_runner_token_file_for_scope,
-    client_profile_state_dir, client_profile_user_token_file,
-    client_profile_user_token_file_for_scope, current_user_home, runner_config_for_scope,
-    runner_service_file_for_scope, validate_client_profile, validate_service_file_scope,
+    client_profile_user_token_file, client_profile_user_token_file_for_scope, current_user_home,
+    runner_config_for_scope, runner_service_file_for_scope, validate_client_profile,
+    validate_service_file_scope,
 };
 pub(crate) use project::{
     register_existing_project, run_project_activate, run_project_register, ProjectActivateOptions,
@@ -105,7 +98,7 @@ pub(crate) use runner_service::{
 };
 pub(crate) use server::{
     run_server_init, run_server_install_service, run_server_service, run_server_status,
-    run_server_tunnel, ServerStatusOptions,
+    ServerStatusOptions,
 };
 pub(crate) use service::{
     control_server_unit_pair, control_service_for_scope, encode_exec_argument,
@@ -130,12 +123,11 @@ pub(crate) use tokens::{
     hash_local_token, local_token_prefix, render_token_generate, token_prefix,
 };
 pub(crate) use usage::{
-    connect_usage, controller_usage, disconnect_usage, login_usage, logout_usage,
-    ops_diagnose_provider_usage, ops_projects_usage, ops_runner_usage, ops_runners_usage,
-    ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
-    pairing_create_usage, pairing_usage, project_activate_usage, project_register_usage,
-    runner_init_usage, runner_install_service_usage, runner_status_usage, runner_usage,
-    server_init_usage, server_install_service_usage, server_status_usage, server_tunnel_usage,
+    controller_usage, login_usage, logout_usage, ops_diagnose_provider_usage, ops_projects_usage,
+    ops_runner_usage, ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage,
+    ops_windows_usage, pairing_create_usage, pairing_usage, project_activate_usage,
+    project_register_usage, runner_init_usage, runner_install_service_usage, runner_status_usage,
+    runner_usage, server_init_usage, server_install_service_usage, server_status_usage,
     server_usage, status_usage, usage,
 };
 

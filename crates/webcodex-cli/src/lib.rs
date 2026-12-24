@@ -15,7 +15,7 @@
 //! binaries.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 mod environment;
@@ -36,24 +36,21 @@ use webcodex_cli::ops::ops_exit_code;
 use webcodex_cli::{
     base_dir_or_default, client_profile_project_registry_dir, client_profile_runner_config,
     client_profile_runner_token_file, client_profile_runner_token_file_for_scope,
-    client_profile_state_dir, client_profile_user_token_file,
-    client_profile_user_token_file_for_scope, connect_usage, controller_usage, current_user_home,
-    default_device_name, default_server_paths, disconnect_usage, discover_internal_binary,
+    client_profile_user_token_file, client_profile_user_token_file_for_scope, controller_usage,
+    current_user_home, default_device_name, default_server_paths, discover_internal_binary,
     is_effective_root, login_usage, logout_usage, ops_diagnose_provider_usage, ops_projects_usage,
     ops_runner_usage, ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage,
     ops_windows_usage, pairing_create_usage, pairing_usage, project_activate_usage,
-    project_register_usage, read_env_file_value, render_token_generate, run_connect,
-    run_controller_command, run_disconnect, run_hosted_log_writer, run_internal_binary, run_login,
-    run_logout, run_ops_command, run_pairing_create, run_project_activate, run_project_register,
-    run_runner_install_service, run_runner_service, run_runner_status,
-    run_runner_token_create_local, run_server_init, run_server_install_service, run_server_service,
-    run_server_status, run_server_tunnel, run_status, run_token_create_local,
+    project_register_usage, read_env_file_value, render_token_generate, run_controller_command,
+    run_internal_binary, run_login, run_logout, run_ops_command, run_pairing_create,
+    run_project_activate, run_project_register, run_runner_install_service, run_runner_service,
+    run_runner_status, run_runner_token_create_local, run_server_init, run_server_install_service,
+    run_server_service, run_server_status, run_status, run_token_create_local,
     runner_config_for_scope, runner_init_usage, runner_install_service_usage,
     runner_service_file_for_scope, runner_status_usage, runner_usage, server_init_usage,
-    server_install_service_usage, server_status_usage, server_tunnel_usage, server_usage,
-    service_unit_name, status_usage, system_user_home, system_user_is_root, usage,
-    validate_client_profile, validate_service_file_scope, write_connect_result, ConnectAuth,
-    ConnectOptions, ControllerCommand, DisconnectOptions, LoginOptions, LogoutOptions, OpsCommand,
+    server_install_service_usage, server_status_usage, server_usage, service_unit_name,
+    status_usage, system_user_home, system_user_is_root, usage, validate_client_profile,
+    validate_service_file_scope, ControllerCommand, LoginOptions, LogoutOptions, OpsCommand,
     OpsCommonOptions, OpsDiagnoseProviderOptions, OpsRunnerOptions, OpsSmokePreflightOptions,
     OpsWindowsOptions, ProjectActivateOptions, ProjectRegisterOptions, ServerStatusOptions,
     ServiceControl, StatusOptions, DEFAULT_LOG_LINES, RUNNER_SERVICE_UNIT, SERVER_SERVICE_FILE,
@@ -107,13 +104,9 @@ fn default_runner_service_scope(effective_root: bool) -> ServiceScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliAction {
     Environment(Vec<String>),
-    Project(Vec<String>),
     Controller(ControllerCommand),
     ProjectRegister(ProjectRegisterOptions),
     ProjectActivate(ProjectActivateOptions),
-    Connect(ConnectOptions),
-    Disconnect(DisconnectOptions),
-    HostedLogWriter(PathBuf),
     Admin(AdminCliCommand),
     TokenGenerate(TokenGenerateOptions),
     TokenCreateLocal(TokenCreateLocalOptions),
@@ -131,7 +124,6 @@ enum CliAction {
     ServerInit(ServerInitOptions),
     ServerInstall(ServerInstallServiceOptions),
     ServerStatus(ServerStatusOptions),
-    ServerTunnel(ServerTunnelOptions),
     ServerRun(InternalRunOptions),
     ServerService(ServiceActionOptions),
     Exit {
@@ -195,50 +187,6 @@ struct ServerInitOptions {
     json: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ServerTunnelProvider {
-    Openai,
-    CloudflareNamed,
-    CloudflareQuick,
-}
-impl ServerTunnelProvider {
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "openai" => Ok(Self::Openai),
-            "cloudflare_named" => Ok(Self::CloudflareNamed),
-            "cloudflare_quick" => Ok(Self::CloudflareQuick),
-            _ => Err("--provider must be openai, cloudflare_named or cloudflare_quick".into()),
-        }
-    }
-    fn matches(self, provider: &webcodex_environment::TunnelProvider) -> bool {
-        matches!(
-            (self, provider),
-            (Self::Openai, webcodex_environment::TunnelProvider::Openai)
-                | (
-                    Self::CloudflareNamed,
-                    webcodex_environment::TunnelProvider::CloudflareNamed { .. }
-                )
-                | (
-                    Self::CloudflareQuick,
-                    webcodex_environment::TunnelProvider::CloudflareQuick
-                )
-        )
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ServerTunnelOptions {
-    provider: ServerTunnelProvider,
-    env_file: PathBuf,
-    runtime_binding: Option<PathBuf>,
-    stop_on_stdin_eof: bool,
-}
-#[cfg(windows)]
-impl ServerTunnelOptions {
-    fn private_file(&self) -> &Path {
-        self.runtime_binding.as_deref().unwrap_or(&self.env_file)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ServerInstallServiceOptions {
     env_file: PathBuf,
@@ -298,14 +246,6 @@ struct ServiceActionOptions {
     service_file: PathBuf,
     unit: String,
     kind: ServiceActionKind,
-    local_profile: Option<LocalProfileOptions>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LocalProfileOptions {
-    config: PathBuf,
-    state_dir: PathBuf,
-    runner_bin: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,7 +253,6 @@ struct RunnerStatusOptions {
     scope: ServiceScope,
     config: PathBuf,
     service_file: PathBuf,
-    local_state_dir: Option<PathBuf>,
     server_url: Option<String>,
     server_http: ServerHttpOptions,
     user_token_file: Option<PathBuf>,
@@ -321,55 +260,8 @@ struct RunnerStatusOptions {
     json: bool,
 }
 
-fn first_run_default_args(
-    args: Vec<String>,
-    cwd: Option<&Path>,
-    platform: &str,
-    interactive: bool,
-) -> Vec<String> {
-    if !args.is_empty()
-        || !interactive
-        || !matches!(platform, "linux" | "macos")
-        || !cwd.is_some_and(path_is_inside_git_checkout)
-    {
-        return args;
-    }
-    vec!["share".to_string()]
-}
-
-fn path_is_inside_git_checkout(path: &Path) -> bool {
-    path.ancestors().any(|ancestor| {
-        let marker = ancestor.join(".git");
-        marker.is_dir() || marker.is_file()
-    })
-}
-
 fn management_build_info_json() -> String {
-    let info = build_info::machine_build_info("webcodex");
-    management_build_info_json_for_platform(&info, cfg!(windows))
-}
-fn management_build_info_json_for_platform(
-    info: &webcodex_core::desktop_runtime_contract::MachineBuildInfo,
-    windows: bool,
-) -> String {
-    if !windows {
-        return format!(
-            "{}\n",
-            serde_json::to_string(info).expect("Machine build identity is serializable")
-        );
-    }
-    let mut raw = serde_json::to_value(info).expect("Machine build identity is serializable");
-    if windows {
-        // This compiled CLI attests the guarded CLI + outer NSIS protocol from
-        // its own source. The official native workflow requires the outer
-        // builder to consume the same CLI/source/run and attest the same bit.
-        raw[webcodex_environment::unified_update::WINDOWS_GUARDED_BOOTSTRAP_BUILD_INFO_FIELD] =
-            webcodex_environment::unified_update::WINDOWS_GUARDED_HANDOFF_VERSION.into();
-    }
-    format!(
-        "{}\n",
-        serde_json::to_string(&raw).expect("Machine build identity is serializable")
-    )
+    build_info::build_info_json("webcodex")
 }
 
 fn cli_action<I, S>(args: I) -> CliAction
@@ -404,22 +296,11 @@ where
             stdout: build_info::version_output("webcodex"),
             stderr: String::new(),
         },
-        "status" | "doctor" | "run" | "share" => CliAction::Project(args),
         "setup" if args.get(1).map(String::as_str) == Some("single-user") => cli_parse_error(
             "`webcodex setup single-user` was removed; use `webcodex pairing create` followed by `webcodex login`"
                 .to_string(),
         ),
-        "setup" => CliAction::Project(args),
-        "connect" => parse_connect(&args[1..]),
-        "disconnect" => parse_disconnect(&args[1..]),
         "project" => parse_project_subcommand(&args[1..]),
-        "__hosted-log-writer" => {
-            if args.len() == 2 {
-                CliAction::HostedLogWriter(PathBuf::from(&args[1]))
-            } else {
-                cli_parse_error("invalid hosted log writer arguments".to_string())
-            }
-        }
         "server" => parse_server_subcommand(&args[1..]),
         "controller" => match webcodex_cli::parse_controller_command(&args[1..]) {
             Ok(command) => CliAction::Controller(command),
@@ -464,290 +345,6 @@ where
             stderr: format!("unknown command: {command}\n\n{}", usage()),
         },
     }
-}
-
-fn parse_connect(args: &[String]) -> CliAction {
-    if args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
-    {
-        return CliAction::Exit {
-            code: 0,
-            stdout: connect_usage().to_string(),
-            stderr: String::new(),
-        };
-    }
-    let mut server_url = None;
-    let mut server_http = ServerHttpOptions::default();
-    let mut key = None;
-    let mut key_file = None;
-    let mut auth = ConnectAuth::SharedKey;
-    let mut oauth_redirect_uri = None;
-    let mut oauth_browser_permissions = false;
-    let mut oauth_computer_permissions = false;
-    let mut oauth_local_mcp = false;
-    let mut oauth_local_plugins = false;
-    let mut oauth_local_ssh = false;
-    let mut oauth_coding_agent = false;
-    let mut username = None;
-    let mut project = PathBuf::from(".");
-    let mut profile = None;
-    let mut client_id = None;
-    let mut project_id = None;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        let take = |index: &mut usize| -> Option<String> {
-            *index += 1;
-            args.get(*index).cloned()
-        };
-        match arg.as_str() {
-            "--proxy" => match take(&mut index) {
-                Some(value) => server_http.proxy = Some(value),
-                None => return cli_parse_error("--proxy requires a value".to_string()),
-            },
-            "--no-system-proxy" => server_http.no_system_proxy = true,
-            "--auth" => match take(&mut index) {
-                Some(value) => {
-                    auth = match value.as_str() {
-                        "bearer" | "shared-key" => ConnectAuth::SharedKey,
-                        "oauth" => ConnectAuth::SharedKeyOAuth,
-                        "managed-oauth" => ConnectAuth::ManagedOAuth,
-                        _ => {
-                            return cli_parse_error(
-                                "--auth must be 'bearer', 'oauth', or 'managed-oauth'".to_string(),
-                            )
-                        }
-                    }
-                }
-                None => return cli_parse_error("--auth requires a value".to_string()),
-            },
-            "--oauth-redirect-uri" => match take(&mut index) {
-                Some(value) => oauth_redirect_uri = Some(value),
-                None => {
-                    return cli_parse_error("--oauth-redirect-uri requires a value".to_string())
-                }
-            },
-            "--oauth-browser-permissions" => oauth_browser_permissions = true,
-            "--oauth-computer-permissions" => oauth_computer_permissions = true,
-            "--oauth-local-mcp" => oauth_local_mcp = true,
-            "--oauth-local-plugins" => oauth_local_plugins = true,
-            "--oauth-local-ssh" => oauth_local_ssh = true,
-            "--oauth-coding-agent" => oauth_coding_agent = true,
-            "--user" => match take(&mut index) {
-                Some(value) => username = Some(value),
-                None => return cli_parse_error(format!("{arg} requires a value")),
-            },
-            "--key" => match take(&mut index) {
-                Some(value) => key = Some(value),
-                None => return cli_parse_error("--key requires a value".to_string()),
-            },
-            "--key-file" => match take(&mut index) {
-                Some(value) => key_file = Some(PathBuf::from(value)),
-                None => return cli_parse_error("--key-file requires a value".to_string()),
-            },
-            "--project" => match take(&mut index) {
-                Some(value) => project = PathBuf::from(value),
-                None => return cli_parse_error("--project requires a value".to_string()),
-            },
-            "--profile" => match take(&mut index) {
-                Some(value) => profile = Some(value),
-                None => return cli_parse_error("--profile requires a value".to_string()),
-            },
-            "--client-id" => match take(&mut index) {
-                Some(value) => client_id = Some(value),
-                None => return cli_parse_error("--client-id requires a value".to_string()),
-            },
-            "--project-id" => match take(&mut index) {
-                Some(value) => project_id = Some(value),
-                None => return cli_parse_error("--project-id requires a value".to_string()),
-            },
-            other if other.starts_with('-') => {
-                return cli_parse_error(format!("unknown connect option: {other}"))
-            }
-            other => {
-                if server_url.is_some() {
-                    return cli_parse_error(format!("unexpected connect argument: {other}"));
-                }
-                server_url = Some(other.to_string());
-            }
-        }
-        index += 1;
-    }
-    if let Err(error) = server_http.validate() {
-        return cli_parse_error(error);
-    }
-    if key.is_some() && key_file.is_some() {
-        return cli_parse_error("--key and --key-file are mutually exclusive".to_string());
-    }
-    match auth {
-        ConnectAuth::SharedKeyOAuth => {
-            if oauth_redirect_uri
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                return cli_parse_error(
-                    "--auth oauth requires --oauth-redirect-uri <URL>".to_string(),
-                );
-            }
-            if username.is_some() {
-                return cli_parse_error("--user requires --auth managed-oauth".to_string());
-            }
-            // This flag only widens the ordinary shared-key OAuth client ceiling;
-            // actual optional grants are still selected in browser consent.
-        }
-        ConnectAuth::ManagedOAuth => {
-            if oauth_browser_permissions {
-                return cli_parse_error(
-                    "--oauth-browser-permissions requires --auth oauth".to_string(),
-                );
-            }
-            if oauth_computer_permissions {
-                return cli_parse_error(
-                    "--oauth-computer-permissions requires --auth oauth".to_string(),
-                );
-            }
-            if oauth_local_mcp {
-                return cli_parse_error("--oauth-local-mcp requires --auth oauth".to_string());
-            }
-            if oauth_local_plugins {
-                return cli_parse_error("--oauth-local-plugins requires --auth oauth".to_string());
-            }
-            if oauth_local_ssh {
-                return cli_parse_error("--oauth-local-ssh requires --auth oauth".to_string());
-            }
-            if oauth_coding_agent {
-                return cli_parse_error("--oauth-coding-agent requires --auth oauth".to_string());
-            }
-            if key.is_some() || key_file.is_some() {
-                return cli_parse_error(
-                    "--auth managed-oauth cannot be combined with --key or --key-file".to_string(),
-                );
-            }
-            if oauth_redirect_uri
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                return cli_parse_error(
-                    "--auth managed-oauth requires --oauth-redirect-uri <URL>".to_string(),
-                );
-            }
-        }
-        ConnectAuth::SharedKey => {
-            if oauth_browser_permissions {
-                return cli_parse_error(
-                    "--oauth-browser-permissions requires --auth oauth".to_string(),
-                );
-            }
-            if oauth_computer_permissions {
-                return cli_parse_error(
-                    "--oauth-computer-permissions requires --auth oauth".to_string(),
-                );
-            }
-            if oauth_local_mcp {
-                return cli_parse_error("--oauth-local-mcp requires --auth oauth".to_string());
-            }
-            if oauth_local_plugins {
-                return cli_parse_error("--oauth-local-plugins requires --auth oauth".to_string());
-            }
-            if oauth_local_ssh {
-                return cli_parse_error("--oauth-local-ssh requires --auth oauth".to_string());
-            }
-            if oauth_coding_agent {
-                return cli_parse_error("--oauth-coding-agent requires --auth oauth".to_string());
-            }
-            if oauth_redirect_uri.is_some() || username.is_some() {
-                return cli_parse_error(
-                    "--oauth-redirect-uri requires --auth oauth or managed-oauth; --user requires --auth managed-oauth"
-                        .to_string(),
-                );
-            }
-        }
-    }
-    let Some(server_url) = server_url else {
-        return cli_parse_error(
-            "connect needs a Server URL, e.g. `webcodex connect https://example.com --project .`"
-                .to_string(),
-        );
-    };
-    if let Some(value) = profile.as_deref() {
-        if let Err(error) = validate_client_profile(value) {
-            return cli_parse_error(error);
-        }
-    }
-    CliAction::Connect(ConnectOptions {
-        server_url,
-        server_http,
-        key,
-        key_file,
-        auth,
-        oauth_redirect_uri,
-        oauth_browser_permissions,
-        oauth_computer_permissions,
-        oauth_local_mcp,
-        oauth_local_plugins,
-        oauth_local_ssh,
-        oauth_coding_agent,
-        username,
-        project,
-        profile,
-        client_id,
-        project_id,
-        config_base: None,
-        state_base: None,
-        runner_bin: None,
-        wait_timeout_ms: 15_000,
-    })
-}
-
-fn parse_disconnect(args: &[String]) -> CliAction {
-    if args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
-    {
-        return CliAction::Exit {
-            code: 0,
-            stdout: disconnect_usage().to_string(),
-            stderr: String::new(),
-        };
-    }
-    let mut project = PathBuf::from(".");
-    let mut profile = None;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        let take = |index: &mut usize| -> Option<String> {
-            *index += 1;
-            args.get(*index).cloned()
-        };
-        match arg.as_str() {
-            "--project" => match take(&mut index) {
-                Some(value) => project = PathBuf::from(value),
-                None => return cli_parse_error("--project requires a value".to_string()),
-            },
-            "--profile" => match take(&mut index) {
-                Some(value) => profile = Some(value),
-                None => return cli_parse_error("--profile requires a value".to_string()),
-            },
-            other if other.starts_with('-') => {
-                return cli_parse_error(format!("unknown disconnect option: {other}"))
-            }
-            other => return cli_parse_error(format!("unexpected disconnect argument: {other}")),
-        }
-        index += 1;
-    }
-    if let Some(value) = profile.as_deref() {
-        if let Err(error) = validate_client_profile(value) {
-            return cli_parse_error(error);
-        }
-    }
-    CliAction::Disconnect(DisconnectOptions {
-        project,
-        profile,
-        config_base: None,
-        state_base: None,
-        server_http: ServerHttpOptions::default(),
-    })
 }
 
 fn parse_project_subcommand(args: &[String]) -> CliAction {
@@ -1395,8 +992,8 @@ fn parse_runner_subcommand(args: &[String]) -> CliAction {
             "init" => runner_init_usage(),
             "install" => runner_install_service_usage(),
             "run" => "Usage: webcodex runner run [--profile NAME|--config PATH]\n\nRun webcodex-runner directly in the foreground. Without --profile or --config, webcodex-runner resolves its own config, including WEBCODEX_RUNNER_CONFIG.\n",
-            "restart" => "Usage: webcodex runner restart [--profile NAME] [--bin PATH] [--scope user|system] [--service-file PATH]\n\nWith a profile created by `webcodex connect`, omitting --scope manages its user-level background Runner; --bin selects an explicit Runner binary for that hosted profile. An explicit scope manages the matching systemd service and does not accept --bin.\n",
-            "start" | "stop" => "Usage: webcodex runner <start|stop> [--profile NAME] [--scope user|system] [--service-file PATH]\n\nWith a profile created by `webcodex connect`, omitting --scope manages its user-level background Runner. An explicit scope manages the matching systemd service.\n",
+            "restart" => "Usage: webcodex runner restart [--profile NAME] [--scope user|system] [--service-file PATH]\n",
+            "start" | "stop" => "Usage: webcodex runner <start|stop> [--profile NAME] [--scope user|system] [--service-file PATH]\n",
             "status" => runner_status_usage(),
             "logs" => "Usage: webcodex runner logs [--profile NAME] [--scope user|system] [--service-file PATH] [--lines N] [--since VALUE] [--follow]\n",
             "uninstall" => "Usage: webcodex runner uninstall [--profile NAME] [--scope user|system] [--service-file PATH] --confirm\n",
@@ -1724,7 +1321,6 @@ fn parse_server_subcommand(args: &[String]) -> CliAction {
             "init" => server_init_usage(),
             "install" => server_install_service_usage(),
             "run" => "Usage: webcodex server run [--env-file PATH] [--help|--version]\n\nRun webcodex-server directly in the foreground. --env-file passes the exact path through WEBCODEX_ENV_FILE; the Server remains the authoritative env-file parser.\n",
-            "tunnel" => server_tunnel_usage(),
             "start" | "stop" | "restart" => "Usage: webcodex server <start|stop|restart>\n",
             "status" => server_status_usage(),
             "logs" => "Usage: webcodex server logs [--lines N] [--since VALUE] [--follow]\n",
@@ -1742,7 +1338,6 @@ fn parse_server_subcommand(args: &[String]) -> CliAction {
             CliAction::ServerInstall,
         ),
         "run" => result_action(parse_server_run(&args[1..]), CliAction::ServerRun),
-        "tunnel" => result_action(parse_server_tunnel(&args[1..]), CliAction::ServerTunnel),
         "status" => result_action(parse_server_status(&args[1..]), CliAction::ServerStatus),
         "start" | "stop" | "restart" | "logs" | "uninstall" => result_action(
             parse_server_service_action(command, &args[1..]),
@@ -1792,50 +1387,6 @@ fn parse_server_run(args: &[String]) -> Result<InternalRunOptions, String> {
         env: env_file
             .map(|path| vec![(OsString::from("WEBCODEX_ENV_FILE"), path.into_os_string())])
             .unwrap_or_default(),
-    })
-}
-
-fn parse_server_tunnel(args: &[String]) -> Result<ServerTunnelOptions, String> {
-    let mut provider = None;
-    let mut env_file = None;
-    let mut runtime_binding = None;
-    let mut json = false;
-    let mut stop_on_stdin_eof = false;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if !seen.insert(arg.as_str()) {
-            return Err("server tunnel options must not be repeated".into());
-        }
-        match arg.as_str() {
-            "--provider" => {
-                provider = Some(ServerTunnelProvider::parse(&next_value(&mut iter, arg)?)?)
-            }
-            "--env-file" => env_file = Some(PathBuf::from(next_value(&mut iter, arg)?)),
-            "--runtime-binding" => {
-                runtime_binding = Some(PathBuf::from(next_value(&mut iter, arg)?))
-            }
-            "--json" => json = true,
-            "--stop-on-stdin-eof" => stop_on_stdin_eof = true,
-            _ => return Err("unknown server tunnel option; use server tunnel --help".into()),
-        }
-    }
-    let provider = provider.ok_or("--provider is required")?;
-    if !json {
-        return Err("server tunnel currently requires --json".into());
-    }
-    match provider {
-        ServerTunnelProvider::Openai if runtime_binding.is_none() && env_file.is_some() => {}
-        ServerTunnelProvider::CloudflareNamed | ServerTunnelProvider::CloudflareQuick
-            if env_file.is_none() && runtime_binding.is_some() => {}
-        ServerTunnelProvider::Openai => return Err("OpenAI requires only --env-file PATH".into()),
-        _ => return Err("Cloudflare requires only --runtime-binding PATH".into()),
-    }
-    Ok(ServerTunnelOptions {
-        provider,
-        env_file: env_file.unwrap_or_default(),
-        runtime_binding,
-        stop_on_stdin_eof,
     })
 }
 
@@ -1967,7 +1518,6 @@ fn parse_server_service_action(
         service_file,
         unit,
         kind: parse_service_kind(command, &remaining)?,
-        local_profile: None,
     })
 }
 
@@ -1978,7 +1528,6 @@ fn parse_runner_service_action(
     let mut profile: Option<String> = None;
     let mut scope: Option<ServiceScope> = None;
     let mut service_file: Option<PathBuf> = None;
-    let mut runner_bin: Option<PathBuf> = None;
     let mut remaining = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -1991,27 +1540,7 @@ fn parse_runner_service_action(
                 scope = Some(ServiceScope::parse(&next_value(&mut iter, arg)?)?);
             }
             "--service-file" => service_file = Some(PathBuf::from(next_value(&mut iter, arg)?)),
-            "--bin" => runner_bin = Some(PathBuf::from(next_value(&mut iter, arg)?)),
             _ => remaining.push(arg.clone()),
-        }
-    }
-    let scope_explicit = scope.is_some();
-    if let Some(bin) = runner_bin.as_ref() {
-        if bin.as_os_str().is_empty() {
-            return Err("--bin cannot be empty".to_string());
-        }
-        if scope_explicit {
-            return Err(
-                "--bin is supported only for hosted connect profiles; omit --scope".to_string(),
-            );
-        }
-        if profile.is_none() {
-            return Err("--bin requires --profile for a hosted connect profile".to_string());
-        }
-        if command != "restart" {
-            return Err(
-                "--bin is valid only with `webcodex runner restart --profile <name>`".to_string(),
-            );
         }
     }
     let scope = scope.unwrap_or_else(|| default_runner_service_scope(is_effective_root()));
@@ -2028,24 +1557,11 @@ fn parse_runner_service_action(
         .and_then(|name| name.to_str())
         .unwrap_or(RUNNER_SERVICE_UNIT)
         .to_string();
-    let local_profile = if scope_explicit {
-        None
-    } else {
-        match profile.as_deref() {
-            Some(profile) => Some(LocalProfileOptions {
-                config: client_profile_runner_config(profile)?,
-                state_dir: client_profile_state_dir(profile)?,
-                runner_bin,
-            }),
-            None => None,
-        }
-    };
     Ok(ServiceActionOptions {
         scope,
         service_file,
         unit,
         kind: parse_service_kind(command, &remaining)?,
-        local_profile,
     })
 }
 
@@ -2264,7 +1780,6 @@ fn parse_runner_status_with_identity(
         scope: ServiceScope::System,
         config: PathBuf::new(),
         service_file: PathBuf::new(),
-        local_state_dir: None,
         server_url: None,
         server_http: ServerHttpOptions::default(),
         user_token_file: None,
@@ -2319,9 +1834,6 @@ fn parse_runner_status_with_identity(
         .unwrap_or_else(|| runner_service_file_for_scope(scope, profile.as_deref()))?;
     validate_service_file_scope(scope, &opts.service_file)?;
     if let Some(profile) = profile {
-        if !scope_explicit {
-            opts.local_state_dir = Some(client_profile_state_dir(&profile)?);
-        }
         if opts.user_token_file.is_none() {
             opts.user_token_file = Some(if scope_explicit {
                 client_profile_user_token_file_for_scope(scope, &profile)?
@@ -2653,45 +2165,9 @@ where
         .ok_or_else(|| format!("{} requires a value", flag))
 }
 
-/// Windows release boundary, evaluated before any command dispatch.
-///
-/// Windows supports persistent services through `environment`, foreground Server
-/// execution, and project `share`. Legacy service commands fail before dispatch
-/// and direct users to the shared environment setup/lifecycle path. `--help` is
-/// exempt so help still renders. The pure guard is also compiled in host tests.
-#[cfg(any(windows, test))]
-fn windows_unsupported_platform_action(args: &[String]) -> Option<&'static str> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        return None;
-    }
-    match args.first().map(String::as_str) {
-        Some("server") => match args.get(1).map(String::as_str) {
-            Some("init") | Some("run") => None,
-            Some("install" | "start" | "stop" | "restart" | "logs" | "uninstall") | None => Some(
-                "This legacy service command is unavailable on Windows.\n\
-                 Configure persistent services with `webcodex environment configure`, then use `webcodex environment start|stop|restart server`.",
-            ),
-            _ => None,
-        },
-        Some("runner") if args.get(1).map(String::as_str) == Some("install") => Some(
-            "This legacy Runner installer is unavailable on Windows.\n\
-             Configure persistent services with `webcodex environment configure`, then use `webcodex environment start|stop|restart runner`.",
-        ),
-        _ => None,
-    }
-}
-
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let cwd = std::env::current_dir().ok();
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let args = first_run_default_args(raw_args, cwd.as_deref(), std::env::consts::OS, interactive);
-    #[cfg(windows)]
-    if let Some(message) = windows_unsupported_platform_action(&args) {
-        eprintln!("{message}");
-        std::process::exit(1);
-    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
     match cli_action(args) {
         CliAction::Environment(args) => match environment::run(&args).await {
             Ok(output) => {
@@ -2711,16 +2187,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         },
-        CliAction::Project(args) => {
-            let output = webcodex::run_project_command(args).await;
-            if !output.stdout.is_empty() {
-                print!("{}", output.stdout);
-            }
-            if !output.stderr.is_empty() {
-                eprint!("{}", output.stderr);
-            }
-            std::process::exit(output.code);
-        }
         CliAction::ProjectRegister(opts) => match run_project_register(opts) {
             Ok(stdout) => {
                 print!("{}", stdout);
@@ -2747,46 +2213,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         },
-        CliAction::Connect(opts) => match run_connect(opts).await {
-            Ok(result) => {
-                let stdout = std::io::stdout();
-                let stderr = std::io::stderr();
-                let mut stdout = stdout.lock();
-                let mut stderr = stderr.lock();
-                match write_connect_result(result, &mut stdout, &mut stderr) {
-                    Ok(()) => std::process::exit(0),
-                    Err(error) => {
-                        let _ = writeln!(stderr, "{error}");
-                        let _ = stderr.flush();
-                        std::process::exit(1);
-                    }
-                }
-            }
-            Err(stderr) => {
-                eprintln!("{}", stderr);
-                std::process::exit(1);
-            }
-        },
-        CliAction::Disconnect(opts) => match run_disconnect(opts).await {
-            Ok(result) => {
-                print!("{}", result.render());
-                std::process::exit(0);
-            }
-            Err(stderr) => {
-                eprintln!("{}", stderr);
-                std::process::exit(1);
-            }
-        },
-        CliAction::HostedLogWriter(state_dir) => {
-            let stdin = std::io::stdin();
-            match run_hosted_log_writer(&state_dir, &mut stdin.lock()) {
-                Ok(()) => std::process::exit(0),
-                Err(error) => {
-                    eprintln!("{error}");
-                    std::process::exit(1);
-                }
-            }
-        }
         CliAction::Admin(cmd) => match run_admin_command(cmd).await {
             Ok(stdout) => {
                 println!("{}", stdout);
@@ -2942,13 +2368,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        CliAction::ServerTunnel(opts) => match run_server_tunnel(opts).await {
-            Ok(()) => std::process::exit(0),
-            Err(stderr) => {
-                eprintln!("{}", stderr);
-                std::process::exit(1);
-            }
-        },
         CliAction::RunnerService(opts) => match run_runner_service(opts) {
             Ok(stdout) => {
                 print!("{}", stdout);
@@ -3041,50 +2460,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(code);
         }
     }
-}
-
-#[cfg(windows)]
-pub fn validate_windows_tunnel_service_args(args: &[String]) -> Result<(), String> {
-    if args.get(0).map(String::as_str) != Some("server")
-        || args.get(1).map(String::as_str) != Some("tunnel")
-    {
-        return Err("Windows webcodex service mode requires server tunnel".into());
-    }
-    let opts = parse_server_tunnel(&args[2..])?;
-    if opts.stop_on_stdin_eof {
-        return Err("persistent Tunnel service cannot use --stop-on-stdin-eof".into());
-    }
-    webcodex_environment::runtime_entry::validate_service_env_file(opts.private_file())
-}
-
-#[cfg(windows)]
-pub async fn run_windows_tunnel_service(
-    args: Vec<String>,
-    stop: webcodex_environment::service::runtime::ServiceStop,
-) -> Result<(), String> {
-    if args.get(0).map(String::as_str) != Some("server")
-        || args.get(1).map(String::as_str) != Some("tunnel")
-    {
-        return Err("Windows webcodex service mode requires server tunnel".into());
-    }
-    let opts = parse_server_tunnel(&args[2..])?;
-    if opts.stop_on_stdin_eof {
-        return Err("persistent Tunnel service cannot use --stop-on-stdin-eof".into());
-    }
-    validate_windows_tunnel_service_args(&args)?;
-    let log_dir = opts
-        .private_file()
-        .parent()
-        .ok_or("Tunnel service env file has no parent directory")?;
-    let mut service_log = webcodex_environment::service::ServiceLogGuard::open(
-        log_dir,
-        webcodex_environment::service::Component::Tunnel,
-    )?;
-    let result = webcodex_cli::server::run_server_tunnel_with_stop(opts, stop.cancelled()).await;
-    if result.is_ok() {
-        service_log.stopped()?;
-    }
-    result
 }
 
 #[cfg(test)]

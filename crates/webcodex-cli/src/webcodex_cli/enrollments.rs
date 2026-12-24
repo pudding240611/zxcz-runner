@@ -1,7 +1,6 @@
-//! Per-device connection storage: one directory per (server, user).
+//! Per-device enrollment storage: one directory per (server, user).
 //!
-//! A device logs into a server once, the way you log into any app. The local
-//! layout mirrors that directly:
+//! A device logs into a server once, storing its local descriptor and tokens:
 //!
 //! ```text
 //! ~/.config/webcodex/
@@ -13,33 +12,17 @@
 //!       project-registry/
 //! ```
 //!
-//! Server identity is the *canonical URL*, not the directory name. The slug is
-//! lossy — it drops the `://` and cannot represent everything a URL can — so it
-//! is only ever an index for a human reading `ls`. Every identity comparison
-//! goes through [`canonical_server_url`], which is why `http://host` and
-//! `https://host` are different connections rather than one that silently
-//! overwrites the other.
-//!
-//! # Credential source of truth
-//!
-//! The Runner token is stored **only** inline in `runner.toml`. `login` used to
-//! also drop a `webcodex-runner-token` file, which left two copies that could
-//! drift with nothing saying which one won. The user token keeps its own file
-//! because a different consumer reads it (MCP clients), not the
-//! Runner.
+//! Server identity is the *canonical URL*, not the directory name. Every
+//! identity comparison goes through [`canonical_server_url`].
 
 use std::path::{Component, Path, PathBuf};
 
 use webcodex_runner_config::paths;
 
 /// Directory-name prefix reserved for in-progress and salvaged state.
-///
-/// [`user_slug`] rejects names starting with `.`, so a directory using this
-/// prefix can never collide with a real user and [`list_connections`] can skip
-/// it without guessing.
 pub(crate) const INTERNAL_DIR_PREFIX: &str = ".";
 
-/// Where connections live when no explicit directory is given.
+/// Where device enrollments live when no explicit directory is given.
 pub(crate) fn default_base_dir() -> Result<PathBuf, String> {
     paths::default_client_config_base_dir()
 }
@@ -47,23 +30,13 @@ pub(crate) fn default_base_dir() -> Result<PathBuf, String> {
 /// A server URL reduced to the exact identity WebCodex uses for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CanonicalServerUrl {
-    /// Canonical text form. Two inputs naming the same server produce the same
-    /// string; this is what identity comparisons use.
+    /// Canonical text form used for identity comparisons.
     pub(crate) url: String,
     /// Filesystem-safe directory name. Lossy — never compare with this.
     pub(crate) slug: String,
 }
 
 /// Parse a server URL into its canonical identity.
-///
-/// Scheme is part of the identity: `http://host` and `https://host` are
-/// different servers. Default ports normalize away (`https://host:443` is
-/// `https://host`) but any other port is kept, so one host can run several
-/// servers without them colliding.
-///
-/// Anything the WebCodex server URL has no meaning for is rejected rather than
-/// silently dropped, because dropping it would make two different inputs look
-/// like the same server: credentials, a query, a fragment, or a non-root path.
 pub(crate) fn canonical_server_url(raw: &str) -> Result<CanonicalServerUrl, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -109,8 +82,6 @@ pub(crate) fn canonical_server_url(raw: &str) -> Result<CanonicalServerUrl, Stri
         None => format!("{scheme}://{host}"),
     };
 
-    // The slug has to survive as one path component: IPv6 literals lose their
-    // brackets and their colons, and the port joins with `_` rather than `:`.
     let host_slug = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -136,9 +107,6 @@ fn ensure_component(path: &Path) -> Result<(), String> {
             path.display()
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // `create_dir`, never `create_dir_all`: only this one component may
-            // come into existence, and only here where the parent has already
-            // been checked.
             std::fs::create_dir(path)
                 .map_err(|error| format!("failed to create {}: {error}", path.display()))?;
             let meta = std::fs::symlink_metadata(path)
@@ -155,84 +123,9 @@ fn ensure_component(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Compare the canonical path returned by the OS with the exact directory
-/// chain that was verified component-by-component above.
-///
-/// Windows `std::fs::canonicalize` returns an extended-length path and can also
-/// expand a DOS 8.3 component such as `RUNNER~1` to its long directory name.
-/// Both spellings name the same directory and must not make an ordinary login
-/// fail. Expand only short-name aliases, then ignore exactly the verbatim-prefix
-/// spelling transformation. Case changes, junction redirects, symlinks, or a
-/// different path still fail the comparison.
-#[cfg(windows)]
-fn canonical_matches_verified_path(canonical: &Path, verified: &Path) -> bool {
-    if canonical == verified {
-        return true;
-    }
-
-    let long_verified = windows_long_path(verified).unwrap_or_else(|| verified.to_path_buf());
-    if canonical == long_verified {
-        return true;
-    }
-
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-
-    let verified_wide: Vec<u16> = long_verified.as_os_str().encode_wide().collect();
-    let mut extended = Vec::with_capacity(verified_wide.len() + 8);
-    if verified_wide.starts_with(&[b'\\' as u16, b'\\' as u16]) {
-        extended.extend("\\\\?\\UNC\\".encode_utf16());
-        extended.extend_from_slice(&verified_wide[2..]);
-    } else {
-        extended.extend("\\\\?\\".encode_utf16());
-        extended.extend_from_slice(&verified_wide);
-    }
-    canonical.as_os_str() == std::ffi::OsString::from_wide(&extended).as_os_str()
-}
-
-#[cfg(windows)]
-fn windows_long_path(path: &Path) -> Option<PathBuf> {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
-
-    let input = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let required = unsafe { GetLongPathNameW(input.as_ptr(), std::ptr::null_mut(), 0) };
-    if required == 0 {
-        return None;
-    }
-
-    let mut output = vec![0u16; required as usize];
-    let written = unsafe { GetLongPathNameW(input.as_ptr(), output.as_mut_ptr(), required) };
-    if written == 0 || written >= required {
-        return None;
-    }
-    output.truncate(written as usize);
-    Some(PathBuf::from(std::ffi::OsString::from_wide(&output)))
-}
-
-#[cfg(not(windows))]
-fn canonical_matches_verified_path(canonical: &Path, verified: &Path) -> bool {
-    canonical == verified
-}
-
 /// Walk `path` component by component, requiring every existing part to be a
 /// real directory and creating the missing tail one level at a time.
-///
-/// `create_dir_all` cannot be used for this. It happily walks *through* a
-/// symlinked ancestor, so a base of `safe/link/config` where `safe/link` points
-/// at `outside` puts the credential directory in `outside/config` — and the
-/// `canonicalize` afterwards then faithfully reports the relocated path, so a
-/// check on the result alone can never notice. The ancestors have to be checked
-/// before they are traversed.
-///
-/// Returns the canonical path, which by construction equals the chain that was
-/// just verified.
 pub(crate) fn ensure_real_directory_tree(path: &Path) -> Result<PathBuf, String> {
-    // Anchor relative paths to a canonical working directory so the walk starts
-    // from a prefix that is already known to be symlink-free.
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -247,14 +140,10 @@ pub(crate) fn ensure_real_directory_tree(path: &Path) -> Result<PathBuf, String>
     let mut resolved = PathBuf::new();
     for component in absolute.components() {
         match component {
-            // The root and any platform prefix cannot themselves be symlinks.
             Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
             Component::RootDir => resolved.push(Component::RootDir.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
-                // Safe to resolve lexically: every component pushed so far has
-                // been verified to be a real directory, so `..` cannot be
-                // redirected by a link.
                 if !resolved.pop() {
                     return Err(format!(
                         "{} climbs above the filesystem root",
@@ -272,7 +161,7 @@ pub(crate) fn ensure_real_directory_tree(path: &Path) -> Result<PathBuf, String>
     let canonical = resolved
         .canonicalize()
         .map_err(|error| format!("failed to resolve {}: {error}", resolved.display()))?;
-    if !canonical_matches_verified_path(&canonical, &resolved) {
+    if canonical != resolved {
         return Err(format!(
             "{} resolves to {}; refusing to store credentials there",
             resolved.display(),
@@ -284,14 +173,7 @@ pub(crate) fn ensure_real_directory_tree(path: &Path) -> Result<PathBuf, String>
 
 /// Resolve the directory that holds every user for one server, creating it if
 /// needed, and refuse anything that could place it outside `base`.
-///
-/// Everything a login writes — staging, the published connection, a backup, a
-/// recovery directory — hangs off the path this returns, so a symlink here
-/// would put freshly minted tokens outside the config directory entirely.
-/// `symlink_metadata` is used rather than `Path::exists`, because a dangling
-/// symlink reports `false` from `exists` and would otherwise be created
-/// through.
-pub(crate) fn resolve_connection_parent(
+pub(crate) fn resolve_enrollment_parent(
     base: &Path,
     canonical: &CanonicalServerUrl,
 ) -> Result<PathBuf, String> {
@@ -318,8 +200,6 @@ pub(crate) fn resolve_connection_parent(
         }
     }
 
-    // Re-resolve and confirm the directory really sits directly under the base
-    // rather than having been redirected on the way.
     let resolved = server_dir
         .canonicalize()
         .map_err(|error| format!("failed to resolve {}: {error}", server_dir.display()))?;
@@ -334,9 +214,6 @@ pub(crate) fn resolve_connection_parent(
 }
 
 /// Validate a username for use as a directory component.
-///
-/// A leading `.` is refused so that the reserved prefix used for staging,
-/// backup, and recovery directories can never be produced by a real username.
 pub(crate) fn user_slug(username: &str) -> Result<String, String> {
     let trimmed = username.trim();
     if trimmed.is_empty()
@@ -353,9 +230,9 @@ pub(crate) fn user_slug(username: &str) -> Result<String, String> {
     Ok(trimmed.to_lowercase())
 }
 
-/// Paths for one (server, user) connection on this device.
+/// Paths for one (server, user) enrollment on this device.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConnectionPaths {
+pub(crate) struct EnrollmentPaths {
     pub(crate) dir: PathBuf,
     pub(crate) descriptor: PathBuf,
     pub(crate) runner_config: PathBuf,
@@ -363,7 +240,7 @@ pub(crate) struct ConnectionPaths {
     pub(crate) user_token: PathBuf,
 }
 
-impl ConnectionPaths {
+impl EnrollmentPaths {
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self {
             descriptor: dir.join("server.toml"),
@@ -375,11 +252,6 @@ impl ConnectionPaths {
         }
     }
 
-    /// Where a connection *would* live, without touching the filesystem.
-    ///
-    /// Production code goes through `resolve_connection_parent` instead, which
-    /// verifies the directories it hands back; this is the unchecked form and
-    /// exists for tests that are constructing fixtures.
     #[cfg(test)]
     pub(crate) fn resolve(base: &Path, server_url: &str, username: &str) -> Result<Self, String> {
         let server = canonical_server_url(server_url)?;
@@ -388,14 +260,14 @@ impl ConnectionPaths {
     }
 }
 
-/// A connection as recorded on disk.
+/// An enrollment as recorded on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Connection {
+pub(crate) struct Enrollment {
     pub(crate) server_url: String,
     pub(crate) username: String,
     pub(crate) device: String,
     pub(crate) logged_in_at: Option<String>,
-    pub(crate) paths: ConnectionPaths,
+    pub(crate) paths: EnrollmentPaths,
 }
 
 pub(crate) fn descriptor_toml(
@@ -406,7 +278,7 @@ pub(crate) fn descriptor_toml(
 ) -> String {
     format!(
         "# Written by `webcodex login`. The directory name is only an index;\n\
-         # this file is the authoritative record of the connection.\n\
+         # this file is the authoritative record of the enrollment.\n\
          server_url = {}\n\
          username = {}\n\
          device = {}\n\
@@ -434,11 +306,6 @@ fn descriptor_field(content: &str, key: &str) -> Option<String> {
     })
 }
 
-/// True when `path` is a directory and not a symlink to one.
-///
-/// Symlinked server or user directories are ignored outright: following one
-/// would let a link planted in the config directory steer a later `logout` at
-/// an unrelated tree.
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
@@ -452,22 +319,17 @@ fn is_internal_name(name: &std::ffi::OsStr) -> bool {
         .is_none_or(|name| name.starts_with(INTERNAL_DIR_PREFIX))
 }
 
-/// Read one connection, refusing anything that is not the exact expected shape.
-///
-/// The descriptor's recorded `server_url` and `username` are treated as data,
-/// never as a way to re-point the connection: `paths` always stays the
-/// directory that was actually scanned.
-fn read_connection(dir: PathBuf) -> Option<Connection> {
+fn read_enrollment(dir: PathBuf) -> Option<Enrollment> {
     if !is_real_dir(&dir) {
         return None;
     }
-    let mut paths = ConnectionPaths::new(dir);
+    let mut paths = EnrollmentPaths::new(dir);
     paths.project_registry_dir =
         match webcodex_runner_config::paths::select_project_registry_dir(&paths.dir) {
             Ok(path) => path,
             Err(error) => {
                 eprintln!(
-                    "warning: refusing ambiguous connection layout {}: {error}",
+                    "warning: refusing ambiguous enrollment layout {}: {error}",
                     paths.dir.display()
                 );
                 return None;
@@ -479,22 +341,16 @@ fn read_connection(dir: PathBuf) -> Option<Connection> {
     let content = std::fs::read_to_string(&paths.descriptor).ok()?;
     let server_url = descriptor_field(&content, "server_url")?;
     let username = descriptor_field(&content, "username")?;
-    // A descriptor naming a server we cannot canonicalize is malformed; listing
-    // it would put an entry in `status` that no `logout` could ever match.
     let canonical = canonical_server_url(&server_url).ok()?;
     let user = user_slug(&username).ok()?;
 
-    // The descriptor has to agree with where it was found. Otherwise a file
-    // dropped into one connection's directory could describe a different
-    // server or user, and `logout` for that other identity would select this
-    // directory and delete it.
     let user_dir_name = paths.dir.file_name()?.to_str()?;
     let server_dir_name = paths.dir.parent()?.file_name()?.to_str()?;
     if canonical.slug != server_dir_name || user != user_dir_name {
         return None;
     }
 
-    Some(Connection {
+    Some(Enrollment {
         server_url: canonical.url,
         username,
         device: descriptor_field(&content, "device").unwrap_or_default(),
@@ -517,33 +373,27 @@ fn real_subdirs(parent: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Every connection recorded under `base`, sorted by server then user.
-///
-/// Staging, backup, and recovery directories are skipped, as are symlinked
-/// directories and anything without a well-formed descriptor.
-pub(crate) fn list_connections(base: &Path) -> Vec<Connection> {
+/// Every enrollment recorded under `base`, sorted by server then user.
+pub(crate) fn list_enrollments(base: &Path) -> Vec<Enrollment> {
     let mut found = Vec::new();
     for server_dir in real_subdirs(base) {
         for user_dir in real_subdirs(&server_dir) {
-            if let Some(connection) = read_connection(user_dir) {
-                found.push(connection);
+            if let Some(enrollment) = read_enrollment(user_dir) {
+                found.push(enrollment);
             }
         }
     }
     found
 }
 
-/// Connections for one server, matched on canonical URL.
-///
-/// The slug is never used for this: it drops the scheme separator and so
-/// cannot distinguish inputs that the canonical URL keeps apart.
-pub(crate) fn connections_for_server(base: &Path, server_url: &str) -> Vec<Connection> {
+/// Enrollments for one server, matched on canonical URL.
+pub(crate) fn enrollments_for_server(base: &Path, server_url: &str) -> Vec<Enrollment> {
     let Ok(wanted) = canonical_server_url(server_url) else {
         return Vec::new();
     };
-    list_connections(base)
+    list_enrollments(base)
         .into_iter()
-        .filter(|connection| connection.server_url == wanted.url)
+        .filter(|enrollment| enrollment.server_url == wanted.url)
         .collect()
 }
 
@@ -553,78 +403,6 @@ mod tests {
 
     fn canon(raw: &str) -> String {
         canonical_server_url(raw).unwrap().url
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_verbatim_prefix_is_the_only_ignored_spelling_difference() {
-        assert!(canonical_matches_verified_path(
-            Path::new(r"\\?\C:\safe\config"),
-            Path::new(r"C:\safe\config")
-        ));
-        assert!(!canonical_matches_verified_path(
-            Path::new(r"\\?\C:\SAFE\Config"),
-            Path::new(r"c:\safe\config")
-        ));
-        assert!(canonical_matches_verified_path(
-            Path::new(r"\\?\UNC\server\share\safe"),
-            Path::new(r"\\server\share\safe")
-        ));
-        assert!(!canonical_matches_verified_path(
-            Path::new(r"\\?\C:\outside\config"),
-            Path::new(r"C:\safe\config")
-        ));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn real_windows_directory_tree_accepts_std_canonical_verbatim_form() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let canonical = ensure_real_directory_tree(temp.path()).unwrap();
-        assert!(canonical.is_absolute());
-        assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn real_windows_directory_tree_accepts_dos_short_name_alias() {
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-
-        let temp = tempfile::TempDir::new().unwrap();
-        let long = temp
-            .path()
-            .join("webcodex-long-directory-name-for-short-alias");
-        std::fs::create_dir(&long).unwrap();
-        let input = long
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
-        let required = unsafe { GetShortPathNameW(input.as_ptr(), std::ptr::null_mut(), 0) };
-        assert!(
-            required > 0,
-            "GetShortPathNameW failed for {}",
-            long.display()
-        );
-        let mut output = vec![0u16; required as usize];
-        let written = unsafe { GetShortPathNameW(input.as_ptr(), output.as_mut_ptr(), required) };
-        assert!(written > 0 && written < required);
-        output.truncate(written as usize);
-        let short = PathBuf::from(std::ffi::OsString::from_wide(&output));
-
-        // 8.3 aliases may be disabled per volume. In that case this machine
-        // cannot exercise the alias-specific branch, so the ordinary verbatim
-        // path test above remains the applicable Windows coverage.
-        if !short.to_string_lossy().contains('~') {
-            return;
-        }
-
-        let canonical = ensure_real_directory_tree(&short).unwrap();
-        assert!(paths::paths_equal(
-            &canonical,
-            &long.canonicalize().unwrap()
-        ));
     }
 
     #[test]
@@ -669,7 +447,6 @@ mod tests {
                 .slug,
             "https_api.example.com_8443"
         );
-        // A non-default port on one scheme is not the default port of another.
         assert_ne!(
             canon("http://api.example.com:443"),
             canon("https://api.example.com")
@@ -741,8 +518,8 @@ mod tests {
         }
     }
 
-    fn seed(base: &Path, server: &str, user: &str) -> ConnectionPaths {
-        let paths = ConnectionPaths::resolve(base, server, user).unwrap();
+    fn seed(base: &Path, server: &str, user: &str) -> EnrollmentPaths {
+        let paths = EnrollmentPaths::resolve(base, server, user).unwrap();
         std::fs::create_dir_all(&paths.dir).unwrap();
         let canonical = canonical_server_url(server).unwrap();
         std::fs::write(
@@ -754,32 +531,33 @@ mod tests {
     }
 
     #[test]
-    fn http_and_https_are_separate_connections() {
+    fn http_and_https_are_separate_enrollments() {
         let temp = tempfile::TempDir::new().unwrap();
         let base = temp.path();
         seed(base, "http://api.example.com", "alice");
         seed(base, "https://api.example.com", "alice");
-        assert_eq!(list_connections(base).len(), 2);
+        assert_eq!(list_enrollments(base).len(), 2);
 
-        let secure = connections_for_server(base, "https://api.example.com");
+        let secure = enrollments_for_server(base, "https://api.example.com");
         assert_eq!(secure.len(), 1);
         assert_eq!(secure[0].server_url, "https://api.example.com");
 
-        let plain = connections_for_server(base, "http://api.example.com");
+        let plain = enrollments_for_server(base, "http://api.example.com");
         assert_eq!(plain.len(), 1);
         assert_eq!(plain[0].server_url, "http://api.example.com");
     }
 
     #[test]
-    fn connection_listing_ignores_retired_registry_layout() {
+    fn enrollment_listing_ignores_retired_registry_layout() {
         let temp = tempfile::TempDir::new().unwrap();
         let paths = seed(temp.path(), "https://api.example.com", "alice");
         std::fs::create_dir_all(paths.dir.join("projects.d")).unwrap();
 
-        let connections = list_connections(temp.path());
-        assert_eq!(connections.len(), 1);
-        assert_eq!(connections[0].server_url, "https://api.example.com");
+        let listed = list_enrollments(temp.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].server_url, "https://api.example.com");
     }
+
     #[test]
     fn lookup_matches_canonical_url_not_the_lossy_slug() {
         let temp = tempfile::TempDir::new().unwrap();
@@ -787,18 +565,17 @@ mod tests {
         seed(base, "https://api.example.com", "alice");
         seed(base, "https://api.example.com:8443", "alice");
 
-        // Trailing slash, case, and the default port all reach the same one.
         for variant in [
             "https://api.example.com/",
             "https://API.EXAMPLE.COM",
             "https://api.example.com:443",
         ] {
-            let hits = connections_for_server(base, variant);
+            let hits = enrollments_for_server(base, variant);
             assert_eq!(hits.len(), 1, "{variant}: {hits:?}");
             assert_eq!(hits[0].server_url, "https://api.example.com");
         }
 
-        let ported = connections_for_server(base, "https://api.example.com:8443");
+        let ported = enrollments_for_server(base, "https://api.example.com:8443");
         assert_eq!(ported.len(), 1);
         assert_eq!(ported[0].server_url, "https://api.example.com:8443");
     }
@@ -809,21 +586,19 @@ mod tests {
         let base = temp.path();
         seed(base, "https://api.example.com", "alice");
         seed(base, "https://api.example.com", "bob");
-        let hits = connections_for_server(base, "https://api.example.com");
+        let hits = enrollments_for_server(base, "https://api.example.com");
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].username, "alice");
         assert_eq!(hits[1].username, "bob");
     }
 
     #[test]
-    fn internal_directories_are_never_listed_as_connections() {
+    fn internal_directories_are_never_listed_as_enrollments() {
         let temp = tempfile::TempDir::new().unwrap();
         let base = temp.path();
         let real = seed(base, "https://api.example.com", "alice");
         let server_dir = real.dir.parent().unwrap().to_path_buf();
 
-        // A staging/backup/recovery directory holds a complete, valid
-        // descriptor — only the reserved prefix keeps it out of the listing.
         for name in [
             ".staging-abc123",
             ".backup-abc123",
@@ -837,14 +612,13 @@ mod tests {
             )
             .unwrap();
         }
-        // And one at the server level, in case a base-level scratch dir appears.
         std::fs::create_dir_all(base.join(".staging-server")).unwrap();
 
-        let listed = list_connections(base);
+        let listed = list_enrollments(base);
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(listed[0].paths.dir, real.dir);
         assert_eq!(
-            connections_for_server(base, "https://api.example.com").len(),
+            enrollments_for_server(base, "https://api.example.com").len(),
             1
         );
     }
@@ -873,13 +647,12 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("server.toml"), body).unwrap();
         }
-        // A user directory with no descriptor at all.
         std::fs::create_dir_all(server_dir.join("no-descriptor")).unwrap();
 
         assert!(
-            list_connections(base).is_empty(),
+            list_enrollments(base).is_empty(),
             "{:?}",
-            list_connections(base)
+            list_enrollments(base)
         );
     }
 
@@ -887,8 +660,6 @@ mod tests {
     #[test]
     fn symlinked_directories_and_descriptors_are_ignored() {
         let temp = tempfile::TempDir::new().unwrap();
-        // `outside` must live beside the base, not under it, or it would be a
-        // legitimate server directory rather than a symlink target.
         let base = &temp.path().join("config");
         std::fs::create_dir_all(base).unwrap();
         let outside = temp.path().join("outside");
@@ -899,15 +670,12 @@ mod tests {
         )
         .unwrap();
 
-        // A symlinked server directory must not be walked into.
         std::os::unix::fs::symlink(&outside, base.join("https_evil.example.com")).unwrap();
 
-        // Nor a symlinked user directory inside a real server directory.
         let server_dir = base.join("https_api.example.com");
         std::fs::create_dir_all(&server_dir).unwrap();
         std::os::unix::fs::symlink(outside.join("alice"), server_dir.join("alice")).unwrap();
 
-        // Nor a real user directory whose descriptor is a symlink.
         let linked_descriptor = server_dir.join("bob");
         std::fs::create_dir_all(&linked_descriptor).unwrap();
         std::os::unix::fs::symlink(
@@ -917,39 +685,34 @@ mod tests {
         .unwrap();
 
         assert!(
-            list_connections(base).is_empty(),
+            list_enrollments(base).is_empty(),
             "{:?}",
-            list_connections(base)
+            list_enrollments(base)
         );
     }
 
     #[test]
-    fn descriptor_fields_cannot_redirect_the_connection_path() {
+    fn descriptor_fields_cannot_redirect_the_enrollment_path() {
         let temp = tempfile::TempDir::new().unwrap();
         let base = temp.path();
-        let paths = ConnectionPaths::resolve(base, "https://api.example.com", "alice").unwrap();
+        let paths = EnrollmentPaths::resolve(base, "https://api.example.com", "alice").unwrap();
         std::fs::create_dir_all(&paths.dir).unwrap();
-        // The descriptor claims a different user and server than its location.
         std::fs::write(
             &paths.descriptor,
             descriptor_toml("https://other.example.com", "mallory", "laptop", "t"),
         )
         .unwrap();
 
-        // Neither identity may be honoured: the descriptor disagrees with the
-        // directory it sits in, so the whole connection is malformed.
-        assert!(list_connections(base).is_empty());
+        assert!(list_enrollments(base).is_empty());
     }
 
     #[test]
     fn descriptor_server_identity_must_match_server_directory() {
         let temp = tempfile::TempDir::new().unwrap();
         let base = temp.path();
-        let paths = ConnectionPaths::resolve(base, "https://api.example.com", "alice").unwrap();
+        let paths = EnrollmentPaths::resolve(base, "https://api.example.com", "alice").unwrap();
         std::fs::create_dir_all(&paths.dir).unwrap();
 
-        // Right user, wrong server — including a scheme swap, which the slug
-        // alone would not have caught before.
         for server in [
             "https://other.example.com",
             "http://api.example.com",
@@ -961,26 +724,25 @@ mod tests {
             )
             .unwrap();
             assert!(
-                list_connections(base).is_empty(),
+                list_enrollments(base).is_empty(),
                 "{server} should not have been listed under {}",
                 paths.dir.display()
             );
         }
 
-        // The matching one is listed.
         std::fs::write(
             &paths.descriptor,
             descriptor_toml("https://api.example.com", "alice", "d", "t"),
         )
         .unwrap();
-        assert_eq!(list_connections(base).len(), 1);
+        assert_eq!(list_enrollments(base).len(), 1);
     }
 
     #[test]
     fn descriptor_username_must_match_user_directory() {
         let temp = tempfile::TempDir::new().unwrap();
         let base = temp.path();
-        let paths = ConnectionPaths::resolve(base, "https://api.example.com", "alice").unwrap();
+        let paths = EnrollmentPaths::resolve(base, "https://api.example.com", "alice").unwrap();
         std::fs::create_dir_all(&paths.dir).unwrap();
 
         for username in ["mallory", "alice2", "alic"] {
@@ -990,41 +752,24 @@ mod tests {
             )
             .unwrap();
             assert!(
-                list_connections(base).is_empty(),
+                list_enrollments(base).is_empty(),
                 "{username} should not have been listed under {}",
                 paths.dir.display()
             );
         }
 
-        // Case folds through `user_slug`, so `Alice` still matches `alice/`.
         std::fs::write(
             &paths.descriptor,
             descriptor_toml("https://api.example.com", "Alice", "d", "t"),
         )
         .unwrap();
-        let listed = list_connections(base);
+        let listed = list_enrollments(base);
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(listed[0].username, "Alice");
     }
 
     #[test]
-    fn mismatched_descriptor_is_not_listed() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let base = temp.path();
-        // base/https_api.example.com/alice/ describing a different identity.
-        let dir = base.join("https_api.example.com").join("alice");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("server.toml"),
-            descriptor_toml("https://other.example.com", "mallory", "laptop", "t"),
-        )
-        .unwrap();
-
-        assert!(list_connections(base).is_empty());
-    }
-
-    #[test]
-    fn mismatched_descriptor_cannot_be_selected_by_logout() {
+    fn mismatched_descriptor_is_not_listed_or_selected_by_logout() {
         let temp = tempfile::TempDir::new().unwrap();
         let base = temp.path();
         let dir = base.join("https_api.example.com").join("alice");
@@ -1035,11 +780,10 @@ mod tests {
         )
         .unwrap();
 
-        // Neither the directory it lives in nor the server it claims can reach
-        // it, so no `logout` can be talked into deleting it.
+        assert!(list_enrollments(base).is_empty());
         for server in ["https://api.example.com", "https://other.example.com"] {
             assert!(
-                connections_for_server(base, server).is_empty(),
+                enrollments_for_server(base, server).is_empty(),
                 "{server} selected a mismatched descriptor"
             );
         }

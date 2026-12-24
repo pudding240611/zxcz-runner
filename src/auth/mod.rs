@@ -25,9 +25,9 @@
 //!
 //! ## Token Verifier Chain
 //!
-//! The bearer verifier chain runs on the blocking pool: synchronous
-//! [`PatVerifier`] and then [`OAuth2Verifier`] checks preserve token-kind and
-//! credential authorization while avoiding SQLite work on async workers.
+//! The bearer verifier runs on the blocking pool: synchronous [`PatVerifier`]
+//! checks preserve token-kind and credential authorization while avoiding
+//! SQLite work on async workers.
 
 use crate::{Config, Database};
 use std::sync::Arc;
@@ -57,7 +57,6 @@ pub(crate) mod tokens;
 // so that existing `use crate::auth::*` imports continue to work.
 
 pub use context::{AuthContext, AuthError, AuthKind};
-#[cfg(any(not(windows), test))]
 pub(crate) use project_credential::read_protected_secret;
 pub(crate) use project_credential::{
     validate_agent_token as validate_project_agent_token,
@@ -117,32 +116,9 @@ pub(crate) use shared_key::{
     DIRECT_SHARED_KEY_MODEL_SCOPES,
 };
 
-/// Root auth policy for OAuth client-secret verification. Persistence returns
-/// the stored hash; hashing and constant-time comparison stay outside the
-/// durable store boundary.
-pub(crate) fn verify_oauth_client_secret(
-    db: &Database,
-    client_id: &str,
-    plaintext_secret: &str,
-) -> anyhow::Result<bool> {
-    let client = db.get_oauth_client_by_client_id(client_id)?;
-    let Some(client) = client else {
-        return Ok(false);
-    };
-    Ok(oauth_client_secret_matches(&client, plaintext_secret))
-}
-
-pub(crate) fn oauth_client_secret_matches(
-    client: &crate::models::OAuthClientRecord,
-    plaintext_secret: &str,
-) -> bool {
-    let computed = pat::hash_token(plaintext_secret);
-    crate::config::constant_time_eq(computed.as_bytes(), client.client_secret_hash.as_bytes())
-}
-
-pub(crate) use tokens::{authenticate, is_oauth2_access_token};
+pub(crate) use tokens::authenticate;
 #[cfg(test)]
-pub(crate) use tokens::{OAuth2Verifier, PatVerifier, TokenVerifier};
+pub(crate) use tokens::{PatVerifier, TokenVerifier};
 
 #[cfg(test)]
 pub(crate) struct AuthEnvGuard {
@@ -308,17 +284,9 @@ pub(crate) async fn authenticate_bearer(
             return None;
         }
     };
-    // Pre-reject OAuth2 access tokens before running the verifier chain.
-    // OAuth2Verifier updates last_used_at on success, so we must not let it
-    // run on a surface that will ultimately reject the token. The QUIC/agent
-    // transport surface does not accept OAuth2 tokens.
-    if is_oauth2_access_token(token) {
-        return None;
-    }
-    // Run the same verifier chain as the HTTP path (PatVerifier →
-    // OAuth2Verifier). Any error (disabled user, expired token) is treated
-    // the same as "unknown" for the QUIC transport — the caller rejects
-    // the connection either way.
+    // Run the same verifier as the HTTP path (PatVerifier). Any error
+    // (disabled user, expired token) is treated the same as "unknown" for the
+    // QUIC transport — the caller rejects the connection either way.
     match authenticate(config.clone(), db, token).await {
         Ok(Some(ctx)) => {
             // Account credentials are not valid on the Runner transport surface.

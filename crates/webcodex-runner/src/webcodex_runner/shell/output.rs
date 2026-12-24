@@ -19,16 +19,6 @@ impl BoundedPipeTail {
             self.encoding,
         )
     }
-
-    #[cfg(test)]
-    pub(super) fn normalize_as_windows_for_test(&self, max_output_bytes: usize) -> String {
-        crate::webcodex_runner::output_text::normalize_captured_output_text_as_windows_for_test(
-            &self.bytes,
-            self.raw_truncated,
-            max_output_bytes,
-            self.encoding,
-        )
-    }
 }
 
 #[derive(Debug)]

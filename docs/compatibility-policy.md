@@ -99,8 +99,8 @@ The following code is retained for concrete consumers:
 
 The scope decoder and default-value coverage are in
 [`types/setup_wire.rs`](../crates/webcodex-environment/src/types/setup_wire.rs).
-The Windows classifications and package transaction are in
-[`upgrade/windows_package.rs`](../crates/webcodex-environment/src/upgrade/windows_package.rs).
+The Windows classifications and package transaction were in
+`crates/webcodex-environment/src/upgrade/windows_package.rs` (removed in Phase 4).
 
 ## Native Tunnel replacement
 

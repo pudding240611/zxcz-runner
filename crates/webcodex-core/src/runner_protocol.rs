@@ -510,7 +510,7 @@ runner_capabilities! {
         pub ssh_persistent_shell: bool = false;
     }
     StructuredValidationArgv => RUNNER_CAPABILITY_STRUCTURED_VALIDATION_ARGV("structured_validation_argv"),
-    v2_baseline = true {
+    v2_baseline = false {
         /// Validation plans use a fixed executable plus argv, never shell text.
         /// Missing on older Runners and therefore fail-closed.
         #[serde(default)]
@@ -521,7 +521,7 @@ runner_capabilities! {
     /// Missing on older Runners is false; Control must not start a validation Job
     /// whose assertion could disappear after a Server restart.
     StructuredCargoTestCountAssertion => RUNNER_CAPABILITY_STRUCTURED_CARGO_TEST_COUNT_ASSERTION("structured_cargo_test_count_assertion"),
-    v2_baseline = true {
+    v2_baseline = false {
         /// Durable round-trip support for Cargo test-count postconditions.
         #[serde(default, skip_serializing_if = "is_false")]
         pub structured_cargo_test_count_assertion: bool = false;
@@ -564,7 +564,7 @@ runner_capabilities! {
     /// shape. Older implementations may support only the historical fixed `./...`
     /// scope; expanded caller-selected packages are fenced separately.
     StructuredGoTestJson => RUNNER_CAPABILITY_STRUCTURED_GO_TEST_JSON("structured_go_test_json"),
-    v2_baseline = true {
+    v2_baseline = false {
         /// Machine-readable canonical `go test -json` validation. Older Runners may
         /// support only the historical fixed `./...` scope; focused package argv is
         /// an independent additive capability.
@@ -726,7 +726,7 @@ runner_capabilities! {
     /// `structured_go_test_json` for Connector validation without understanding
     /// first-class `validation.tool = "go_test"` metadata.
     StructuredGoTestTool => RUNNER_CAPABILITY_STRUCTURED_GO_TEST_TOOL("structured_go_test_tool"),
-    v2_baseline = true {
+    v2_baseline = false {
         /// First-class `go_test` tool plus its durable validation metadata identity.
         /// Missing on older Runners and false; never inferred from Go JSON parsing,
         /// generic structured validation, protocol version, or executable presence.
@@ -738,7 +738,7 @@ runner_capabilities! {
     /// already advertised the JSON/tool capabilities for fixed `./...`, so this
     /// must remain a separate additive rolling-upgrade fence.
     StructuredGoTestPackages => RUNNER_CAPABILITY_STRUCTURED_GO_TEST_PACKAGES("structured_go_test_packages"),
-    v2_baseline = true {
+    v2_baseline = false {
         /// Expanded first-class `go_test` package argv beyond the historical fixed
         /// `./...` shape. Missing on older Runners and false; never inferred from
         /// the existing Go JSON or first-class tool capabilities.
@@ -844,7 +844,7 @@ runner_capabilities! {
     /// older Runners and defaults to `false` so the server never dispatches typed
     /// LSP requests to Runners that cannot handle them.
     LspReadOnlyNavigation => RUNNER_CAPABILITY_LSP_READ_ONLY_NAVIGATION("lsp_read_only_navigation"),
-    v2_baseline = true {
+    v2_baseline = false {
         /// Read-only semantic navigation via constrained Runner language-server
         /// profiles. Defaults to false for wire compatibility with older Runners.
         #[serde(default)]
@@ -853,7 +853,7 @@ runner_capabilities! {
     /// Bounded typed call-hierarchy traversal. Missing on older Runners and false;
     /// never inferred from general LSP navigation or protocol version.
     LspCallHierarchy => RUNNER_CAPABILITY_LSP_CALL_HIERARCHY("lsp_call_hierarchy"),
-    v2_baseline = true {
+    v2_baseline = false {
         /// The Runner implements the bounded typed call-hierarchy operation.
         #[serde(default)]
         pub lsp_call_hierarchy: bool = false;

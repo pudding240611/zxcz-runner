@@ -28,8 +28,61 @@ fn current_runner_registration_advertises_v2_and_retained_capabilities() {
     let capabilities = serde_json::to_value(&body.capabilities).unwrap();
     assert_eq!(
         RUNNER_PROTOCOL_GENERATION_V2_BASELINE_CAPABILITY_NAMES.len(),
-        22
+        15
     );
+    let retired = [
+        RunnerCapabilityId::StructuredValidationArgv,
+        RunnerCapabilityId::StructuredCargoTestCountAssertion,
+        RunnerCapabilityId::StructuredGoTestJson,
+        RunnerCapabilityId::StructuredGoTestTool,
+        RunnerCapabilityId::StructuredGoTestPackages,
+        RunnerCapabilityId::LspReadOnlyNavigation,
+        RunnerCapabilityId::LspCallHierarchy,
+    ];
+    let mut cfg_disabled = test_config(tmp.path().join("config/project-registry"));
+    cfg_disabled.capabilities = Some(RunnerCapabilities {
+        shell: false,
+        git: false,
+        ..Default::default()
+    });
+    for variant_body in [
+        &body,
+        &build_register_request(&cfg_disabled, "disabled-shell-git-instance", 0),
+    ] {
+        for &id in RunnerCapabilityId::all() {
+            if id.is_v2_baseline() {
+                assert!(
+                    variant_body.capabilities.supports(id),
+                    "runner must advertise v2 baseline capability {}",
+                    id.as_wire_name()
+                );
+            }
+        }
+        assert!(
+            !variant_body.capabilities.apply_patch_match_metadata
+                || variant_body.capabilities.apply_patch
+        );
+        assert!(
+            !variant_body.capabilities.apply_patch_matching_mode
+                || variant_body.capabilities.apply_patch_match_metadata
+        );
+        assert_eq!(
+            variant_body.capabilities.job_state_reconciliation,
+            variant_body.job_inventory.is_some()
+        );
+        for id in retired {
+            assert!(
+                !id.is_v2_baseline(),
+                "retired capability {} must not be v2 baseline",
+                id.as_wire_name()
+            );
+            assert!(
+                !variant_body.capabilities.supports(id),
+                "retired capability {} must stay false",
+                id.as_wire_name()
+            );
+        }
+    }
     assert_eq!(
         capabilities
             .get("apply_text_edit_range")

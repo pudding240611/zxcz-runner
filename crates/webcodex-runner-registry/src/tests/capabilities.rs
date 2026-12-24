@@ -64,6 +64,13 @@ fn capability_classification_keeps_environment_dependent_features_registration_r
         RunnerFeature::JobStateReconciliation,
         RunnerFeature::SkillRuntime,
         RunnerFeature::SkillManagement,
+        RunnerFeature::StructuredValidationArgv,
+        RunnerFeature::StructuredCargoTestCountAssertion,
+        RunnerFeature::StructuredGoTestJson,
+        RunnerFeature::StructuredGoTestTool,
+        RunnerFeature::StructuredGoTestPackages,
+        RunnerFeature::LspReadOnlyNavigation,
+        RunnerFeature::LspCallHierarchy,
     ] {
         assert!(!feature.is_v2_baseline(), "{}", feature.as_wire_name());
     }
@@ -235,6 +242,13 @@ async fn current_protocol_generation_never_infers_registration_required_host_fea
         RunnerFeature::JobStateReconciliation,
         RunnerFeature::SkillRuntime,
         RunnerFeature::SkillManagement,
+        RunnerFeature::StructuredValidationArgv,
+        RunnerFeature::StructuredCargoTestCountAssertion,
+        RunnerFeature::StructuredGoTestJson,
+        RunnerFeature::StructuredGoTestTool,
+        RunnerFeature::StructuredGoTestPackages,
+        RunnerFeature::LspReadOnlyNavigation,
+        RunnerFeature::LspCallHierarchy,
     ] {
         assert!(
             !registry
@@ -549,4 +563,63 @@ async fn build_identity_never_substitutes_for_wire_or_optional_operation_capabil
     assert!(features.supports(RunnerFeature::Shell));
     assert!(features.supports(RunnerFeature::FileRead));
     assert!(features.supports(RunnerFeature::Git));
+}
+
+#[tokio::test]
+async fn slimmed_runner_registration_accepts_current_runner_capabilities_without_retired_domains() {
+    let mut capabilities = v2_baseline_capabilities();
+    for retained in [
+        RunnerFeature::Shell,
+        RunnerFeature::Git,
+        RunnerFeature::ExplicitShellSelection,
+        RunnerFeature::BashLoginShell,
+        RunnerFeature::FileListPage,
+        RunnerFeature::ApplyTextEditLocalGuardWithoutSha,
+        RunnerFeature::ApplyTextEditLineScope,
+        RunnerFeature::ApplyTextEditRange,
+        RunnerFeature::ApplyFileWrite,
+        RunnerFeature::ApplyTextEditExpectedMatchCount,
+        RunnerFeature::ApplyPatch,
+        RunnerFeature::ApplyPatchMatchMetadata,
+        RunnerFeature::ApplyPatchMatchingMode,
+        RunnerFeature::StructuredScriptJavascript,
+        RunnerFeature::StructuredScriptTypescript,
+        RunnerFeature::StructuredScriptPython,
+        RunnerFeature::ProjectSettingsUpdate,
+        RunnerFeature::ManagedWorktree,
+        RunnerFeature::RunnerConfigControl,
+        RunnerFeature::InstructionRuntime,
+        RunnerFeature::JobStateReconciliation,
+    ] {
+        capabilities.set(retained, true);
+    }
+    for retired in [
+        RunnerFeature::StructuredValidationArgv,
+        RunnerFeature::StructuredCargoTestCountAssertion,
+        RunnerFeature::StructuredGoTestJson,
+        RunnerFeature::StructuredGoTestTool,
+        RunnerFeature::StructuredGoTestPackages,
+        RunnerFeature::LspReadOnlyNavigation,
+        RunnerFeature::LspCallHierarchy,
+    ] {
+        assert!(!retired.is_v2_baseline(), "{}", retired.as_wire_name());
+        capabilities.set(retired, false);
+    }
+
+    let features = RunnerFeatureSet::try_from_registration(&capabilities)
+        .expect("slimmed runner capabilities must satisfy v2 baseline");
+    assert!(!features.supports(RunnerFeature::StructuredValidationArgv));
+    assert!(!features.supports(RunnerFeature::LspReadOnlyNavigation));
+
+    let registry = RunnerRegistry::default();
+    let mut registration = runner_registration("slim-stage", "inst-slim", Vec::new());
+    registration.capabilities = capabilities;
+    registration.job_inventory = Some(webcodex_core::runner_protocol::ShellJobInventory {
+        active_complete: true,
+        jobs: Vec::new(),
+    });
+    let view = registry.register(registration).await.unwrap();
+    assert_eq!(view.client_id, "slim-stage");
+    assert!(!view.capabilities.structured_validation_argv);
+    assert!(!view.capabilities.lsp_read_only_navigation);
 }

@@ -9,7 +9,7 @@ name: Build fork runtime
         description: Native platform to package
         type: choice
         default: linux-x64
-        options: [linux-x64, linux-arm64, darwin-arm64, all]
+        options: [linux-x64, linux-arm64, linux, darwin-arm64, all]
       version:
         description: Release version such as 0.5.2 or 0.5.2-stage.1, or blank for automatic
         type: string
@@ -65,8 +65,8 @@ jobs:
               {key: "linux-x64", runner: "ubuntu-22.04", target: "x86_64-unknown-linux-gnu"},
               {key: "linux-arm64", runner: "ubuntu-24.04-arm", target: "aarch64-unknown-linux-gnu"},
               {key: "darwin-arm64", runner: "macos-15", target: "aarch64-apple-darwin"}
-            ] | map(select(.key == $platform or $platform == "all"))
-              | if length > 0 then {include: .} else error("Choose linux-x64, linux-arm64, darwin-arm64, or all.") end
+            ] | map(select(.key == $platform or $platform == "all" or ($platform == "linux" and (.key | startswith("linux-")))))
+              | if length > 0 then {include: .} else error("Choose linux-x64, linux-arm64, linux, darwin-arm64, or all.") end
           ')
           version="$REQUESTED_VERSION"
           if [[ -z "$version" ]]; then

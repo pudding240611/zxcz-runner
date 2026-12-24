@@ -17,6 +17,10 @@ name: Build fork runtime
         description: Publish a GitHub release (prerelease if version contains a hyphen)
         type: boolean
         default: false
+      run_tests:
+        description: Run the full workspace test job before publishing (set false for fast stage iterations)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -77,6 +81,7 @@ jobs:
 
   test:
     needs: select
+    if: github.event_name != 'workflow_dispatch' || inputs.run_tests != false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -149,11 +154,18 @@ jobs:
         run: |
           set -euo pipefail
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$RUST_TARGET"
-          cargo build --locked --release -p webcodex -p webcodex-cli -p webcodex-runner
+          if [[ "$VERSION" == *-* ]]; then
+            profile="dogfood"
+            profile_dir="dogfood"
+          else
+            profile="release"
+            profile_dir="release"
+          fi
+          cargo build --locked --profile "$profile" -p webcodex -p webcodex-cli -p webcodex-runner
           archive="webcodex-$VERSION-$RESOURCE_KEY.tar.gz"
           binaries=(webcodex webcodex-server webcodex-runner)
           mkdir -p release
-          COPYFILE_DISABLE=1 tar -czf "release/$archive" -C target/release "${binaries[@]}"
+          COPYFILE_DISABLE=1 tar -czf "release/$archive" -C "target/$profile_dir" "${binaries[@]}"
           diff -u <(printf '%s\n' "${binaries[@]}") <(tar -tzf "release/$archive")
           smoke=$(mktemp -d)
           trap 'rm -rf "$smoke"' EXIT
@@ -178,7 +190,13 @@ jobs:
 
   publish:
     needs: [select, test, build]
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/build/runtime') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    if: >-
+      always() &&
+      needs.select.result == 'success' &&
+      needs.build.result == 'success' &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/build/runtime') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

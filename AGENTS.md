@@ -1,14 +1,6 @@
 # AGENTS.md — zxcz-runner (WebCodex Fork) Repository Rules
 
-## 0. zxcz-runner scope & resource-safe validation
-
-- This repository (`pudding240611/zxcz-runner`) is the standalone remote workspace **Runner & MCP Gateway** companion to [`pudding240611/zxcz-code`](https://github.com/pudding240611/zxcz-code) A+ remote workspaces (derived from `yyjeqhc/webcodex`).
-- **Targeted local checks only; leave full suites to CI.** On dev hosts, verify changes with the smallest targeted commands (e.g. `cargo check -p <crate>` or `cargo test -p <crate> <filter>`). Do **not** run full `cargo test --workspace`, `--all-targets`, or `--release` builds locally unless explicitly requested—GitHub Actions CI (`.github/workflows/fork-runtime.yml`) owns full workspace test runs and release packaging.
-- **Respect host build concurrency limits.** Do not pass high `-j` flags that override the host's `~/.cargo/config.toml` (`build.jobs`) or `CARGO_BUILD_JOBS` / `CARGO_TARGET_DIR`.
-
-Use the host's tools for local work and [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup/validation. Deeper `AGENTS.md` files govern their directories. Load domain guidance at the relevant boundary; `webcodex.workflow` applies to connected-runtime callers.
-
-WebCodex is actively developed. Features, fixes, and reliability work are welcome, but preserve credential, process-tree, transport, durability, authority, replay-safety, and boundedness contracts.
+Standalone A+ remote workspace Runner & MCP Gateway companion to `pudding240611/zxcz-code` (derived from `yyjeqhc/webcodex`). Use targeted local checks (`cargo check/test -p <crate> <filter>`) and respect host `build.jobs` / `CARGO_BUILD_JOBS`; leave full workspace suites and release packaging to `.github/workflows/fork-runtime.yml`. Deeper `AGENTS.md` files govern their directories; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Preserve credential, process-tree, transport, durability, authority, replay-safety, and boundedness contracts.
 
 ## 1. Product and authority invariants
 
@@ -39,10 +31,10 @@ Product direction: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## 3. Rust, tests, and validation
 
-- Use the `dogfood` Cargo profile for optimized development builds. Reserve `release` for formal release/publication artifacts.
-- Documentation-only changes use `python3 scripts/check_markdown_links.py` and diff review, not Cargo builds. Keep existing English/Chinese peers aligned under [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md).
-- Rust changes normally use the smallest package/focused tests that detect the changed behavior. Full workspace/library runs, `--all-targets`, ignored tests, real-process harnesses, and E2E are for explicit need, release/deployment, cross-cutting boundaries, broad conflict resolution, or a focused-coverage gap.
-- Treat `cargo fmt` as finalization after Rust source stabilizes, not a mutation-by-mutation loop. CI/release formatting remains a final-state gate.
+- Use `dogfood` for fast optimized dev/stage builds; reserve `release` for formal publications.
+- Docs-only changes use `python3 scripts/check_markdown_links.py`, not Cargo builds. Keep English/Chinese peers aligned under [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md).
+- Rust changes use the smallest focused tests first; full workspace runs, `--all-targets`, ignored tests, and E2E are for release/CI or cross-cutting boundaries.
+- Run `cargo fmt` as finalization after source stabilizes; CI enforces final formatting.
 - Put tests in the existing domain test tree. Keep inline private-helper tests small; process/network/integration fixtures belong in dedicated modules.
 - Process fixtures must mirror production I/O ownership: absent stdin is EOF; explicit stdin is those bytes then EOF; drain/capture stdout and stderr without pipe deadlocks; never accidentally inherit the invoking terminal. Prefer child-local configuration/environment over process-global mutation.
 - For console-only or flaky failures, reproduce with one controlled boundary changed and add a deterministic regression that also fails headlessly. Retries, larger timeouts, and lower concurrency are diagnostic/resource controls, not substitutes for the demonstrated fix.

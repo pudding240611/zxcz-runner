@@ -222,18 +222,29 @@ jobs:
           tag="v$VERSION"
           api="repos/$GH_REPO"
           platforms=$(jq -er '.include[].key' <<< "$MATRIX" | LC_ALL=C sort)
-          diff -u <(printf '%s\n' "$platforms" | sed 's/^/fork-runtime-/') \
-            <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
           archives=()
-          while IFS= read -r platform; do
+          if [[ -f "SHA256SUMS" ]]; then
+            # Single-platform artifact downloads unpack flat into release/.
+            platform=$(printf '%s\n' "$platforms")
+            [[ "$(printf '%s\n' "$platforms" | wc -l)" -eq 1 ]]
             archive="webcodex-$VERSION-$platform.tar.gz"
-            directory="fork-runtime-$platform"
             diff -u <(printf 'SHA256SUMS\n%s\n' "$archive") \
-              <(find "$directory" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
-            (cd "$directory" && sha256sum "$archive" | diff -u SHA256SUMS -)
-            mv "$directory/$archive" "$archive"
+              <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
+            sha256sum "$archive" | diff -u SHA256SUMS -
             archives+=("$archive")
-          done <<< "$platforms"
+          else
+            diff -u <(printf '%s\n' "$platforms" | sed 's/^/fork-runtime-/') \
+              <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
+            while IFS= read -r platform; do
+              archive="webcodex-$VERSION-$platform.tar.gz"
+              directory="fork-runtime-$platform"
+              diff -u <(printf 'SHA256SUMS\n%s\n' "$archive") \
+                <(find "$directory" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
+              (cd "$directory" && sha256sum "$archive" | diff -u SHA256SUMS -)
+              mv "$directory/$archive" "$archive"
+              archives+=("$archive")
+            done <<< "$platforms"
+          fi
           sha256sum "${archives[@]}" > SHA256SUMS
           assets=("${archives[@]}" SHA256SUMS)
           expected_names=$(printf '%s\n' "${assets[@]}" | jq -Rsc 'split("\n")[:-1] | sort')

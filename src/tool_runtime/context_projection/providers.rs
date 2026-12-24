@@ -148,14 +148,7 @@ pub(super) static PLUGINS_CATALOG: ContextMaterialProvider = ContextMaterialProv
     advertised: true,
     scope_unavailable_reason: "plugin_inspect_scope_unavailable",
     provide: |context| {
-        Box::pin(async move {
-            context.project_result(
-                context
-                    .runtime
-                    .plugin_project_catalog_context_projection(context.project(), context.auth)
-                    .await,
-            )
-        })
+        Box::pin(async move { context.project_result(Err("plugin_gateway_retired")) })
     },
 };
 

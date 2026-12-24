@@ -15,8 +15,6 @@ fn sequenced_job_capabilities() -> RunnerCapabilities {
         async_shell_jobs: true,
         jobs: true,
         job_state_reconciliation: true,
-        coding_agent_runs: false,
-        structured_validation_argv: true,
         ..Default::default()
     }
 }
@@ -80,7 +78,6 @@ async fn start_wait_job(registry: &RunnerRegistry) -> crate::runner_protocol::Sh
                 ..shell_job_start_request("oe", "printf 'line one\\n'", Some(30))
             },
             "tester".to_string(),
-            None,
             None,
         )
         .await
@@ -269,7 +266,6 @@ async fn job_log_wait_resets_cross_job_and_rejects_malformed_tokens() {
                 ..shell_job_start_request("oe", "true", Some(30))
             },
             "tester".into(),
-            None,
             None,
         )
         .await
@@ -637,7 +633,6 @@ async fn job_log_wait_unsequenced_update_between_calls_and_noop_update() {
             },
             "tester".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -721,7 +716,6 @@ async fn job_log_wait_activity_only_legacy_transition_advances_revision_and_wake
                 ..shell_job_start_request("activity-legacy", "sleep 10", Some(30))
             },
             "tester".into(),
-            None,
             None,
         )
         .await
@@ -1421,7 +1415,6 @@ async fn job_log_live_tail_and_explicit_pages_share_tokens_without_losing_termin
                 ..shell_job_start_request("oe", "true", Some(30))
             },
             "tester".into(),
-            None,
             None,
         )
         .await

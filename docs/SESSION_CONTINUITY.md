@@ -41,7 +41,6 @@ Do not put credentials in notes. Workflow Session identities, events and message
 persist in SQLite without automatic count/idle expiry; reads and in-memory
 materialization are bounded and report incomplete coverage. Saved tool evidence
 and explicitly recorded notes are not a complete Host conversation transcript.
-See [Session storage and residency](implementation/session-active-residency.md).
 
 ## Continue from a new conversation
 
@@ -102,7 +101,7 @@ channel; this feature does not widen grants or import private host transcripts.
 
 ## Delegate to a configured API model
 
-The operator installs the [model API ACP adapter](../integrations/model_gateway/README.md)
+The operator installs a model API ACP adapter
 and configures one Runner provider per fixed API/model/credential audience.
 Python 3.10+ is required. Multiple providers support OpenAI Responses and OpenAI
 compatible chat completions. Tokens stay in the Runner's explicitly mapped

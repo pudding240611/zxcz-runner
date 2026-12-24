@@ -6,6 +6,18 @@ use serde_json::{json, Value};
 
 const MODEL_PROJECT_REFERENCE_PREFIX: &str = "~p";
 
+/// Derive the Runner-local project id from a server-resolved runtime id.
+/// Never derived from model-supplied free-form ids.
+pub(crate) fn runner_local_project_id(resolved_id: &str) -> Option<&str> {
+    let rest = resolved_id.strip_prefix("agent:")?;
+    let (_client, project_id) = rest.split_once(':')?;
+    if project_id.is_empty() {
+        None
+    } else {
+        Some(project_id)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectResolverCandidate {
     pub(crate) id: String,

@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 pub(crate) const DEFAULT_SHUTDOWN_BUDGET: Duration = Duration::from_secs(12);
 pub(crate) const JOB_DRAIN_BUDGET: Duration = Duration::from_secs(3);
 pub(crate) const PROVIDER_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
-pub(crate) const LSP_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
-pub(crate) const BROWSER_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
 pub(crate) const BACKGROUND_JOIN_BUDGET: Duration = Duration::from_secs(2);
 pub(crate) const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -181,8 +179,6 @@ impl ShutdownReport {
                             | "active_jobs_signal"
                             | "active_jobs_drain"
                             | "external_providers_stop"
-                            | "browser_runtimes_stop"
-                            | "lsp_servers_stop"
                     ))
             })
             .map(ShutdownPhaseResult::log_line)
@@ -488,7 +484,7 @@ mod tests {
         let report = ShutdownReport::new(
             Instant::now(),
             vec![
-                ShutdownPhaseResult::completed("browser_runtimes_stop", Instant::now(), 1),
+                ShutdownPhaseResult::completed("active_jobs_drain", Instant::now(), 1),
                 ShutdownPhaseResult::timed_out("external_providers_stop", Instant::now(), 2),
                 ShutdownPhaseResult::failed(
                     "background_threads_join",
@@ -501,7 +497,7 @@ mod tests {
         let lines = report.log_lines();
         assert!(lines.iter().any(|line| {
             line.starts_with(
-                "webcodex-runner shutdown phase completed phase=browser_runtimes_stop ",
+                "webcodex-runner shutdown phase completed phase=active_jobs_drain ",
             )
         }));
         for line in lines {

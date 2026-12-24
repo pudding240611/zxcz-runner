@@ -18,13 +18,21 @@ pub(super) enum McpSurface {
     #[default]
     Adaptive,
     Cli,
+    ZxczV1,
+}
+
+impl McpSurface {
+    pub(super) const fn is_cli_like(self) -> bool {
+        matches!(self, Self::Cli | Self::ZxczV1)
+    }
 }
 
 pub(super) fn resolve_surface(headers: &HeaderMap) -> Result<McpSurface, &'static str> {
     match singleton(headers, SURFACE_HEADER)? {
         None | Some("adaptive") => Ok(McpSurface::Adaptive),
         Some("cli") => Ok(McpSurface::Cli),
-        Some(_) => Err("X-WebCodex-MCP-Surface must be adaptive or cli"),
+        Some("zxcz-v1") => Ok(McpSurface::ZxczV1),
+        Some(_) => Err("X-WebCodex-MCP-Surface must be adaptive, cli, or zxcz-v1"),
     }
 }
 
@@ -42,8 +50,8 @@ pub(super) fn resolve_default_project(
     let Some(value) = singleton(headers, PROJECT_HEADER)? else {
         return Ok(None);
     };
-    if surface != McpSurface::Cli {
-        return Err("X-WebCodex-MCP-Project requires the cli surface");
+    if !surface.is_cli_like() {
+        return Err("X-WebCodex-MCP-Project requires the cli or zxcz-v1 surface");
     }
     // A saved server-issued reference is principal/root-bound. A configured
     // runtime ID has exactly the same resolver semantics as an explicit tool
@@ -92,8 +100,7 @@ pub(super) fn resolve(
     let profile = match profile {
         None => default.profile,
         Some("direct") => McpHostProfile::Direct,
-        Some("host_code_mode") => McpHostProfile::HostCodeMode,
-        Some(_) => return Err("X-WebCodex-MCP-Profile must be direct or host_code_mode"),
+        Some(_) => return Err("X-WebCodex-MCP-Profile must be direct"),
     };
     let requested_budget_secs = budget
         .map(|value| {

@@ -8,7 +8,10 @@
 //! projection, and the pure-read contract.
 
 use super::support::*;
-use crate::tool_runtime::closeout_evidence::CloseoutSessionEvidence;
+use crate::tool_runtime::closeout_evidence::{
+    current_validation_evidence_for_session, validation_summary_from_events,
+    CloseoutSessionEvidence, ValidationReport,
+};
 use crate::tool_runtime::continuation_feedback::{
     continuation_feedback_value, continuation_projection_hooks, continuation_validation_snapshot,
     root_tool_is_meaningful, ContinuationFeedbackInput, ContinuationToolFailureSnapshot,
@@ -20,15 +23,11 @@ use crate::tool_runtime::tool_definition::{
     runtime_tool_captures_validation_output, runtime_tool_is_git_like, runtime_tool_is_shell_like,
     runtime_tool_is_write_like,
 };
-use crate::tool_runtime::validation_events::{
-    current_validation_evidence_for_session, validation_summary_from_events,
-};
 use crate::tool_runtime::{
     known_tool_names, registered_tool_specs, SessionMode, StartupDetail, ToolCall, ToolResult,
     ToolRuntime, ToolSpec,
 };
 use serde_json::{json, Value};
-use webcodex_validation::ValidationReport;
 use webcodex_workflow_session::ContinuationJobSnapshot;
 
 fn continuation_feedback_subschema(specs: &[ToolSpec], tool: &str) -> Value {
@@ -183,7 +182,7 @@ fn exploration_continuity_suggestion_is_lower_priority_than_blocking_evidence() 
         .unwrap();
     let conflict_validation = validation_summary_from_events(&conflict_summary.events, 20);
     let conflict_current_validation =
-        current_validation_evidence_for_session(&conflict_summary, 20);
+        current_validation_evidence_for_session(&conflict_summary);
     let conflict_evidence = CloseoutSessionEvidence::new(
         conflict_summary.clone(),
         ValidationReport::from_events(&conflict_summary, &conflict_summary.events, 100),
@@ -1101,7 +1100,7 @@ fn feedback_for_with_discussion(
     continuation: &'static str,
 ) -> Value {
     let validation = validation_summary_from_events(&summary.events, 20);
-    let current_validation = current_validation_evidence_for_session(summary, 20);
+    let current_validation = current_validation_evidence_for_session(summary);
     let evidence = CloseoutSessionEvidence::new(
         summary.clone(),
         ValidationReport::from_events(summary, &summary.events, 100),
@@ -1131,7 +1130,7 @@ fn feedback_for_with_jobs(
     continuation: &'static str,
 ) -> Value {
     let validation = validation_summary_from_events(&summary.events, 20);
-    let current_validation = current_validation_evidence_for_session(summary, 20);
+    let current_validation = current_validation_evidence_for_session(summary);
     let evidence = CloseoutSessionEvidence::new(
         summary.clone(),
         ValidationReport::from_events(summary, &summary.events, 100),

@@ -23,15 +23,6 @@ fn snapshot(
 #[test]
 fn both_startup_hard_budget_passes_keep_runner_continuations_absent() {
     let workflow = builtin_coding_workflow_projection(CodingGuidanceProfile::Direct);
-    #[cfg(feature = "experimental-code-mode")]
-    let workflow = {
-        let code = builtin_coding_workflow_projection(CodingGuidanceProfile::CodeMode);
-        if serialized_len(&code) > serialized_len(&workflow) {
-            code
-        } else {
-            workflow
-        }
-    };
     for force_below_floor in [false, true] {
         let mut brief = json!({
             "workflow": workflow,
@@ -150,10 +141,7 @@ fn repository_root_agents_and_builtin_workflow_fit_standard_startup_without_trun
     assert_eq!(instructions["sources"][0]["content"], projected_body);
     assert!(instructions["sources"][0]["read_more"].is_null());
 
-    for profile in [
-        CodingGuidanceProfile::Direct,
-        CodingGuidanceProfile::HostCodeMode,
-    ] {
+    for profile in [CodingGuidanceProfile::Direct] {
         let mut brief = json!({
             "workflow": builtin_coding_workflow_projection(profile),
             "instructions": instructions.clone(),

@@ -124,14 +124,6 @@ fn builtin_workflow_teaches_per_request_recording_independently_of_business_targ
         );
     }
     assert!(!recording.contains("on the next ordinary"));
-
-    let host = builtin_coding_workflow_projection(CodingGuidanceProfile::HostCodeMode);
-    assert_eq!(host["model_protocol"]["session_recording"], recording);
-    #[cfg(feature = "experimental-code-mode")]
-    {
-        let composed = builtin_coding_workflow_projection(CodingGuidanceProfile::CodeMode);
-        assert_eq!(composed["model_protocol"]["session_recording"], recording);
-    }
 }
 
 #[test]
@@ -220,143 +212,6 @@ fn optional_coding_chapter_is_bounded_and_does_not_select_a_tool_strategy() {
 }
 
 #[test]
-fn host_code_mode_strategy_is_bounded_guidance_only() {
-    use crate::tool_runtime::tool_inputs::CodingGuidanceProfile;
-    let mut direct = builtin_coding_workflow_projection(CodingGuidanceProfile::Direct);
-    let mut host = builtin_coding_workflow_projection(CodingGuidanceProfile::HostCodeMode);
-    validate_schema_instance_for_test(&host, &workflow_schema()).unwrap();
-    assert_guidance_within_soft_target(&host["tool_strategy"]["guidance"]);
-    assert_eq!(host["tool_strategy"]["profile"], "host_code_mode");
-    let strategy = strategy_text(&host);
-    for boundary in [
-        "reread_required=true",
-        "direct_retry_safe=false",
-        "stops effectful replay",
-        "outcome_unknown",
-        "fallback_recovery never auto-runs",
-    ] {
-        assert!(strategy.contains(boundary), "{boundary}");
-    }
-    direct.as_object_mut().unwrap().remove("tool_strategy");
-    host.as_object_mut().unwrap().remove("tool_strategy");
-    assert_eq!(direct, host);
-}
-
-#[test]
-fn host_code_mode_guidance_preserves_attention_when_compacting_model_output() {
-    use crate::tool_runtime::tool_inputs::CodingGuidanceProfile;
-    let host = builtin_coding_workflow_projection(CodingGuidanceProfile::HostCodeMode);
-    let direct = builtin_coding_workflow_projection(CodingGuidanceProfile::Direct);
-    validate_schema_instance_for_test(&host, &workflow_schema()).unwrap();
-
-    let strategy = strategy_text(&host);
-    for field in [
-        "session_attention",
-        "operator_messages",
-        "peer_messages",
-        "job_attention",
-    ] {
-        assert!(
-            strategy.contains(field),
-            "missing Host attention guidance for {field}"
-        );
-        assert!(
-            !strategy_text(&direct).contains(field),
-            "Host-only output instructions leaked into Direct: {field}"
-        );
-    }
-    assert!(strategy.contains("never drop"));
-
-    // A Host projection is not a Server receipt. The protocol and Direct
-    // workflow remain unchanged; only the Host tool strategy gains guidance.
-    let mut host_without_strategy = host;
-    let mut direct_without_strategy = direct;
-    host_without_strategy
-        .as_object_mut()
-        .unwrap()
-        .remove("tool_strategy");
-    direct_without_strategy
-        .as_object_mut()
-        .unwrap()
-        .remove("tool_strategy");
-    assert_eq!(host_without_strategy, direct_without_strategy);
-}
-
-#[test]
-fn host_code_mode_catalog_is_derived_from_tool_definition_hints_only() {
-    use crate::tool_runtime::tool_definition::{
-        model_visible_tool_definitions, ToolHostConcurrencyHint,
-    };
-    use crate::tool_runtime::tool_inputs::CodingGuidanceProfile;
-
-    let direct = builtin_coding_workflow_projection(CodingGuidanceProfile::Direct);
-    assert!(direct["tool_strategy"].get("host_orchestration").is_none());
-
-    let host = builtin_coding_workflow_projection(CodingGuidanceProfile::HostCodeMode);
-    let catalog = &host["tool_strategy"]["host_orchestration"];
-    assert_eq!(catalog["guidance_only"], true);
-
-    let mut native_batch_first = Vec::new();
-    let mut independent_parallel_reads = Vec::new();
-    let mut compound_preferred = Vec::new();
-    let mut sequential = Vec::new();
-    for definition in model_visible_tool_definitions() {
-        let hint = definition.host_orchestration;
-        if hint.native_batch_field.is_some() {
-            native_batch_first.push(definition.name);
-        }
-        match hint.concurrency {
-            ToolHostConcurrencyHint::IndependentParallelRead => {
-                independent_parallel_reads.push(definition.name)
-            }
-            ToolHostConcurrencyHint::Sequential => sequential.push(definition.name),
-            ToolHostConcurrencyHint::Unspecified => {}
-        }
-        if hint.compound_preferred {
-            compound_preferred.push(definition.name);
-        }
-    }
-    for values in [
-        &mut native_batch_first,
-        &mut independent_parallel_reads,
-        &mut compound_preferred,
-        &mut sequential,
-    ] {
-        values.sort_unstable();
-    }
-
-    assert_eq!(catalog["native_batch_first"], json!(native_batch_first));
-    assert_eq!(
-        catalog["independent_parallel_reads"],
-        json!(independent_parallel_reads)
-    );
-    assert_eq!(catalog["compound_preferred"], json!(compound_preferred));
-    assert_eq!(catalog["sequential"], json!(sequential));
-}
-
-#[cfg(feature = "experimental-code-mode")]
-#[test]
-fn code_mode_strategy_changes_only_guidance_and_keeps_canonical_effect_semantics() {
-    use crate::tool_runtime::tool_inputs::CodingGuidanceProfile;
-    let mut direct = builtin_coding_workflow_projection(CodingGuidanceProfile::Direct);
-    let mut composed = builtin_coding_workflow_projection(CodingGuidanceProfile::CodeMode);
-    validate_schema_instance_for_test(&composed, &workflow_schema()).unwrap();
-    assert_eq!(composed["tool_strategy"]["profile"], "code_mode");
-    assert_guidance_within_soft_target(&composed["tool_strategy"]["guidance"]);
-    let strategy = strategy_text(&composed);
-    for boundary in [
-        "grants no capability or nested admission",
-        "canonical Project/Session authority",
-        "effect-certainty",
-    ] {
-        assert!(strategy.contains(boundary), "{boundary}");
-    }
-    direct.as_object_mut().unwrap().remove("tool_strategy");
-    composed.as_object_mut().unwrap().remove("tool_strategy");
-    assert_eq!(direct, composed);
-}
-
-#[test]
 fn tool_strategy_schema_requires_one_known_profile_and_closed_shape() {
     let workflow = builtin_coding_workflow_projection(Default::default());
     let schema = workflow_schema();
@@ -375,12 +230,7 @@ fn tool_strategy_schema_requires_one_known_profile_and_closed_shape() {
 #[test]
 fn every_strategy_preserves_job_identity_recovery_and_no_redispatch() {
     use crate::tool_runtime::tool_inputs::CodingGuidanceProfile;
-    for profile in [
-        CodingGuidanceProfile::Direct,
-        CodingGuidanceProfile::HostCodeMode,
-        #[cfg(feature = "experimental-code-mode")]
-        CodingGuidanceProfile::CodeMode,
-    ] {
+    for profile in [CodingGuidanceProfile::Direct] {
         let workflow = builtin_coding_workflow_projection(profile);
         let shared = workflow["guidance"].to_string();
         // These are execution-safety instructions; ordinary scheduling prose

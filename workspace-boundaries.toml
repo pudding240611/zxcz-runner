@@ -28,7 +28,6 @@ role = "Server composition and protocol adapters."
 normal = [
     "webcodex-admin",
     "webcodex-build-info",
-    "webcodex-code-mode",
     "webcodex-core",
     "webcodex-environment",
     "webcodex-openai-tunnel",
@@ -38,7 +37,6 @@ normal = [
     "webcodex-store",
     "webcodex-tool-contracts",
     "webcodex-tool-runtime-contracts",
-    "webcodex-validation",
     "webcodex-workflow-session",
     "webcodex-workspace",
 ]
@@ -72,14 +70,6 @@ dev = []
 build = []
 test_support = []
 
-[packages.webcodex-browser]
-layer = "domain"
-role = "First-class bounded CDP browser runtime built on process lifecycle primitives."
-normal = ["webcodex-core", "webcodex-process", "webcodex-runner-config"]
-dev = []
-build = []
-test_support = []
-
 [packages.webcodex-cli]
 layer = "entrypoint"
 role = "User-facing CLI entrypoint over server composition and shared setup helpers."
@@ -92,30 +82,6 @@ normal = [
     "webcodex-process",
     "webcodex-runner-config",
 ]
-dev = []
-build = []
-test_support = []
-
-[packages.webcodex-code-mode]
-layer = "runtime"
-role = "Experimental transport-neutral Code Mode frontend/runtime and bounded V8 orchestration."
-normal = []
-dev = []
-build = []
-test_support = []
-
-[packages.webcodex-computer]
-layer = "leaf"
-role = "Platform-native computer-use primitives."
-normal = ["webcodex-computer-control", "webcodex-core"]
-dev = []
-build = []
-test_support = []
-
-[packages.webcodex-computer-control]
-layer = "leaf"
-role = "Local Computer control gate, activity lifecycle and bounded native management transport."
-normal = []
 dev = []
 build = []
 test_support = []
@@ -141,26 +107,6 @@ dev = []
 build = []
 test_support = []
 
-[packages.webcodex-lsp]
-layer = "domain"
-role = "Native bounded Language Server Protocol lifecycle and semantic navigation."
-normal = [
-    "webcodex-core",
-    "webcodex-process",
-    "webcodex-runner-config",
-]
-dev = []
-build = []
-test_support = []
-
-[packages.webcodex-persistent-shell]
-layer = "domain"
-role = "Persistent local shell lifecycle built on process primitives."
-normal = ["webcodex-process"]
-dev = []
-build = []
-test_support = []
-
 [packages.webcodex-process]
 layer = "leaf"
 role = "OS process-tree ownership and lifecycle primitives."
@@ -173,16 +119,11 @@ test_support = []
 layer = "runtime"
 role = "Runner executable/runtime composition for local project execution."
 normal = [
-    "webcodex-browser",
     "webcodex-build-info",
-    "webcodex-computer",
     "webcodex-core",
     "webcodex-environment",
-    "webcodex-lsp",
-    "webcodex-persistent-shell",
     "webcodex-process",
     "webcodex-runner-config",
-    "webcodex-validation",
     "webcodex-workspace",
 ]
 dev = []
@@ -232,26 +173,6 @@ normal = [
 dev = []
 build = []
 test_support = []
-
-[packages.webcodex-validation]
-layer = "domain"
-role = "Validation recipes, adapters, and evidence domain."
-normal = [
-    "webcodex-core",
-    "webcodex-tool-contracts",
-    "webcodex-workflow-session",
-    "webcodex-workspace",
-]
-dev = [
-    "webcodex-tool-contracts",
-    "webcodex-tool-runtime-contracts",
-    "webcodex-workflow-session",
-]
-build = []
-test_support = [
-    "webcodex-tool-contracts",
-    "webcodex-workflow-session",
-]
 
 [packages.webcodex-workflow-session]
 layer = "domain"

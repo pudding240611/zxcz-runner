@@ -113,34 +113,13 @@ fn project_compatibility_inputs(tool_name: &str, schema: &mut Value) {
             .unwrap()
             .remove("default");
     }
-    if tool_name == "search_file_context" {
-        schema["properties"]
-            .as_object_mut()
-            .unwrap()
-            .remove("query");
-        let query = &mut schema["properties"]["queries"]["items"]["properties"];
-        for key in ["result_mode", "context_before", "context_after"] {
-            query.as_object_mut().unwrap().remove(key);
-        }
-        schema["properties"]["queries"]["minItems"] = json!(1);
-        let required = schema
-            .as_object_mut()
-            .unwrap()
-            .entry("required")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .unwrap();
-        if !required.iter().any(|field| field == "queries") {
-            required.push(json!("queries"));
-        }
-    }
 }
 
 fn decorate_model_wrapper_schema(tool_name: &str, schema: &mut Value) {
     let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
         return;
     };
-    if matches!(tool_name, "run_process" | "run_detached_process") {
+    if tool_name == "run_process" {
         let mut alias = properties.get("args").expect("process args schema").clone();
         alias["description"] = Value::String(
             "Alternative accepted spelling for args to avoid a mechanical retry. It canonicalizes to args; if both are supplied they must be identical."

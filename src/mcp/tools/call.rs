@@ -3,7 +3,6 @@
 use super::*;
 
 mod response;
-mod specialized;
 mod surface;
 use response::RuntimeResponse;
 use surface::RuntimeSurface;
@@ -27,6 +26,7 @@ struct CallDiagnostics<'a> {
     lifecycle: Option<&'a mut ToolRequestLifecycle>,
     model_ergonomics_out: Option<&'a mut Option<ModelErgonomicsRecord>>,
     correlation_out: Option<&'a mut crate::tool_runtime::ToolCallCorrelation>,
+    canonical_result_out: Option<&'a mut Option<ToolResult>>,
 }
 
 struct ParsedCall {
@@ -118,6 +118,7 @@ pub(in crate::mcp) async fn handle_call(
     lifecycle: Option<&mut ToolRequestLifecycle>,
     model_ergonomics_out: Option<&mut Option<ModelErgonomicsRecord>>,
     correlation_out: Option<&mut crate::tool_runtime::ToolCallCorrelation>,
+    canonical_result_out: Option<&mut Option<ToolResult>>,
     surface: crate::mcp::request_policy::McpSurface,
     default_project: Option<&str>,
     text_json_compat: bool,
@@ -177,25 +178,12 @@ pub(in crate::mcp) async fn handle_call(
         lifecycle,
         model_ergonomics_out,
         correlation_out,
+        canonical_result_out,
     };
     let call = match ParsedCall::prepare(&context, &mut diagnostics, request_params).await {
         Ok(call) => call,
         Err(outcome) => return outcome,
     };
-    match call.params.name.as_str() {
-        crate::mcp_gateway::MCP_TOOL_NAME => {
-            return specialized::local_mcp(&context, &mut diagnostics, call).await
-        }
-        crate::plugin_gateway::PLUGIN_TOOL_NAME => {
-            return specialized::plugin(&context, &mut diagnostics, call).await
-        }
-        crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME
-            if call.via_adaptive_runtime_gateway =>
-        {
-            return specialized::ssh_resource(&context, &mut diagnostics, call).await
-        }
-        _ => {}
-    }
     let prepared = match PreparedRuntimeCall::prepare(&context, &mut diagnostics, call) {
         Ok(prepared) => prepared,
         Err(outcome) => return outcome,
@@ -213,7 +201,7 @@ impl ParsedCall {
         let app_enabled = context.app_enabled;
         let id = context.id.clone();
         let lifecycle = &mut diagnostics.lifecycle;
-        let cli = context.surface == crate::mcp::request_policy::McpSurface::Cli;
+        let cli = context.surface.is_cli_like();
         let result_presentation = if cli {
             McpToolResultPresentation::Standard
         } else {
@@ -453,11 +441,7 @@ impl ParsedCall {
         }
         if let Some(lc) = lifecycle.as_deref() {
             lc.capture_payload_lazy("raw_arguments", || {
-                if params.name == crate::plugin_gateway::PLUGIN_TOOL_NAME {
-                    crate::plugin_gateway::audit_arguments(&params.arguments)
-                } else if params.name == crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME {
-                    crate::ssh_resource_gateway::audit_arguments(&params.arguments)
-                } else if via_adaptive_runtime_gateway {
+                if via_adaptive_runtime_gateway {
                     json!({"tool": params.name, "arguments_present": true})
                 } else {
                     raw_mcp_arguments.clone()
@@ -513,7 +497,7 @@ impl PreparedRuntimeCall {
             mut metadata,
         } = invocation;
         if params.name == "read_tool_manifest" {
-            if context.surface == crate::mcp::request_policy::McpSurface::Cli {
+            if context.surface.is_cli_like() {
                 if params.arguments.is_null() {
                     params.arguments = json!({});
                 }
@@ -543,7 +527,7 @@ impl PreparedRuntimeCall {
             metadata.discovery_tools = Some(
                 webcodex_tool_contracts::tool_definitions()
                     .filter(|definition| {
-                        if context.surface == crate::mcp::request_policy::McpSurface::Cli
+                        if context.surface.is_cli_like()
                             && ["tool_name", "query", "category", "intent"]
                                 .iter()
                                 .all(|key| params.arguments.get(*key).is_none_or(Value::is_null))
@@ -572,9 +556,7 @@ impl PreparedRuntimeCall {
         // shared ToolRuntime kernel; preserve those failed attempts in generic
         // telemetry without creating a second record for normal kernel calls.
         // Preserve omission versus explicit false before canonical bool parsing.
-        if context.surface != crate::mcp::request_policy::McpSurface::Cli
-            || params.name != "observe_jobs"
-        {
+        if !context.surface.is_cli_like() || params.name != "observe_jobs" {
             project_mcp_model_argument_defaults(&params.name, &mut params.arguments);
         }
         let invocation_facts = crate::tool_runtime::model_ergonomics_telemetry::invocation::InvocationFacts::from_arguments(&raw_mcp_arguments);
@@ -706,7 +688,7 @@ impl PreparedRuntimeCall {
                 },
                 metadata,
                 response.surface.capabilities,
-                if context.surface == crate::mcp::request_policy::McpSurface::Cli {
+                if context.surface.is_cli_like() {
                     crate::tool_runtime::return_timing::ToolReturnTimingPolicy::handoff_default_secs(50)
                 } else {
                     crate::tool_runtime::return_timing::ToolReturnTimingPolicy::unconstrained()

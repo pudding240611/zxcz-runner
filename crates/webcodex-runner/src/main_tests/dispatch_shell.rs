@@ -7,10 +7,6 @@ fn dispatch_request_run_shell_sends_result_over_sink() {
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
 
     type SinkFactory = fn(&str) -> (RunnerSink, tokio::sync::mpsc::Receiver<RunnerEnvelope>);
     for (label, make_sink, client_id, expected_stdout) in [
@@ -50,17 +46,7 @@ fn dispatch_request_run_shell_sends_result_over_sink() {
             coding_agent: None,
             persistent_shell: None,
         };
-        let ran = dispatch_request(
-            &sink,
-            &hot.snapshot(),
-            &hot,
-            &jobs,
-            &persistent_shells,
-            &pdir,
-            &webcodex_runner::LspSupervisor::default(),
-            request,
-        )
-        .unwrap();
+        let ran = dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap();
         assert!(ran, "{label}");
         let env = rx.try_recv().expect("result envelope was sent");
         match env {
@@ -85,10 +71,6 @@ fn dispatch_request_detached_process_job_enters_job_manager_without_generic_resu
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     let (sink, mut rx) = ws_sink("ws-client");
     let request = RunnerRequest {
         computer_control_epoch: None,
@@ -126,17 +108,7 @@ fn dispatch_request_detached_process_job_enters_job_manager_without_generic_resu
         persistent_shell: None,
     };
 
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        request,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap());
     match rx.try_recv().expect("detached Job rejection update") {
         RunnerEnvelope::JobUpdate { payload } => {
             assert_eq!(payload.job_id, "job-detached-dispatch");
@@ -169,10 +141,6 @@ fn dispatch_request_internal_search_uses_posix_runtime_not_configured_shell_pars
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     let (sink, mut rx) = ws_sink("ws-client");
     let marker = r#"{"webcodex_search":{"backend":"grep","feature_unavailable":false}}"#;
     let request = RunnerRequest {
@@ -212,17 +180,7 @@ fn dispatch_request_internal_search_uses_posix_runtime_not_configured_shell_pars
         persistent_shell: None,
     };
 
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        request,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap());
     match rx.try_recv().expect("internal search result") {
         RunnerEnvelope::Result { payload } => {
             assert_eq!(payload.result.exit_code, Some(0));
@@ -251,10 +209,6 @@ fn dispatch_request_internal_posix_script_ignores_configured_shell_parser() {
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     let (sink, mut rx) = ws_sink("ws-client");
     let request = RunnerRequest {
         computer_control_epoch: None,
@@ -293,17 +247,7 @@ fn dispatch_request_internal_posix_script_ignores_configured_shell_parser() {
         persistent_shell: None,
     };
 
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        request,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap());
     match rx.try_recv().expect("internal POSIX result") {
         RunnerEnvelope::Result { payload } => {
             assert_eq!(payload.result.exit_code, Some(0));
@@ -327,10 +271,6 @@ fn dispatch_request_run_shell_rejects_oversized_wire_command_before_start() {
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     let (sink, mut rx) = ws_sink("ws-client");
     let request = RunnerRequest {
         computer_control_epoch: None,
@@ -365,17 +305,7 @@ fn dispatch_request_run_shell_rejects_oversized_wire_command_before_start() {
         persistent_shell: None,
     };
 
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        request,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap());
     let env = rx.try_recv().expect("rejection envelope was sent");
     match env {
         RunnerEnvelope::Result { payload } => {
@@ -424,10 +354,6 @@ fn dispatch_request_structured_process_uses_typed_argv_and_never_shell_fallback(
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     let marker = tmp.path().join("marker");
 
     let (sink, mut rx) = ws_sink("ws-client");
@@ -470,17 +396,7 @@ fn dispatch_request_structured_process_uses_typed_argv_and_never_shell_fallback(
         coding_agent: None,
         persistent_shell: None,
     };
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        request,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap());
     match rx.try_recv().expect("structured process result") {
         RunnerEnvelope::Result { payload } => {
             assert_eq!(payload.result.exit_code, Some(0));
@@ -530,17 +446,7 @@ fn dispatch_request_structured_process_uses_typed_argv_and_never_shell_fallback(
         coding_agent: None,
         persistent_shell: None,
     };
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        malformed,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, malformed).unwrap());
     match rx.try_recv().expect("structured process rejection") {
         RunnerEnvelope::Result { payload } => {
             assert_eq!(payload.result.exit_code, None);
@@ -562,10 +468,6 @@ fn dispatch_request_structured_script_uses_typed_file_and_never_shell_fallback()
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     let observed_path = tmp.path().join("observed-script-path");
     let marker = tmp.path().join("marker");
     let shell_fallback_marker = tmp.path().join("shell-fallback-marker");
@@ -615,17 +517,7 @@ fn dispatch_request_structured_script_uses_typed_file_and_never_shell_fallback()
     malformed.script = None;
 
     let (sink, mut rx) = ws_sink("ws-client");
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        request,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap());
     match rx.try_recv().expect("structured script result") {
         RunnerEnvelope::Result { payload } => {
             assert_eq!(payload.result.exit_code, Some(0));
@@ -644,17 +536,7 @@ fn dispatch_request_structured_script_uses_typed_file_and_never_shell_fallback()
     assert!(!temporary_path.exists());
 
     let (sink, mut rx) = ws_sink("ws-client");
-    assert!(dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &webcodex_runner::LspSupervisor::default(),
-        malformed,
-    )
-    .unwrap());
+    assert!(dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, malformed).unwrap());
     match rx.try_recv().expect("structured script rejection") {
         RunnerEnvelope::Result { payload } => {
             assert_eq!(payload.result.exit_code, None);

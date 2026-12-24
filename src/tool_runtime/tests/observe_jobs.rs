@@ -1,8 +1,6 @@
 //! Phase D bounded batch Job observation.
 
 mod mixed_projection;
-mod readiness;
-mod summary;
 
 use super::super::kernel::{HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolTransport};
 use super::super::*;
@@ -50,22 +48,27 @@ async fn register_and_start_agent_job(
     };
     register_agent(runtime, client_id, None, caps).await;
     let auth = bootstrap_auth_context();
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: agent_test_project_id(client_id),
-                command: format!("echo {client_id}"),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(ExecutionPurpose::Diagnostic),
-                shell: None,
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(agent_test_project_id(client_id)),
+                    purpose: Some("diagnostic".into()),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(&auth),
+            "observe-test".into(),
+            None,
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_patch_agent_request(runtime, client_id).await;
     assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
     (job_id, request, auth)
@@ -105,22 +108,27 @@ async fn register_and_start_sequenced_agent_job(
     )
     .await;
     let auth = bootstrap_auth_context();
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: agent_test_project_id(client_id),
-                command: format!("echo {client_id}"),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(ExecutionPurpose::Diagnostic),
-                shell: None,
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(agent_test_project_id(client_id)),
+                    purpose: Some("diagnostic".into()),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(&auth),
+            "observe-test".into(),
+            None,
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_patch_agent_request(runtime, client_id).await;
     assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
     (job_id, request, auth)
@@ -336,22 +344,27 @@ async fn start_owned_agent_job(
         )],
     )
     .await;
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: format!("agent:{client_id}:{project_id}"),
-                command: format!("echo {client_id}"),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: None,
-                shell: None,
+    let access = crate::test_support::runner_access(auth);
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(format!("agent:{client_id}:{project_id}")),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(auth),
+            "observe-test".into(),
+            Some(&access),
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_runner_request_for_client(runtime, client_id).await;
     assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
     job_id
@@ -1816,22 +1829,24 @@ async fn ordinary_receipts_production_sqlite_dual_restart_observe_and_list_filte
     .await;
     let auth = bootstrap_auth_context();
     let project = agent_test_project_id(client);
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.clone(),
-                command: "echo receipt".into(),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(ExecutionPurpose::Diagnostic),
-                shell: None,
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(project.clone()),
+                    purpose: Some("diagnostic".into()),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(client, "echo receipt")
             },
-            Some(&auth),
+            "observe-test".into(),
+            None,
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_patch_agent_request(&runtime, client).await;
     runtime
         .runner_registry
@@ -2550,13 +2565,6 @@ async fn observe_jobs_metrics_sum_utf8_bytes_of_returned_producer_output() {
         fn observe_window_transition(
             &self,
             _transition: crate::tool_runtime::window_activity::WindowLoopTransition,
-        ) {
-        }
-
-        #[cfg(feature = "experimental-code-mode")]
-        fn observe_code_mode_composition(
-            &self,
-            _observation: &crate::tool_runtime::code_mode::CodeModeCompositionSummary,
         ) {
         }
     }

@@ -203,15 +203,14 @@ async fn http_command_failure_diagnostics_preserve_client_and_execution_contract
         db,
         runtime.clone(),
     ));
-    for tool in ["run_shell", "run_process", "run_script"] {
+    for tool in ["run_shell", "run_process"] {
         for timed_out in [false, true] {
             for compact in [false, true] {
                 let mut baseline = None;
                 for client in ["generic-test-client", "claude-code", "openai-mcp"] {
                     let arguments = match tool {
                         "run_shell" => json!({"command":"probe"}),
-                        "run_process" => json!({"executable":"probe","args":[]}),
-                        _ => json!({"language":"python","script":"print('probe')"}),
+                        _ => json!({"executable":"probe","args":[]}),
                     };
                     let mut arguments = arguments;
                     arguments["project"] = json!("agent:failure-runner:probe");

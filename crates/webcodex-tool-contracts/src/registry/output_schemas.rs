@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
 // The finite canonical name set owns lazy slots; request-supplied unknown names
@@ -23,33 +23,22 @@ pub fn shared_output_schema_for_tool(name: &str) -> Cow<'static, Value> {
 mod agent_tasks;
 mod agent_waits;
 mod artifacts;
-mod browser;
-#[cfg(feature = "workspace-checkpoints")]
-mod checkpoints;
-#[cfg(feature = "experimental-code-mode")]
-mod code_mode;
-mod coding_agents;
 mod coding_tasks;
 mod common;
 mod communication;
-mod computer;
 mod discovery;
-mod docx;
 mod edits;
 mod files;
 mod git;
 mod goals;
 mod hygiene;
 mod jobs;
-mod lsp;
 mod memory;
 mod projects;
 mod resource_references;
 mod runner_config;
 mod sessions;
 mod skills;
-mod ssh_resources;
-mod testing;
 
 use common::default_output_schema;
 pub use common::{
@@ -57,39 +46,6 @@ pub use common::{
 };
 
 fn base_output_schema_for_tool(name: &str) -> Value {
-    if let Some(schema) = docx::output_schema_for_tool(name) {
-        return schema;
-    }
-    if name == "read_app_artifact_chunk" {
-        let payload = json!({
-            "type":"object", "additionalProperties":false,
-            "properties":{
-                "project":{"type":"string","maxLength":512},
-                "path":{"type":"string","maxLength":512},
-                "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-                "bytes_total":{"type":"integer","minimum":1,"maximum":268435456},
-                "byte_offset":{"type":"integer","minimum":0,"maximum":268435455},
-                "next_byte_offset":{"type":["integer","null"],"minimum":1,"maximum":268435455},
-                "complete":{"type":"boolean"},
-                "content_base64":{"type":"string","maxLength":699052,"description":"Runtime-only bytes; MCP moves them to private App metadata before structured/text framing."}
-            },
-            "required":["project","path","sha256","bytes_total","byte_offset","next_byte_offset","complete"]
-        });
-        return common::wrapped_output_schema(vec![("artifact_chunk", payload)]);
-    }
-    if name == "present_pdf" {
-        let payload = json!({
-            "type": "object", "additionalProperties": false,
-            "properties": {
-                "project": {"type":"string", "maxLength":512},
-                "path": {"type":"string", "maxLength":512},
-                "sha256": {"type":"string", "pattern":"^[0-9a-f]{64}$"},
-                "name": {"type":"string", "maxLength":255},
-                "bytes": {"type":"integer", "minimum":5, "maximum":20971520},
-            }, "required": ["project", "path", "sha256", "name", "bytes"]
-        });
-        return common::wrapped_output_schema(vec![("pdf_document", payload)]);
-    }
     if let Some(schema) = resource_references::output_schema_for_tool(name) {
         return schema;
     }
@@ -100,19 +56,6 @@ fn base_output_schema_for_tool(name: &str) -> Value {
         return schema;
     }
     if let Some(schema) = goals::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = coding_agents::output_schema_for_tool(name) {
-        return schema;
-    }
-    #[cfg(feature = "experimental-code-mode")]
-    if let Some(schema) = code_mode::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = browser::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = computer::output_schema_for_tool(name) {
         return schema;
     }
     if let Some(schema) = communication::output_schema_for_tool(name) {
@@ -131,10 +74,6 @@ fn base_output_schema_for_tool(name: &str) -> Value {
         return schema;
     }
     if let Some(schema) = coding_tasks::output_schema_for_tool(name) {
-        return schema;
-    }
-    #[cfg(feature = "workspace-checkpoints")]
-    if let Some(schema) = checkpoints::output_schema_for_tool(name) {
         return schema;
     }
     if let Some(schema) = artifacts::output_schema_for_tool(name) {
@@ -159,15 +98,6 @@ fn base_output_schema_for_tool(name: &str) -> Value {
         return schema;
     }
     if let Some(schema) = files::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = lsp::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = ssh_resources::output_schema_for_tool(name) {
-        return schema;
-    }
-    if let Some(schema) = testing::output_schema_for_tool(name) {
         return schema;
     }
 

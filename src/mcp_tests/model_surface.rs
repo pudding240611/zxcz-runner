@@ -117,16 +117,6 @@ async fn adaptive_tools_list_exposes_ranked_direct_tools_and_gateway() {
     };
     let names = tool_names(&value);
     assert!(names.contains(&crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME));
-    let project_validate = value["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["name"] == "project_validate")
-        .expect("project_validate must have a dedicated bounded descriptor");
-    assert_eq!(project_validate["annotations"]["readOnlyHint"], false);
-    assert_eq!(project_validate["annotations"]["destructiveHint"], false);
-    assert_eq!(project_validate["annotations"]["idempotentHint"], false);
-    assert_eq!(project_validate["annotations"]["openWorldHint"], false);
     let gateway = value["result"]["tools"]
         .as_array()
         .unwrap()
@@ -134,21 +124,6 @@ async fn adaptive_tools_list_exposes_ranked_direct_tools_and_gateway() {
         .find(|tool| tool["name"] == crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME)
         .expect("Adaptive gateway descriptor");
     assert_eq!(gateway["annotations"]["destructiveHint"], true);
-    #[cfg(feature = "experimental-code-mode")]
-    {
-        const MAX_EXPERIMENTAL_CODE_MODE_TOOL_BYTES: usize = 4 * 1024;
-        let code_mode = value["result"]["tools"]
-            .as_array()
-            .expect("tools array")
-            .iter()
-            .find(|tool| tool["name"] == "execute_code_mode")
-            .expect("experimental Code Mode feature must expose execute_code_mode directly");
-        let code_mode_bytes = serde_json::to_vec(code_mode).unwrap().len();
-        assert!(
-            code_mode_bytes <= MAX_EXPERIMENTAL_CODE_MODE_TOOL_BYTES,
-            "experimental execute_code_mode compact schema cost {code_mode_bytes} exceeded {MAX_EXPERIMENTAL_CODE_MODE_TOOL_BYTES} bytes"
-        );
-    }
     assert!(
         !names.contains(&"apply_patch"),
         "long-tail tool leaked direct"
@@ -167,17 +142,12 @@ async fn adaptive_tools_list_exposes_ranked_direct_tools_and_gateway() {
         "work_on_project",
         "read_files",
         "search_project_texts",
-        "search_file_context",
         "edit_project_files",
         "run_process",
-        "write_job_input",
-        "run_script",
         "run_shell",
-        "project_validate",
         "review_changes",
         "list_jobs",
         "observe_jobs",
-        "wait_for_job_readiness",
         "present_work_result",
         "present_goal_plan",
         "load_skill",
@@ -299,7 +269,6 @@ async fn list_jobs_direct_and_gateway_preserve_caller_visibility_and_validation(
                 },
                 "fixture".into(),
                 Some(&access),
-                None,
             )
             .await
             .unwrap();
@@ -402,45 +371,9 @@ async fn adaptive_gateway_annotations_cover_admitted_runtime_tool_effects() {
                 }
             }
             assert!(open_world_targets.iter().any(|name| name == "run_process"));
-            assert!(open_world_targets.iter().any(|name| name == "run_script"));
+            assert!(open_world_targets.iter().any(|name| name == "run_shell"));
         }
     }
-}
-
-#[tokio::test]
-async fn interactive_job_input_prefers_direct_and_keeps_gateway_fallback() {
-    let runtime = test_runtime();
-    let outcome = handle_mcp_request(
-        &runtime,
-        rpc(
-            "tools/call",
-            Some(json!(69)),
-            mcp_2026_params(json!({
-                "name": "read_tool_manifest",
-                "arguments": {"tool_name": "write_job_input"}
-            })),
-        ),
-        None,
-    )
-    .await;
-    let McpOutcome::Ok(value) = outcome else {
-        panic!("write_job_input manifest must succeed");
-    };
-    let output = &value["result"]["structuredContent"]["output"];
-    assert_eq!(output["route"]["primary"]["mode"], "direct");
-    assert_eq!(output["route"]["primary"]["tool"], "write_job_input");
-    assert_eq!(output["route"]["fallback"]["mode"], "gateway");
-    assert_eq!(output["route"]["fallback"]["tool"], "call_runtime_tool");
-    assert_eq!(output["route"]["fallback"]["target"], "write_job_input");
-    assert_eq!(
-        output["route"]["fallback"]["when"],
-        "direct_callable_unavailable"
-    );
-    assert_eq!(
-        output["route"]["fallback"]["blocked_when_mcp_apps_enabled"],
-        false
-    );
-    assert_eq!(output["route"]["tool_manifest_registers_host_tool"], false);
 }
 
 #[tokio::test]
@@ -448,14 +381,10 @@ async fn specialist_tools_remain_discoverable_with_canonical_gateway_contracts()
     let runtime = workflow_runtime();
     let listed = crate::mcp::tools::mcp_tools_list_payload_with_compact(false);
     for name in [
-        "cargo_check",
-        "cargo_test",
-        "go_test",
         "read_workspace_changes",
         "read_session_handoff",
         "run_skill_resource",
         "wait_for_agent_events",
-        "wait_for_job_terminal",
     ] {
         let definition = webcodex_tool_contracts::lookup_tool_definition(name).unwrap();
         assert!(definition.visibility.is_model_visible());
@@ -526,15 +455,7 @@ async fn continuation_presentations_are_direct_and_preserve_app_routing_and_scop
                 .expect("dedicated continuation descriptor");
             assert_eq!(descriptor["annotations"]["readOnlyHint"], true);
             assert_eq!(descriptor["annotations"]["idempotentHint"], true);
-            let resource = if name == "present_agent_continuation" {
-                MCP_AGENT_CONTINUATION_UI_RESOURCE_URI
-            } else {
-                MCP_JOB_TERMINAL_CONTINUATION_UI_RESOURCE_URI
-            };
-            assert_eq!(
-                descriptor.pointer("/_meta/ui/resourceUri"),
-                apps.then_some(&json!(resource))
-            );
+            assert!(descriptor.pointer("/_meta/ui/resourceUri").is_none());
             let params = json!({"name":"read_tool_manifest", "arguments":{"tool_name":name}});
             let params = if apps {
                 mcp_2026_ui_params(params)
@@ -854,7 +775,7 @@ async fn call_runtime_tool_cannot_target_itself() {
 #[tokio::test]
 async fn call_runtime_tool_rejects_direct_app_presentation_targets_when_apps_are_enabled() {
     let runtime = workflow_runtime();
-    for (index, target) in ["present_work_result", "present_pdf", "present_goal_plan"]
+    for (index, target) in ["present_work_result", "present_goal_plan"]
         .into_iter()
         .enumerate()
     {
@@ -895,10 +816,6 @@ async fn pruned_tools_keep_exact_manifest_and_canonical_gateway_validation() {
     let runtime = workflow_runtime();
     for (name, arguments) in [
         (
-            "wait_for_job_terminal",
-            json!({"job_id":"missing", "idempotency_key":"surface-parity"}),
-        ),
-        (
             "wait_for_agent_events",
             json!({
                 "agent_id":"wc_dagent_qqqqqqqqqqqqqqqq",
@@ -911,10 +828,6 @@ async fn pruned_tools_keep_exact_manifest_and_canonical_gateway_validation() {
         (
             "stop_job",
             json!({"project": "missing", "job_id": "missing", "confirm": true}),
-        ),
-        (
-            "run_detached_process",
-            json!({"project": "missing", "executable": "missing", "idempotency_key": "surface-parity"}),
         ),
         (
             "transfer_project_artifact",
@@ -991,8 +904,6 @@ async fn natural_language_manifest_is_identical_through_direct_and_gateway_route
     let runtime = test_runtime();
     let auth = adaptive_direct_auth();
     for (query, expected) in [
-        ("Find documentation for this symbol", "read_symbol_hover"),
-        ("读取暂存补丁的差异行", "read_git_diff_hunks"),
         ("Start an executable with literal arguments", "run_process"),
     ] {
         let arguments = json!({"query":query,"limit":5});

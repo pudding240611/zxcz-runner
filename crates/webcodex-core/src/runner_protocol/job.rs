@@ -1446,6 +1446,10 @@ pub struct ShellJobInfo {
     pub shell: Option<String>,
     pub command_preview: String,
     pub status: String,
+    /// Underlying canonical `RunnerJobLifecycle` wire string preserved even when
+    /// `status` displays the Server recovery overlay (`"recovering"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlying_lifecycle: Option<String>,
     pub created_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,

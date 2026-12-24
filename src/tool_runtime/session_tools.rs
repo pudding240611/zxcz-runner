@@ -620,22 +620,14 @@ impl ToolRuntime {
                 if self.sessions.flush().await.is_err() {
                     return uncertain();
                 }
-                let (closed, unconfirmed) =
-                    self.close_persistent_shells_for_session(&session_id).await;
-                if closed + unconfirmed > 0 && self.sessions.flush().await.is_err() {
-                    return uncertain();
-                }
-                let mut output = json!({
+                let output = json!({
                     "success": true,
                     "session_id": outcome.summary.session_id,
                     "lifecycle": outcome.summary.lifecycle,
                     "already_closed": outcome.already_closed,
-                    "persistent_shells_closed": closed,
+                    "persistent_shells_closed": 0,
                     "updated_at": outcome.summary.updated_at,
                 });
-                if unconfirmed > 0 {
-                    output["persistent_shells_unconfirmed"] = json!(unconfirmed);
-                }
                 ToolResult::ok(output)
             }
             Err(sessions::SessionCloseError::UnknownSession) => {
@@ -875,8 +867,7 @@ impl ToolRuntime {
     ) -> Result<(), ToolResult> {
         use webcodex_workflow_session::SessionBindingError as Error;
         let access = crate::runner_http::runner_access_from_auth(auth);
-        let local_work = self.session_shells.has_active_shell(session_id).await
-            || self.coding_agent_runs.has_active_recorder(session_id).await;
+        let local_work = false;
         let binding = self
             .runner_registry
             .with_live_session_registration(

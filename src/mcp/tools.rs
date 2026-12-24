@@ -1,4 +1,3 @@
-use super::app_registry;
 use super::presentation;
 use super::resources;
 use super::response::{
@@ -20,7 +19,6 @@ use crate::tool_runtime::kernel::{
 use crate::tool_runtime::model_ergonomics_telemetry::{
     ModelErgonomicsRecord, ModelErgonomicsTimer,
 };
-use crate::tool_runtime::specialized::SpecializedGovernanceDenial;
 use crate::tool_runtime::tool_definition::{
     is_adaptive_runtime_direct_tool, is_model_visible_tool_name,
     runtime_tool_operator_extension_family, ToolOperatorExtensionFamily,
@@ -182,11 +180,6 @@ fn mcp_adaptive_runtime_gateway_target_route(
     if route != AdaptiveRuntimeGatewayTargetRoute::Unknown {
         return route;
     }
-    // The MCP adapter's own gateway remains a specialized protocol route. It is
-    // not part of the runtime ToolSpec extension universe.
-    if target == crate::mcp_gateway::MCP_TOOL_NAME {
-        return AdaptiveRuntimeGatewayTargetRoute::Gateway;
-    }
     AdaptiveRuntimeGatewayTargetRoute::Unknown
 }
 
@@ -208,9 +201,6 @@ pub(super) fn mcp_suggested_tool_call_route(
 ) -> SuggestedToolCallRoute {
     if target == ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME {
         return SuggestedToolCallRoute::Unavailable;
-    }
-    if target == crate::mcp_gateway::MCP_TOOL_NAME {
-        return SuggestedToolCallRoute::Gateway(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME);
     }
     let operator_extension_admitted =
         stateless_2026 && runtime_tool_operator_extension_family(target).is_some();
@@ -411,12 +401,6 @@ fn mcp_tools_list_payload_with_exposure(
         }
         if check_runtime_tool_scope(auth, "get_work_result_state").is_ok() {
             let mut thread_entrypoint = work_result_thread_entrypoint_tool_json(compact);
-            // A user-opened launcher renders a View, so it must remain public.
-            // ChatGPT rejects private/App-only tools with rendering resources.
-            attach_app_metadata(
-                &mut thread_entrypoint,
-                app_registry::MCP_WORK_RESULT_UI_RESOURCE_URI,
-            );
             attach_openai_thread_entrypoint(&mut thread_entrypoint);
             tools.push(thread_entrypoint);
         }
@@ -494,22 +478,6 @@ fn mcp_tools_list_payload_with_exposure(
         }
     }
     json!({ "tools": tools })
-}
-
-fn adapt_native_image_output_schema_for_mcp(schema: &mut Value) {
-    let properties = schema
-        .pointer_mut("/properties/output/properties")
-        .and_then(Value::as_object_mut)
-        .expect("observe_computer output schema properties");
-    properties.remove("content_base64");
-    properties.insert(
-        "content_delivery".to_string(),
-        json!({
-            "type": "string",
-            "const": "mcp_image",
-            "description": "MCP native-image delivery marker; binary image bytes are carried in the image ContentBlock rather than structuredContent."
-        }),
-    );
 }
 
 fn mcp_context_projection_output_schema() -> Value {
@@ -685,14 +653,6 @@ fn stateless_window_reply_supported(tool_name: Option<&str>) -> bool {
     let Some(tool_name) = tool_name else {
         return false;
     };
-    if matches!(
-        tool_name,
-        crate::mcp_gateway::MCP_TOOL_NAME
-            | crate::plugin_gateway::PLUGIN_TOOL_NAME
-            | crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME
-    ) {
-        return false;
-    }
     tool_name == ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME || is_model_visible_tool_name(tool_name)
 }
 
@@ -951,20 +911,6 @@ fn tool_meta_object(value: &mut Value) -> Option<&mut serde_json::Map<String, Va
         .entry("_meta".to_string())
         .or_insert_with(|| json!({}));
     meta.as_object_mut()
-}
-
-pub(super) fn attach_app_metadata(value: &mut Value, resource_uri: &str) {
-    let Some(meta) = tool_meta_object(value) else {
-        return;
-    };
-    let ui = meta.entry("ui".to_string()).or_insert_with(|| json!({}));
-    let Some(ui) = ui.as_object_mut() else {
-        return;
-    };
-    ui.insert(
-        "resourceUri".to_string(),
-        Value::String(resource_uri.to_string()),
-    );
 }
 
 fn attach_openai_thread_entrypoint(value: &mut Value) {
@@ -1568,11 +1514,6 @@ fn mcp_tool_parts_json(
         description.push_str(" MCP defaults: wake_on=meaningful_change, summary_only=true.");
     }
 
-    if matches!(tool_name.as_str(), "observe_computer" | "observe_browser") {
-        if let Some(schema) = output_schema.as_mut() {
-            adapt_native_image_output_schema_for_mcp(schema);
-        }
-    }
     if tool_name == "read_project_artifact_chunk" {
         if let Some(properties) = input_schema["properties"].as_object_mut() {
             properties.insert(
@@ -1596,14 +1537,6 @@ fn mcp_tool_parts_json(
     if let Some(schema) = output_schema {
         value["outputSchema"] = schema;
     }
-    if !compact && tool_name == crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME {
-        if let Some(object) = value.as_object_mut() {
-            object.insert(
-                "outputSchema".to_string(),
-                crate::ssh_resource_gateway::mcp_output_schema(),
-            );
-        }
-    }
     if tool_name == "import_host_files" {
         if let Some(required) =
             value.pointer_mut("/inputSchema/properties/openaiFileIdRefs/items/required")
@@ -1612,12 +1545,6 @@ fn mcp_tool_parts_json(
         }
         if let Some(meta) = tool_meta_object(&mut value) {
             meta.insert("openai/fileParams".to_string(), json!(["openaiFileIdRefs"]));
-        }
-    }
-    if app_enabled {
-        if let Some(app) = app_registry::for_tool(&tool_name) {
-            attach_app_metadata(&mut value, app.uri);
-            app.add_tool_metadata(&mut value);
         }
     }
     attach_job_terminal_resume_suggested_call_schema(&tool_name, app_enabled, &mut value);
@@ -1734,17 +1661,6 @@ async fn handle_list_inner(
         add_stateless_workflow_recorder_metadata(&mut result);
     } else {
         add_collaboration_invocation_metadata(&mut result);
-    }
-    if crate::mcp_gateway::authorized(auth) {
-        if let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) {
-            let mut spec = crate::mcp_gateway::tool_spec();
-            add_invocation_envelope_input_schema(
-                crate::mcp_gateway::MCP_TOOL_NAME,
-                &mut spec["inputSchema"],
-                stateless_2026,
-            );
-            tools.push(spec);
-        }
     }
     if compact_schemas {
         // Include adapter-added gateway and Session/context wrapper descriptions.

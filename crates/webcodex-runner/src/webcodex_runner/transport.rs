@@ -5,20 +5,15 @@ use super::config::{
     RunnerConfig,
 };
 use super::contains_any;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-use super::detached_job::DetachedJobStore;
 #[cfg(windows)]
 use super::exit_diagnostics::RunnerExitDiagnostics;
 use super::job_manager::JobManager;
-use super::lsp::LspSupervisor;
 use super::projects::RunnerProjectCache;
 use super::shutdown::{
     ActivityTracker, BackgroundThreads, ShutdownCoordinator, ShutdownDeadline, ShutdownPhaseResult,
-    ShutdownReport, BACKGROUND_JOIN_BUDGET, BROWSER_SHUTDOWN_BUDGET, DEFAULT_SHUTDOWN_BUDGET,
-    JOB_DRAIN_BUDGET, LSP_SHUTDOWN_BUDGET, PROVIDER_SHUTDOWN_BUDGET,
+    ShutdownReport, BACKGROUND_JOIN_BUDGET, DEFAULT_SHUTDOWN_BUDGET, JOB_DRAIN_BUDGET,
+    PROVIDER_SHUTDOWN_BUDGET,
 };
-use super::PersistentShellManager;
-use webcodex_browser::BrowserSupervisor;
 use webcodex_core::runner_protocol::{
     read_quic_frame, write_quic_frame, write_quic_register_frame, QuicFrameError,
     QuicRegisterFrame, RunnerEnvelope, RunnerOfflineRequest, RunnerProjectSummary,
@@ -152,11 +147,8 @@ const RUNNER_OFFLINE_PATH: &str = "/api/shell/agent/offline";
 
 #[derive(Clone)]
 pub(crate) struct RunnerRuntimeState {
-    lsp: LspSupervisor,
-    browser: BrowserSupervisor,
     config: Arc<ReloadableRunnerConfig>,
     jobs: JobManager,
-    persistent_shells: PersistentShellManager,
     coordinator: Arc<ShutdownCoordinator>,
     reload_threads: Arc<BackgroundThreads>,
     background_threads: Arc<BackgroundThreads>,

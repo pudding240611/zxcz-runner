@@ -83,7 +83,7 @@ async fn mcp_info_advertised_methods_match_dispatch() {
     for method in MCP_INFO_METHODS {
         let params = match *method {
             "server/discover" | "resources/list" => mcp_2026_ui_params(json!({})),
-            "resources/read" => mcp_2026_ui_params(json!({ "uri": MCP_COMPUTER_UI_RESOURCE_URI })),
+            "resources/read" => mcp_2026_ui_params(json!({ "uri": "ui://webcodex/computer/v12" })),
             _ => json!({}),
         };
         let outcome = handle_mcp_request(&runtime, rpc(method, Some(json!(1)), params), None).await;

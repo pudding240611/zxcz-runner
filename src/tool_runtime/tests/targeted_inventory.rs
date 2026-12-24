@@ -216,7 +216,6 @@ async fn list_projects_batch_job_counts_join_exact_projects_and_skip_empty_selec
                 },
                 "fixture".into(),
                 None,
-                None,
             )
             .await
             .unwrap();
@@ -922,7 +921,6 @@ async fn runtime_status_focused_job_counts_do_not_leak_other_runners() {
                         )
                     },
                     "fixture".into(),
-                    None,
                     None,
                 )
                 .await

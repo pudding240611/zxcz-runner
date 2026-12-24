@@ -200,7 +200,7 @@ async fn api_work_on_project_preferences_persist_as_privacy_bounded_action_audit
             "params": {
                 "project": project,
                 "instruction": private_instruction,
-                "guidance_profile": "host_code_mode",
+                "guidance_profile": "direct",
                 "include_extension_catalog": false
             }
         }))
@@ -220,7 +220,7 @@ async fn api_work_on_project_preferences_persist_as_privacy_bounded_action_audit
     assert_eq!(facts["mode"], "checkout");
     assert_eq!(facts["mode_explicit"], false);
     assert_eq!(facts["base_ref_present"], false);
-    assert_eq!(facts["guidance_profile"], "host_code_mode");
+    assert_eq!(facts["guidance_profile"], "direct");
     assert_eq!(facts["guidance_profile_explicit"], true);
     assert_eq!(facts["include_extension_catalog"], false);
     assert_eq!(facts["include_extension_catalog_explicit"], true);

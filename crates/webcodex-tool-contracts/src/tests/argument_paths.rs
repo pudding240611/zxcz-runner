@@ -21,14 +21,9 @@ fn missing_nested_edits_has_array_location_without_input_values() {
 fn nested_object_and_array_type_errors_have_safe_paths() {
     for (tool, arguments, path) in [
         (
-            "search_file_context",
+            "search_project_texts",
             json!({"project":"demo","queries":[{"pattern":"x","limit":"secret-token"}]}),
             "queries[0].limit",
-        ),
-        (
-            "search_file_context",
-            json!({"project":"demo","query":{"pattern":"x","limit":"secret-token"}}),
-            "query.limit",
         ),
         (
             "read_files",
@@ -49,7 +44,7 @@ fn unknown_enum_values_and_object_keys_are_never_echoed() {
         json!({"project":"demo","queries":[{"pattern":"x","pattern_mode":"secret-token"}]}),
         json!({"project":"demo","queries":[{"pattern":"x","private/path/secret-token":true}]}),
     ] {
-        let error = ToolCall::from_tool_name("search_file_context", arguments).unwrap_err();
+        let error = ToolCall::from_tool_name("search_project_texts", arguments).unwrap_err();
         assert!(error.contains("queries[0]"), "{error}");
         assert!(!error.contains("secret-token"));
         assert!(!error.contains("private/path"));
@@ -58,7 +53,7 @@ fn unknown_enum_values_and_object_keys_are_never_echoed() {
 
 #[test]
 fn required_top_level_field_remains_actionable() {
-    let error = ToolCall::from_tool_name("find_definition", json!({})).unwrap_err();
+    let error = ToolCall::from_tool_name("read_files", json!({})).unwrap_err();
     assert!(error.contains("project: missing required field"), "{error}");
 }
 
@@ -76,23 +71,4 @@ fn edit_defaults_and_revision_type_errors_keep_exact_safe_field_paths() {
     );
     assert!(!error.contains("secret-token"));
     assert!(!error.contains("private-file"));
-}
-
-#[test]
-fn context_search_selection_is_validated_before_execution_with_legacy_support() {
-    for arguments in [
-        json!({"project":"demo"}),
-        json!({"project":"demo","queries":[]}),
-        json!({"project":"demo","query":{"pattern":"x"},"queries":[{"pattern":"y"}]}),
-    ] {
-        assert!(ToolCall::from_tool_name("search_file_context", arguments)
-            .unwrap_err()
-            .contains("queries"));
-    }
-    for arguments in [
-        json!({"project":"demo","query":{"pattern":"x"}}),
-        json!({"project":"demo","queries":[{"pattern":"x"}]}),
-    ] {
-        ToolCall::from_tool_name("search_file_context", arguments).unwrap();
-    }
 }

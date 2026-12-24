@@ -5,7 +5,6 @@ fn project(name: &'static str, result: &mut ToolResult) {
     registry::ResultProjection::project(
         Box::new(execution::ExecutionProjection {
             tool_name: name,
-            validation_policy: ValidationSuccessPolicy::default(),
             default_execution_context: false,
         }),
         result,

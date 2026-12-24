@@ -113,7 +113,9 @@ impl ToolExposureConfig {
             McpSurface::Adaptive => client
                 .and_then(|client| client.adaptive)
                 .unwrap_or(self.adaptive),
-            McpSurface::Cli => client.and_then(|client| client.cli).unwrap_or(self.cli),
+            McpSurface::Cli | McpSurface::ZxczV1 => {
+                client.and_then(|client| client.cli).unwrap_or(self.cli)
+            }
         }
     }
 
@@ -180,17 +182,17 @@ impl ToolExposure {
         name: &str,
         stateless: bool,
     ) -> SuggestedToolCallRoute {
-        if !self.allows(name) || (surface == McpSurface::Cli && !super::cli::admits(name)) {
+        if !self.allows(name) || (surface.is_cli_like() && !super::cli::admits(name)) {
             return SuggestedToolCallRoute::Unavailable;
         }
-        if surface == McpSurface::Cli {
+        if surface.is_cli_like() {
             if super::cli::is_app_tool(name) {
                 SuggestedToolCallRoute::Unavailable
             } else if crate::model_surface::tool_requires_individual_host_review(name) {
                 // Opted-in reviewed operations need their own CLI callable too.
                 SuggestedToolCallRoute::Direct
             } else {
-                super::cli::suggested_route(name, stateless)
+                super::cli::suggested_route_for_surface(surface, name, stateless)
             }
         } else {
             super::tools::mcp_suggested_tool_call_route(name, stateless)
@@ -199,24 +201,17 @@ impl ToolExposure {
 
     pub(super) fn is_direct(self, surface: McpSurface, name: &str) -> bool {
         self.allows(name)
-            && if surface == McpSurface::Cli {
+            && if surface.is_cli_like() {
                 super::cli::admits(name)
-                    && (super::cli::is_direct(name)
+                    && (super::cli::is_direct_for_surface(surface, name)
                         || crate::model_surface::tool_requires_individual_host_review(name))
             } else {
                 crate::tool_runtime::tool_definition::is_adaptive_runtime_direct_tool(name)
             }
     }
 
-    pub(super) fn allows_resource(self, uri: &str) -> bool {
-        match uri {
-            super::app_registry::MCP_GOAL_PLAN_UI_RESOURCE_URI => self.goals,
-            super::app_registry::MCP_AGENT_CONTINUATION_UI_RESOURCE_URI => self.agent_continuation,
-            super::app_registry::MCP_JOB_TERMINAL_CONTINUATION_UI_RESOURCE_URI => {
-                self.job_continuation
-            }
-            _ => true,
-        }
+    pub(super) fn allows_resource(self, _uri: &str) -> bool {
+        true
     }
 
     pub(super) fn project_manifest(

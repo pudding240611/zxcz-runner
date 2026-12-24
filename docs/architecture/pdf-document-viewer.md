@@ -102,9 +102,7 @@ unchanged.
 
 Live dogfood also showed that Host tool-result wrapper shape is not stable
 enough to assume top-level `_meta`. Private metadata is normalized with the
-same wrapper policy as structured results. The evidence and rejected
-alternatives are recorded in
-[PDF document viewer dogfood](../experiments/pdf-document-viewer-dogfood.md).
+same wrapper policy as structured results.
 
 A final 1 MiB live probe after metadata normalization still stopped after the
 first ~1.4 MiB serialized tool response. The production App therefore uses a

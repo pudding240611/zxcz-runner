@@ -85,6 +85,7 @@ async fn git_log_parses_commits() {
                         limit: None,
                         skip: None,
                         session_id: None,
+                        first_parent: None,
                     },
                     Some(&bootstrap),
                 )
@@ -148,6 +149,7 @@ async fn git_log_limit_and_skip_returns_second_recent_and_truncated() {
                         limit: Some(1),
                         skip: Some(1),
                         session_id: None,
+                        first_parent: None,
                     },
                     Some(&bootstrap),
                 )
@@ -209,6 +211,7 @@ async fn run_git_log_page_with_stdout(
                         limit: Some(limit),
                         skip: Some(skip),
                         session_id: None,
+                        first_parent: None,
                     },
                     Some(&bootstrap),
                 )
@@ -265,7 +268,7 @@ async fn run_git_log_tool_call_with_stdout(
 async fn git_log_retained_tail_never_advertises_a_complete_or_continuable_page() {
     let record = |subject: &str| {
         format!(
-            "{}\u{1f}aaaaaaa\u{1f}\u{1f}Ada\u{1f}ada@example.com\u{1f}2026-06-30T00:00:00+00:00\u{1f}{subject}\u{1e}",
+            "{}\0aaaaaaa\0\0\0Ada\0ada@example.com\02026-06-30T00:00:00+00:00\0{subject}\0",
             "a".repeat(40)
         )
     };
@@ -273,7 +276,7 @@ async fn git_log_retained_tail_never_advertises_a_complete_or_continuable_page()
     // record's prefix but leaves a perfectly parseable older commit behind.
     let stdout = record(&"x".repeat(300 * 1024))
         + &record("older")
-        + &format!("__WEBCODEX_GIT_LOG_HEAD__={}\u{1e}", "a".repeat(40));
+        + &format!("__WEBCODEX_GIT_LOG_HEAD__={}\0", "a".repeat(40));
     let result = run_git_log_page_with_stdout("git-log-retained-tail", stdout, 2, 0).await;
     assert!(!result.success);
     assert_eq!(result.output["error_kind"], "source_incomplete");
@@ -435,6 +438,7 @@ async fn git_log_missing_exact_snapshot_fails_closed_without_head_fallback() {
                         limit: Some(2),
                         skip: Some(2),
                         session_id: None,
+                        first_parent: None,
                     },
                     Some(&bootstrap),
                 )
@@ -488,6 +492,7 @@ async fn git_log_unborn_repository_is_an_empty_final_page() {
                         limit: Some(20),
                         skip: Some(0),
                         session_id: None,
+                        first_parent: None,
                     },
                     Some(&bootstrap),
                 )
@@ -500,7 +505,7 @@ async fn git_log_unborn_repository_is_an_empty_final_page() {
         "git-log-unborn",
         &request.request_id,
         0,
-        "__WEBCODEX_GIT_LOG_HEAD__=unborn\u{1e}",
+        "__WEBCODEX_GIT_LOG_HEAD__=unborn\0",
         "",
     )
     .await;
@@ -530,6 +535,7 @@ async fn git_log_unknown_project_and_unknown_session_are_structured_errors() {
             limit: None,
             skip: None,
             session_id: None,
+            first_parent: None,
         })
         .await;
     assert!(!unknown_project.success);
@@ -542,6 +548,7 @@ async fn git_log_unknown_project_and_unknown_session_are_structured_errors() {
             limit: None,
             skip: None,
             session_id: Some("wc_sess_missing".to_string()),
+            first_parent: None,
         })
         .await;
     assert!(!unknown_session.success);
@@ -594,6 +601,7 @@ async fn git_log_read_only_session_allowed_and_recorded() {
                         limit: Some(1),
                         skip: Some(0),
                         session_id: Some(session_id),
+                        first_parent: None,
                     },
                     Some(&bootstrap),
                 )

@@ -73,10 +73,7 @@ async fn workbench_http_app_discovery_and_read_settings_calls() {
         .find(|tool| tool["name"] == "open_webcodex_workbench")
         .expect("launcher descriptor");
     assert_eq!(launcher["title"], "WebCodex");
-    assert_eq!(
-        launcher.pointer("/_meta/ui/resourceUri"),
-        Some(&json!(MCP_WORKBENCH_UI_RESOURCE_URI))
-    );
+    assert!(launcher.pointer("/_meta/ui/resourceUri").is_none());
 
     let runners = call(
         &service,

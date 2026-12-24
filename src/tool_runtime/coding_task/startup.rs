@@ -160,9 +160,9 @@ impl ToolRuntime {
         if let (Some(worktree), Some(session_project)) =
             (managed_worktree.as_mut(), resume_session_project.as_ref())
         {
-            let Some(project_id) = crate::tool_runtime::lsp_tools::runner_local_project_id(
-                &session_project.resolved_id,
-            ) else {
+            let Some(project_id) =
+                crate::tool_runtime::runner_local_project_id(&session_project.resolved_id)
+            else {
                 return session_project_mismatch_result(
                     resume_session_id
                         .as_deref()
@@ -299,9 +299,6 @@ impl ToolRuntime {
                 );
             }
         }
-        // LSP availability is advisory: observe it concurrently, but stop waiting
-        // when the mandatory startup observations finish.
-        let (startup_complete, startup_completed) = tokio::sync::oneshot::channel();
         let extension_discovery = async {
             if startup.include_extension_catalog {
                 Some(
@@ -331,31 +328,18 @@ impl ToolRuntime {
             )
             .await
         });
-        let mandatory = async {
-            let observations = futures_util::future::join3(
+        let ((project_instructions, repository_overview, extensions), runtime_status_result, git) =
+            futures_util::future::join3(
                 startup_context,
                 self.runtime_status(auth),
                 Box::pin(self.coding_startup_git_summary(&resolved.resolved_id)),
             )
             .await;
-            let _ = startup_complete.send(());
-            observations
-        };
-        let (
-            semantic_navigation,
-            ((project_instructions, repository_overview, extensions), runtime_status_result, git),
-        ) = futures_util::future::join(
-            self.probe_semantic_navigation_for_startup(&resolved, startup_completed),
-            mandatory,
-        )
-        .await;
-        let semantic_navigation = serde_json::to_value(semantic_navigation).unwrap_or_else(|_| {
-            json!({
-                "supported": false,
-                "available": Value::Null,
-                "status": "probe_failed",
-                "reason_code": "status_probe_failed",
-            })
+        let semantic_navigation = json!({
+            "supported": false,
+            "available": false,
+            "status": "unavailable",
+            "reason_code": "retired",
         });
         *bootstrap_context = Some(BootstrapContext {
             project: resolved.clone(),
@@ -595,39 +579,8 @@ impl ToolRuntime {
         instruction: &str,
     ) -> StartupExtensions {
         let relevance = super::super::surface::discovery::TaskRelevance::new(instruction);
-        let skills = self.startup_skills_catalog(project, auth, &relevance);
-        let plugins = async {
-            if auth.is_some_and(|auth| !auth.has_scope(crate::auth::SCOPE_PLUGIN_INSPECT)) {
-                return StartupPluginsCatalog::unavailable("plugin_inspect_scope_unavailable");
-            }
-            match self.project_plugin_catalog(project, auth).await {
-                Ok(catalog) => {
-                    let entries = catalog
-                        .entries
-                        .into_iter()
-                        .map(|entry| StartupPluginEntry {
-                            plugin: entry.plugin,
-                            name: entry.name,
-                            tool: entry.tool,
-                            title: entry.title,
-                            description: entry
-                                .description
-                                .as_deref()
-                                .map(bounded_extension_description),
-                            annotations: entry.annotations,
-                        })
-                        .collect();
-                    StartupPluginsCatalog::available_for_task(
-                        catalog.catalog_revision,
-                        catalog.total_count,
-                        entries,
-                        &relevance,
-                    )
-                }
-                Err(reason_code) => StartupPluginsCatalog::unavailable(reason_code),
-            }
-        };
-        let (skills, plugins) = futures_util::future::join(skills, plugins).await;
+        let skills = self.startup_skills_catalog(project, auth, &relevance).await;
+        let plugins = StartupPluginsCatalog::unavailable("plugin_gateway_retired");
         StartupExtensions { skills, plugins }
     }
 

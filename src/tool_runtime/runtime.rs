@@ -1,11 +1,8 @@
 use super::activity::{ActivityRecorder, NoopActivityRecorder};
-#[cfg(feature = "workspace-checkpoints")]
-use super::checkpoint;
 use super::observations::RuntimeObservations;
 use super::permissions::PermissionEvaluator;
 use super::runtime_info::RuntimeInfo;
 use super::sessions;
-use super::SessionShellRegistry;
 use crate::runner_http::RunnerRegistry;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -105,10 +102,6 @@ impl ValidationTerminalReconciliationTestHook {
 #[derive(Clone)]
 pub struct ToolRuntime {
     pub runner_registry: Arc<RunnerRegistry>,
-    pub(crate) mcp_gateway: Arc<crate::mcp_gateway::McpGatewayRuntime>,
-    pub(crate) plugin_gateway: Arc<crate::plugin_gateway::PluginGatewayRuntime>,
-    pub(crate) ssh_resource_gateway: Arc<crate::ssh_resource_gateway::SshResourceGatewayRuntime>,
-    pub(crate) coding_agent_runs: Arc<super::coding_agent::CodingAgentServerState>,
     pub runtime_info: Arc<RuntimeInfo>,
     /// Effective MCP Host timing/guidance policy for this runtime view. The
     /// shared deployment runtime uses the deployment policy; request-local MCP
@@ -122,14 +115,8 @@ pub struct ToolRuntime {
     pub(crate) deployment_mcp_host_policy: crate::mcp_host::McpHostRuntimePolicy,
     /// Immutable deployment recommendation/interaction snapshot; never admission.
     pub(crate) model_workflow_policy: crate::model_workflow::ModelWorkflowPolicy,
-    /// Immutable, operator-configured managed closeout requirements.
-    pub(crate) project_quality_policies: Arc<crate::project_quality_policy::ProjectQualityPolicies>,
 
-    #[cfg(feature = "workspace-checkpoints")]
-    pub(crate) checkpoint_store: checkpoint::CheckpointStore,
     pub(crate) sessions: sessions::SessionStore,
-    pub(crate) session_shells: SessionShellRegistry,
-    pub(crate) semantic_navigation_probe_timeout: Duration,
     pub(crate) repository_overview_probe_timeout: Duration,
     /// Retained read state is shared by clones; restart creates a new revision
     /// epoch and empty cache. View-local read deadlines deliberately stay below.
@@ -138,11 +125,6 @@ pub struct ToolRuntime {
     /// independent runtimes and restarts start with empty caches.
     pub(super) presentation: Arc<super::presentation::PresentationRuntime>,
     pub(crate) validation_sources: Arc<super::validation_source::ValidationSourceRegistry>,
-    /// Process-local Project mutation serialization used only by orchestration
-    /// frontends. Direct first-class mutations deliberately bypass this registry.
-    #[cfg(feature = "experimental-code-mode")]
-    pub(crate) orchestration_mutation_fences:
-        Arc<super::orchestration_host::OrchestrationMutationFenceRegistry>,
     /// One deadline shared by every item in a `read_files` batch.
     pub(crate) read_files_deadline: Duration,
     /// One deadline shared by every query in a `search_project_texts` batch.
@@ -223,41 +205,29 @@ pub struct ToolRuntime {
     pub(crate) job_ergonomics_salt: Arc<[u8; 16]>,
     /// Process-local, bounded, non-authoritative passive Job attention cursor.
     pub(crate) job_attention_cursor: Arc<super::job_attention::JobAttentionCursor>,
+    /// Fallback execution-admission store used only when `project_reference_db` is absent
+    /// (memory-only tests) and per-key async serialization locks.
+    pub(crate) execution_admissions_fallback:
+        Arc<super::execution_admissions::InMemoryExecutionAdmissions>,
 }
 
 impl ToolRuntime {
     pub fn new(runner_registry: Arc<RunnerRegistry>, runtime_info: Arc<RuntimeInfo>) -> Self {
         Self {
             runner_registry,
-            mcp_gateway: Arc::new(crate::mcp_gateway::McpGatewayRuntime::default()),
-            plugin_gateway: Arc::new(crate::plugin_gateway::PluginGatewayRuntime::default()),
-            ssh_resource_gateway: Arc::new(
-                crate::ssh_resource_gateway::SshResourceGatewayRuntime::default(),
-            ),
-            coding_agent_runs: Arc::new(super::coding_agent::CodingAgentServerState::default()),
             runtime_info,
             mcp_host_policy: crate::mcp_host::McpHostRuntimePolicy::default(),
             mcp_host_profile_source: crate::mcp_host::McpHostPolicySource::Deployment,
             deployment_mcp_host_policy: crate::mcp_host::McpHostRuntimePolicy::default(),
             model_workflow_policy: crate::model_workflow::ModelWorkflowPolicy::default(),
-            project_quality_policies: Arc::default(),
 
-            #[cfg(feature = "workspace-checkpoints")]
-            checkpoint_store: checkpoint::CheckpointStore::default(),
             sessions: sessions::SessionStore::default(),
-            session_shells: SessionShellRegistry::default(),
-            semantic_navigation_probe_timeout:
-                super::semantic_navigation::DEFAULT_SEMANTIC_NAVIGATION_PROBE_TIMEOUT,
             repository_overview_probe_timeout:
                 super::coding_task::DEFAULT_REPOSITORY_OVERVIEW_PROBE_TIMEOUT,
             reads: Arc::default(),
             presentation: Arc::default(),
             validation_sources: Arc::new(
                 super::validation_source::ValidationSourceRegistry::default(),
-            ),
-            #[cfg(feature = "experimental-code-mode")]
-            orchestration_mutation_fences: Arc::new(
-                super::orchestration_host::OrchestrationMutationFenceRegistry::default(),
             ),
             read_files_deadline: super::read_files::DEFAULT_READ_FILES_DEADLINE,
             search_project_texts_deadline:
@@ -293,20 +263,15 @@ impl ToolRuntime {
             ),
             job_ergonomics_salt: Arc::new(*uuid::Uuid::new_v4().as_bytes()),
             job_attention_cursor: Arc::new(super::job_attention::JobAttentionCursor::default()),
+            execution_admissions_fallback: Arc::new(
+                super::execution_admissions::InMemoryExecutionAdmissions::default(),
+            ),
         }
     }
 
     /// Attach a durable workspace-activity recorder (server wiring).
     pub fn with_activity_recorder(mut self, recorder: Arc<dyn ActivityRecorder>) -> Self {
         self.activity = recorder;
-        self
-    }
-
-    pub(crate) fn with_project_quality_policies(
-        mut self,
-        policies: crate::project_quality_policy::ProjectQualityPolicies,
-    ) -> Self {
-        self.project_quality_policies = Arc::new(policies);
         self
     }
 
@@ -475,12 +440,6 @@ impl ToolRuntime {
             limit,
             sessions::console_validation_hooks(),
         )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_semantic_navigation_probe_timeout(mut self, timeout: Duration) -> Self {
-        self.semantic_navigation_probe_timeout = timeout;
-        self
     }
 
     #[cfg(test)]

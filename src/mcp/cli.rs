@@ -6,7 +6,7 @@ use crate::tool_runtime::tool_definition::is_model_visible_tool_name;
 use serde_json::{json, Value};
 
 mod text;
-pub(super) use text::project_response;
+pub(super) use text::{project_response, project_response_for_zxcz_v1};
 
 // A small coding surface; other admitted tools retain exact-manifest + gateway
 // discovery. Every entry must be an ordinary model-visible canonical tool.
@@ -18,6 +18,23 @@ pub(super) const DIRECT_TOOLS: &[&str] = &[
     "observe_jobs",
     "stop_job",
     "read_tool_manifest",
+];
+
+// Additional direct tools exposed on the zxcz-v1 structured protocol surface so
+// zxcz-code calls them directly without call_runtime_tool wrapping.
+pub(super) const ZXCZ_V1_EXTRA_DIRECT_TOOLS: &[&str] = &[
+    "list_project_files",
+    "read_project_overview",
+    "get_git_status",
+    "write_project_file",
+    "apply_patch",
+    "run_process",
+    "list_jobs",
+    "fence_execution_requests",
+    "review_changes",
+    "read_workspace_changes",
+    "read_git_log",
+    "read_git_blob",
 ];
 
 pub(super) const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 600;
@@ -35,6 +52,21 @@ pub(super) fn is_direct(name: &str) -> bool {
     (DIRECT_TOOLS.contains(&name) || name == "list_projects") && is_model_visible_tool_name(name)
 }
 
+pub(super) fn is_direct_for_surface(
+    surface: super::request_policy::McpSurface,
+    name: &str,
+) -> bool {
+    match surface {
+        super::request_policy::McpSurface::ZxczV1 => {
+            (DIRECT_TOOLS.contains(&name)
+                || ZXCZ_V1_EXTRA_DIRECT_TOOLS.contains(&name)
+                || name == "list_projects")
+                && is_model_visible_tool_name(name)
+        }
+        _ => is_direct(name),
+    }
+}
+
 pub(super) fn is_app_tool(name: &str) -> bool {
     webcodex_tool_contracts::lookup_tool_definition(name)
         .is_some_and(|definition| definition.presents_app())
@@ -44,14 +76,6 @@ pub(super) fn is_app_tool(name: &str) -> bool {
 /// recovery routes. Categories belong to the canonical registry; no new authority.
 pub(super) fn admits(name: &str) -> bool {
     use webcodex_tool_contracts::tool_definition::*;
-    // These named protocol adapters own action-dependent schemas/authority and
-    // are deliberately outside the ToolDefinition registry.
-    if matches!(
-        name,
-        crate::mcp_gateway::MCP_TOOL_NAME | crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME
-    ) {
-        return true;
-    }
     let Some(definition) = webcodex_tool_contracts::lookup_tool_definition(name) else {
         return false;
     };
@@ -94,9 +118,17 @@ pub(super) fn coding_catalog_entry(name: &str) -> bool {
 }
 
 pub(super) fn suggested_route(name: &str, stateless: bool) -> SuggestedToolCallRoute {
+    suggested_route_for_surface(super::request_policy::McpSurface::Cli, name, stateless)
+}
+
+pub(super) fn suggested_route_for_surface(
+    surface: super::request_policy::McpSurface,
+    name: &str,
+    stateless: bool,
+) -> SuggestedToolCallRoute {
     if !admits(name) || crate::model_surface::tool_requires_individual_host_review(name) {
         SuggestedToolCallRoute::Unavailable
-    } else if is_direct(name) {
+    } else if is_direct_for_surface(surface, name) {
         SuggestedToolCallRoute::Direct
     } else {
         match super::tools::mcp_suggested_tool_call_route(name, stateless) {
@@ -127,14 +159,29 @@ pub(super) fn tools_list(auth: Option<&AuthContext>, default_project: bool) -> V
     tools_list_with_exposure(auth, default_project, Default::default())
 }
 
+#[cfg(test)]
 pub(super) fn tools_list_with_exposure(
     auth: Option<&AuthContext>,
     default_project: bool,
     exposure: super::tool_exposure::ToolExposure,
 ) -> Value {
+    tools_list_with_exposure_for_surface(
+        auth,
+        default_project,
+        exposure,
+        super::request_policy::McpSurface::Cli,
+    )
+}
+
+pub(super) fn tools_list_with_exposure_for_surface(
+    auth: Option<&AuthContext>,
+    default_project: bool,
+    exposure: super::tool_exposure::ToolExposure,
+    surface: super::request_policy::McpSurface,
+) -> Value {
     let specs = webcodex_tool_contracts::registry::registered_tool_descriptors()
         .into_iter()
-        .filter(|spec| exposure.is_direct(super::request_policy::McpSurface::Cli, &spec.name))
+        .filter(|spec| exposure.is_direct(surface, &spec.name))
         .filter(|spec| !default_project || spec.name != "list_projects")
         .collect();
     let mut tools: Vec<Value> = super::tools::filter_descriptors_for_oauth(specs, auth)

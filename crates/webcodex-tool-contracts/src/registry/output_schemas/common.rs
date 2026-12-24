@@ -136,16 +136,6 @@ pub(super) fn session_lifecycle_schema(description: &str) -> Value {
     })
 }
 
-#[cfg(feature = "workspace-checkpoints")]
-pub(super) fn checkpoint_validation_schema(description: &str) -> Value {
-    input_property_schema_for_tool("create_workspace_checkpoint", "validation", description)
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-pub(super) fn checkpoint_labels_schema(description: &str) -> Value {
-    input_property_schema_for_tool("create_workspace_checkpoint", "labels", description)
-}
-
 pub fn continuation_semantics_schema(
     kind: ContinuationKind,
     carrier: ContinuationCarrier,
@@ -615,9 +605,80 @@ pub fn recovery_kind_schema() -> Value {
     })
 }
 
+fn cargo_test_diagnostics_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "available": schema_type(
+                "boolean",
+                "True when a test result summary or at least one safe failed test name was parsed.",
+            ),
+            "parser": {
+                "type": "string",
+                "enum": ["structured_validation_parser"],
+                "description": "Stable structured validation parser v3 identifier."
+            },
+            "reason": nullable_schema(
+                "string",
+                "Why diagnostics are unavailable, when available is false.",
+            ),
+            "diagnostic_count": nullable_schema(
+                "integer",
+                "Prefer test_summary.failed; otherwise the number of safely captured failed test names.",
+            ),
+            "diagnostics": {
+                "type": "array",
+                "maxItems": 20,
+                "items": cargo_diagnostic_schema(),
+                "description": "Bounded sorted, deduplicated compiler diagnostics when the validation parser provides them."
+            },
+            "returned_diagnostic_count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 20
+            },
+            "diagnostics_truncated": schema_type(
+                "boolean",
+                "True when the diagnostic list or captured validation excerpt is incomplete.",
+            ),
+            "invalid_diagnostics_omitted": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Diagnostic headers omitted because they could not be represented safely."
+            },
+            "test_summary": {
+                "type": "object",
+                "description": "Aggregated structured test result summary counts from bounded validation evidence.",
+                "properties": {
+                    "passed": nullable_schema("integer", "Aggregated passed test count."),
+                    "failed": nullable_schema("integer", "Aggregated failed test count."),
+                    "ignored": nullable_schema("integer", "Aggregated ignored test count."),
+                },
+                "additionalProperties": false,
+            },
+            "failed_test_details": {
+                "type": "array",
+                "maxItems": 20,
+                "items": failed_test_detail_schema(),
+                "description": "Up to 20 unique failed-test details in deterministic first-seen order. Conservative assertion, panic, or unknown evidence without payload bodies."
+            },
+            "failed_test_details_truncated": schema_type(
+                "boolean",
+                "True when more than 20 unique safe names were seen, or the bounded excerpt was truncated and the aggregated summary failed count exceeds captured details.",
+            ),
+            "truncated": schema_type(
+                "boolean",
+                "Whether the parsed stdout_tail and/or stderr_tail input was truncated.",
+            ),
+        },
+        "additionalProperties": false,
+    })
+}
+
 fn passive_failure_diagnostics_schema() -> Value {
     use webcodex_core::validation_evidence::{PASSIVE_MAX_DIAGNOSTICS, PASSIVE_MAX_FAILED_TESTS};
-    let mut schema = super::testing::cargo_test_diagnostics_schema(
+    let mut schema = cargo_test_diagnostics_schema(
         "Safe parser evidence, at most 8 KiB. For missing/truncated evidence use observe_jobs.",
     );
     let fields = schema["properties"].as_object_mut().unwrap();

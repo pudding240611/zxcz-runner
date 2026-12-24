@@ -16,7 +16,7 @@ Server API 完成。
 
 `webcodex --help` 会列出顶层命名空间。下面按命名空间说明各自的用途。本文是完整 CLI reference，不要求普通用户在第一次成功使用前理解所有命令、凭据或内部配置字段。
 
-日常使用推荐按[完整使用指南](PERSONAL_SETUP.zh-CN.md)建立普通 Server + Runner。`webcodex share` 则是 Linux、macOS、Windows 上用于**临时试用/分享一个项目**的显式入口；它会为本次前台运行准备临时项目环境、Server、Runner 和可选 Tunnel，退出即结束。Linux/macOS 在交互式 Git checkout 中运行裸 `webcodex` 自动进入 `share`，也只是这个临时试用的 convenience shortcut。
+日常使用推荐建立普通 Server + Runner（参见 [部署指南](DEPLOYMENT.zh-CN.md)）。`webcodex share` 则是 Linux、macOS、Windows 上用于**临时试用/分享一个项目**的显式入口；它会为本次前台运行准备临时项目环境、Server、Runner 和可选 Tunnel，退出即结束。Linux/macOS 在交互式 Git checkout 中运行裸 `webcodex` 自动进入 `share`，也只是这个临时试用的 convenience shortcut。
 
 ## 命令总览
 
@@ -28,9 +28,7 @@ Server API 完成。
 配置过程不会安装 standalone Tunnel 服务，也不会暗中重启正在工作的 Server。同机用户/Runner
 凭据由内部生成，无需手动 pairing。Linux 退出登录后的持续运行取决于 linger；macOS
 LaunchAgent 与 Windows 用户计划任务需要该用户保持登录。旧服务不会被自动接管。
-[生命周期与兼容边界](implementation/personal-environment-lifecycle.md)。
-
-`webcodex environment` 与 Desktop 调用同一配置核心。该命名空间配置本机持久环境；原有项目级 `webcodex setup` 含义保持不变。安装包供应与原生验收状态见[统一安装指南](unified-installation.zh-CN.md)和[部署验收清单](unified-deployment-validation.md)。
+`webcodex environment` 配置本机持久环境；原有项目级 `webcodex setup` 含义保持不变。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -335,7 +333,7 @@ WebCodex 把 bootstrap 管理、账号接入、runtime API 访问与 Runner 连�
 
 ## 常用示例
 
-日常完整使用：先按[完整使用指南](PERSONAL_SETUP.zh-CN.md)启动普通 Server，再在项目机器上完成一次性登录并启动 Runner：
+日常完整使用：先启动普通 Server（参见 [部署指南](DEPLOYMENT.zh-CN.md)），再在项目机器上完成一次性登录并启动 Runner：
 
 ```bash
 webcodex login https://your-server.example --code <wc_pair_...> \

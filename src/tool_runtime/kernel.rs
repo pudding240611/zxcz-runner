@@ -77,6 +77,9 @@ pub(crate) struct ToolProtocolCapabilities {
     /// Caller owns workflow/context. Skip optional continuity enrichment; never
     /// changes authorization, canonical evidence, execution or Job recovery.
     pub(crate) execution_only: bool,
+    /// Preserve the pre-sparsification canonical ToolResult alongside the
+    /// model-projected result for structured protocol surfaces (e.g. zxcz-v1).
+    pub(crate) preserve_canonical_result: bool,
     /// Explicit model-facing control wrapper support; internal/App calls default off.
     pub(crate) control_sidecars: bool,
     pub(crate) context_sidecar: bool,
@@ -119,6 +122,9 @@ pub(crate) enum ToolCallErrorStatus {
 pub(crate) struct ToolCallOutcome {
     pub(crate) success: bool,
     pub(crate) result: Option<ToolResult>,
+    /// Pre-sparsification canonical ToolResult captured when requested by
+    /// `ToolProtocolCapabilities::preserve_canonical_result`.
+    pub(crate) canonical_result: Option<ToolResult>,
     pub(crate) error_status: Option<ToolCallErrorStatus>,
     pub(crate) project: Option<String>,
     pub(crate) model_ergonomics: Option<ModelErgonomicsCompletion>,
@@ -128,7 +134,7 @@ pub(crate) struct ToolCallOutcome {
     /// Canonical pre-model-projection state-change truth for request-local
     /// internal effect accounting. This is never serialized into ToolResult and
     /// carries no authorization, source-fence, or replay authority.
-    #[cfg_attr(not(feature = "experimental-code-mode"), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) canonical_state_changed: Option<bool>,
     /// Trusted internal Window/Workflow Session correlation evidence. This is
     /// adapter metadata only and is never part of the public ToolResult.
@@ -154,6 +160,7 @@ impl ToolCallOutcome {
         Self {
             success: false,
             result: None,
+            canonical_result: None,
             error_status: None,
             project: None,
             model_ergonomics: None,
@@ -177,6 +184,7 @@ fn session_selector_failure(error: super::SessionSelectorError) -> ToolCallOutco
             result: Some(session_context::session_retention_expired_result(
                 &session_id,
             )),
+            canonical_result: None,
             error_status: None,
             project: None,
             model_ergonomics: None,
@@ -188,24 +196,6 @@ fn session_selector_failure(error: super::SessionSelectorError) -> ToolCallOutco
 }
 
 impl ToolRuntime {
-    #[cfg(feature = "experimental-code-mode")]
-    pub(crate) fn call_tool_with_context_and_return_timing<'a>(
-        &'a self,
-        request: ToolCallRequest,
-        context: ToolCallContext<'a>,
-        return_timing: super::return_timing::ToolReturnTimingPolicy,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolCallOutcome> + Send + 'a>> {
-        Box::pin(async move {
-            self.call_tool_with_invocation_metadata_and_return_timing(
-                request,
-                context,
-                ToolInvocationMetadata::default(),
-                ToolProtocolCapabilities::default(),
-                return_timing,
-            )
-            .await
-        })
-    }
 
     pub(crate) fn call_tool_with_context<'a>(
         &'a self,
@@ -243,6 +233,7 @@ impl ToolRuntime {
             context,
             ToolProtocolCapabilities {
                 execution_only: false,
+                preserve_canonical_result: false,
                 context_sidecar: context_sidecar_capable,
                 control_sidecars: false,
                 skill_runtime: context_sidecar_capable,
@@ -543,6 +534,7 @@ impl ToolRuntime {
         // canonical audit capture, required receipts, and one-shot model projection.
         let postprocess::PostRecordResult {
             result,
+            canonical_result,
             canonical_audit_output,
         } = postprocess::PostRecordResponse {
             compact_execution: invocation_metadata.compact_execution,
@@ -560,6 +552,7 @@ impl ToolRuntime {
         ToolCallOutcome {
             success: result.success,
             result: Some(result),
+            canonical_result,
             error_status: None,
             project,
             model_ergonomics: None,
@@ -886,55 +879,6 @@ mod tests {
     }
 
     #[test]
-    fn coding_agent_tools_require_independent_execution_scope() {
-        for insufficient in [
-            oauth(&["project:write"]),
-            oauth(&["job:run"]),
-            oauth(&["mcp:local"]),
-            oauth(&["project:write", "job:run", "mcp:local"]),
-        ] {
-            for tool in [
-                "start_coding_agent",
-                "observe_coding_agent",
-                "cancel_coding_agent",
-            ] {
-                assert_eq!(
-                    check_runtime_tool_scope(Some(&insufficient), tool),
-                    Err(ToolCallErrorStatus::InsufficientScope {
-                        required_scope: Some(crate::auth::SCOPE_CODING_AGENT_RUN),
-                        description: "missing required scope: coding_agent:run".to_string(),
-                    }),
-                    "{tool} must not inherit project/job/MCP authority"
-                );
-            }
-        }
-        let run_only = oauth(&["coding_agent:run"]);
-        assert_eq!(
-            check_runtime_tool_scope(Some(&run_only), "start_coding_agent"),
-            Err(ToolCallErrorStatus::InsufficientScope {
-                required_scope: Some(crate::auth::SCOPE_PROJECT_WRITE),
-                description: "missing required scope: project:write".to_string(),
-            })
-        );
-        for tool in [
-            "observe_coding_agent",
-            "cancel_coding_agent",
-            "diagnose_coding_agent",
-        ] {
-            assert_eq!(
-                check_runtime_tool_scope(Some(&run_only), tool),
-                Ok(()),
-                "{tool}"
-            );
-        }
-        let start_allowed = oauth(&["coding_agent:run", "project:write"]);
-        assert_eq!(
-            check_runtime_tool_scope(Some(&start_allowed), "start_coding_agent"),
-            Ok(())
-        );
-    }
-
-    #[test]
     fn agent_task_coding_run_tools_require_task_and_execution_authority() {
         let communication_only = oauth(&["communication:read", "communication:manage"]);
         for tool in [
@@ -981,50 +925,6 @@ mod tests {
         ]);
         assert_eq!(
             check_runtime_tool_scope(Some(&start_allowed), "start_agent_task_coding_run"),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn computer_gateway_outer_scopes_are_minimal_and_action_neutral() {
-        assert_eq!(check_runtime_tool_scope(None, "control_computer"), Ok(()));
-        assert!(check_runtime_tool_scope(None, "plugin_tool").is_err());
-
-        let denied = oauth(&["runtime:read", "project:read"]);
-        assert!(check_runtime_tool_scope(Some(&denied), "observe_computer").is_err());
-        assert!(check_runtime_tool_scope(Some(&denied), "control_computer").is_err());
-
-        let observe = oauth(&["computer:read"]);
-        assert_eq!(
-            check_runtime_tool_scope(Some(&observe), "observe_computer"),
-            Ok(())
-        );
-        assert!(check_runtime_tool_scope(Some(&observe), "control_computer").is_err());
-
-        let control = oauth(&["computer:control"]);
-        assert_eq!(
-            check_runtime_tool_scope(Some(&control), "control_computer"),
-            Ok(())
-        );
-        assert!(check_runtime_tool_scope(Some(&control), "observe_computer").is_err());
-
-        let launch = oauth(&["computer:launch"]);
-        assert_eq!(
-            check_runtime_tool_scope(Some(&launch), "control_computer"),
-            Ok(())
-        );
-        assert!(check_runtime_tool_scope(Some(&launch), "observe_computer").is_err());
-    }
-
-    #[test]
-    fn computer_save_snapshot_requires_project_write_and_computer_read() {
-        let read_only = oauth(&["computer:read"]);
-        assert!(check_runtime_tool_scope(Some(&read_only), "save_computer_snapshot").is_err());
-        let write_only = oauth(&["project:write"]);
-        assert!(check_runtime_tool_scope(Some(&write_only), "save_computer_snapshot").is_err());
-        let both = oauth(&["project:write", "computer:read"]);
-        assert_eq!(
-            check_runtime_tool_scope(Some(&both), "save_computer_snapshot"),
             Ok(())
         );
     }

@@ -30,11 +30,15 @@ fn git_read_commands_are_non_mutating_and_log_is_bounded() {
 
 #[test]
 fn git_log_parser_splits_commits_refs_and_truncation() {
-    let stdout = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{1f}aaaaaaa\u{1f}HEAD -> main, tag: v1\u{1f}Ada\u{1f}ada@example.com\u{1f}2026-06-30T00:00:00+00:00\u{1f}newest\u{1e}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u{1f}bbbbbbb\u{1f}\u{1f}Ben\u{1f}ben@example.com\u{1f}2026-06-29T00:00:00+00:00\u{1f}older\u{1e}";
+    let stdout = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0aaaaaaa\0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\0HEAD -> main, tag: v1\0Ada\0ada@example.com\02026-06-30T00:00:00+00:00\0newest\0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\0bbbbbbb\0\0\0Ben\0ben@example.com\02026-06-29T00:00:00+00:00\0older\0";
     let (commits, truncated) = parse_git_log_commits(stdout, 1).unwrap();
     assert!(truncated);
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0]["short_hash"], "aaaaaaa");
+    assert_eq!(
+        commits[0]["parents"],
+        json!(["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+    );
     assert_eq!(commits[0]["subject"], "newest");
     assert_eq!(commits[0]["refs"], json!(["HEAD", "main", "v1"]));
 
@@ -45,8 +49,8 @@ fn git_log_parser_splits_commits_refs_and_truncation() {
     ] {
         assert!(parse_git_log_commits(&format!("{marker}{stdout}"), 1).is_err());
     }
-    assert!(parse_git_log_commits(stdout.trim_end_matches('\u{1e}'), 1).is_err());
-    assert!(parse_git_log_commits("partial record\u{1e}", 1).is_err());
+    assert!(parse_git_log_commits(stdout.trim_end_matches('\0'), 1).is_err());
+    assert!(parse_git_log_commits("partial record\0", 1).is_err());
 }
 
 fn write_git_review_fixture_file(root: &Path, path: &str, content: &str) {
@@ -899,156 +903,6 @@ async fn git_review_summary_structures_non_git_no_merge_base_and_unborn_head() {
     assert_eq!(result.output["stats"]["files_changed"], 0);
 }
 
-#[test]
-fn git_review_summary_tool_schema_metadata_and_oauth_are_read_only() {
-    use crate::auth::scopes::{oauth_scope_policy_for_runtime_tool, OAuthToolScopePolicy};
-    use crate::auth::SCOPE_PROJECT_READ;
-    use crate::tool_runtime::metadata::{lookup_tool_metadata, ToolRisk};
-    let base = "a".repeat(40);
-    let head = "b".repeat(40);
-    let call = ToolCall::from_tool_name(
-        "read_git_review_summary",
-        json!({
-            "project": SAMPLE_PROJECT,
-            "base_commit": base,
-            "head_commit": head,
-            "session_id": "wc_sess_review"
-        }),
-    )
-    .expect("read_git_review_summary should parse through generic ToolCall");
-    match call {
-        ToolCall::GitReviewSummary {
-            project,
-            base_commit,
-            head_commit,
-            session_id,
-        } => {
-            assert_eq!(project, SAMPLE_PROJECT);
-            assert_eq!(base_commit, "a".repeat(40));
-            assert_eq!(head_commit, "b".repeat(40));
-            assert_eq!(session_id.as_deref(), Some("wc_sess_review"));
-        }
-        other => panic!("expected read_git_review_summary, got {other:?}"),
-    }
-    let malformed_request_audit =
-        crate::tool_runtime::tool_audit::session_log_arguments_for_tool_request(
-            "read_git_review_summary",
-            &json!({
-                "project": SAMPLE_PROJECT,
-                "base_commit": "a".repeat(40),
-                "head_commit": "b".repeat(40),
-                "source_body": "must-not-persist"
-            }),
-        );
-    assert_eq!(malformed_request_audit, json!({}));
-    let request_audit = ToolCall::GitReviewSummary {
-        project: SAMPLE_PROJECT.to_string(),
-        base_commit: "a".repeat(40),
-        head_commit: "b".repeat(40),
-        session_id: None,
-    }
-    .session_log_arguments();
-    assert_eq!(request_audit["project"], SAMPLE_PROJECT);
-    assert_eq!(request_audit["base_commit"], "a".repeat(40));
-    assert_eq!(request_audit["head_commit"], "b".repeat(40));
-    assert_eq!(request_audit["base_commit_valid"], true);
-    assert_eq!(request_audit["head_commit_valid"], true);
-    let malformed = "source-like-invalid-value".repeat(1024);
-    let malformed_audit = crate::tool_runtime::tool_audit::session_log_arguments_for_tool_request(
-        "read_git_review_summary",
-        &json!({
-            "project": SAMPLE_PROJECT,
-            "base_commit": malformed,
-            "head_commit": "b".repeat(40)
-        }),
-    );
-    assert_eq!(malformed_audit["base_commit_valid"], false);
-    assert!(malformed_audit.get("base_commit").is_none());
-    assert_eq!(malformed_audit["head_commit_valid"], true);
-    let audit_text = serde_json::to_string(&malformed_audit).unwrap();
-    assert!(!audit_text.contains("source-like-invalid-value"));
-
-    let typed_malformed = ToolCall::GitReviewSummary {
-        project: SAMPLE_PROJECT.to_string(),
-        base_commit: "source-like-invalid-value".repeat(1024),
-        head_commit: "b".repeat(40),
-        session_id: None,
-    }
-    .session_log_arguments();
-    assert_eq!(typed_malformed["base_commit_valid"], false);
-    assert!(typed_malformed["base_commit"].is_null());
-    assert_eq!(typed_malformed["head_commit_valid"], true);
-    assert!(!serde_json::to_string(&typed_malformed)
-        .unwrap()
-        .contains("source-like-invalid-value"));
-    let definition =
-        crate::tool_runtime::tool_definition::lookup_tool_definition("read_git_review_summary")
-            .expect("read_git_review_summary definition");
-    assert_eq!(
-        definition.metadata.authority,
-        crate::tool_runtime::metadata::ToolAuthorityPolicy::Require(SCOPE_PROJECT_READ)
-    );
-    assert!(definition.visibility.is_model_visible());
-    let metadata =
-        lookup_tool_metadata("read_git_review_summary").expect("read_git_review_summary metadata");
-    assert_eq!(metadata.risk, ToolRisk::Read);
-    assert_eq!(
-        metadata.authority,
-        crate::tool_runtime::metadata::ToolAuthorityPolicy::Require(SCOPE_PROJECT_READ)
-    );
-    assert!(metadata.requires_project);
-    assert_eq!(
-        metadata.effect,
-        crate::tool_runtime::metadata::ToolEffect::Observe
-    );
-    assert!(!metadata.destructive);
-    assert_eq!(
-        oauth_scope_policy_for_runtime_tool("read_git_review_summary"),
-        OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ)
-    );
-    let specs = crate::tool_runtime::registered_tool_specs();
-    let spec = specs
-        .iter()
-        .find(|spec| spec.name == "read_git_review_summary")
-        .expect("read_git_review_summary public spec");
-    assert!(spec
-        .description
-        .contains("Summarize an exact committed Git range"));
-    assert!(spec
-        .description
-        .contains("Ordinary review uses review_changes"));
-    for field in ["base_commit", "head_commit"] {
-        assert_eq!(spec.input_schema["properties"][field]["minLength"], 40);
-        assert_eq!(spec.input_schema["properties"][field]["maxLength"], 40);
-        assert_eq!(
-            spec.input_schema["properties"][field]["pattern"],
-            "^[0-9A-Fa-f]{40}$"
-        );
-    }
-    let output = crate::tool_runtime::registry::output_schema_for_tool("read_git_review_summary");
-    let payload = &output["properties"]["output"];
-    for field in [
-        "scope",
-        "stats",
-        "file_classes",
-        "subsystems",
-        "signals",
-        "files",
-        "coverage",
-        "bounds",
-        "truncation",
-        "deterministic",
-        "llm_summary",
-        "truncated",
-        "warnings",
-    ] {
-        assert!(
-            payload["properties"].get(field).is_some(),
-            "missing output field {field}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn git_or_shell_tools_rejected_without_git_or_shell_capability() {
     let runtime = runtime_with_agent_project("oe");
@@ -1064,22 +918,14 @@ async fn git_or_shell_tools_rejected_without_git_or_shell_capability() {
     .await;
     let bootstrap = auth_context(None, true);
 
-    let calls = [
-        ToolCall::GitReviewSummary {
-            project: agent_test_project_id("oe"),
-            base_commit: "a".repeat(40),
-            head_commit: "b".repeat(40),
-            session_id: None,
-        },
-        ToolCall::ShowChanges {
-            project: agent_test_project_id("oe"),
-            session_id: None,
-            include_diff: None,
-            max_hunks: None,
-            max_hunk_lines: None,
-            session_event_limit: None,
-        },
-    ];
+    let calls = [ToolCall::ShowChanges {
+        project: agent_test_project_id("oe"),
+        session_id: None,
+        include_diff: None,
+        max_hunks: None,
+        max_hunk_lines: None,
+        session_event_limit: None,
+    }];
     for call in calls {
         let name = format!("{:?}", call);
         let result = runtime.dispatch_with_auth(call, Some(&bootstrap)).await;

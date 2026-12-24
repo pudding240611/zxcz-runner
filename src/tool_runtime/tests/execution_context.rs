@@ -78,6 +78,8 @@ async fn run_shell_inherits_session_context_and_explicit_arguments_override_it()
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -129,6 +131,8 @@ async fn run_shell_inherits_session_context_and_explicit_arguments_override_it()
                         cwd: Some("override".to_string()),
                         purpose: None,
                         shell: Some(ExecutionShell::Sh),
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -179,6 +183,8 @@ async fn run_shell_inherits_session_context_and_explicit_arguments_override_it()
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -241,6 +247,8 @@ async fn explicit_local_shell_fails_closed_on_older_runner_without_selector_capa
                 cwd: None,
                 purpose: None,
                 shell: Some(ExecutionShell::Bash),
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&auth),
         )
@@ -371,338 +379,6 @@ async fn outer_recorder_does_not_override_business_session_execution_context() {
 }
 
 #[tokio::test]
-async fn run_job_inherits_session_cwd_and_shell() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    let frontend = root.join("frontend");
-    std::fs::create_dir_all(&frontend).unwrap();
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    let capabilities = RunnerCapabilities {
-        async_shell_jobs: true,
-        explicit_shell_selection: true,
-        bash_login_shell: true,
-        ..Default::default()
-    };
-    register_agent_projects_for_auth(
-        &runtime,
-        "context-job",
-        &auth,
-        capabilities,
-        vec![registered_project("demo", &root.to_string_lossy())],
-    )
-    .await;
-    let project = "agent:context-job:demo".to_string();
-    let session = runtime
-        .sessions
-        .start_session_with_options(
-            sessions::SessionCreateOptions::new(
-                Some(project.clone()),
-                Some("job context".to_string()),
-                SessionMode::Normal,
-                sessions::SessionGuards::default(),
-            )
-            .with_execution_context(context(Some("frontend"), Some(ExecutionShell::Bash))),
-        )
-        .unwrap();
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project,
-                command: "pwd".to_string(),
-                session_id: Some(session.session_id),
-                timeout_secs: Some(30),
-                cwd: None,
-                purpose: None,
-                shell: None,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["cwd"], "frontend");
-    assert_eq!(result.output["shell"], "bash");
-    let request = wait_for_runner_request_for_client(&runtime, "context-job").await;
-    assert_eq!(request.kind, "start_job");
-    assert_eq!(
-        request.cwd.as_deref(),
-        Some(frontend.to_string_lossy().as_ref())
-    );
-    assert_eq!(request.command, "pwd");
-    assert_eq!(
-        request
-            .job_context
-            .as_ref()
-            .and_then(|context| context.shell.as_deref()),
-        Some("bash")
-    );
-}
-
-#[tokio::test]
-async fn session_ssh_resource_uses_remote_cwd_and_safe_agent_context_for_shell_and_jobs() {
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    let capabilities = RunnerCapabilities {
-        ssh_shell: true,
-        jobs: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        ..Default::default()
-    };
-    register_agent_projects_for_auth(
-        &runtime,
-        "context-ssh",
-        &auth,
-        capabilities,
-        vec![registered_project("demo", "/runner-local-project")],
-    )
-    .await;
-    let project = "agent:context-ssh:demo".to_string();
-    let session = runtime
-        .sessions
-        .start_session_with_options(
-            sessions::SessionCreateOptions::new(
-                Some(project.clone()),
-                Some("SSH context".to_string()),
-                SessionMode::Normal,
-                sessions::SessionGuards::default(),
-            )
-            .with_execution_context(ssh_context("tmp", Some("/remote/default"))),
-        )
-        .unwrap();
-
-    let shell_task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .dispatch_with_context(
-                    ToolCall::RunShell {
-                        login: false,
-                        project,
-                        command: "pwd".to_string(),
-                        session_id: Some(session_id),
-                        timeout_secs: Some(30),
-                        sync_wait_secs: None,
-                        cwd: Some("/remote/override".to_string()),
-                        purpose: None,
-                        shell: None,
-                    },
-                    DispatchContext::internal(Some(&auth), sessions::SessionTransport::Mcp, None),
-                )
-                .await
-        }
-    });
-    let shell_request = wait_for_runner_request_for_client(&runtime, "context-ssh").await;
-    assert_eq!(shell_request.cwd.as_deref(), Some("/remote/override"));
-    let shell_context = shell_request
-        .job_context
-        .as_ref()
-        .expect("SSH shell gets safe execution context");
-    assert_eq!(
-        shell_context.workflow_session_id.as_deref(),
-        Some(session.session_id.as_str())
-    );
-    assert_eq!(shell_context.ssh_resource.as_deref(), Some("tmp"));
-    assert!(shell_context.runtime_project_id.is_none());
-    complete_patch_agent_request_for_instance(
-        &runtime,
-        "context-ssh",
-        "inst-context-ssh",
-        &shell_request.request_id,
-        0,
-        "/remote/override\n",
-        "",
-    )
-    .await;
-    let shell_result = shell_task.await.unwrap();
-    assert!(shell_result.success, "{:?}", shell_result.error);
-    assert_eq!(shell_result.output["ssh_resource"], "tmp");
-    assert_eq!(shell_result.output["cwd"], "/remote/override");
-
-    let job = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.clone(),
-                command: "printf queued".to_string(),
-                session_id: Some(session.session_id.clone()),
-                timeout_secs: Some(30),
-                cwd: None,
-                purpose: None,
-                shell: None,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(job.success, "{:?}", job.error);
-    assert_eq!(job.output["ssh_resource"], "tmp");
-    assert_eq!(job.output["cwd"], "/remote/default");
-    let job_id = job.output["job_id"].as_str().unwrap().to_string();
-    let job_request = wait_for_runner_request_for_client(&runtime, "context-ssh").await;
-    assert_eq!(job_request.kind, "start_job");
-    assert_eq!(job_request.cwd.as_deref(), Some("/remote/default"));
-    assert_eq!(
-        job_request
-            .job_context
-            .as_ref()
-            .and_then(|context| context.ssh_resource.as_deref()),
-        Some("tmp")
-    );
-    let status = runtime
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(status.job.ssh_resource.as_deref(), Some("tmp"));
-    let log = runtime
-        .job_log_for_auth(job_id.clone(), None, Some(20), Some(&auth), None, None)
-        .await;
-    assert!(log.success, "{:?}", log.error);
-    assert_eq!(log.output["ssh_resource"], "tmp");
-    let stopped = runtime
-        .dispatch_with_auth(
-            ToolCall::StopJob {
-                project,
-                job_id,
-                session_id: Some(session.session_id),
-                confirm: true,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(stopped.success, "{:?}", stopped.error);
-}
-
-#[tokio::test]
-async fn session_ssh_resource_rejects_structured_cargo_before_direct_sync_start() {
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    let capabilities = RunnerCapabilities {
-        ssh_shell: true,
-        ..Default::default()
-    };
-    register_agent_projects_for_auth(
-        &runtime,
-        "context-ssh-cargo",
-        &auth,
-        capabilities,
-        vec![registered_project("demo", "/runner-local-project")],
-    )
-    .await;
-    let project = "agent:context-ssh-cargo:demo".to_string();
-    let session = runtime
-        .sessions
-        .start_session_with_options(
-            sessions::SessionCreateOptions::new(
-                Some(project.clone()),
-                Some("SSH cargo rejection".to_string()),
-                SessionMode::Normal,
-                sessions::SessionGuards::default(),
-            )
-            .with_execution_context(ssh_context("tmp", None)),
-        )
-        .unwrap();
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::CargoCheck {
-                project,
-                session_id: Some(session.session_id),
-                cwd: None,
-                all_targets: None,
-                all_features: None,
-                no_default_features: None,
-                features: None,
-                package: None,
-                packages: None,
-                timeout_secs: Some(30),
-                sync_wait_secs: None,
-            },
-            Some(&auth),
-        )
-        .await;
-
-    assert!(!result.success);
-    assert!(result
-        .error
-        .as_deref()
-        .is_some_and(|error| error.contains("ssh_resource_unsupported_for_request")));
-    assert!(
-        probe_agent_request_for_client(&runtime, "context-ssh-cargo")
-            .await
-            .is_none(),
-        "structured Cargo rejection must happen before the direct sync command starts"
-    );
-}
-
-#[tokio::test]
-async fn session_ssh_resource_rejects_mutating_cargo_fmt_before_start() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    let source = root.join("src/lib.rs");
-    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-    let original = "pub fn value()->i32{1}\n";
-    std::fs::write(&source, original).unwrap();
-
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    let capabilities = RunnerCapabilities {
-        ssh_shell: true,
-        ..Default::default()
-    };
-    register_agent_projects_for_auth(
-        &runtime,
-        "context-ssh-cargo-fmt",
-        &auth,
-        capabilities,
-        vec![registered_project("demo", root.to_string_lossy().as_ref())],
-    )
-    .await;
-    let project = "agent:context-ssh-cargo-fmt:demo".to_string();
-    let session = runtime
-        .sessions
-        .start_session_with_options(
-            sessions::SessionCreateOptions::new(
-                Some(project.clone()),
-                Some("SSH mutating cargo fmt rejection".to_string()),
-                SessionMode::Normal,
-                sessions::SessionGuards::default(),
-            )
-            .with_execution_context(ssh_context("tmp", None)),
-        )
-        .unwrap();
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::CargoFmt {
-                project,
-                session_id: Some(session.session_id),
-                cwd: None,
-                check: None,
-                timeout_secs: Some(30),
-                sync_wait_secs: None,
-            },
-            Some(&auth),
-        )
-        .await;
-
-    assert!(!result.success);
-    assert!(result
-        .error
-        .as_deref()
-        .is_some_and(|error| error.contains("ssh_resource_unsupported_for_request")));
-    assert!(
-        probe_agent_request_for_client(&runtime, "context-ssh-cargo-fmt")
-            .await
-            .is_none(),
-        "mutating cargo fmt rejection must happen before a Runner shell request starts"
-    );
-    assert_eq!(std::fs::read_to_string(source).unwrap(), original);
-}
-
-#[tokio::test]
 async fn session_ssh_resource_requires_runner_ssh_shell_capability() {
     let runtime = test_runtime();
     let auth = open_auth_context();
@@ -739,6 +415,8 @@ async fn session_ssh_resource_requires_runner_ssh_shell_capability() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&auth),
         )
@@ -805,6 +483,8 @@ async fn session_ssh_transport_failure_marks_remote_delivery_uncertain() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -887,6 +567,8 @@ async fn mismatch_and_invalid_context_fail_closed_without_root_fallback() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&auth),
         )
@@ -954,6 +636,8 @@ async fn nonexistent_inherited_cwd_is_not_retried_at_project_root() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )

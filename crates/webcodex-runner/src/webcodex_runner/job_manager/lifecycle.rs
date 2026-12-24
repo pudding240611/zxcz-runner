@@ -1,76 +1,13 @@
 //! Pure Job lifecycle and activity projections across execution boundaries.
 
 use super::*;
+
 pub(super) fn process_running_activity() -> ShellJobActivity {
     ShellJobActivity {
         state: ShellJobActivityState::Working,
         phase: ShellJobActivityPhase::ProcessRunning,
         source: ShellJobActivitySource::RunnerExecution,
     }
-}
-
-pub(super) fn validation_step_activity(step: &ShellJobValidationStep) -> ShellJobActivity {
-    let phase = match step.name.as_str() {
-        "format" => ShellJobActivityPhase::ValidationFormat,
-        "check" | "lint" => ShellJobActivityPhase::ValidationCheck,
-        "test" => ShellJobActivityPhase::ValidationTest,
-        _ => unreachable!("canonical validation step name"),
-    };
-    ShellJobActivity {
-        state: ShellJobActivityState::Working,
-        phase,
-        source: ShellJobActivitySource::ValidationPlan,
-    }
-}
-
-/// Recognize only a tiny bounded subset of Cargo's own stderr progress while a
-/// canonical structured Cargo validation step is running. Clear phase-boundary
-/// lines return to the step's canonical validation-plan activity so transient
-/// Cargo detail cannot remain sticky after that detail has ended. This is
-/// advisory activity provenance, not validation/completion evidence.
-pub(super) fn cargo_activity_from_stderr(
-    step: &ShellJobValidationStep,
-    stderr: &str,
-) -> Option<ShellJobActivity> {
-    if step.program != "cargo" || !step.is_canonical_project_step() {
-        return None;
-    }
-    let validation_activity = validation_step_activity(step);
-    let mut observed = None;
-    for line in stderr.lines() {
-        let line = line.trim_start();
-        let activity = if line.contains("Blocking waiting for file lock on build directory") {
-            ShellJobActivity {
-                state: ShellJobActivityState::Waiting,
-                phase: ShellJobActivityPhase::CargoWaitingForBuildLock,
-                source: ShellJobActivitySource::CargoOutput,
-            }
-        } else if line.starts_with("Compiling ") {
-            ShellJobActivity {
-                state: ShellJobActivityState::Working,
-                phase: ShellJobActivityPhase::CargoCompiling,
-                source: ShellJobActivitySource::CargoOutput,
-            }
-        } else if line.starts_with("Checking ") {
-            ShellJobActivity {
-                state: ShellJobActivityState::Working,
-                phase: ShellJobActivityPhase::CargoChecking,
-                source: ShellJobActivitySource::CargoOutput,
-            }
-        } else if line.starts_with("Finished ")
-            || (step.name == "test"
-                && (line.starts_with("Running unittests ")
-                    || line.starts_with("Running tests/")
-                    || line.starts_with("Running benches/")
-                    || line.starts_with("Doc-tests ")))
-        {
-            validation_activity
-        } else {
-            continue;
-        };
-        observed = Some(activity);
-    }
-    observed
 }
 
 pub(super) fn runner_job_is_terminal(status: &str) -> bool {
@@ -93,15 +30,6 @@ pub(super) fn job_prestart_lifecycle(
         | RunnerJobOperation::StartDetachedProcess(_)
         | RunnerJobOperation::StartScript(_)
         | RunnerJobOperation::StartSkillResource(_) => Some(ShellCommandExecutionState::NotStarted),
-        RunnerJobOperation::StartValidation(operation)
-            if operation
-                .context
-                .validation
-                .as_ref()
-                .is_some_and(|metadata| metadata.project_validation.is_some()) =>
-        {
-            Some(ShellCommandExecutionState::NotStarted)
-        }
         RunnerJobOperation::StartValidation(_) | RunnerJobOperation::Stop { .. } => None,
     }
 }
@@ -128,11 +56,8 @@ pub(crate) fn decode_failure_prestart_lifecycle(
 pub(super) fn post_spawn_interruption_lifecycle(
     operation: &RunnerJobOperation,
 ) -> Option<ShellCommandExecutionState> {
-    matches!(
-        operation,
-        RunnerJobOperation::StartShell(_) | RunnerJobOperation::StartInteractiveProcess(_)
-    )
-    .then_some(ShellCommandExecutionState::OutcomeUnknown)
+    matches!(operation, RunnerJobOperation::StartShell(_))
+        .then_some(ShellCommandExecutionState::OutcomeUnknown)
 }
 
 pub(super) fn post_spawn_interruption_reason(

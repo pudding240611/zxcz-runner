@@ -200,7 +200,6 @@ async fn lease_stale_instance_job_update_rejected() {
             shell_job_start_request("oe", "sleep 10", Some(10)),
             "tester".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -340,7 +339,6 @@ async fn lease_reconcile_disconnect_stale_instance_is_noop() {
             shell_job_start_request("oe", "sleep 10", Some(10)),
             "tester".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -362,7 +360,6 @@ async fn lease_reconcile_disconnect_stale_instance_is_noop() {
         .start_job(
             shell_job_start_request("oe", "sleep 10", Some(10)),
             "tester".to_string(),
-            None,
             None,
         )
         .await
@@ -488,229 +485,4 @@ async fn lease_register_rejects_empty_instance_id() {
         .await
         .unwrap_err();
     assert!(err.contains("agent_instance_id"), "error was: {err}");
-}
-
-#[tokio::test]
-async fn lease_replacement_transfers_exact_detached_inventory_to_new_instance() {
-    let registry = RunnerRegistry::default();
-    let capabilities = || RunnerCapabilities {
-        jobs: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        job_state_reconciliation: true,
-        coding_agent_runs: false,
-        structured_process_argv: true,
-        structured_execution_jobs: true,
-        detached_process_jobs: true,
-        ..Default::default()
-    };
-    registry
-        .register(current_runner_registration(RunnerRegisterRequest {
-            job_inventory: Some(crate::runner_protocol::ShellJobInventory {
-                active_complete: true,
-                jobs: Vec::new(),
-            }),
-            owner: Some("alice".to_string()),
-            ..runner_registration_request(
-                "oe".to_string(),
-                "inst-a".to_string(),
-                crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
-                capabilities(),
-            )
-        }))
-        .await
-        .unwrap();
-
-    let job = registry
-        .start_job(
-            JobStartRequest {
-                cwd: Some("/tmp".to_string()),
-                timeout_secs: 60,
-                context: JobStartContext {
-                    purpose: Some("test".to_string()),
-                    shell: Some("direct_argv".to_string()),
-                    ..Default::default()
-                },
-                ..JobStartRequest::new(
-                    "oe",
-                    JobStartExecution::DetachedProcess {
-                        process: crate::runner_protocol::ShellProcessArgv {
-                            executable: "/bin/sleep".to_string(),
-                            args: vec!["60".to_string()],
-                        },
-                        stdin: None,
-                        idempotency_key: "lease-detached-transfer".to_string(),
-                        validation_identity: None,
-                        validation_tool: None,
-                    },
-                )
-            },
-            "tester".to_string(),
-            None,
-            Some(&DetachedInitiatorIdentity::internal()),
-        )
-        .await
-        .unwrap();
-    let request = registry
-        .poll(RunnerPollRequest {
-            client_id: "oe".to_string(),
-            runner_instance_id: "inst-a".to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("detached start must dispatch to original instance");
-    assert_eq!(request.kind, "start_detached_process_job");
-    assert_eq!(request.job_id.as_deref(), Some(job.job_id.as_str()));
-
-    registry
-        .update_job(RunnerJobUpdateRequest {
-            client_id: "oe".to_string(),
-            runner_instance_id: "inst-a".to_string(),
-            job_id: job.job_id.clone(),
-            request_id: job.request_id.clone(),
-            update_seq: Some(1),
-            status: "running".to_string(),
-            stdout_chunk: None,
-            stderr_chunk: None,
-            log_snapshot: None,
-            exit_code: None,
-            duration_ms: None,
-            error: None,
-            command_execution_state: None,
-            validation_progress: None,
-            test_count_evidence: None,
-            format_mutation: None,
-            build_artifacts: None,
-            activity: None,
-            finished: false,
-        })
-        .await
-        .unwrap();
-
-    let snapshot = {
-        let inner = registry.inner.lock().await;
-        let record = inner.jobs_by_id.get(&job.job_id).unwrap();
-        crate::runner_protocol::ShellJobSnapshot {
-            job_id: record.job_id.clone(),
-            request_id: record.request_id.clone().unwrap(),
-            status: record.public_status().to_string(),
-            update_seq: record.last_update_seq,
-            created_at: record.created_at,
-            started_at: record.started_at,
-            ended_at: record.ended_at,
-            exit_code: record.exit_code,
-            duration_ms: record.duration_ms,
-            error: record.error.clone(),
-            command_execution_state: record.command_execution_state,
-            context: crate::runner_protocol::ShellJobContext {
-                runtime_project_id: record.project_id.clone(),
-                workflow_session_id: record.session_id.clone(),
-                ssh_resource: record.ssh_resource.clone(),
-                project_cwd: record.project_cwd.clone(),
-                cwd: record.cwd.clone(),
-                purpose: record.purpose.clone(),
-                shell: record.shell.clone(),
-                command_preview: record.command_preview.clone(),
-                validation_steps: record.validation_steps.clone(),
-                validation: record.validation.clone(),
-                structured_execution: record.structured_execution.clone(),
-            },
-            stdout: Default::default(),
-            stderr: Default::default(),
-            validation_progress: record.validation_progress.clone(),
-            test_count_evidence: record.test_count_evidence.clone(),
-            format_mutation: record.format_mutation,
-            build_artifacts: record.build_artifacts.clone(),
-            activity: record.activity,
-        }
-    };
-
-    registry
-        .set_last_seen_for_test("oe", chrono::Utc::now().timestamp() - 120)
-        .await;
-    let view = registry
-        .register(current_runner_registration(RunnerRegisterRequest {
-            job_inventory: Some(crate::runner_protocol::ShellJobInventory {
-                active_complete: true,
-                jobs: vec![snapshot.clone()],
-            }),
-            owner: Some("alice".to_string()),
-            ..runner_registration_request(
-                "oe".to_string(),
-                "inst-b".to_string(),
-                crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
-                capabilities(),
-            )
-        }))
-        .await
-        .expect("exact detached recovery inventory must transfer to replacement instance");
-    assert_eq!(view.runner_instance_id, "inst-b");
-
-    {
-        let inner = registry.inner.lock().await;
-        let record = inner.jobs_by_id.get(&job.job_id).unwrap();
-        assert_eq!(record.runner_instance_id, "inst-b");
-        assert_eq!(record.public_status(), "running");
-        assert_eq!(record.last_update_seq, snapshot.update_seq);
-        assert_eq!(
-            record.recovery.public_reason(),
-            Some("detached_instance_transfer")
-        );
-    }
-
-    let updated = registry
-        .update_job(RunnerJobUpdateRequest {
-            client_id: "oe".to_string(),
-            runner_instance_id: "inst-b".to_string(),
-            job_id: job.job_id.clone(),
-            request_id: job.request_id.clone(),
-            update_seq: Some(snapshot.update_seq + 1),
-            status: "running".to_string(),
-            stdout_chunk: Some("continued\n".to_string()),
-            stderr_chunk: None,
-            log_snapshot: None,
-            exit_code: None,
-            duration_ms: None,
-            error: None,
-            command_execution_state: None,
-            validation_progress: None,
-            test_count_evidence: None,
-            format_mutation: None,
-            build_artifacts: None,
-            activity: None,
-            finished: false,
-        })
-        .await
-        .expect("replacement instance must own subsequent detached updates");
-    assert_eq!(updated.status, "running");
-
-    let stale = registry
-        .update_job(RunnerJobUpdateRequest {
-            client_id: "oe".to_string(),
-            runner_instance_id: "inst-a".to_string(),
-            job_id: job.job_id.clone(),
-            request_id: job.request_id.clone(),
-            update_seq: Some(snapshot.update_seq + 2),
-            status: "running".to_string(),
-            stdout_chunk: None,
-            stderr_chunk: None,
-            log_snapshot: None,
-            exit_code: None,
-            duration_ms: None,
-            error: None,
-            command_execution_state: None,
-            validation_progress: None,
-            test_count_evidence: None,
-            format_mutation: None,
-            build_artifacts: None,
-            activity: None,
-            finished: false,
-        })
-        .await
-        .unwrap_err();
-    assert!(
-        stale.contains("no longer the active instance")
-            || stale.contains("replaced runner instance"),
-        "stale instance must remain fenced: {stale}"
-    );
 }

@@ -4,12 +4,7 @@
 //! query (the Registry refreshes matching public Jobs), not the passive snapshot
 //! reader used by Work Result/attention. Callers still own endpoint scope checks;
 //! Registry visibility is applied before filters, ordering and limits.
-use super::jobs::{
-    agent_log_stream_incomplete, annotate_project_validation, validation_job_result_with_policy,
-    JobValidationResult,
-};
 use crate::auth::AuthContext;
-use serde_json::json;
 use webcodex_core::runner_protocol::ShellJobInfo;
 use webcodex_core::workflow_session_contract::is_validation_like_execution_purpose;
 
@@ -50,15 +45,13 @@ fn normalize_filter<'a>(
 }
 
 /// Not serializable: callers project their own allowlist instead of exposing
-/// private Job metadata. The validation verdict remains typed until projection.
+/// private Job metadata.
 pub(super) struct JobStatusObservation {
     pub(super) job: ShellJobInfo,
-    pub(super) validation: Option<JobValidationResult>,
 }
 
 impl ToolRuntime {
-    /// Refresh the same caller-visible Job and its bounded validation evidence.
-    /// Tool output formatting is downstream; reconciliation consumes typed facts.
+    /// Refresh the same caller-visible Job.
     pub(super) async fn query_job_status_for_auth(
         &self,
         job_id: &str,
@@ -71,76 +64,7 @@ impl ToolRuntime {
                 job_id,
             )
             .await?;
-        let status = job.status.as_str();
-        let validation_metadata = job.validation.as_ref();
-        let tool = validation_metadata.map(|metadata| metadata.adapter.as_str());
-        let kind = validation_metadata.map(|metadata| metadata.kind.as_str());
-        if tool.is_some() {
-            let logs = self
-                .runner_registry
-                .job_log_for_auth(
-                    crate::runner_http::runner_access_from_auth(auth).as_ref(),
-                    job_id,
-                    None,
-                    None,
-                    Some(500),
-                    None,
-                    None,
-                )
-                .await;
-            let (stdout, stderr, truncated) = match logs {
-                Ok((logged_job, stdout, stderr, next_stdout_line, next_stderr_line, _)) => {
-                    let stdout = stdout.unwrap_or_default();
-                    let stderr = stderr.unwrap_or_default();
-                    let truncated = agent_log_stream_incomplete(
-                        logged_job.stdout_log_truncated,
-                        logged_job.stdout_retained_from_line,
-                        stdout.lines().count(),
-                        next_stdout_line,
-                    ) || agent_log_stream_incomplete(
-                        logged_job.stderr_log_truncated,
-                        logged_job.stderr_retained_from_line,
-                        stderr.lines().count(),
-                        next_stderr_line,
-                    );
-                    (stdout, stderr, truncated)
-                }
-                Err(_) => (String::new(), String::new(), true),
-            };
-            if let Some(mut validation) = validation_job_result_with_policy(
-                tool,
-                kind,
-                status,
-                job.exit_code.map(i64::from),
-                &stdout,
-                &stderr,
-                truncated,
-                job.test_count_evidence.as_ref(),
-                validation_metadata.and_then(|metadata| metadata.minimum_tests),
-                validation_metadata.and_then(|metadata| metadata.require_tests),
-                validation_metadata.and_then(|metadata| metadata.no_run),
-            ) {
-                let details = validation.details_mut();
-                if let Some(target_id) = validation_metadata
-                    .and_then(|metadata| metadata.validation_target_id.as_deref())
-                {
-                    details["validation_target_id"] = json!(target_id);
-                }
-                details["source_state"] = json!(self.validation_sources.observe(
-                    job.project_id.as_deref().unwrap_or_default(),
-                    validation_metadata.and_then(|metadata| metadata.source_fence.as_ref()),
-                ));
-                annotate_project_validation(details, validation_metadata);
-                return Ok(JobStatusObservation {
-                    job,
-                    validation: Some(validation),
-                });
-            }
-        }
-        Ok(JobStatusObservation {
-            job,
-            validation: None,
-        })
+        Ok(JobStatusObservation { job })
     }
 
     /// Keep the complete authorized candidate set: absence drives retention
@@ -202,8 +126,9 @@ impl ToolRuntime {
         client_id: Option<&str>,
         auth: Option<&AuthContext>,
     ) -> Result<JobInventoryPage, ToolResult> {
-        let max = limit.unwrap_or(20).clamp(1, 100);
         let status = status.map(str::trim).filter(|value| !value.is_empty());
+        let default_limit = if status == Some("active") { 100 } else { 50 };
+        let max = limit.unwrap_or(default_limit).clamp(1, 256);
         let project = normalize_filter(
             project,
             512,
@@ -225,7 +150,11 @@ impl ToolRuntime {
                 session_id,
             )
             .await;
-        jobs.retain(|job| status.is_none_or(|status| status == job.status));
+        jobs.retain(|job| match status {
+            None => true,
+            Some("active") => webcodex_runner_registry::job_status_is_active(&job.status),
+            Some(exact) => exact == job.status,
+        });
         jobs.sort_by(|a, b| {
             b.created_at
                 .cmp(&a.created_at)

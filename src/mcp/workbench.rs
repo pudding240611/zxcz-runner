@@ -11,8 +11,6 @@ pub(super) const CANONICAL_TOOLS: &[&str] = &[
     "create_goal",
     "update_goal",
     "read_agent_task",
-    "observe_coding_agent",
-    "cancel_coding_agent",
     "get_session_assignment",
     "complete_session_message",
     "reconcile_agent_task_coding_run",

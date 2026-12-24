@@ -30,33 +30,10 @@ impl ToolRuntime {
         &self,
         call: ToolCall,
         auth: Option<&AuthContext>,
-        ssh_resource: Option<&str>,
+        _ssh_resource: Option<&str>,
         correlation: &mut ToolCallCorrelation,
     ) -> ToolResult {
         match call {
-            ToolCall::RunJob {
-                project,
-                command,
-                session_id,
-                timeout_secs,
-                cwd,
-                purpose,
-                shell,
-            } => {
-                self.run_job_for_auth_with_contract_with_ssh_resource(
-                    project,
-                    command,
-                    session_id,
-                    timeout_secs,
-                    cwd,
-                    Vec::new(),
-                    auth,
-                    purpose,
-                    shell,
-                    ssh_resource,
-                )
-                .await
-            }
             ToolCall::StopJob {
                 project,
                 job_id,
@@ -86,30 +63,6 @@ impl ToolRuntime {
                 }
                 self.capture_job_audit_trace(correlation, "observe_jobs", &result, auth);
                 result
-            }
-            ToolCall::WaitForJobReadiness {
-                job_ids,
-                mode,
-                wait_secs,
-            } => {
-                if let Some(project) = self
-                    .common_job_activity_project_for_auth(&job_ids, auth)
-                    .await
-                {
-                    self.bind_job_activity_project(correlation, project);
-                }
-                let result = self
-                    .wait_for_job_readiness(job_ids, mode, wait_secs, auth)
-                    .await;
-                self.capture_job_audit_trace(correlation, "wait_for_job_readiness", &result, auth);
-                result
-            }
-            ToolCall::WaitForJobTerminal {
-                job_id,
-                idempotency_key,
-            } => {
-                self.wait_for_job_terminal(job_id, idempotency_key, auth)
-                    .await
             }
             ToolCall::ListJobs {
                 limit,

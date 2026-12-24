@@ -286,7 +286,6 @@ async fn disabled_workflows_reject_direct_gateway_and_stale_app_calls() {
             "create_agent_identity",
             "consume_agent_wake",
             "wait_for_agent_events",
-            "wait_for_job_terminal",
             "present_goal_plan",
             "present_agent_continuation",
             "bind_agent_continuation",
@@ -337,9 +336,9 @@ async fn disabled_workflows_reject_direct_gateway_and_stale_app_calls() {
             "{manifest}"
         );
         for uri in [
-            MCP_GOAL_PLAN_UI_RESOURCE_URI,
-            MCP_AGENT_CONTINUATION_UI_RESOURCE_URI,
-            MCP_JOB_TERMINAL_CONTINUATION_UI_RESOURCE_URI,
+            "ui://webcodex/goal-plan/v11",
+            "ui://webcodex/agent-continuation/v25",
+            "ui://webcodex/job-terminal-continuation/v4",
         ] {
             assert!(matches!(
                 request(
@@ -496,7 +495,7 @@ async fn manifests_use_admitted_surface_routes_before_pagination() {
     for surface in [McpSurface::Cli, McpSurface::Adaptive] {
         for compact in [false, true] {
             for (name, mode) in [
-                ("find_definition", "gateway"),
+                ("list_project_files", "gateway"),
                 ("read_files", "direct"),
                 (
                     "get_runtime_status",
@@ -506,7 +505,7 @@ async fn manifests_use_admitted_surface_routes_before_pagination() {
                         "direct"
                     },
                 ),
-                ("observe_browser", "gateway"),
+                ("read_workspace_changes", "gateway"),
             ] {
                 let response = result(
                     request(
@@ -555,7 +554,7 @@ async fn manifests_use_admitted_surface_routes_before_pagination() {
             let output = &response["structuredContent"]["output"];
             let tools = output["tools"].as_array().unwrap();
             assert_eq!(
-                tools.iter().any(|t| t["name"] == "observe_browser"),
+                tools.iter().any(|t| t["name"] == "read_session_summary"),
                 surface == McpSurface::Adaptive,
                 "CLI's unfiltered catalog is coding-only; exact gateway discovery remains above: {output}"
             );

@@ -644,10 +644,7 @@ async fn work_on_project_guidance_profile_is_request_local_and_not_durable() {
     let session_id = first.output["session_id"].as_str().unwrap().to_string();
     let before =
         serde_json::to_value(runtime.sessions.summary(&session_id, Some(50)).unwrap()).unwrap();
-    let mut cases = vec![Some("direct"), Some("host_code_mode")];
-    #[cfg(feature = "experimental-code-mode")]
-    cases.push(Some("code_mode"));
-    cases.push(None); // Same Window/Session must not remember the last profile.
+    let cases = vec![Some("direct"), None]; // Same Window/Session must not remember the last profile.
     let mut baseline = None;
     let mut requests_baseline = None;
     for profile in cases {
@@ -881,110 +878,4 @@ async fn runner_instruction_refresh_keeps_local_changes_and_observes_suppressed_
         .unwrap()
         .iter()
         .all(|source| source["source_scope"] != "runner"));
-}
-
-#[tokio::test]
-async fn work_on_project_distinguishes_unavailable_from_inconclusive_lsp_probes() {
-    use crate::lsp_bridge::{LspAvailabilityStatus, LspServerStatusEntry, LspStatusResult};
-    use std::time::{Duration, Instant};
-
-    for (status, reason) in [
-        ("not_observed", None),
-        ("probe_failed", Some("status_probe_failed")),
-        ("unavailable", Some("server_unavailable")),
-    ] {
-        let root = tempfile::tempdir().unwrap();
-        init_git_repo(root.path());
-        commit_file(root.path(), "README.md", "# fixture\n", "seed");
-        let runtime = ToolRuntime::new_for_tests()
-            .with_semantic_navigation_probe_timeout(Duration::from_secs(60));
-        let project =
-            register_runner_project_at_path(&runtime, "wop-probe-state", "demo", root.path()).await;
-        let task = tokio::spawn({
-            let runtime = runtime.clone();
-            async move {
-                runtime
-                    .dispatch_with_auth(
-                        work_on_project_call(&project, "continue normal coding", None),
-                        Some(&auth_context(None, true)),
-                    )
-                    .await
-            }
-        });
-        let deadline = Instant::now() + CODING_WORKFLOW_FIXTURE_TIMEOUT;
-        let mut probe_count = 0;
-        while !task.is_finished() {
-            assert!(Instant::now() < deadline, "startup stuck for {status}");
-            let Some(request) = probe_patch_agent_request(&runtime, "wop-probe-state").await else {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-                continue;
-            };
-            if request.kind != AGENT_LSP_REQUEST_KIND {
-                complete_agent_request_by_running_locally(&runtime, "wop-probe-state", request)
-                    .await;
-                continue;
-            }
-            probe_count += 1;
-            if status == "not_observed" {
-                // Leave only the optional probe unanswered. Mandatory completion
-                // must cancel it without waiting for the provider timeout.
-                continue;
-            }
-            let envelope = if status == "unavailable" {
-                RunnerLspResultEnvelope::ok(LspStatusResult {
-                    project: "demo".to_string(),
-                    detected_languages: vec!["rust".to_string()],
-                    servers: vec![LspServerStatusEntry {
-                        language: "rust".to_string(),
-                        server: "rust-analyzer".to_string(),
-                        available: false,
-                        running: false,
-                        status: LspAvailabilityStatus::Unavailable,
-                        index_readiness: Default::default(),
-                        source: None,
-                        position_encoding: None,
-                    }],
-                    warnings: vec![],
-                })
-            } else {
-                RunnerLspResultEnvelope::err("lsp_protocol_error", "probe did not conclude")
-            };
-            complete_patch_agent_request(
-                &runtime,
-                "wop-probe-state",
-                &request.request_id,
-                0,
-                &envelope.to_stdout_json(),
-                "",
-            )
-            .await;
-        }
-        let result = task.await.unwrap();
-        assert!(result.success, "{status}: {result:?}");
-        assert_eq!(probe_count, 1);
-        let semantic = &result.output["semantic_navigation"];
-        assert_eq!(semantic["supported"], true);
-        assert_eq!(semantic["status"], status);
-        assert_eq!(semantic["reason_code"], json!(reason));
-        if status == "unavailable" {
-            assert_eq!(semantic["available"], false);
-            assert_eq!(result.output["readiness"]["status"], "warn");
-            assert_eq!(result.output["readiness"]["blocking"], false);
-            assert_eq!(
-                result.output["warnings"],
-                json!(["semantic_navigation_unavailable"])
-            );
-        } else {
-            assert_eq!(semantic["available"], Value::Null);
-            assert!(result.output.get("readiness").is_none(), "{result:?}");
-            assert!(result.output.get("warnings").is_none(), "{result:?}");
-        }
-        assert!(semantic.get("action_required").is_none());
-        assert!(result.output.get("blockers").is_none());
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-            &serde_json::to_value(&result).unwrap(),
-            &crate::tool_runtime::registry::output_schema_for_tool("work_on_project"),
-        )
-        .unwrap();
-    }
 }

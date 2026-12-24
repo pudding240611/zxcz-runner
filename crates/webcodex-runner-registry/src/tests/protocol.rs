@@ -140,11 +140,6 @@ fn registration_wire_requires_generation_capabilities_and_explicit_shell() {
     let capabilities = RunnerCapabilities::default();
     assert!(!capabilities.async_jobs);
     assert!(!capabilities.async_shell_jobs);
-    assert!(!capabilities.structured_validation_argv);
-    assert!(!capabilities.structured_cargo_test_lib);
-    assert!(!capabilities.structured_go_test_json);
-    assert!(!capabilities.structured_go_test_tool);
-    assert!(!capabilities.structured_go_test_packages);
 
     let missing_generation = serde_json::from_str::<RunnerRegisterRequest>(
         r#"{"client_id":"oe","agent_instance_id":"inst-1","capabilities":{"shell":true}}"#,
@@ -187,14 +182,6 @@ async fn runner_supports_reflects_registered_capabilities() {
         async_shell_jobs: true,
         project_path_registration: true,
         managed_worktree: false,
-        structured_go_test_json: true,
-        project_validation_v1: true,
-        project_validation_package_scope_v1: true,
-        project_all_packages_v1: true,
-        project_workspace_exclusions_v1: false,
-        structured_go_test_tool: true,
-        structured_go_test_packages: true,
-        structured_cargo_test_lib: true,
         ..Default::default()
     });
     registry
@@ -215,14 +202,6 @@ async fn runner_supports_reflects_registered_capabilities() {
         .await
         .unwrap());
     assert!(registry
-        .runner_supports("oe", RUNNER_CAPABILITY_PROJECT_VALIDATION)
-        .await
-        .unwrap());
-    assert!(registry
-        .runner_supports("oe", RUNNER_CAPABILITY_PROJECT_VALIDATION_PACKAGE_SCOPE)
-        .await
-        .unwrap());
-    assert!(registry
         .runner_supports("oe", RUNNER_CAPABILITY_ASYNC_SHELL_JOBS)
         .await
         .unwrap());
@@ -230,27 +209,6 @@ async fn runner_supports_reflects_registered_capabilities() {
         .runner_supports("oe", RUNNER_CAPABILITY_PROJECT_PATH_REGISTRATION)
         .await
         .unwrap());
-    assert!(registry
-        .runner_supports("oe", RUNNER_CAPABILITY_STRUCTURED_CARGO_TEST_LIB)
-        .await
-        .unwrap());
-    assert!(registry
-        .runner_supports("oe", RUNNER_CAPABILITY_STRUCTURED_GO_TEST_JSON)
-        .await
-        .unwrap());
-    assert!(registry
-        .runner_supports("oe", RUNNER_CAPABILITY_STRUCTURED_GO_TEST_TOOL)
-        .await
-        .unwrap());
-    assert!(registry
-        .runner_supports("oe", RUNNER_CAPABILITY_STRUCTURED_GO_TEST_PACKAGES)
-        .await
-        .unwrap());
-    let view = registry.get_runner_view("oe").await.unwrap();
-    assert!(view.capabilities.structured_go_test_json);
-    assert!(view.capabilities.structured_go_test_tool);
-    assert!(view.capabilities.structured_go_test_packages);
-    assert!(view.capabilities.structured_cargo_test_lib);
     assert!(!registry
         .runner_supports("oe", RUNNER_CAPABILITY_GIT)
         .await
@@ -273,145 +231,6 @@ async fn runner_supports_reflects_registered_capabilities() {
 }
 
 #[tokio::test]
-async fn coding_agent_run_lookup_is_exact_when_bound_and_ambiguous_when_unbound() {
-    let registry = RunnerRegistry::default();
-    let run_id = "wc_agent_run_duplicate_123";
-    for client_id in ["a", "b"] {
-        let provider_instance_id = format!("provider_{client_id}");
-        registry
-            .register(RunnerRegisterRequest {
-                coding_agent_providers: Some(vec![
-                    webcodex_core::coding_agent::CodingAgentProvider {
-                        provider_id: "codex".to_string(),
-                        provider_instance_id: provider_instance_id.clone(),
-                        name: "Codex".to_string(),
-                    },
-                ]),
-                coding_agent_inventory: Some(
-                    webcodex_core::coding_agent::CodingAgentRunInventory {
-                        runs: vec![webcodex_core::coding_agent::CodingAgentRunSnapshot {
-                            run_id: run_id.to_string(),
-                            intent_fingerprint: "fingerprint".to_string(),
-                            authority_fingerprint: "auth_test".to_string(),
-                            runtime_project_id: format!("agent:{client_id}:demo"),
-                            provider_id: "codex".to_string(),
-                            provider_instance_id,
-                            state: webcodex_core::coding_agent::CodingAgentRunState::Running,
-                            execution_state:
-                                webcodex_core::coding_agent::CodingAgentExecutionState::Started,
-                            observation_revision: 1,
-                            created_at: 1,
-                            updated_at: 1,
-                            terminal: None,
-                        }],
-                    },
-                ),
-                ..runner_registration_request(
-                    client_id.to_string(),
-                    format!("inst_{client_id}"),
-                    crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
-                    {
-                        let mut capabilities = v2_baseline_capabilities();
-                        capabilities.coding_agent_runs = true;
-                        capabilities
-                    },
-                )
-            })
-            .await
-            .unwrap();
-    }
-
-    assert!(registry
-        .coding_agent_run_for_auth(None, run_id)
-        .await
-        .is_none());
-    let (client, run) = registry
-        .coding_agent_run_for_runner_for_auth(None, "b", run_id)
-        .await
-        .expect("exact bound client lookup");
-    assert_eq!(client.client_id, "b");
-    assert_eq!(run.runtime_project_id, "agent:b:demo");
-}
-
-#[tokio::test]
-async fn coding_agent_registration_rejects_semantically_contradictory_snapshot() {
-    let registry = RunnerRegistry::default();
-    let register =
-        |run: webcodex_core::coding_agent::CodingAgentRunSnapshot| RunnerRegisterRequest {
-            coding_agent_providers: Some(vec![webcodex_core::coding_agent::CodingAgentProvider {
-                provider_id: "codex".to_string(),
-                provider_instance_id: "provider_test".to_string(),
-                name: "Codex".to_string(),
-            }]),
-            coding_agent_inventory: Some(webcodex_core::coding_agent::CodingAgentRunInventory {
-                runs: vec![run],
-            }),
-            ..runner_registration_request(
-                "test".to_string(),
-                "inst_test".to_string(),
-                crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
-                {
-                    let mut capabilities = v2_baseline_capabilities();
-                    capabilities.coding_agent_runs = true;
-                    capabilities
-                },
-            )
-        };
-    let base = webcodex_core::coding_agent::CodingAgentRunSnapshot {
-        run_id: "wc_agent_run_registration_semantic".to_string(),
-        intent_fingerprint: "fingerprint".to_string(),
-        authority_fingerprint: "auth_test".to_string(),
-        runtime_project_id: "agent:test:demo".to_string(),
-        provider_id: "codex".to_string(),
-        provider_instance_id: "provider_test".to_string(),
-        state: webcodex_core::coding_agent::CodingAgentRunState::Running,
-        execution_state: webcodex_core::coding_agent::CodingAgentExecutionState::Started,
-        observation_revision: 1,
-        created_at: 1,
-        updated_at: 1,
-        terminal: None,
-    };
-    registry.register(register(base.clone())).await.unwrap();
-
-    let mut completed_with_refusal = base.clone();
-    completed_with_refusal.run_id = "wc_agent_run_registration_bad1".to_string();
-    completed_with_refusal.state = webcodex_core::coding_agent::CodingAgentRunState::Completed;
-    completed_with_refusal.execution_state =
-        webcodex_core::coding_agent::CodingAgentExecutionState::Completed;
-    completed_with_refusal.terminal = Some(webcodex_core::coding_agent::CodingAgentTerminal {
-        stop_reason: Some("refusal".to_string()),
-        error_code: Some("refusal".to_string()),
-        message: None,
-        completed_at: 1,
-    });
-    let error = registry
-        .register(register(completed_with_refusal))
-        .await
-        .unwrap_err();
-    assert!(
-        error.contains("invalid coding-agent Run snapshot"),
-        "{error}"
-    );
-
-    let mut unknown_stop = base;
-    unknown_stop.run_id = "wc_agent_run_registration_bad2".to_string();
-    unknown_stop.state = webcodex_core::coding_agent::CodingAgentRunState::Failed;
-    unknown_stop.execution_state =
-        webcodex_core::coding_agent::CodingAgentExecutionState::Completed;
-    unknown_stop.terminal = Some(webcodex_core::coding_agent::CodingAgentTerminal {
-        stop_reason: Some("future_stop_reason".to_string()),
-        error_code: Some("future_stop_reason".to_string()),
-        message: None,
-        completed_at: 1,
-    });
-    let error = registry.register(register(unknown_stop)).await.unwrap_err();
-    assert!(
-        error.contains("invalid coding-agent Run snapshot"),
-        "{error}"
-    );
-}
-
-#[tokio::test]
 async fn runner_supports_recognizes_all_protocol_capability_names() {
     let registry = RunnerRegistry::default();
     registry
@@ -420,14 +239,6 @@ async fn runner_supports_recognizes_all_protocol_capability_names() {
                 active_complete: true,
                 jobs: Vec::new(),
             }),
-            coding_agent_providers: Some(vec![webcodex_core::coding_agent::CodingAgentProvider {
-                provider_id: "codex".to_string(),
-                provider_instance_id: "provider_all".to_string(),
-                name: "Codex".to_string(),
-            }]),
-            coding_agent_inventory: Some(
-                webcodex_core::coding_agent::CodingAgentRunInventory::default(),
-            ),
             policy: Some(crate::runner_protocol::RunnerPolicySummary {
                 ..Default::default()
             }),

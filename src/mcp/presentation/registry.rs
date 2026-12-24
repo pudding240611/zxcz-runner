@@ -11,7 +11,6 @@ pub(super) struct PresentationRenderer {
 static RENDERERS: &[PresentationRenderer] = &[
     super::jobs::LIST,
     super::jobs::OBSERVE,
-    super::validation::RUN,
     super::validation::SUMMARY,
     super::git::CHANGES,
     super::git::REVIEW,

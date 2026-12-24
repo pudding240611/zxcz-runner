@@ -340,7 +340,6 @@ mod tests {
             ("POST", "/api/shell/agent/offline"),
             ("POST", "/api/shell/agent/poll"),
             ("POST", "/api/shell/agent/result"),
-            ("POST", "/api/shell/agent/persistent_shell_result"),
             ("POST", "/api/shell/agent/job_update"),
             ("GET", "/api/agents/ws"),
         ] {
@@ -697,28 +696,6 @@ mod tests {
                 OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
             ),
             (
-                "read_document_diagnostics",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
-            ),
-            (
-                "read_symbol_hover",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
-            ),
-            (
-                "list_workspace_symbols",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
-            ),
-            #[cfg(feature = "workspace-checkpoints")]
-            (
-                "create_workspace_checkpoint",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
-            ),
-            #[cfg(feature = "workspace-checkpoints")]
-            (
-                "restore_workspace_checkpoint",
-                OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
-            ),
-            (
                 "read_git_log",
                 OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
             ),
@@ -742,33 +719,8 @@ mod tests {
                 "abort_artifact_upload",
                 OAuthToolScopePolicy::Require(SCOPE_PROJECT_WRITE),
             ),
-            (
-                "observe_browser",
-                OAuthToolScopePolicy::Require(SCOPE_BROWSER_READ),
-            ),
-            (
-                "control_browser",
-                OAuthToolScopePolicy::RequireAny(&[SCOPE_BROWSER_CONTROL, SCOPE_BROWSER_LAUNCH]),
-            ),
-            (
-                "observe_computer",
-                OAuthToolScopePolicy::Require(SCOPE_COMPUTER_READ),
-            ),
-            (
-                "control_computer",
-                OAuthToolScopePolicy::RequireAny(&[SCOPE_COMPUTER_CONTROL, SCOPE_COMPUTER_LAUNCH]),
-            ),
-            (
-                "save_computer_snapshot",
-                OAuthToolScopePolicy::RequireAll(&[SCOPE_PROJECT_WRITE, SCOPE_COMPUTER_READ]),
-            ),
             ("run_shell", OAuthToolScopePolicy::Require(SCOPE_JOB_RUN)),
             ("stop_job", OAuthToolScopePolicy::Require(SCOPE_JOB_RUN)),
-            ("cargo_test", OAuthToolScopePolicy::Require(SCOPE_JOB_RUN)),
-            (
-                "start_coding_agent",
-                OAuthToolScopePolicy::RequireAll(&[SCOPE_CODING_AGENT_RUN, SCOPE_PROJECT_WRITE]),
-            ),
             (
                 "start_agent_task_endpoint_continuation",
                 OAuthToolScopePolicy::RequireAll(&[
@@ -793,18 +745,6 @@ mod tests {
                     SCOPE_CODING_AGENT_RUN,
                 ]),
             ),
-            (
-                "observe_coding_agent",
-                OAuthToolScopePolicy::Require(SCOPE_CODING_AGENT_RUN),
-            ),
-            (
-                "cancel_coding_agent",
-                OAuthToolScopePolicy::Require(SCOPE_CODING_AGENT_RUN),
-            ),
-            (
-                "diagnose_coding_agent",
-                OAuthToolScopePolicy::Require(SCOPE_CODING_AGENT_RUN),
-            ),
         ] {
             assert_eq!(oauth_scope_policy_for_runtime_tool(tool), policy, "{tool}");
         }
@@ -824,26 +764,14 @@ mod tests {
             "resolve_session_message",
             "complete_session_message",
             "read_session_discussion_summary",
-            #[cfg(feature = "workspace-checkpoints")]
-            "create_workspace_checkpoint",
-            #[cfg(feature = "workspace-checkpoints")]
-            "restore_workspace_checkpoint",
             "read_workspace_changes",
-            "read_document_diagnostics",
-            "read_symbol_hover",
-            "list_workspace_symbols",
             "read_files",
             "write_project_file",
             "begin_artifact_upload",
             "upload_artifact_chunk",
             "finish_artifact_upload",
             "abort_artifact_upload",
-            "apply_unified_diff",
-            "observe_computer",
-            "control_computer",
-            "save_computer_snapshot",
             "run_shell",
-            "cargo_test",
         ] {
             let metadata = lookup_tool_metadata(tool).unwrap();
             assert_eq!(

@@ -1,6 +1,6 @@
 use super::*;
-use crate::runner_protocol::{RunnerCapabilities, RunnerPollRequest};
-use webcodex_runner_registry::{RunnerAccess, RunnerRegistry};
+use crate::runner_protocol::{RunnerCapabilities, RunnerPollRequest, ShellRunRequest};
+use webcodex_runner_registry::RunnerRegistry;
 
 #[tokio::test]
 async fn registry_cancellation_paths_record_terminal_state_and_finalize_exact_trace() {
@@ -14,28 +14,19 @@ async fn registry_cancellation_paths_record_terminal_state_and_finalize_exact_tr
     let registry =
         RunnerRegistry::with_telemetry(crate::runner_http::tool_request_trace_telemetry());
     let mut registration = crate::test_support::runner_registration(
-        "computer",
+        "runner-cancel",
         "inst",
-        RunnerCapabilities {
-            computer_observe: true,
-            ..Default::default()
-        },
+        RunnerCapabilities::default(),
     );
     registration.owner = Some("alice".into());
     registry.register(registration).await.unwrap();
-    let access = RunnerAccess {
-        global_visibility: false,
-        owner_bypass: false,
-        username: Some("alice".into()),
-        group: None,
-    };
     let trace_id = new_trace_id();
     let lifecycle = ToolRequestLifecycle::new(
         "mcp",
         trace_id.clone(),
         "registry-cancel",
         "tools/call",
-        Some("observe_computer".into()),
+        Some("run_shell".into()),
     );
     let mut expected = Vec::new();
     for (path, dispatched) in [
@@ -47,20 +38,24 @@ async fn registry_cancellation_paths_record_terminal_state_and_finalize_exact_tr
     ] {
         let (id, rx) = scope_active_trace(lifecycle.active_trace_id(), async {
             registry
-                .enqueue_computer(
-                    "computer".into(),
-                    "computer_list_windows",
-                    "{\"private_payload_sentinel\":\"never-persist-cancellation-body\"}".into(),
+                .enqueue_run(
+                    ShellRunRequest {
+                        client_id: "runner-cancel".into(),
+                        command: "echo never-persist-cancellation-body".into(),
+                        cwd: None,
+                        stdin: None,
+                        timeout_secs: 5,
+                        wait_timeout_secs: 5,
+                        login: false,
+                    },
                     "alice".into(),
-                    Some(&access),
-                    5,
                 )
                 .await
                 .unwrap()
         })
         .await;
         let poll = RunnerPollRequest {
-            client_id: "computer".into(),
+            client_id: "runner-cancel".into(),
             runner_instance_id: "inst".into(),
         };
         if dispatched {
@@ -138,21 +133,12 @@ async fn runner_disconnect_returns_failure_and_finishes_the_original_handler_tra
     );
     let registry =
         RunnerRegistry::with_telemetry(crate::runner_http::tool_request_trace_telemetry());
-    let access = RunnerAccess {
-        global_visibility: false,
-        owner_bypass: false,
-        username: Some("alice".into()),
-        group: None,
-    };
     for dispatched in [false, true] {
         // Reconnect the same instance for the next independently traced request.
         let mut registration = crate::test_support::runner_registration(
-            "computer",
+            "runner-disc",
             "inst",
-            RunnerCapabilities {
-                computer_observe: true,
-                ..Default::default()
-            },
+            RunnerCapabilities::default(),
         );
         registration.owner = Some("alice".into());
         registry.register(registration).await.unwrap();
@@ -162,17 +148,21 @@ async fn runner_disconnect_returns_failure_and_finishes_the_original_handler_tra
             id.clone(),
             "1",
             "tools/call",
-            Some("observe_computer".into()),
+            Some("run_shell".into()),
         );
         let (request_id, receiver) = scope_active_trace(
             guard.active_trace_id(),
-            registry.enqueue_computer(
-                "computer".into(),
-                "computer_list_windows",
-                "{}".into(),
+            registry.enqueue_run(
+                ShellRunRequest {
+                    client_id: "runner-disc".into(),
+                    command: "echo hi".into(),
+                    cwd: None,
+                    stdin: None,
+                    timeout_secs: 5,
+                    wait_timeout_secs: 5,
+                    login: false,
+                },
                 "alice".into(),
-                Some(&access),
-                5,
             ),
         )
         .await
@@ -181,7 +171,7 @@ async fn runner_disconnect_returns_failure_and_finishes_the_original_handler_tra
             assert_eq!(
                 registry
                     .poll(RunnerPollRequest {
-                        client_id: "computer".into(),
+                        client_id: "runner-disc".into(),
                         runner_instance_id: "inst".into()
                     })
                     .await
@@ -191,7 +181,7 @@ async fn runner_disconnect_returns_failure_and_finishes_the_original_handler_tra
                 request_id
             );
         }
-        registry.reconcile_disconnect("computer", "inst").await;
+        registry.reconcile_disconnect("runner-disc", "inst").await;
         let result = receiver.await.unwrap();
         assert!(!result.success);
         assert_eq!(result.request_dispatched, Some(dispatched));

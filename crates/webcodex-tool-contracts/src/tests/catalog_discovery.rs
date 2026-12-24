@@ -119,7 +119,7 @@ fn tool_recommended_flows_reference_visible_defined_tools() {
                 );
                 assert!(is_model_visible_tool_name(tool), "{}: {tool}", flow.name);
             }
-            for native in ["run_process", "run_script", "run_shell"] {
+            for native in ["run_process", "run_shell"] {
                 if flow.manifest_purpose.contains(native) {
                     assert!(
                         flow.tools.contains(&native),
@@ -132,20 +132,6 @@ fn tool_recommended_flows_reference_visible_defined_tools() {
         })
         .collect::<Vec<_>>();
     assert_eq!(recommended_flows(), expected_summaries);
-}
-
-#[test]
-fn computer_observation_flow_exposes_existing_action_state_discovery() {
-    let flow = TOOL_RECOMMENDED_FLOWS
-        .iter()
-        .find(|flow| flow.name == "observe_computer")
-        .expect("Computer observation flow");
-    assert_eq!(flow.tools, &["observe_computer"]);
-    for text in [flow.summary, flow.manifest_purpose] {
-        for term in ["element_state", "can_press", "can_focus", "can_input_text"] {
-            assert!(text.contains(term), "Computer discovery omits {term}");
-        }
-    }
 }
 
 #[test]
@@ -344,7 +330,6 @@ fn edit_recommended_flow_converges_on_one_primary_editor() {
         .expect("edit recommended flow");
     assert_eq!(flow.tools.first().copied(), Some("read_files"));
     assert_eq!(flow.tools.get(1).copied(), Some("edit_project_files"));
-    assert_eq!(flow.tools.get(2).copied(), Some("project_validate"));
     assert!(flow.tools.contains(&"review_changes"));
     assert!(flow.tools.contains(&"finish_coding_task"));
     for specialist in EXACT_MANIFEST_SPECIALIST_TOOL_NAMES {
@@ -356,13 +341,9 @@ fn edit_recommended_flow_converges_on_one_primary_editor() {
         "edit_project_files",
         "read_revision",
         "exact and deterministic range edits share one primary editor",
-        "structured validation",
         "review_changes",
         "finish_coding_task",
-        "exact-name specialists",
         "read_workspace_changes",
-        "read_git_review_summary",
-        "read_git_diff_hunks",
     ] {
         assert!(
             guidance.contains(phrase),
@@ -382,32 +363,17 @@ fn edit_recommended_flow_converges_on_one_primary_editor() {
 }
 
 #[test]
-fn execution_lifetime_flow_routes_runner_owned_and_supervisor_owned_work() {
+fn execution_lifetime_flow_routes_runner_owned_work() {
     let flow = TOOL_RECOMMENDED_FLOWS
         .iter()
         .find(|flow| flow.name == "execution_lifetime")
         .expect("execution_lifetime recommended flow");
     assert_eq!(
         flow.tools,
-        &[
-            "run_process",
-            "run_script",
-            "run_shell",
-            "run_job",
-            "run_detached_process",
-            "execute_session_shell",
-            "observe_jobs",
-            "stop_job",
-        ]
+        &["run_process", "run_shell", "observe_jobs", "stop_job"]
     );
     let text = format!("{}\n{}", flow.summary, flow.manifest_purpose).to_ascii_lowercase();
-    for phrase in [
-        "runner-owned sync-first",
-        "run_script",
-        "supervisor-owned immediate async",
-        "execute_session_shell",
-        "duration alone is not a reason to detach",
-    ] {
+    for phrase in ["runner-owned sync-first", "observe_jobs"] {
         assert!(
             text.contains(phrase),
             "execution_lifetime flow should mention {phrase}: {text}"
@@ -434,16 +400,12 @@ fn tool_categories_and_recommended_flows_are_well_formed() {
         TOOL_CATEGORY_FILE,
         TOOL_CATEGORY_ARTIFACT,
         TOOL_CATEGORY_GIT,
-        TOOL_CATEGORY_VALIDATION,
         TOOL_CATEGORY_EXECUTION,
         TOOL_CATEGORY_JOB,
         TOOL_CATEGORY_RUNTIME,
         TOOL_CATEGORY_SESSION,
         TOOL_CATEGORY_SKILL,
-        TOOL_CATEGORY_PLUGIN,
         TOOL_CATEGORY_CLEANUP,
-        #[cfg(feature = "workspace-checkpoints")]
-        TOOL_CATEGORY_CHECKPOINT,
     ] {
         assert!(
             categories.get(category).is_some(),
@@ -451,23 +413,16 @@ fn tool_categories_and_recommended_flows_are_well_formed() {
         );
     }
     for (name, category) in [
-        ("project_build", TOOL_CATEGORY_EXECUTION),
         ("run_process", TOOL_CATEGORY_EXECUTION),
-        ("run_script", TOOL_CATEGORY_EXECUTION),
         ("run_shell", TOOL_CATEGORY_EXECUTION),
-        ("run_detached_process", TOOL_CATEGORY_EXECUTION),
-        ("run_job", TOOL_CATEGORY_EXECUTION),
-        ("execute_session_shell", TOOL_CATEGORY_EXECUTION),
         ("observe_jobs", TOOL_CATEGORY_JOB),
         ("stop_job", TOOL_CATEGORY_JOB),
-        ("cargo_test", TOOL_CATEGORY_VALIDATION),
         ("read_files", TOOL_CATEGORY_FILE),
         ("review_changes", TOOL_CATEGORY_GIT),
         ("read_workspace_changes", TOOL_CATEGORY_GIT),
         ("import_host_files", TOOL_CATEGORY_ARTIFACT),
         ("load_skill", TOOL_CATEGORY_SKILL),
         ("run_skill_resource", TOOL_CATEGORY_SKILL),
-        ("plugin_tool", TOOL_CATEGORY_PLUGIN),
     ] {
         assert!(
             categories[category]
@@ -499,32 +454,21 @@ fn tool_categories_and_recommended_flows_are_well_formed() {
     for phrase in [
         "if the user gives an exact runner client_id",
         "get_runtime_status/list_projects for that runner",
-        "persistent shell: primarily reuse one shell",
-        "keep remote shell state",
-        "manage_ssh_resource list/register -> restart -> list -> bind -> open/reuse",
-        "local shell is only for same-process state",
-        "one-shot ssh uses run_process",
-        "execution selection: run_process/run_script/run_shell and structured validation are runner-owned sync-first",
-        "run_job is runner-owned immediate async",
-        "run_detached_process is supervisor-owned immediate async",
-        "execute_session_shell continues an existing session shell",
+        "execution selection: run_process and run_shell are runner-owned sync-first",
         "inspect: choose the simplest sufficient primitive",
         "native commands are first-class for small bounded observations",
         "search_project_texts/read_files when batching",
         "edit: read_files → edit_project_files",
         "exact and deterministic range edits share one primary editor",
-        "specialists require exact-name discovery",
-        "validate: use structured validators when their canonical diagnostics",
-        "native execution is first-class when the command is outside or awkward",
+        "validate: run native execution primitives directly",
         "file transfer: host -> import_host_files -> project",
         "project -> inspect_project_artifact -> host/model",
         "project a -> transfer_project_artifact -> project b",
         "inspect for one bounded segment",
         "export for complete resourcelink delivery",
-        "copy read_workspace_changes.head.commit",
         "review: use review_changes as the primary ordinary workspace or committed review surface",
         "same-snapshot token",
-        "old review tools remain specialists",        "handoff/recovery only",
+        "handoff/recovery only",
         "read_session_handoff only for missing task context",
         "never routine progress polling",
     ] {
@@ -567,9 +511,6 @@ fn recommended_flows_encode_simplest_sufficient_selection_without_old_rituals() 
     )
     .to_lowercase();
     for phrase in [
-        "canonical diagnostics",
-        "test-count",
-        "validation identity",
         "native validation is first-class",
         "run_process for one literal-argv executable",
         "run_shell when shell grammar/output shaping is required",
@@ -587,7 +528,6 @@ fn recommended_flows_encode_simplest_sufficient_selection_without_old_rituals() 
         "review_changes",
         "primary ordinary workspace or committed review surface",
         "same-snapshot token",
-        "old review tools remain specialists",
         "hygiene stays authoritative and separate",
     ] {
         assert!(review.contains(phrase), "review selection: {phrase}");
@@ -614,7 +554,7 @@ fn recommended_flows_encode_simplest_sufficient_selection_without_old_rituals() 
 }
 
 #[test]
-fn discovery_and_persistent_shell_flows_route_high_value_adaptive_tools() {
+fn discovery_flow_routes_high_value_adaptive_tools() {
     let discovery = TOOL_RECOMMENDED_FLOWS
         .iter()
         .find(|flow| flow.name == "discovery")
@@ -636,79 +576,6 @@ fn discovery_and_persistent_shell_flows_route_high_value_adaptive_tools() {
     }
     assert!(!discovery.tools.contains(&"list_agents"));
     assert!(!discovery.manifest_purpose.contains("list_agents"));
-
-    let persistent = TOOL_RECOMMENDED_FLOWS
-        .iter()
-        .find(|flow| flow.name == "persistent_shell")
-        .expect("persistent shell recommended flow");
-    assert_eq!(
-        persistent.tools.first().copied(),
-        Some("manage_ssh_resource")
-    );
-    assert_eq!(
-        persistent.tools.get(1).copied(),
-        Some("update_session_context")
-    );
-    assert_eq!(persistent.tools.get(2).copied(), Some("open_session_shell"));
-    assert_eq!(
-        persistent.tools.get(3).copied(),
-        Some("execute_session_shell")
-    );
-    assert!(persistent.tools.contains(&"get_session_shell_status"));
-    assert!(persistent.tools.contains(&"close_session_shell"));
-    assert!(persistent.tools.contains(&"run_process"));
-    assert!(persistent.summary.contains("primarily reuse one shell"));
-    assert!(persistent.summary.contains("active named SSH resource"));
-    assert!(persistent.summary.contains("remote shell state"));
-    assert!(persistent
-        .summary
-        .contains("manage_ssh_resource list/register"));
-    assert!(persistent
-        .summary
-        .contains("restart -> list -> bind -> open/reuse"));
-    assert!(persistent
-        .summary
-        .contains("Local shell is only for same-process state"));
-    assert!(persistent.summary.contains("one-shot SSH uses run_process"));
-    assert!(persistent
-        .manifest_purpose
-        .contains("SSH target does not run WebCodex Runner"));
-    assert!(persistent
-        .manifest_purpose
-        .contains("manage_ssh_resource list"));
-    assert!(persistent
-        .manifest_purpose
-        .contains("manage_ssh_resource register"));
-    for phrase in [
-        "ssh-resource-primary",
-        "execute_session_shell repeatedly preserves remote cwd/env/exports/functions/umask",
-        "local persistent shell remains supported only when same local-process state is required",
-        "several ordinary local commands are not enough",
-        "explicit one-shot/no-persistence ssh",
-    ] {
-        assert!(
-            persistent
-                .manifest_purpose
-                .to_ascii_lowercase()
-                .contains(phrase),
-            "persistent_shell should mention {phrase}: {}",
-            persistent.manifest_purpose
-        );
-    }
-    for tool in [
-        "manage_ssh_resource",
-        "update_session_context",
-        "open_session_shell",
-        "execute_session_shell",
-        "get_session_shell_status",
-        "close_session_shell",
-        "run_process",
-    ] {
-        assert!(
-            persistent.manifest_purpose.contains(tool),
-            "persistent_shell: {tool}"
-        );
-    }
 }
 
 #[test]
@@ -821,38 +688,6 @@ fn audit_and_exploration_intents_prefer_canonical_batch_and_review_tools() {
 }
 
 #[test]
-fn ordinary_validation_flows_prefer_project_gateway_and_keep_specialists_out() {
-    let edit = TOOL_RECOMMENDED_FLOWS
-        .iter()
-        .find(|flow| flow.name == "edit")
-        .unwrap();
-    assert!(edit.tools.contains(&"project_validate"));
-    assert!(!edit.tools.contains(&"cargo_check"));
-    assert!(!edit.tools.contains(&"cargo_test"));
-
-    let validate = TOOL_RECOMMENDED_FLOWS
-        .iter()
-        .find(|flow| flow.name == "validate")
-        .unwrap();
-    assert!(validate.tools.contains(&"project_validate"));
-    assert!(validate.tools.contains(&"cargo_fmt"));
-    assert!(validate.tools.contains(&"observe_jobs"));
-    for advanced in ["cargo_check", "cargo_test", "go_test", "job_status"] {
-        assert!(!validate.tools.contains(&advanced), "{advanced}");
-    }
-
-    let release = TOOL_MANIFEST_INTENTS
-        .iter()
-        .find(|intent| intent.name == "release")
-        .unwrap();
-    assert!(release.tools.contains(&"project_validate"));
-    assert!(release.tools.contains(&"cargo_fmt"));
-    for advanced in ["cargo_check", "cargo_test", "go_test"] {
-        assert!(!release.tools.contains(&advanced), "{advanced}");
-    }
-}
-
-#[test]
 fn project_overview_manifest_profiles_match_intended_workflows() {
     for intent in ["coding", "audit", "exploration", "discovery"] {
         let profile = TOOL_MANIFEST_INTENTS
@@ -890,22 +725,11 @@ fn coding_intent_has_independent_ordered_canonical_selection_surface() {
         "run_process",
         "run_shell",
         "observe_jobs",
-        "project_validate",
         "review_changes",
         "check_workspace_hygiene",
         "finish_coding_task",
-        "run_script",
-        "cargo_fmt",
-        "find_definition",
-        "find_references",
     ] {
         assert!(coding.tools.contains(&required), "missing {required}");
-    }
-    for advanced_specialist in ["cargo_check", "cargo_test", "go_test"] {
-        assert!(
-            !coding.tools.contains(&advanced_specialist),
-            "coding intent should prefer project_validate over {advanced_specialist}"
-        );
     }
     for compatibility_or_overlap in [
         "read_file",
@@ -918,10 +742,6 @@ fn coding_intent_has_independent_ordered_canonical_selection_surface() {
         "apply_patch",
         "apply_unified_diff",
         "write_project_file",
-        "start_coding_agent",
-        "observe_coding_agent",
-        "cancel_coding_agent",
-        "diagnose_coding_agent",
         "get_session_assignment",
         "complete_session_message",
     ] {

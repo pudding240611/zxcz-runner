@@ -1,0 +1,607 @@
+use super::*;
+use crate::mcp::request_policy::{
+    resolve_default_project, resolve_surface, McpSurface, PROJECT_HEADER, SURFACE_HEADER,
+};
+use crate::runner_protocol::{RunnerResultPayload, ShellCommandExecutionState};
+use salvo::http::{HeaderMap, HeaderValue};
+
+const BLOCKED_RESPONSE_KEYS: &[&str] = &[
+    "blob",
+    "data",
+    "_meta",
+    "authorization",
+    "token",
+    "secret",
+    "password",
+    "env",
+];
+
+fn assert_no_blocked_response_keys(value: &Value, path: &str) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                assert!(
+                    !BLOCKED_RESPONSE_KEYS.contains(&key.as_str()),
+                    "unexpected blocked response key '{key}' at {path}: {value}"
+                );
+                assert_no_blocked_response_keys(child, &format!("{path}.{key}"));
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                assert_no_blocked_response_keys(child, &format!("{path}[{index}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn post_surface(
+    service: &Service,
+    surface: Option<&str>,
+    project: Option<&str>,
+    method: &str,
+    params: Value,
+) -> (StatusCode, Value) {
+    let mut request = TestClient::post("http://localhost/mcp").bearer_auth("secret");
+    if let Some(surface) = surface {
+        request = request.add_header(SURFACE_HEADER, surface, true);
+    }
+    if let Some(project) = project {
+        request = request.add_header(PROJECT_HEADER, project, true);
+    }
+    let mut response = request
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": method,
+            "params": params,
+        }))
+        .send(service)
+        .await;
+    (
+        effective_status(&response),
+        response.take_json::<Value>().await.unwrap(),
+    )
+}
+
+#[test]
+fn zxcz_v1_surface_header_and_default_project_parsing() {
+    let mut headers = HeaderMap::new();
+    headers.insert(SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
+    assert_eq!(resolve_surface(&headers).unwrap(), McpSurface::ZxczV1);
+    assert!(McpSurface::ZxczV1.is_cli_like());
+    assert!(McpSurface::Cli.is_cli_like());
+    assert!(!McpSurface::Adaptive.is_cli_like());
+
+    headers.insert(SURFACE_HEADER, HeaderValue::from_static("unknown"));
+    assert_eq!(
+        resolve_surface(&headers).unwrap_err(),
+        "X-WebCodex-MCP-Surface must be adaptive, cli, or zxcz-v1"
+    );
+
+    let mut project_headers = HeaderMap::new();
+    project_headers.insert(
+        PROJECT_HEADER,
+        HeaderValue::from_static("agent:runner-a:repo-b"),
+    );
+    assert_eq!(
+        resolve_default_project(&project_headers, McpSurface::ZxczV1).unwrap(),
+        Some("agent:runner-a:repo-b".to_string())
+    );
+    assert_eq!(
+        resolve_default_project(&project_headers, McpSurface::Cli).unwrap(),
+        Some("agent:runner-a:repo-b".to_string())
+    );
+    assert!(resolve_default_project(&project_headers, McpSurface::Adaptive).is_err());
+
+    project_headers.insert(PROJECT_HEADER, HeaderValue::from_static("~p1"));
+    assert_eq!(
+        resolve_default_project(&project_headers, McpSurface::ZxczV1).unwrap(),
+        Some("~p1".to_string())
+    );
+}
+
+#[tokio::test]
+async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    let expected_seq = runtime.current_execution_admission_seq();
+    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
+
+    let (status, init) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        None,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{init}");
+    assert_eq!(
+        init["result"]["capabilities"]["experimental"]["zxcz"]["surface"],
+        "zxcz-v1"
+    );
+    assert_eq!(
+        init["result"]["capabilities"]["experimental"]["zxcz"]["current_admission_seq"],
+        json!(expected_seq)
+    );
+    assert!(init["result"]["instructions"].is_string(), "{init}");
+
+    // Ensure cli and adaptive do not advertise experimental.zxcz.
+    for surface in [Some("cli"), None] {
+        let (status, other) = post_surface(
+            &service,
+            surface,
+            None,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{other}");
+        assert!(
+            other
+                .pointer("/result/capabilities/experimental/zxcz")
+                .is_none(),
+            "surface={surface:?} must not emit experimental.zxcz: {other}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
+    let (_tmp, db) = test_db();
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        Arc::new(test_runtime()),
+    ));
+
+    let expected_extra = [
+        "list_jobs",
+        "fence_execution_requests",
+        "review_changes",
+        "read_workspace_changes",
+        "read_git_log",
+        "read_git_blob",
+        "write_project_file",
+        "apply_patch",
+        "run_process",
+        "list_project_files",
+        "read_project_overview",
+        "get_git_status",
+    ];
+
+    // Without default project: all extra direct tools + list_projects are present.
+    let (status, listed) = post_surface(&service, Some("zxcz-v1"), None, "tools/list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert!(
+        tools.iter().any(|tool| tool["name"] == "list_projects"),
+        "zxcz-v1 without default project should include list_projects"
+    );
+    for name in expected_extra {
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("zxcz-v1 tools/list missing direct tool '{name}'"));
+        assert!(
+            tool["inputSchema"]["properties"].get("project").is_some(),
+            "zxcz-v1 tool '{name}' must expose 'project' in inputSchema.properties: {tool}"
+        );
+        assert!(
+            tool["inputSchema"]["properties"].get("_wc").is_none(),
+            "zxcz-v1 tool '{name}' must not include _wc sidecar"
+        );
+        assert!(
+            tool.get("outputSchema").is_none(),
+            "zxcz-v1 tool '{name}' should omit outputSchema matching cli"
+        );
+    }
+    for name in crate::mcp::cli::DIRECT_TOOLS {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == *name),
+            "zxcz-v1 tools/list missing base direct tool '{name}'"
+        );
+    }
+
+    // With default project: list_projects is omitted, while extra direct tools retain project property.
+    let (status, with_default) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        Some("agent:r:p"),
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{with_default}");
+    let default_tools = with_default["result"]["tools"].as_array().unwrap();
+    assert!(!default_tools
+        .iter()
+        .any(|tool| tool["name"] == "list_projects"));
+    for name in expected_extra {
+        let tool = default_tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("zxcz-v1 (default project) missing '{name}'"));
+        assert!(
+            tool["inputSchema"]["properties"].get("project").is_some(),
+            "zxcz-v1 (default project) tool '{name}' must keep 'project' property"
+        );
+    }
+
+    // CLI surface must still keep DIRECT_TOOLS unchanged (extra tools not directly listed).
+    let (status, cli_listed) =
+        post_surface(&service, Some("cli"), None, "tools/list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{cli_listed}");
+    let cli_tools = cli_listed["result"]["tools"].as_array().unwrap();
+    for name in expected_extra {
+        assert!(
+            !cli_tools.iter().any(|tool| tool["name"] == name),
+            "cli tools/list must remain unchanged and not directly expose '{name}'"
+        );
+    }
+}
+
+#[test]
+fn zxcz_v1_response_projection_preserves_canonical_structured_content_while_cli_removes_it() {
+    let projected_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "structuredContent": {
+                "success": true,
+                "output": {
+                    "stdout_tail": "hello zxcz-v1\n",
+                    "stderr_tail": "",
+                    "cwd": ".",
+                    "shell": "bash"
+                },
+                "error": Value::Null
+            },
+            "content": [{"type": "text", "text": "WebCodex tool completed successfully."}],
+            "isError": false
+        }
+    });
+
+    let canonical = ToolResult::ok(json!({
+        "lifecycle": "completed",
+        "terminal": true,
+        "exit_code": 0,
+        "execution_state": "completed",
+        "stdout_tail": "hello zxcz-v1\n",
+        "stderr_tail": "",
+        "cwd": ".",
+        "shell": "bash"
+    }));
+
+    // zxcz-v1 retains un-sparsified canonical structuredContent AND renders compact text.
+    let mut zxcz_body = projected_body.clone();
+    crate::mcp::cli::project_response_for_zxcz_v1(
+        Some("run_shell"),
+        &mut zxcz_body,
+        Some(canonical),
+    );
+    let zxcz_result = &zxcz_body["result"];
+    assert_eq!(zxcz_result["isError"], false);
+    assert!(zxcz_result.get("_meta").is_none());
+    assert_no_blocked_response_keys(zxcz_result, "result");
+    let text = zxcz_result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("hello zxcz-v1"), "{text}");
+    assert_eq!(zxcz_result["structuredContent"]["success"], true);
+    assert_eq!(
+        zxcz_result["structuredContent"]["output"]["lifecycle"],
+        "completed"
+    );
+    assert_eq!(zxcz_result["structuredContent"]["output"]["terminal"], true);
+    assert_eq!(zxcz_result["structuredContent"]["output"]["exit_code"], 0);
+
+    // cli removes structuredContent completely as before.
+    let mut cli_body = projected_body;
+    crate::mcp::cli::project_response(Some("run_shell"), &mut cli_body);
+    assert!(cli_body["result"].get("structuredContent").is_none());
+    assert!(cli_body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("hello zxcz-v1"));
+}
+
+#[tokio::test]
+async fn zxcz_v1_http_tools_call_retains_pre_sparsification_structured_content_without_meta() {
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    runtime
+        .runner_registry
+        .register(crate::test_support::runner_registration(
+            "zxcz-runner",
+            "inst",
+            RunnerCapabilities {
+                shell: true,
+                structured_process_argv: true,
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        "zxcz-runner",
+        "inst",
+        vec![RunnerProjectSummary {
+            deferred_root_path: None,
+            registration_incarnation: None,
+            id: "probe".into(),
+            name: None,
+            path: "/tmp/zxcz-v1-probe".into(),
+            allow_patch: true,
+            kind: Some("repo".into()),
+            registration_source: None,
+            description: None,
+            hooks: vec![],
+            disabled: false,
+            revision: None,
+            root_fingerprint: None,
+            lineage: None,
+            git_branch: None,
+            git_head: None,
+            git_dirty: None,
+            updated_at: 1,
+            shell_profile: None,
+        }],
+    )
+    .await;
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        runtime.clone(),
+    ));
+
+    let run_once = |surface: &'static str| {
+        let service = &service;
+        let runtime = runtime.clone();
+        async move {
+            let params = json!({
+                "name": "run_shell",
+                "arguments": {
+                    "project": "agent:zxcz-runner:probe",
+                    "command": "echo hello zxcz-v1",
+                    "timeout_secs": 10
+                }
+            });
+            let ((status, body), ()) = tokio::join!(
+                post_surface(service, Some(surface), None, "tools/call", params),
+                async move {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                    let request = loop {
+                        assert!(
+                            tokio::time::Instant::now() < deadline,
+                            "run_shell request did not dispatch"
+                        );
+                        if let Some(request) = runtime
+                            .runner_registry
+                            .poll(RunnerPollRequest {
+                                client_id: "zxcz-runner".into(),
+                                runner_instance_id: "inst".into(),
+                            })
+                            .await
+                            .unwrap()
+                        {
+                            break request;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    };
+                    runtime
+                        .runner_registry
+                        .complete(RunnerResultPayload {
+                            result: RunnerResultRequest {
+                                client_id: "zxcz-runner".into(),
+                                runner_instance_id: "inst".into(),
+                                request_id: request.request_id,
+                                exit_code: Some(0),
+                                stdout: Some("hello zxcz-v1\n".into()),
+                                stderr: Some(String::new()),
+                                stdout_truncated: false,
+                                stderr_truncated: false,
+                                duration_ms: Some(5),
+                                error: None,
+                            },
+                            command_execution_state: Some(ShellCommandExecutionState::Completed),
+                            mcp_gateway: None,
+                            plugin_gateway: None,
+                            coding_agent: None,
+                        })
+                        .await
+                        .unwrap();
+                }
+            );
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+
+    let zxcz_body = run_once("zxcz-v1").await;
+    let zxcz_result = &zxcz_body["result"];
+    assert_eq!(zxcz_result["isError"], false, "{zxcz_body}");
+    assert!(
+        zxcz_result.get("_meta").is_none(),
+        "zxcz-v1 tools/call must not include top-level _meta: {zxcz_body}"
+    );
+    assert_no_blocked_response_keys(zxcz_result, "result");
+    let text = zxcz_result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("hello zxcz-v1"), "{text}");
+
+    let structured = zxcz_result
+        .get("structuredContent")
+        .expect("zxcz-v1 must retain structuredContent");
+    assert_eq!(structured["success"], true);
+    assert!(structured["error"].is_null());
+    let output = &structured["output"];
+    assert_eq!(output["exit_code"], 0, "exit_code must survive sparsification: {output}");
+    assert_eq!(output["terminal"], true, "terminal must survive sparsification: {output}");
+    assert_eq!(
+        output["execution_state"], "completed",
+        "execution_state must survive sparsification: {output}"
+    );
+    assert!(output.get("permission").is_none());
+    assert!(output.get("session_recorded").is_none());
+    assert!(output.get("session_event_id").is_none());
+
+    // CLI surface still strips structuredContent for the exact same tool call.
+    let cli_body = run_once("cli").await;
+    let cli_result = &cli_body["result"];
+    assert_eq!(cli_result["isError"], false, "{cli_body}");
+    assert!(
+        cli_result.get("structuredContent").is_none(),
+        "cli must continue removing structuredContent: {cli_body}"
+    );
+    assert!(cli_result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("hello zxcz-v1"));
+}
+
+#[tokio::test]
+async fn zxcz_v1_failure_retains_structured_content_while_cli_omits_it() {
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        runtime,
+    ));
+
+    // Trigger a structured tool failure (missing project lookup on read_git_blob).
+    let params = json!({
+        "name": "read_git_blob",
+        "arguments": {
+            "project": "agent:missing-runner:repo",
+            "commit": "HEAD",
+            "path": "README.md"
+        }
+    });
+    let (status, zxcz_body) =
+        post_surface(&service, Some("zxcz-v1"), None, "tools/call", params.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{zxcz_body}");
+    let zxcz_result = &zxcz_body["result"];
+    assert_eq!(zxcz_result["isError"], true, "{zxcz_body}");
+    assert!(zxcz_result.get("_meta").is_none(), "{zxcz_body}");
+    assert_no_blocked_response_keys(zxcz_result, "result");
+    let structured = zxcz_result
+        .get("structuredContent")
+        .expect("zxcz-v1 failure must retain structuredContent");
+    assert_eq!(structured["success"], false, "{structured}");
+    assert!(
+        structured["error"].as_str().is_some_and(|s| !s.is_empty()),
+        "{structured}"
+    );
+
+    // Same failing call on cli surface (via call_runtime_tool since read_git_blob is zxcz-v1 direct) must omit structuredContent.
+    let (cli_status, cli_body) = post_surface(
+        &service,
+        Some("cli"),
+        None,
+        "tools/call",
+        json!({
+            "name": "call_runtime_tool",
+            "arguments": {
+                "tool": "read_git_blob",
+                "arguments": params["arguments"],
+            }
+        }),
+    )
+    .await;
+    assert_eq!(cli_status, StatusCode::OK, "{cli_body}");
+    let cli_result = &cli_body["result"];
+    assert_eq!(cli_result["isError"], true, "{cli_body}");
+    assert!(
+        cli_result.get("structuredContent").is_none(),
+        "cli failure must omit structuredContent: {cli_body}"
+    );
+}
+
+#[tokio::test]
+async fn zxcz_v1_read_tool_manifest_returns_projected_manifest_without_blocked_keys() {
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        runtime,
+    ));
+
+    let (status, body) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        None,
+        "tools/call",
+        json!({
+            "name": "read_tool_manifest",
+            "arguments": {
+                "tool_name": "read_git_blob"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result = &body["result"];
+    assert_eq!(result["isError"], false, "{body}");
+    assert!(result.get("_meta").is_none(), "{body}");
+    assert_no_blocked_response_keys(result, "result");
+    let structured = result
+        .get("structuredContent")
+        .expect("zxcz-v1 read_tool_manifest must include structuredContent");
+    assert_eq!(structured["success"], true, "{structured}");
+    assert_eq!(
+        structured["output"]["contract"]["name"], "read_git_blob",
+        "{structured}"
+    );
+    assert!(
+        structured["output"]["contract"].get("input_schema").is_some(),
+        "projected manifest should include input_schema: {structured}"
+    );
+    assert_eq!(
+        structured["output"]["route"]["primary"]["mode"], "direct",
+        "zxcz-v1 manifest must project direct route for read_git_blob: {structured}"
+    );
+}
+
+#[tokio::test]
+async fn zxcz_v1_fence_failure_preserves_structured_content_with_current_admission_seq() {
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        runtime,
+    ));
+
+    let (status, body) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        None,
+        "tools/call",
+        json!({
+            "name": "fence_execution_requests",
+            "arguments": {
+                "project": "agent:missing:proj",
+                "items": [{
+                    "client_request_id": "req-1",
+                    "sent_after_seq": 0
+                }]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result = &body["result"];
+    assert_eq!(result["isError"], true, "{body}");
+    assert_no_blocked_response_keys(result, "result");
+    let structured = result
+        .get("structuredContent")
+        .expect("zxcz-v1 fence failure must preserve structuredContent");
+    assert_eq!(structured["success"], false, "{structured}");
+    assert!(
+        structured["output"]["current_admission_seq"].is_i64(),
+        "zxcz-v1 fence failure must include current_admission_seq: {structured}"
+    );
+}

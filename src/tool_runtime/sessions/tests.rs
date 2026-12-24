@@ -115,16 +115,9 @@ fn session_tool_classification_uses_definition_policy() {
         ("read_workspace_changes", "read_only"),
         ("start_session", "workflow_manage"),
         ("close_session", "session_collaborate"),
-        #[cfg(feature = "workspace-checkpoints")]
-        ("create_workspace_checkpoint", "checkpoint_manage"),
-        ("cancel_coding_agent", "run_control"),
-        ("diagnose_coding_agent", "read_only"),
         ("write_project_file", "project_write"),
-        ("apply_unified_diff", "project_write"),
         ("run_process", "job_run"),
-        ("run_script", "job_run"),
         ("run_shell", "job_run"),
-        ("cargo_test", "job_run"),
         ("definitely_not_a_tool", "unknown"),
     ] {
         assert_eq!(
@@ -212,50 +205,6 @@ fn apply_unified_diff_finished_event_records_trusted_result_changed_paths() {
         .events
         .iter()
         .find(|event| event.kind == "tool_call_finished" && event.tool_name == "apply_unified_diff")
-        .unwrap();
-    assert_eq!(finished.changed_paths, vec!["src/lib.rs".to_string()]);
-    assert_eq!(
-        finished
-            .effect_evidence
-            .as_ref()
-            .and_then(|evidence| evidence.state_changed),
-        Some(true)
-    );
-}
-
-#[test]
-#[cfg(feature = "workspace-checkpoints")]
-fn checkpoint_restore_finished_event_records_trusted_result_changed_paths() {
-    let store = SessionStore::default();
-    let session = store.start_session(
-        Some("demo".to_string()),
-        Some("restore evidence".to_string()),
-    );
-    let start = store.record_tool_call_started(
-        Some(&session.session_id),
-        SessionTransport::Api,
-        "restore_workspace_checkpoint",
-        &json!({"project": "demo", "checkpoint_id": "wc_ckpt_demo", "confirm": true}),
-        crate::tool_runtime::sessions::session_tool_contract("restore_workspace_checkpoint"),
-    );
-    store.record_tool_call_finished(
-        start,
-        true,
-        &json!({
-            "state_changed": true,
-            "changed_paths": ["src/lib.rs", "src/lib.rs", "../escape.rs"]
-        }),
-        None,
-        None,
-    );
-
-    let summary = store.summary(&session.session_id, Some(20)).unwrap();
-    let finished = summary
-        .events
-        .iter()
-        .find(|event| {
-            event.kind == "tool_call_finished" && event.tool_name == "restore_workspace_checkpoint"
-        })
         .unwrap();
     assert_eq!(finished.changed_paths, vec!["src/lib.rs".to_string()]);
     assert_eq!(
@@ -2409,7 +2358,11 @@ fn failure_history_legacy_event_without_effect_evidence_restores_conservatively(
         .find(|event| event.kind == "tool_call_finished")
         .unwrap();
     assert!(finished.effect_evidence.is_none());
-    let report = webcodex_validation::ValidationReport::from_events(&summary, &summary.events, 100);
+    let report = crate::tool_runtime::closeout_evidence::ValidationReport::from_events(
+        &summary,
+        &summary.events,
+        100,
+    );
     let projected =
         crate::tool_runtime::closeout_evidence::CloseoutSessionEvidence::new(summary, report, None)
             .failures

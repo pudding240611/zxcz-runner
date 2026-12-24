@@ -205,6 +205,8 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
             cwd: None,
             purpose: Some(ExecutionPurpose::Validation),
             shell: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         &poll_calls,
     )
@@ -250,6 +252,8 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
             cwd: None,
             purpose: Some(ExecutionPurpose::Validation),
             shell: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         &poll_calls,
     )

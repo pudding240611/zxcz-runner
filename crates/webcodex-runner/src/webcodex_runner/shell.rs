@@ -22,7 +22,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
 use webcodex_core::runner_protocol::ShellCommandExecutionState;
-use webcodex_core::runner_protocol::{ShellProcessArgv, ShellScriptLanguage, ShellScriptPayload};
+use webcodex_core::runner_protocol::{ShellScriptLanguage, ShellScriptPayload};
 
 use webcodex_core::workflow_session_contract::ExecutionShell;
 use webcodex_process::{GracefulTermination, ManagedChild};
@@ -89,14 +89,6 @@ pub(crate) struct ShellExecutionContext<'a> {
     pub(crate) stop_requested: Option<&'a AtomicBool>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PreparedDetachedProcessLaunch {
-    pub(crate) process: ShellProcessArgv,
-    pub(crate) cwd: String,
-    pub(crate) env: Vec<(String, String)>,
-    pub(crate) timeout_secs: u64,
-}
-
 #[cfg(test)]
 mod desktop_mcp_env_tests;
 
@@ -155,10 +147,8 @@ mod search;
 #[cfg(windows)]
 pub(crate) use commands::shell_quote_powershell;
 pub(crate) use commands::{
-    configured_clippy_job_command, configured_explicit_shell_command,
-    configured_node_project_job_command, configured_prepared_shell_job_command,
-    configured_pytest_job_command, configured_ruff_job_command, configured_shell_job_command,
-    configured_validation_job_command, explicit_shell_available, probe_ruff_formatter, shell_quote,
+    configured_explicit_shell_command, configured_prepared_shell_job_command,
+    configured_shell_job_command, explicit_shell_available, shell_quote,
 };
 use commands::{
     configured_prepared_shell_command, configured_process_command, configured_process_path,
@@ -213,6 +203,3 @@ use search::resolve_windows_internal_posix_interpreter;
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod runner_lifecycle_tests;
-
-#[cfg(test)]
-pub(crate) use commands::configured_node_project_check_job_command;

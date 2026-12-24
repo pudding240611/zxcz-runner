@@ -85,20 +85,12 @@ pub(super) enum PollFailureDirective {
 pub(super) fn handle_poll_failure(
     error: super::poll_dispatch::PollError,
     cfg: &RunnerConfig,
-    runtime: &RunnerRuntimeState,
     shutdown: &AtomicBool,
     registered: &mut bool,
     recovering: &mut bool,
     session_refreshed_during_recovery: &mut bool,
     recovery_backoff: &mut RetryBackoff,
 ) -> Result<PollFailureDirective, String> {
-    // Polling has no durable transport lease to prove a Server still knows
-    // these process handles. Fail closed at the first recovery boundary
-    // instead of advertising false survival after a Server restart or lost
-    // registration.
-    runtime
-        .persistent_shells
-        .close_all("runner_transport_disconnected");
     match error.recovery_action() {
         PollingRecoveryAction::Shutdown => Ok(PollFailureDirective::Shutdown),
         PollingRecoveryAction::Fatal => Err(error.into_message()),
@@ -222,7 +214,6 @@ pub(super) fn run_polling_session(
             match handle_poll_failure(
                 error,
                 &cfg,
-                runtime,
                 shutdown.as_ref(),
                 &mut registered,
                 &mut recovering,
@@ -359,7 +350,6 @@ pub(super) fn run_polling_session(
                 match handle_poll_failure(
                     error,
                     &cfg,
-                    runtime,
                     shutdown.as_ref(),
                     &mut registered,
                     &mut recovering,
@@ -434,12 +424,9 @@ pub(super) fn run_polling_session(
             &cfg,
             &runtime.config,
             &jobs,
-            &runtime.persistent_shells,
             &mut project_cache,
             project_inventory_page,
             runner_instance_id,
-            &runtime.lsp,
-            &runtime.browser,
             &shutdown,
             &runtime.dispatches,
             &mut polling_dispatches,
@@ -543,7 +530,6 @@ pub(super) fn run_polling_session(
             Err(error) => match handle_poll_failure(
                 error,
                 &cfg,
-                runtime,
                 shutdown.as_ref(),
                 &mut registered,
                 &mut recovering,

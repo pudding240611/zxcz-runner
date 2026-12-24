@@ -4,7 +4,6 @@ use webcodex_core::runner_protocol::{
     RunnerConfigAction, RunnerConfigOperationRequest, RunnerPollRequest, RunnerRegisterRequest,
     ShellCommandExecutionState, RUNNER_CONFIG_REQUEST_KIND,
 };
-use webcodex_core::ssh_resource::SshResourceRequest;
 
 fn registration(instance: &str, runner_config_control: bool) -> RunnerRegisterRequest {
     current_runner_registration(RunnerRegisterRequest {
@@ -28,18 +27,6 @@ fn alice() -> RunnerAccess {
 #[tokio::test]
 async fn invalid_control_payload_is_rejected_before_runner_lookup() {
     let registry = RunnerRegistry::default();
-    let invalid_ssh = SshResourceRequest::Register {
-        expected_revision: 4,
-        name: String::new(),
-        target: "17724@w10".into(),
-        default_cwd: None,
-    };
-    assert!(invalid_ssh.validate().is_err());
-    let error = registry
-        .enqueue_ssh_resource("missing", "missing", invalid_ssh, None, "test".into())
-        .await
-        .unwrap_err();
-    assert_eq!(error, "ssh_resource_invalid: request was not started");
     let invalid_config = RunnerConfigOperationRequest {
         action: RunnerConfigAction::Reload,
         expected_generation: Some(0),

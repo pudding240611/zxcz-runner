@@ -58,18 +58,11 @@ impl ToolRuntime {
         };
         if matches!(
             call,
-            ToolCall::RunProcess { .. }
-                | ToolCall::RunSkillResource { .. }
-                | ToolCall::RunDetachedProcess { .. }
-                | ToolCall::RunScript { .. }
+            ToolCall::RunProcess { .. } | ToolCall::RunSkillResource { .. }
         ) && ssh_resource.is_some()
         {
-            let (tool, representation) = if matches!(call, ToolCall::RunScript { .. }) {
-                ("run_script", "typed script payloads")
-            } else if matches!(call, ToolCall::RunSkillResource { .. }) {
+            let (tool, representation) = if matches!(call, ToolCall::RunSkillResource { .. }) {
                 ("run_skill_resource", "trusted Skill resource execution")
-            } else if matches!(call, ToolCall::RunDetachedProcess { .. }) {
-                ("run_detached_process", "detached native argv ownership")
             } else {
                 ("run_process", "native argv boundaries")
             };
@@ -198,47 +191,16 @@ impl ToolRuntime {
             }
         }
         if ssh_resource.is_some() {
-            if matches!(call, ToolCall::OpenSessionShell { .. }) {
-                // `OpenSessionShell` already requires `persistent_shell` through
-                // the tool definition. A named persistent SSH shell has its own
-                // additive capability and deliberately does not require the
-                // one-shot/background `ssh_shell` capability. Later
-                // exec/status/close route by the resource saved in the shell
-                // record rather than inheriting Session context here.
-                if !self
-                    .runner_registry
-                    .runner_supports_for_auth(
-                        &client_id,
-                        RUNNER_CAPABILITY_SSH_PERSISTENT_SHELL,
-                        access.as_ref(),
-                    )
-                    .await
-                    .map_err(ToolResult::err)?
-                {
-                    return Err(runner_capability_unavailable_result(format!(
-                        "agent_capability_unavailable: Runner {} does not support {}",
-                        client_id, RUNNER_CAPABILITY_SSH_PERSISTENT_SHELL
-                    )));
-                }
-            } else {
-                // Accepted one-shot/background SSH-resource execution still
-                // requires the historical `ssh_shell` capability. Structured
-                // process/script resource calls have already failed closed above.
-                if !self
-                    .runner_registry
-                    .runner_supports_for_auth(
-                        &client_id,
-                        RUNNER_CAPABILITY_SSH_SHELL,
-                        access.as_ref(),
-                    )
-                    .await
-                    .map_err(ToolResult::err)?
-                {
-                    return Err(runner_capability_unavailable_result(format!(
-                        "agent_capability_unavailable: Runner {} does not support {}",
-                        client_id, RUNNER_CAPABILITY_SSH_SHELL
-                    )));
-                }
+            if !self
+                .runner_registry
+                .runner_supports_for_auth(&client_id, RUNNER_CAPABILITY_SSH_SHELL, access.as_ref())
+                .await
+                .map_err(ToolResult::err)?
+            {
+                return Err(runner_capability_unavailable_result(format!(
+                    "agent_capability_unavailable: Runner {} does not support {}",
+                    client_id, RUNNER_CAPABILITY_SSH_SHELL
+                )));
             }
         }
         Ok(())

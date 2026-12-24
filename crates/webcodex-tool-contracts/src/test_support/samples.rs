@@ -200,12 +200,6 @@ pub fn sample_tool_args_for_spec(spec: &ToolSpec) -> Value {
     if spec.name == "work_on_project" {
         args.insert("project".into(), json!("agent:oe:private-drop"));
     }
-    // SSH action is a free-form String with custom cross-field parser validation,
-    // not a schema enum. List requires an exact Runner selector.
-    if spec.name == "manage_ssh_resource" {
-        args.insert("action".into(), json!("list"));
-        args.insert("runner".into(), json!("runner-a"));
-    }
     value
 }
 
@@ -274,7 +268,9 @@ fn generate_field(
             {
                 Some(json!(format!("sha256:{}", "a".repeat(64))))
             }
-            "base_commit" | "head_commit" | "expected_head" => Some(json!("a".repeat(40))),
+            "base_commit" | "head_commit" | "expected_head" | "commit" => Some(json!("a".repeat(40))),
+            "client_request_id" => Some(json!("req-1")),
+            "sent_after_seq" => Some(json!(0)),
             _ => None,
         };
         if let Some(value) = value {

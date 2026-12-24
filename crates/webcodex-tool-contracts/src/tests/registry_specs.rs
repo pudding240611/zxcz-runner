@@ -37,7 +37,6 @@ fn assert_tool_descriptions(specs: &[ToolSpec], cases: &[(&[&str], &[&str], &[&s
 #[test]
 fn tool_specs_describe_default_coding_loop_preferences() {
     let specs = registered_tool_specs();
-    let specialists = exact_manifest_specialist_tool_specs();
 
     // Keep safety-copy expectations at the authority source. Surface tests
     // verify they reuse this contract instead of freezing another prose version.
@@ -93,8 +92,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                     "isolated failures",
                     "broad discovery",
                     "files_with_matches/count",
-                    "matched source will be read immediately",
-                    "search_file_context",
                     "small known-scope search",
                     "native rg is first-class",
                     "batch only independent queries",
@@ -108,19 +105,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                     "adaptive runtime preferred batch-capable project-text search",
                     "including when only one query is needed",
                 ],
-            ),
-            (
-                &["search_file_context"],
-                &[
-                    "1..8 predetermined independent project-text queries",
-                    "provide queries",
-                    "max_reads is one global read budget",
-                    "shared fairly across the batch",
-                    "preserving per-query batch failures",
-                    "batch only independent queries",
-                    "result-dependent follow-ups sequential",
-                ],
-                &["run one bounded project-text search"],
             ),
             (
                 &["save_project_artifact"],
@@ -207,18 +191,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                 &[],
             ),
             (
-                &["list_project_tracked_files"],
-                &[
-                    "bounded producer source",
-                    "source acquisition is complete",
-                    "list_truncated=true",
-                    "next_offset is null",
-                    "narrow path",
-                    "retained-tail source truncation fails closed",
-                ],
-                &[],
-            ),
-            (
                 &["read_workspace_changes"],
                 &[
                     "workspace summary",
@@ -228,31 +200,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                     "ordinary code review uses review_changes",
                 ],
                 &["default inspect/review tool before final response"],
-            ),
-            (
-                &["read_git_review_summary"],
-                &[
-                    "exact committed git range",
-                    "without returning patch bodies",
-                    "incomplete coverage",
-                    "ordinary review uses review_changes",
-                    "read-only",
-                ],
-                &[],
-            ),
-            (
-                &["read_git_diff_hunks"],
-                &[
-                    "bounded git diff hunks",
-                    "cached=true selects staged changes",
-                    "omission selects unstaged changes",
-                    "base_commit+head_commit",
-                    "use review_changes",
-                    "source fences",
-                    "bounded page/hunk continuation",
-                    "safe recovery",
-                ],
-                &[],
             ),
             (
                 &["edit_project_files"],
@@ -275,44 +222,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                 ],
             ),
             (
-                &["cargo_check", "cargo_test"],
-                &[
-                    "structured",
-                    "common supported",
-                    "validation identity",
-                    "same execution job handoff",
-                ],
-                &["preferred structured", "run_shell"],
-            ),
-            (
-                &["cargo_test"],
-                &[
-                    "executed-test evidence",
-                    "min_tests/require_tests",
-                    "bounded output",
-                ],
-                &[],
-            ),
-            (
-                &["go_test"],
-                &[
-                    "structured option for common supported",
-                    "go json test-count evidence",
-                ],
-                &["preferred structured"],
-            ),
-            (
-                &["cargo_fmt"],
-                &[
-                    "final formatting after relevant rust source stabilizes",
-                    "do not use cargo_fmt as a per-edit ritual",
-                    "read-only formatting validation",
-                    "precheck",
-                    "changed/state_changed",
-                ],
-                &[],
-            ),
-            (
                 &["check_workspace_hygiene"],
                 &["pre-final", "workspace hygiene", "read-only"],
                 &[],
@@ -327,9 +236,7 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                 &[
                     "shell grammar or a short related command chain",
                     "run_process takes literal argv",
-                    "run_script program text",
                     "local jobs are runner-owned",
-                    "named session ssh has no durable job handoff",
                     "observe_jobs for job recovery",
                     "never redispatch pending or outcome_unknown",
                     "inspect existing execution",
@@ -338,18 +245,12 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                 ],
                 &[],
             ),
-            // Cover the selection and lifecycle choices, not the retired full prose.
-            // Interactive mode shares the tool but has a deliberately explicit contract.
             (
                 &["run_process"],
                 &[
                     "native executable literal argv",
                     "run_shell takes shell grammar",
                     "runner ownership",
-                    "interactive=true",
-                    "stdin pipe",
-                    "keyed write_job_input",
-                    "no pty/ssh/initial stdin/structured validation evidence",
                     "retain returned job/continuation",
                     "never redispatch pending or outcome_unknown",
                     "inspect existing execution",
@@ -357,97 +258,12 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                 ],
                 &[],
             ),
-            // Interpreter/runtime details stay locked by run_script input-schema tests;
-            // this description test keeps selection and lifecycle decisions dense.
-            (
-                &["run_script"],
-                &[
-                    "sh/bash/powershell/python/javascript/typescript script data",
-                    "run_process takes literal argv",
-                    "run_shell takes shell grammar",
-                    "structured source editors",
-                    "never interpolated into shell command text",
-                    "retain returned job/continuation",
-                    "never redispatch pending or outcome_unknown",
-                    "runner-owned; replacement cannot inherit",
-                ],
-                &[],
-            ),
-            (
-                &["run_job"],
-                &[
-                    "runner-owned",
-                    "server reconnects reconcile",
-                    "runner replacement does not inherit",
-                    "outlive the runner",
-                    "run_detached_process",
-                ],
-                &[],
-            ),
-            (
-                &["run_detached_process"],
-                &[
-                    "supervisor-owned",
-                    "survive runner replacement",
-                    "ownership transfers before payload start",
-                    "supervisor identity and lifetime fence",
-                    "expired keys never authorize retry",
-                    "duration alone is insufficient",
-                    "outcome_unknown never authorizes redispatch",
-                ],
-                &[],
-            ),
-            (
-                &["open_session_shell"],
-                &[
-                    "primary use",
-                    "repeated commands",
-                    "active named ssh resource",
-                    "execution_context.resource",
-                    "remote cwd/env/exports/functions/umask",
-                    "local sh/bash or windows powershell remains supported",
-                    "same local shell-process state",
-                    "not merely for several commands",
-                    "update_session_context",
-                    "no per-shell host/resource parameter",
-                    "does not need webcodex runner",
-                    "manage_ssh_resource",
-                    "runner restart",
-                ],
-                &[],
-            ),
-            (
-                &["update_session_context"],
-                &[
-                    "active runner-local named ssh resource",
-                    "open_session_shell",
-                    "manage_ssh_resource",
-                    "restart the runner",
-                ],
-                &[],
-            ),
-            (
-                &["execute_session_shell"],
-                &[
-                    "primary route",
-                    "same named ssh resource",
-                    "remote cwd/env/exports/functions/umask",
-                    "local persistent execution remains supported",
-                    "same local shell process must retain state",
-                    "ordinary one-shot work",
-                    "run_shell for shell semantics or short tightly related chains",
-                    "run_script for program-like shell content",
-                    "several commands alone are not a reason to open persistent shell",
-                ],
-                &[],
-            ),
         ],
     );
 
-    // Specialist descriptions come from their exact-manifest surface.
-    // Patch input remains available without becoming the default recovery path.
+    // `apply_patch` and `write_project_file` are promoted to ModelVisible for zxcz-v1 direct exposure.
     assert_tool_descriptions(
-        &specialists,
+        &specs,
         &[
             (
                 &["apply_patch"],
@@ -470,18 +286,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                 &["prefer apply_patch"],
             ),
             (
-                &["apply_unified_diff"],
-                &[
-                    "external raw unified-diff mutation path",
-                    "input is already a standard unified diff",
-                    "clearest reliable mutation",
-                    "bounded preflight",
-                    "never needs a separate validation call",
-                    "rather than converting model-generated work into unified diff by default",
-                ],
-                &[],
-            ),
-            (
                 &["write_project_file"],
                 &[
                     "create a new file",
@@ -498,70 +302,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                 &["expected_sha256", "prefer apply_text_edits"],
             ),
         ],
-    );
-}
-
-#[test]
-fn git_diff_hunks_paging_schema_preserves_budget_and_cursor_contract() {
-    let specs = registered_tool_specs();
-    let git_diff_hunks = spec_named(&specs, "read_git_diff_hunks");
-    let default_page_bytes = git_diff_hunks.input_schema["properties"]["max_page_bytes"]["default"]
-        .as_u64()
-        .expect("read_git_diff_hunks max_page_bytes default");
-    assert_eq!(
-        default_page_bytes as usize,
-        webcodex_core::runtime_contract::DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES
-    );
-    assert_eq!(
-        webcodex_core::runtime_contract::DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES,
-        webcodex_core::runtime_contract::MAX_GIT_DIFF_HUNKS_PAGE_BYTES
-    );
-    let continuation_desc = git_diff_hunks.input_schema["properties"]["continuation"]
-        ["description"]
-        .as_str()
-        .expect("read_git_diff_hunks continuation description");
-    assert_description_phrases(
-        "read_git_diff_hunks input_schema/properties/continuation/description",
-        continuation_desc,
-        &[
-            "later-record page cursor",
-            "next complete-line fragment",
-            "scope/fence-bound",
-            "parser-ready suggested_call",
-            "exact original effective scope/paging inputs",
-            "base_commit/head_commit",
-            "cached/worktree mode",
-            "paths",
-            "max_hunks",
-            "max_hunk_lines",
-            "max_page_bytes",
-            "later-record and hunk-fragment continuations remain distinct identities",
-        ],
-        &[],
-    );
-}
-
-#[test]
-fn session_shell_schema_preserves_result_expectations_and_resource_selection() {
-    let specs = registered_tool_specs();
-    let persistent_exec = spec_named(&specs, "execute_session_shell");
-    assert_eq!(
-        persistent_exec.input_schema["properties"]["result_expectation"]["enum"],
-        json!(["success", "failure", "observe"])
-    );
-    assert!(persistent_exec.input_schema["properties"]
-        .get("accepted_exit_codes")
-        .is_none());
-
-    let resource_desc = spec_named(&specs, "update_session_context").input_schema["properties"]
-        ["execution_context"]["properties"]["resource"]["description"]
-        .as_str()
-        .expect("update_session_context resource description");
-    assert_description_phrases(
-        "update_session_context input_schema/properties/execution_context/properties/resource/description",
-        resource_desc,
-        &["logical name", "runner-owned resource", "open_session_shell"],
-        &[],
     );
 }
 
@@ -601,16 +341,9 @@ fn model_preference_upper_bounds_are_clamped_by_runtime_not_rejected_by_schema()
     let specs = registered_tool_specs();
     let cases: &[(&str, &[&str])] = &[
         ("run_process", &["timeout_secs"]),
-        ("run_detached_process", &["timeout_secs"]),
-        ("run_script", &["timeout_secs"]),
         ("run_shell", &["timeout_secs"]),
-        ("execute_session_shell", &["timeout_secs"]),
         ("observe_jobs", &["tail_lines", "wait_secs"]),
         ("list_jobs", &["limit"]),
-        ("cargo_fmt", &["timeout_secs"]),
-        ("cargo_check", &["timeout_secs"]),
-        ("cargo_test", &["timeout_secs"]),
-        ("go_test", &["timeout_secs"]),
         ("read_session_discussion_summary", &["limit"]),
         ("check_workspace_hygiene", &["max_findings"]),
         ("list_projects", &["limit"]),
@@ -618,13 +351,6 @@ fn model_preference_upper_bounds_are_clamped_by_runtime_not_rejected_by_schema()
         ("observe_session_messages", &["wait_secs", "limit"]),
         ("read_validation_summary", &["limit"]),
         ("read_session_handoff", &["limit"]),
-        ("list_document_symbols", &["limit"]),
-        ("read_document_diagnostics", &["limit"]),
-        ("list_workspace_symbols", &["limit"]),
-        ("find_definition", &["limit"]),
-        ("find_references", &["limit"]),
-        ("read_call_hierarchy", &["limit"]),
-        ("observe_coding_agent", &["wait_secs"]),
         ("list_agent_tasks", &["limit"]),
         ("list_agent_identities", &["limit"]),
         ("list_conversations", &["limit"]),
@@ -650,26 +376,6 @@ fn model_preference_upper_bounds_are_clamped_by_runtime_not_rejected_by_schema()
             );
         }
     }
-}
-
-#[test]
-fn call_hierarchy_schema_keeps_traversal_strict_and_result_budget_clamped() {
-    let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "read_call_hierarchy");
-    let properties = spec.input_schema["properties"].as_object().unwrap();
-
-    assert_eq!(properties["depth"]["minimum"], 1);
-    assert_eq!(properties["depth"]["maximum"], 2);
-    assert_eq!(properties["depth"]["default"], 1);
-
-    assert_eq!(properties["limit"]["minimum"], 1);
-    assert!(properties["limit"].get("maximum").is_none());
-    assert_eq!(properties["limit"]["default"], 50);
-    let description = properties["limit"]["description"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(description.contains("above 100"), "{description}");
-    assert!(description.contains("clamped to 100"), "{description}");
 }
 
 #[test]
@@ -715,7 +421,7 @@ fn edit_tool_surface_keeps_one_primary_editor_and_exact_specialists_stable() {
     assert!(text_edit_file_properties.contains_key("read_revision"));
     assert!(!text_edit_file_properties.contains_key("old_sha256"));
     assert!(!text_edit_file_properties.contains_key("new_sha256"));
-    let codex_patch = &spec_named(&specialist_specs, "apply_patch").input_schema["properties"];
+    let codex_patch = &spec_named(&specs, "apply_patch").input_schema["properties"];
     for field in ["project", "patch", "dry_run", "matching_mode"] {
         assert!(
             codex_patch.get(field).is_some(),
@@ -740,7 +446,7 @@ fn edit_tool_surface_keeps_one_primary_editor_and_exact_specialists_stable() {
         codex_patch.get("strict_matching").is_none(),
         "legacy strict_matching must not remain model-facing"
     );
-    let patch_spec = spec_named(&specialist_specs, "apply_patch");
+    let patch_spec = spec_named(&specs, "apply_patch");
     assert!(patch_spec.description.contains("naturally patch-shaped"));
     assert!(patch_spec
         .description
@@ -836,17 +542,8 @@ fn edit_tool_surface_keeps_one_primary_editor_and_exact_specialists_stable() {
     assert!(patch_spec.description.contains("Transactional"));
     assert!(patch_spec.description.contains("matching_mode_rejected"));
     assert!(patch_spec.description.contains("weakening the guard"));
-    let unified_diff =
-        &spec_named(&specialist_specs, "apply_unified_diff").input_schema["properties"];
-    for field in ["project", "diff", "deny_sensitive_paths"] {
-        assert!(
-            unified_diff.get(field).is_some(),
-            "apply_unified_diff must keep field {field}"
-        );
-    }
-    assert!(unified_diff.get("patch").is_none());
     let write_file =
-        &spec_named(&specialist_specs, "write_project_file").input_schema["properties"];
+        &spec_named(&specs, "write_project_file").input_schema["properties"];
     for field in ["project", "path", "content"] {
         assert!(
             write_file.get(field).is_some(),
@@ -1020,19 +717,5 @@ fn extension_descriptions_distinguish_catalog_body_and_binding_reuse() {
         "Guidance grants no authority",
     ] {
         assert!(skill.contains(phrase), "load_skill missing {phrase}");
-    }
-    let plugin = &spec_named(&specs, "plugin_tool").description;
-    for phrase in [
-        "selection metadata",
-        "not an input schema or binding",
-        "reuse both while retained",
-        "exact Runner/provider/tool and bound Project",
-        "another call/task/Session",
-        "Never reuse a projectBound binding for another Project",
-        "do not just drop a call-time project",
-        "not permission to replay an effect",
-        "Unknown outcomes still require reconciliation",
-    ] {
-        assert!(plugin.contains(phrase), "plugin_tool missing {phrase}");
     }
 }

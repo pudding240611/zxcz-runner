@@ -163,6 +163,33 @@ impl Database {
                 terminal_observed_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS wc_execution_admission_meta (
+                singleton_id INTEGER PRIMARY KEY CHECK(singleton_id = 1),
+                next_seq INTEGER NOT NULL,
+                min_retained_seq INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO wc_execution_admission_meta (singleton_id, next_seq, min_retained_seq)
+            VALUES (1, 0, 0);
+            CREATE TABLE IF NOT EXISTS wc_execution_admissions (
+                principal_partition TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                client_request_id TEXT NOT NULL,
+                admission_seq INTEGER NOT NULL,
+                request_fingerprint TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN (
+                    'admitted_uncertain',
+                    'job_assigned',
+                    'completed_sync',
+                    'rejected_pre_dispatch',
+                    'fenced_cancelled'
+                )),
+                job_id TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(principal_partition, project_id, client_request_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wc_execution_admissions_retention
+                ON wc_execution_admissions(updated_at_ms, admission_seq);
             CREATE TABLE IF NOT EXISTS workbench_preferences (
                 principal_kind TEXT NOT NULL,
                 principal_digest TEXT NOT NULL,

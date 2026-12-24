@@ -27,13 +27,6 @@ fn guidance_registry_composes_in_registration_order_without_profile_leakage() {
             .unwrap(),
         json!(["direct only"])
     );
-    assert_eq!(
-        to_value(REGISTRY.project(GuidanceTarget::Strategy(
-            CodingGuidanceProfile::HostCodeMode
-        )))
-        .unwrap(),
-        json!([])
-    );
 }
 
 #[test]
@@ -43,9 +36,6 @@ fn guidance_registry_bundles_are_complete_unique_and_deterministic() {
         GuidanceTarget::Coding,
         GuidanceTarget::IndependentReview,
         GuidanceTarget::Strategy(CodingGuidanceProfile::Direct),
-        GuidanceTarget::Strategy(CodingGuidanceProfile::HostCodeMode),
-        #[cfg(feature = "experimental-code-mode")]
-        GuidanceTarget::Strategy(CodingGuidanceProfile::CodeMode),
     ];
     for target in targets {
         let first = to_value(BUILTIN_GUIDANCE.project(target)).unwrap();

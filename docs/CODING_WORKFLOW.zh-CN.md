@@ -4,7 +4,7 @@
 
 本文面向通过已连接的 WebCodex runtime 完成的 coding/review 工作；文中的工具名称和
 Workflow Session 属于该 runtime。使用其他 Host 的工具在本地开发 WebCodex 仓库时，
-请遵循 [CONTRIBUTING.md](../CONTRIBUTING.zh-CN.md) 和 [AGENTS.md](../AGENTS.md)，
+请遵循 [CONTRIBUTING.md](../CONTRIBUTING.md) 和 [AGENTS.md](../AGENTS.md)，
 无需为了贡献代码而先安装 WebCodex。
 
 ## 计划后继续执行
@@ -71,7 +71,7 @@ Workbench 实例名称默认是 `WebCodex`。在 Server 设置 `WEBCODEX_INSTANC
 
 提交工作时必须明确选择 Project、属于当前用户的 Agent，以及一个当前确实可用的精确 route：当前 chat 中已验证的 continuation，或所选 Project 的 Runner 提供的 provider。Workbench 会创建 canonical AgentTask 和 Attempt，并通过这个已有 route 分发，不接受自由格式命令，也不会创建新的 execution backend。若提交结果不确定，使用同一草稿、同一个 key 和完全相同的字段重试；若要发起不同提交，应先检查返回的 Task 或 reconcile 现有 Task。可以选择把 Task 关联到当前用户拥有的 Goal。
 
-Session todo 只有在明确选择 Project 和一个有权限访问的 Workflow Session 后才会显示。Workbench 不会根据最近活动推断 Session。历史 32-hex Goal ID 来自 stable 发布前的开发版本；受支持的 stable 版本使用 compact `wc_goal_` ID。不要手工改写数据库 ID。如果旧开发数据库导致 Goal ID 无效或出现存储错误，请保留数据库备份，并向维护者提供 WebCodex 版本和已清理敏感信息的错误，以获取对应版本的迁移指导；不要首先删除或重置数据库。参见 [Workbench implementation notes](implementation/workbench-resource-references.md)。
+Session todo 只有在明确选择 Project 和一个有权限访问的 Workflow Session 后才会显示。Workbench 不会根据最近活动推断 Session。历史 32-hex Goal ID 来自 stable 发布前的开发版本；受支持的 stable 版本使用 compact `wc_goal_` ID。不要手工改写数据库 ID。如果旧开发数据库导致 Goal ID 无效或出现存储错误，请保留数据库备份，并向维护者提供 WebCodex 版本和已清理敏感信息的错误，以获取对应版本的迁移指导；不要首先删除或重置数据库。
 
 ### 切回明确的工作上下文
 

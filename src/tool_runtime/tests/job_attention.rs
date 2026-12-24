@@ -1,4 +1,3 @@
-mod failures;
 mod telemetry;
 
 use super::jobs::{

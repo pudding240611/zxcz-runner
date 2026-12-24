@@ -11,7 +11,7 @@ use crate::tool_runtime::sessions::{
     SessionMessageKind, SessionMessagePriority, SessionStore, SessionTransport,
 };
 use crate::tool_runtime::startup_brief::validate_schema_instance_for_test;
-use crate::tool_runtime::validation_events::{
+use crate::tool_runtime::closeout_evidence::{
     current_validation_evidence_for_session, validation_summary_from_events,
 };
 use crate::tool_runtime::{registered_tool_specs, SessionMode, ToolCall, ToolRuntime};
@@ -119,7 +119,7 @@ fn brief_for(
 ) -> Value {
     let summary = store.summary(session_id, Some(200)).unwrap();
     let computed_validation = validation_summary_from_events(&summary.events, 20);
-    let current_validation = current_validation_evidence_for_session(&summary, 20);
+    let current_validation = current_validation_evidence_for_session(&summary);
     let validation = validation_override.unwrap_or(&computed_validation);
     let validation_not_requested = json!({
         "available": false,

@@ -499,17 +499,6 @@ struct PollingRunnerHandle {
 }
 
 impl PollingRunnerHandle {
-    #[cfg(all(unix, feature = "runner-real-process-tests"))]
-    fn assert_pending(&self, context: &str) {
-        match self.result_rx.try_recv() {
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                panic!("{context}: polling runner disconnected before reporting a result")
-            }
-            Ok(result) => panic!("{context}: polling runner returned early: {result:?}"),
-        }
-    }
-
     fn finish(self, timeout: Duration, context: &str) -> Result<(), String> {
         match self.result_rx.recv_timeout(timeout) {
             Ok(result) => {
@@ -671,80 +660,9 @@ fn polling_shell_request(request_id: &str, cwd: &Path, command: String) -> Runne
     }
 }
 
-#[cfg(all(unix, feature = "runner-real-process-tests"))]
-fn polling_job_request(
-    request_id: &str,
-    job_id: &str,
-    cwd: &Path,
-    command: String,
-) -> RunnerRequest {
-    let mut request = polling_shell_request(request_id, cwd, command);
-    request.kind = "start_job".to_string();
-    request.job_id = Some(job_id.to_string());
-    request.job_context = Some(crate::webcodex_runner::job_manager::test_job_context(
-        cwd,
-        Vec::new(),
-    ));
-    request
-}
-
-#[cfg(all(unix, feature = "runner-real-process-tests"))]
-fn polling_persistent_shell_request(
-    request_id: &str,
-    action: &str,
-    shell_id: &str,
-    command: Option<String>,
-) -> RunnerRequest {
-    let mut request = sync_file_request(request_id);
-    request.kind = "persistent_shell".to_string();
-    request.command = command.clone().unwrap_or_default();
-    request.timeout_secs = 30;
-    request.persistent_shell = Some(webcodex_core::runner_protocol::PersistentShellRequest {
-        action: action.to_string(),
-        shell_id: shell_id.to_string(),
-        workflow_session_id: "wc_sess_lkaw44QDG0J6FfyY".to_string(),
-        runtime_project_id: "agent:oe:demo".to_string(),
-        cwd: None,
-        shell: Some("bash".to_string()),
-        command,
-        timeout_secs: Some(30),
-        purpose: Some("test".to_string()),
-    });
-    request
-}
-
 #[cfg(unix)]
 fn posix_quote(value: &Path) -> String {
     super::super::shell::shell_quote(&value.to_string_lossy())
-}
-
-#[cfg(all(unix, feature = "runner-real-process-tests"))]
-fn gated_marker_command(started: &Path, release: &Path, marker: &Path, value: &str) -> String {
-    format!(
-        "printf '%s\\n' '{}' >> {}; : > {}; while [ ! -f {} ]; do sleep 0.01; done; printf '%s\\n' '{}'",
-        value,
-        posix_quote(marker),
-        posix_quote(started),
-        posix_quote(release),
-        value,
-    )
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn poll_delivery_response(request: Option<&RunnerRequest>) -> ConcurrentHttpResponse {
-    let request = request
-        .map(serde_json::to_value)
-        .transpose()
-        .unwrap()
-        .unwrap_or(serde_json::Value::Null);
-    ConcurrentHttpResponse::json(
-        serde_json::json!({"success": true, "request": request, "error": null}).to_string(),
-    )
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn register_success_response() -> ConcurrentHttpResponse {
-    register_inventory_support_response()
 }
 
 fn register_inventory_support_response() -> ConcurrentHttpResponse {
@@ -861,18 +779,8 @@ fn accept_business_poll(listener: &StdTcpListener) -> TcpStream {
     }
 }
 
-#[cfg(feature = "runner-real-process-tests")]
-fn result_success_response() -> ConcurrentHttpResponse {
-    ConcurrentHttpResponse::json(r#"{"success":true}"#)
-}
-
 fn polling_offline_success_response() -> ConcurrentHttpResponse {
     ConcurrentHttpResponse::json(r#"{"success":true,"error":null}"#)
-}
-
-#[cfg(all(unix, feature = "runner-real-process-tests"))]
-fn job_update_success_response() -> ConcurrentHttpResponse {
-    ConcurrentHttpResponse::json(r#"{"success":true,"job":null,"error":null}"#)
 }
 
 fn accept_with_deadline(listener: &StdTcpListener, deadline: Duration) -> TcpStream {

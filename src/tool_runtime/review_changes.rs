@@ -179,6 +179,7 @@ impl ToolRuntime {
         let scope_kind = match &scope_input {
             GitReviewScopeInput::Workspace => "workspace",
             GitReviewScopeInput::Committed { .. } => "committed",
+            GitReviewScopeInput::Commit { .. } => "commit",
         };
         let resolved = match self.resolve_project_input(&project).await {
             Ok(resolved) => resolved,
@@ -423,6 +424,98 @@ impl ToolRuntime {
                     metadata_duration_ms,
                     diff_page_duration_ms,
                     3 + u64::from(symbol_observation_attempted),
+                )
+            }
+            GitReviewScopeInput::Commit {
+                commit,
+                parent_policy,
+                parent_commit,
+            } => {
+                let metadata_started = Instant::now();
+                let scope = match self
+                    .resolve_single_commit_git_scope(
+                        &resolved_project,
+                        &commit,
+                        parent_policy.as_deref(),
+                        parent_commit.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(scope) => scope,
+                    Err(reason) => return review_changes_failure(&project, reason),
+                };
+                let summary_result = self
+                    .git_review_summary_for_scope(
+                        resolved_project.clone(),
+                        resolved_project.clone(),
+                        &scope,
+                    )
+                    .await;
+                if !summary_result.success {
+                    return summary_result;
+                }
+                let metadata_duration_ms = elapsed_ms(metadata_started);
+                let symbol_observation_attempted = summary_result
+                    .output
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .is_some_and(|files| {
+                        files.iter().any(|file| {
+                            matches!(
+                                file.get("symbol_inspection").and_then(Value::as_str),
+                                Some("inspected" | "unavailable")
+                            )
+                        })
+                    });
+                let source = super::git_review_snapshot::committed_source_identity(&scope);
+                let diff_started = Instant::now();
+                let diff = self
+                    .git_review_diff_page(
+                        resolved_project.clone(),
+                        paths.clone(),
+                        max_hunks,
+                        max_hunk_lines,
+                        max_page_bytes,
+                        None,
+                        &source,
+                    )
+                    .await;
+                let diff_page_duration_ms = elapsed_ms(diff_started);
+                if !diff.success {
+                    return diff;
+                }
+                let partial = summary_result
+                    .output
+                    .pointer("/coverage/partial")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                (
+                    source,
+                    summary_result
+                        .output
+                        .get("stats")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    summary_result
+                        .output
+                        .get("files")
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                    summary_result
+                        .output
+                        .get("signals")
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                    partial,
+                    !summary_result
+                        .output
+                        .get("truncated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    diff.output,
+                    metadata_duration_ms,
+                    diff_page_duration_ms,
+                    4 + u64::from(symbol_observation_attempted),
                 )
             }
         };

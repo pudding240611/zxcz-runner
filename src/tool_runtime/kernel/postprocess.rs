@@ -32,6 +32,7 @@ pub(super) struct PostRecordResponse<'a> {
 /// Neither this internal envelope nor its context is a public wire contract.
 pub(super) struct PostRecordResult {
     pub result: ToolResult,
+    pub canonical_result: Option<ToolResult>,
     pub canonical_audit_output: Option<Value>,
 }
 
@@ -62,6 +63,36 @@ impl PostRecordResponse<'_> {
         if let Some(control) = self.control.take() {
             control.decorate_result(&mut result);
         }
+        if matches!(
+            self.tool_name,
+            "run_shell" | "run_process" | "fence_execution_requests"
+        ) && result.output.get("current_admission_seq").is_none()
+        {
+            if !result.output.is_object() {
+                result.output = serde_json::json!({});
+            }
+            if let Some(map) = result.output.as_object_mut() {
+                map.insert(
+                    "current_admission_seq".to_string(),
+                    serde_json::json!(runtime.current_execution_admission_seq()),
+                );
+            }
+        }
+        let canonical_result = if self.capabilities.preserve_canonical_result {
+            let mut output = result.output.clone();
+            if let Some(map) = output.as_object_mut() {
+                map.remove("permission");
+                map.remove("session_recorded");
+                map.remove("session_event_id");
+            }
+            Some(ToolResult {
+                success: result.success,
+                output,
+                error: result.error.clone(),
+            })
+        } else {
+            None
+        };
         if !self.capabilities.execution_only
             && crate::tool_runtime::tool_definition::is_model_visible_tool_name(self.tool_name)
         {
@@ -173,6 +204,7 @@ impl PostRecordResponse<'_> {
         }
         PostRecordResult {
             result,
+            canonical_result,
             canonical_audit_output,
         }
     }

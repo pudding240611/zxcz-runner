@@ -202,8 +202,7 @@ fn cli_preserves_peer_audit_identity_without_consuming_or_acknowledging_delivery
                 let id: String = db.conn_for_tests().query_row(
                     "SELECT message_id FROM window_peer_messages WHERE message=?1", [&message], |r| r.get(0),
                 ).unwrap();
-                // Exercise the ordinary kernel and the specialized Plugin adapter.
-                for (tool, args) in [("list_jobs", json!({})), ("plugin_tool", json!({"action":"list"}))] {
+                for (tool, args) in [("list_jobs", json!({}))] {
                     let response = peer_call(&service, &token, client, tool, args, None).await;
                     assert!(!response.to_string().contains(&message));
                     assert!(!response.to_string().contains(&id));

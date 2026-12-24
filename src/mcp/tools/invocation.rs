@@ -58,14 +58,6 @@ pub(super) fn mcp_invocation_envelope_supported_fields(tool: &str) -> Vec<&'stat
     ) {
         return vec!["ack", "ack_ref", "context"];
     }
-    if matches!(
-        tool,
-        crate::mcp_gateway::MCP_TOOL_NAME
-            | crate::plugin_gateway::PLUGIN_TOOL_NAME
-            | crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME
-    ) {
-        return vec!["record", "ack", "ack_ref"];
-    }
     let mut fields = vec!["record", "ack", "ack_ref", "resolve", "context"];
     if tool == ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME
         || crate::tool_runtime::execution_control::supported(tool)

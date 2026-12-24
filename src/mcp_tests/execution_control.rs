@@ -35,12 +35,12 @@ fn execution_control_input_is_explicit_closed_and_business_args_stay_unchanged()
 }
 
 #[tokio::test]
-async fn execution_control_unsupported_cargo_field_reports_same_target_allowlist_before_dispatch() {
+async fn execution_control_unsupported_field_reports_same_target_allowlist_before_dispatch() {
     let runtime = test_runtime();
     for gateway in [false, true] {
         let mut request = params(
-            "cargo_test",
-            json!({"project": "private-project-fixture"}),
+            "read_files",
+            json!({"project": "private-project-fixture", "items": [{"path": "README.md"}]}),
             gateway,
             true,
         );
@@ -54,7 +54,7 @@ async fn execution_control_unsupported_cargo_field_reports_same_target_allowlist
         assert_eq!(body["error"]["code"], -32602);
         assert_eq!(
             body["error"]["message"],
-            "unsupported _wc field 'compact_execution' for tool 'cargo_test'; supported _wc fields: record, ack, ack_ref, resolve, context, reply, control"
+            "unsupported _wc field 'compact_execution' for tool 'read_files'; supported _wc fields: record, ack, ack_ref, resolve, context, reply, control"
         );
         assert!(body.get("result").is_none());
         assert!(runtime.runner_registry.list_jobs(None).await.is_empty());
@@ -76,7 +76,7 @@ async fn execution_control_schema_exposes_opt_in_and_validates_both_result_views
         panic!()
     };
     let tools = body["result"]["tools"].as_array().unwrap();
-    for name in ["run_process", "run_script", "run_shell", "observe_jobs"] {
+    for name in ["run_process", "run_shell", "observe_jobs"] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(
             tool["inputSchema"]["properties"]["_wc"]["properties"]["compact_execution"]["type"],
@@ -122,7 +122,6 @@ async fn execution_control_observe_direct_gateway_preserves_job_and_diagnostics(
                 ..JobStartRequest::shell("control-runner", "fixture")
             },
             "fixture".into(),
-            None,
             None,
         )
         .await
@@ -294,9 +293,7 @@ async fn execution_control_manifest_keeps_business_arguments_canonical() {
     let runtime = test_runtime();
     for name in [
         "run_process",
-        "run_script",
         "run_shell",
-        "project_build",
         "run_skill_resource",
         "observe_jobs",
     ] {

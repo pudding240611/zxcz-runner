@@ -244,11 +244,6 @@ fn test_runner_config(server_url: String) -> RunnerConfig {
         shell: ShellConfig::default(),
         skills: super::super::config::SkillsConfig::default(),
         instructions: super::super::config::InstructionsConfig::default(),
-        ssh: Default::default(),
-        tool_providers: Default::default(),
-        mcp_gateway: Default::default(),
-        plugins: Default::default(),
-        acp: Default::default(),
     }
 }
 
@@ -470,18 +465,6 @@ async fn windows_parent_pipe_lease_allows_registration_until_writer_closes() {
     .await
     .expect("parent-liveness pipe watcher did not exit after EOF")
     .unwrap();
-}
-
-#[cfg(all(unix, feature = "runner-real-process-tests"))]
-fn wait_for_path(path: &Path, deadline: Instant, context: &str) {
-    while !path.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {context}: {}",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[test]

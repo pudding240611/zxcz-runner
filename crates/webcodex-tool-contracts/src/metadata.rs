@@ -252,8 +252,6 @@ pub fn tool_metadata(name: &str) -> ToolMetadata {
 mod tests {
     use super::*;
     use crate::known_tool_names;
-    #[cfg(feature = "workspace-checkpoints")]
-    use webcodex_core::authority::SCOPE_PROJECT_READ;
     use webcodex_core::authority::{SCOPE_JOB_RUN, SCOPE_PROJECT_WRITE, SCOPE_RUNTIME_READ};
 
     #[test]
@@ -311,64 +309,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "workspace-checkpoints")]
-    fn checkpoint_metadata_separates_effect_from_existing_authority() {
-        let create = lookup_tool_metadata("create_workspace_checkpoint").unwrap();
-        assert_eq!(create.provider_id, TOOL_PROVIDER_NATIVE);
-        assert_eq!(create.effect, ToolEffect::Mutate);
-        assert_eq!(create.risk, ToolRisk::CheckpointManage);
-        assert_eq!(create.approval, ToolApprovalPolicy::None);
-        assert_eq!(create.idempotency, ToolIdempotency::NonIdempotent);
-        assert_eq!(
-            create.authority,
-            ToolAuthorityPolicy::Require(SCOPE_PROJECT_READ)
-        );
-        assert!(create.requires_project);
-
-        for name in ["list_workspace_checkpoints", "read_workspace_checkpoint"] {
-            let metadata = lookup_tool_metadata(name).unwrap();
-            assert_eq!(metadata.provider_id, TOOL_PROVIDER_NATIVE, "{name}");
-            assert_eq!(metadata.effect, ToolEffect::Observe, "{name}");
-            assert_eq!(metadata.risk, ToolRisk::Read, "{name}");
-            assert_eq!(metadata.approval, ToolApprovalPolicy::None, "{name}");
-            assert_eq!(metadata.idempotency, ToolIdempotency::PureRead, "{name}");
-            assert_eq!(
-                metadata.authority,
-                ToolAuthorityPolicy::Require(SCOPE_PROJECT_READ),
-                "{name}"
-            );
-            assert!(metadata.requires_project, "{name}");
-        }
-        for name in [
-            "restore_workspace_checkpoint",
-            "delete_workspace_checkpoint",
-        ] {
-            let metadata = lookup_tool_metadata(name).unwrap();
-            assert_eq!(metadata.provider_id, TOOL_PROVIDER_NATIVE, "{name}");
-            assert_eq!(metadata.effect, ToolEffect::Mutate, "{name}");
-            assert_eq!(metadata.risk, ToolRisk::ProjectWrite, "{name}");
-            assert_eq!(metadata.approval, ToolApprovalPolicy::Standard, "{name}");
-            assert_eq!(
-                metadata.idempotency,
-                ToolIdempotency::NonIdempotent,
-                "{name}"
-            );
-            assert_eq!(
-                metadata.authority,
-                ToolAuthorityPolicy::Require(PROJECT_WRITE),
-                "{name}"
-            );
-            assert!(metadata.requires_project, "{name}");
-        }
-    }
-
-    #[test]
     fn tool_metadata_write_tools_are_project_write() {
         for name in [
             "write_project_file",
             "edit_project_files",
             "apply_patch",
-            "apply_unified_diff",
             "delete_project_files",
             "save_project_artifact",
             "begin_artifact_upload",
@@ -377,10 +322,6 @@ mod tests {
             "abort_artifact_upload",
             "restore_git_paths",
             "discard_untracked",
-            #[cfg(feature = "workspace-checkpoints")]
-            "restore_workspace_checkpoint",
-            #[cfg(feature = "workspace-checkpoints")]
-            "delete_workspace_checkpoint",
             "register_project",
             "unregister_project",
             "create_project",
@@ -398,15 +339,7 @@ mod tests {
 
     #[test]
     fn tool_metadata_job_tools_are_job_run() {
-        for name in [
-            "run_shell",
-            "run_job",
-            "stop_job",
-            "cargo_fmt",
-            "cargo_check",
-            "cargo_test",
-            "go_test",
-        ] {
+        for name in ["run_shell", "run_process", "stop_job"] {
             let metadata = lookup_tool_metadata(name).unwrap();
             assert_eq!(metadata.risk, ToolRisk::JobRun, "{name}");
             assert_eq!(

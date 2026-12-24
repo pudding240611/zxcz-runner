@@ -72,10 +72,7 @@ async fn workbench_upgrade_personal_titles_are_private_and_clearable_through_mcp
             .find(|t| t["name"] == "open_webcodex_workbench")
             .unwrap();
         assert_eq!(launcher["title"], title);
-        assert_eq!(
-            launcher.pointer("/_meta/ui/resourceUri"),
-            Some(&json!(MCP_WORKBENCH_UI_RESOURCE_URI))
-        );
+        assert!(launcher.pointer("/_meta/ui/resourceUri").is_none());
     }
     let missing = request(
         &runtime,

@@ -192,145 +192,14 @@ fn observation_recovery(error_kind: &str) -> RecoveryKind {
     }
 }
 
-/// A presentation-only filter. Unrecognized output, warnings and test summaries stay verbatim.
-/// Partial final lines stay visible because their complete meaning is not yet proven.
-fn compact_validation_log(text: &str, tool: &str, stream: &str) -> String {
-    text.split_inclusive('\n')
-        .filter(|line| {
-            if !line.ends_with('\n') {
-                return true;
-            }
-            let trimmed = line.trim_end_matches(['\r', '\n']);
-            let passed_test = stream == "stdout"
-                && tool == "cargo_test"
-                && trimmed.starts_with("test ")
-                && trimmed.ends_with(" ... ok");
-            let cargo_progress = stream == "stderr"
-                && tool.starts_with("cargo_")
-                && [
-                    "   Compiling ",
-                    "    Checking ",
-                    "    Finished ",
-                    "     Running ",
-                ]
-                .iter()
-                .any(|prefix| line.starts_with(prefix));
-            !(passed_test || cargo_progress)
-        })
-        .collect()
-}
-
-fn successful_validation_for_summary(output: &Value) -> Option<&str> {
-    if output["status"] != "completed"
-        || output["terminal"] != true
-        || output["exit_code"].as_i64() != Some(0)
-        // Structured validation Jobs may omit this supplementary process field.
-        // Canonical terminal status, exit code and validation evidence below prove success;
-        // an explicit contradictory or unknown process state still fails closed.
-        || output.get("command_execution_state").is_some_and(|state| {
-            !state.is_null() && state.as_str() != Some("completed")
-        })
-        || ["recovery_state", "recovery_reason_code"]
-            .iter()
-            .any(|key| output.get(*key).is_some_and(|value| !value.is_null()))
-    {
-        return None;
-    }
-    let validation = output.get("validation")?;
-    let tool = validation.get("tool")?.as_str()?;
-    if !matches!(tool, "cargo_test" | "cargo_check" | "cargo_fmt" | "go_test")
-        || validation["state"] != "completed"
-        || validation["passed"] != true
-        || validation["truncated"] != false
-        || validation["no_run"] == true
-        || validation
-            .get("test_count_assertion")
-            .is_some_and(|assertion| !assertion.is_null() && assertion["status"] != "passed")
-    {
-        return None;
-    }
-    if matches!(tool, "cargo_test" | "go_test")
-        && (validation["tests_detected"] != true
-            || !validation["tests_run_count"]
-                .as_u64()
-                .is_some_and(|count| count > 0)
-            || validation["zero_tests_run"] != false
-            || validation["tests_failed"].as_u64() != Some(0))
-    {
-        return None;
-    }
-    if tool == "cargo_check" && validation["errors_count"].as_u64() != Some(0) {
-        return None;
-    }
-    Some(tool)
-}
-
-/// Keeps canonical Job storage and observation cursors unchanged. Detail recovery deliberately
-/// repeats the caller's original selection, so an advanced token cannot skip omitted log lines.
-/// Apply after canonical observation/packing; never retry, wait, authorize or mutate a Job here.
+/// Keeps canonical Job storage and observation cursors unchanged.
 pub(crate) fn summarize_observe_jobs_result(
     result: &mut ToolResult,
-    originals: &[ObserveJobsItem],
-    tail_lines: usize,
+    _originals: &[ObserveJobsItem],
+    _tail_lines: usize,
 ) {
     if !result.success {
         return;
-    }
-    let tail_lines = tail_lines.clamp(1, MAX_OBSERVE_JOBS_TAIL_LINES);
-    let Some(items) = result.output.get_mut("items").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for item in items {
-        if item["success"] != true {
-            continue;
-        }
-        let Some(original) = item["index"]
-            .as_u64()
-            .and_then(|index| originals.get(index as usize))
-        else {
-            continue;
-        };
-        if !original.job_id.is_empty() && item["job_id"].as_str() != Some(original.job_id.as_str())
-        {
-            continue;
-        }
-        let output = &item["output"];
-        let Some(tool) = successful_validation_for_summary(output) else {
-            continue;
-        };
-        let mut compact = output.clone();
-        let mut omitted = Vec::new();
-        for stream in ["stdout", "stderr"] {
-            let key = format!("{stream}_tail");
-            let Some(text) = output.get(&key).and_then(Value::as_str) else {
-                continue;
-            };
-            let projected = compact_validation_log(text, tool, stream);
-            if projected != text {
-                compact[format!("{stream}_returned_lines")] = json!(projected.lines().count());
-                compact[key] = json!(projected);
-                omitted.push(stream);
-            }
-        }
-        if omitted.is_empty() {
-            continue;
-        }
-        compact["logs_omitted"] = json!(omitted);
-        compact["suggested_call"] = SuggestedToolCall::fallback_recovery(
-            "observe_jobs",
-            json!({
-                "items": [observe_jobs_item_argument_value(original)],
-                "tail_lines": tail_lines,
-                "summary_only": false,
-            }),
-        )
-        .to_value();
-        // Do not make tiny results larger merely to call them summaries.
-        if serialized_json_len(&compact).unwrap_or(usize::MAX)
-            < serialized_json_len(output).unwrap_or(0)
-        {
-            item["output"] = compact;
-        }
     }
     if let Some(arguments) = result.output.pointer_mut("/suggested_call/arguments") {
         arguments["summary_only"] = json!(true);
@@ -801,13 +670,14 @@ fn sparse_success_item(item: &Value) -> Option<Value> {
     // sole model continuation so restart/eviction cannot discard log position.
 
     for key in [
+        "lifecycle",
+        "server_recovery_state",
+        "client_request_id",
         "error",
         "exit_code",
         "command_execution_state",
         "detected_summary",
         "validation",
-        "build_artifacts",
-        "manage_ssh_resource",
         "logs_omitted",
         "suggested_call",
         "continuation",
@@ -1257,146 +1127,6 @@ impl ToolRuntime {
         }
     }
 
-    /// Transient sibling of detailed observation. All authority and lifecycle truth
-    /// come from RunnerRegistry; only the request future owns the waiters/cursors.
-    pub(crate) async fn wait_for_job_readiness(
-        &self,
-        job_ids: Vec<String>,
-        mode: webcodex_tool_contracts::tool_call::JobReadinessMode,
-        wait_secs: u64,
-        auth: Option<&AuthContext>,
-    ) -> ToolResult {
-        use webcodex_tool_contracts::tool_call::{JobReadinessMode, MAX_JOB_READINESS_WAIT_SECS};
-        let mut seen = HashSet::new();
-        let job_ids: Vec<_> = job_ids
-            .into_iter()
-            .filter(|id| seen.insert(id.clone()))
-            .collect();
-        if !(1..=MAX_OBSERVE_JOBS_ITEMS).contains(&job_ids.len())
-            || !(1..=MAX_JOB_READINESS_WAIT_SECS).contains(&wait_secs)
-        {
-            return ToolResult::err(
-                "readiness requires 1..8 unique Jobs and wait_secs between 1 and 45",
-            );
-        }
-        let access = crate::runner_http::runner_access_from_auth(auth);
-        let denied = || ToolResult::err("Job readiness set is unavailable or identity-invalid");
-        let mut initial = Vec::with_capacity(job_ids.len());
-        // Complete preflight before registering ANY waiter; never return an authorized subset.
-        for id in &job_ids {
-            match self
-                .runner_registry
-                .job_terminal_registration_snapshot_for_auth(access.as_ref(), id)
-                .await
-            {
-                Ok(snapshot) => initial.push(snapshot),
-                Err(_) => return denied(),
-            }
-        }
-        #[cfg(test)]
-        if let Some(hook) = &self.job_terminal_registration_test_hook {
-            hook.first_snapshot.wait().await;
-            hook.resume_after_terminal.wait().await;
-        }
-        let wake_on = match mode {
-            JobReadinessMode::Any => ObserveJobsWakeOn::Terminal,
-            JobReadinessMode::All => ObserveJobsWakeOn::AllTerminal,
-        };
-        let satisfied =
-            |snapshots: &[webcodex_runner_registry::JobTerminalRegistrationSnapshot]| {
-                let mut terminal = snapshots
-                    .iter()
-                    .map(|snapshot| snapshot.terminal_event.is_some());
-                match mode {
-                    JobReadinessMode::Any => terminal.any(|t| t),
-                    JobReadinessMode::All => terminal.all(|t| t),
-                }
-            };
-        let already_ready = satisfied(&initial);
-        let (snapshots, reason, waited_ms) = if already_ready {
-            (initial, WakeReason::Terminal, 0)
-        } else {
-            let started = Instant::now();
-            let deadline = started + Duration::from_secs(wait_secs);
-            let mut pending = Vec::new();
-            for (index, snapshot) in initial
-                .iter()
-                .enumerate()
-                .filter(|(_, snapshot)| snapshot.terminal_event.is_none())
-            {
-                // Obtain private cursors through the same canonical path as observe_jobs.
-                // A terminal transition in this gap is caught by the waiter's revision recheck.
-                let baseline = self
-                    .runner_registry
-                    .job_log_for_auth(
-                        access.as_ref(),
-                        &snapshot.job_id,
-                        None,
-                        None,
-                        Some(1),
-                        None,
-                        None,
-                    )
-                    .await;
-                let Ok((job, _, _, _, _, _)) = baseline else {
-                    return denied();
-                };
-                let Some(token) = job.observation_token else {
-                    return denied();
-                };
-                pending.push(ResolvedObserveJobsItem {
-                    index,
-                    item: ObserveJobsItem::resolved(snapshot.job_id.clone(), Some(token)),
-                });
-            }
-            let reason = match self
-                .wait_for_observed_jobs(&pending, auth, wait_secs, wake_on, deadline)
-                .await
-            {
-                Ok(WakeReason::ItemError) | Err(_) => return denied(),
-                Ok(reason) => reason,
-            };
-            let waited_ms = started.elapsed().as_millis() as u64;
-            let mut final_snapshots = Vec::with_capacity(initial.len());
-            for original in &initial {
-                let snapshot = match self
-                    .runner_registry
-                    .job_terminal_registration_snapshot_for_auth(access.as_ref(), &original.job_id)
-                    .await
-                {
-                    Ok(snapshot) => snapshot,
-                    Err(_) => return denied(),
-                };
-                // Logical source identity intentionally excludes replaceable Runner instance.
-                if crate::job_terminal_attention::source_from_snapshot(original)
-                    != crate::job_terminal_attention::source_from_snapshot(&snapshot)
-                {
-                    return denied();
-                }
-                final_snapshots.push(snapshot);
-            }
-            let reason =
-                final_readiness_reason(false, satisfied(&final_snapshots), false, wake_on, reason);
-            (final_snapshots, reason, waited_ms)
-        };
-        let mut ready = Vec::new();
-        let mut pending_job_ids = Vec::new();
-        for snapshot in snapshots {
-            if let Some(event) = snapshot.terminal_event {
-                ready.push(json!({"job_id": event.job_id, "status": event.status, "outcome": event.outcome}));
-            } else {
-                pending_job_ids.push(snapshot.job_id);
-            }
-        }
-        ToolResult::ok(json!({
-            "wait_state": if reason == WakeReason::Terminal { "ready" } else { "deadline" },
-            "mode": mode,
-            "waited_ms": waited_ms,
-            "ready": ready,
-            "pending_job_ids": pending_job_ids,
-        }))
-    }
-
     pub(crate) async fn observe_jobs_for_auth(
         &self,
         items: Vec<ObserveJobsItem>,
@@ -1664,43 +1394,6 @@ impl ToolRuntime {
             Err(error) => ToolResult::err(error),
         }
     }
-}
-
-/// Called only after canonical Session recording and readiness telemetry capture.
-/// Readiness is an observation: terminal failures remain ready with their outcome.
-pub(super) fn sparsify_job_readiness_model_result(result: &mut ToolResult) {
-    if !result.success {
-        return;
-    }
-    let Some(output) = result.output.as_object_mut() else {
-        return;
-    };
-    if !matches!(
-        output.get("wait_state").and_then(Value::as_str),
-        Some("ready" | "deadline")
-    ) || !matches!(
-        output.get("mode").and_then(Value::as_str),
-        Some("any" | "all")
-    ) || output.get("waited_ms").and_then(Value::as_u64).is_none()
-        || !output
-            .get("ready")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items.iter().all(|item| {
-                    ["job_id", "status", "outcome"]
-                        .iter()
-                        .all(|key| item.get(*key).and_then(Value::as_str).is_some())
-                })
-            })
-        || !output
-            .get("pending_job_ids")
-            .and_then(Value::as_array)
-            .is_some_and(|ids| ids.iter().all(Value::is_string))
-    {
-        return;
-    }
-    output.remove("mode");
-    output.remove("waited_ms");
 }
 
 #[cfg(test)]

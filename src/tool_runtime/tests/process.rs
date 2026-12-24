@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 fn process_call(project: String, session_id: Option<String>) -> ToolCall {
     ToolCall::RunProcess {
-        interactive: false,
         project,
         executable: "argv-helper".to_string(),
         args: vec![
@@ -28,6 +27,8 @@ fn process_call(project: String, session_id: Option<String>) -> ToolCall {
         sync_wait_secs: None,
         cwd: None,
         purpose: Some(ExecutionPurpose::Diagnostic),
+        client_request_id: None,
+        sent_after_seq: None,
     }
 }
 
@@ -37,7 +38,7 @@ fn structured_execution_calls(
     project: &str,
     timeout_secs: u64,
     sync_wait_secs: Option<u64>,
-) -> [(&'static str, ToolCall); 3] {
+) -> [(&'static str, ToolCall); 2] {
     let mut process = process_call(project.to_string(), None);
     if let ToolCall::RunProcess {
         timeout_secs: timeout,
@@ -48,18 +49,6 @@ fn structured_execution_calls(
         *timeout = Some(timeout_secs);
         *wait = sync_wait_secs;
     }
-    let script = ToolCall::RunScript {
-        project: project.to_string(),
-        language: crate::runner_protocol::ShellScriptLanguage::Sh,
-        script: "printf lifecycle".to_string(),
-        args: Vec::new(),
-        stdin: None,
-        session_id: None,
-        timeout_secs: Some(timeout_secs),
-        sync_wait_secs,
-        cwd: None,
-        purpose: Some(ExecutionPurpose::Diagnostic),
-    };
     let shell = ToolCall::RunShell {
         project: project.to_string(),
         command: "printf lifecycle".to_string(),
@@ -70,13 +59,12 @@ fn structured_execution_calls(
         cwd: None,
         purpose: Some(ExecutionPurpose::Diagnostic),
         shell: None,
+        client_request_id: None,
+        sent_after_seq: None,
     };
-    [("process", process), ("script", script), ("shell", shell)]
+    [("process", process), ("shell", shell)]
 }
 
-/// Exercise the four public execution entries against one in-memory Runner per
-/// policy case. The Runner request is Runtime-generated; no Server/process fixture
-/// is needed to observe admission budgets and the same-Job recovery contract.
 fn execution_timeout_calls(project: &str, timeout: Option<u64>) -> Vec<(&'static str, ToolCall)> {
     let mut calls = structured_execution_calls(project, timeout.unwrap_or(60), None)
         .into_iter()
@@ -84,51 +72,32 @@ fn execution_timeout_calls(project: &str, timeout: Option<u64>) -> Vec<(&'static
     for (_, call) in &mut calls {
         match call {
             ToolCall::RunProcess { timeout_secs, .. }
-            | ToolCall::RunScript { timeout_secs, .. }
             | ToolCall::RunShell { timeout_secs, .. } => *timeout_secs = timeout,
             _ => unreachable!(),
         }
     }
-    calls.push((
-        "job",
-        ToolCall::RunJob {
-            project: project.to_string(),
-            command: "printf lifecycle".to_string(),
-            session_id: None,
-            timeout_secs: timeout.map(|seconds| seconds as i64),
-            cwd: None,
-            purpose: Some(ExecutionPurpose::Diagnostic),
-            shell: None,
-        },
-    ));
     calls
 }
 
 #[tokio::test]
 async fn execution_timeout_matrix_preserves_form_limits_and_runner_caps() {
     let temp = tempfile::tempdir().unwrap();
-    let cases: [(&str, Option<u64>, Option<u64>, [u64; 4], &str); 5] = [
-        (
-            "default",
-            None,
-            Some(999_999),
-            [60, 60, 60, 3_600],
-            "request",
-        ),
-        ("normal", Some(30), Some(999_999), [30; 4], "request"),
+    let cases: [(&str, Option<u64>, Option<u64>, [u64; 2], &str); 5] = [
+        ("default", None, Some(999_999), [60, 60], "request"),
+        ("normal", Some(30), Some(999_999), [30; 2], "request"),
         (
             "tool",
             Some(999_999),
             Some(999_999),
-            [604_800, 604_800, 3_600, 86_400],
+            [604_800, 3_600],
             "tool_limit",
         ),
-        ("runner", Some(99_999), Some(120), [120; 4], "runner_policy"),
+        ("runner", Some(99_999), Some(120), [120; 2], "runner_policy"),
         (
             "unknown",
             Some(7_200),
             None,
-            [7_200, 7_200, 3_600, 7_200],
+            [7_200, 3_600],
             "runner_policy_unknown",
         ),
     ];
@@ -249,19 +218,7 @@ async fn execution_timeout_matrix_rejects_zero_before_dispatch() {
     )
     .await;
     let auth = auth_context(None, true);
-    let mut calls = execution_timeout_calls(&project, Some(0));
-    calls.push((
-        "negative_job",
-        ToolCall::RunJob {
-            project: project.clone(),
-            command: "printf lifecycle".to_string(),
-            session_id: None,
-            timeout_secs: Some(-1),
-            cwd: None,
-            purpose: None,
-            shell: None,
-        },
-    ));
+    let calls = execution_timeout_calls(&project, Some(0));
     for (entry, call) in calls {
         let result = runtime.dispatch_with_auth(call, Some(&auth)).await;
         assert!(!result.success, "{entry}: {result:?}");
@@ -397,46 +354,6 @@ async fn execution_timeout_matrix_observes_same_job_after_start_failure_timeout_
     }
 }
 
-#[tokio::test]
-async fn execution_timeout_matrix_admission_errors_remain_typed_without_connection_hints() {
-    let temp = tempfile::tempdir().unwrap();
-    for client in ["job-admission", "offline-permission-denied-job-admission"] {
-        let runtime = test_runtime();
-        let project = register_detached_process_job_agent_with_policy(
-            &runtime,
-            client,
-            temp.path(),
-            RunnerPolicySummary::default(),
-        )
-        .await;
-        let result = runtime
-            .dispatch_with_auth(
-                ToolCall::RunJob {
-                    project,
-                    command: " ".to_string(),
-                    session_id: None,
-                    timeout_secs: Some(30),
-                    cwd: None,
-                    purpose: None,
-                    shell: None,
-                },
-                Some(&auth_context(None, true)),
-            )
-            .await;
-        assert!(!result.success, "{result:?}");
-        assert_eq!(result.output["execution_state"], "not_started");
-        assert_eq!(result.output["command_started"], false);
-        assert_eq!(result.output["failure_kind"], "invalid_arguments");
-        assert!(result
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("correct the rejected execution arguments"));
-        assert!(!result.error.as_deref().unwrap().contains("connection"));
-        assert!(probe_patch_agent_request(&runtime, client).await.is_none());
-    }
-}
-
 fn structured_job_request_kind(entry: &str) -> String {
     if entry == "shell" {
         "start_job".to_string()
@@ -567,36 +484,6 @@ async fn register_detached_process_job_agent_with_optional_policy(
     )
     .await;
     crate::tool_runtime::runner_project_runtime_id(client_id, "demo")
-}
-
-fn detached_process_call_with(
-    project: String,
-    idempotency_key: &str,
-    executable: &str,
-    args: Vec<String>,
-    stdin: Option<String>,
-) -> ToolCall {
-    ToolCall::RunDetachedProcess {
-        project,
-        idempotency_key: idempotency_key.to_string(),
-        executable: executable.to_string(),
-        args,
-        stdin,
-        session_id: None,
-        timeout_secs: Some(30),
-        cwd: None,
-        purpose: Some(ExecutionPurpose::Operation),
-    }
-}
-
-fn detached_process_call(project: String) -> ToolCall {
-    detached_process_call_with(
-        project,
-        "detached-process-test-key",
-        "argv-helper",
-        vec!["detached".to_string()],
-        None,
-    )
 }
 
 async fn update_process_job(
@@ -1074,519 +961,6 @@ async fn run_process_preserves_remote_windows_cwd_syntax_before_dispatch() {
     .await;
     let result = task.await.unwrap();
     assert!(result.success, "{:?}", result.error);
-}
-
-#[tokio::test]
-async fn detached_process_requires_job_run_and_detach_scopes_before_any_admission() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let capabilities = RunnerCapabilities {
-        shell: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        structured_validation_argv: true,
-        structured_process_argv: true,
-        structured_execution_jobs: true,
-        detached_process_jobs: true,
-        ..Default::default()
-    };
-    register_agent_with_projects(
-        &runtime,
-        "detached-scope-gate",
-        Some("alice"),
-        capabilities,
-        vec![registered_project("demo", &temp.path().to_string_lossy())],
-    )
-    .await;
-    let project = crate::tool_runtime::runner_project_runtime_id("detached-scope-gate", "demo");
-
-    for (label, mut auth, key) in [
-        (
-            "job-run-only",
-            auth_context(Some("alice"), false),
-            "scope-run",
-        ),
-        (
-            "shared-key-default",
-            shared_key_auth_context("detached-scope"),
-            "scope-shared",
-        ),
-        ("open-default", open_auth_context(), "scope-open"),
-        (
-            "managed-oauth-default",
-            managed_oauth_auth_context("alice", None),
-            "scope-oauth-default",
-        ),
-    ] {
-        if label == "job-run-only" {
-            auth.scopes = vec![crate::auth::SCOPE_JOB_RUN.to_string()];
-        }
-        let outcome = runtime
-            .call_tool_with_context(
-                ToolCallRequest {
-                    tool_name: "run_detached_process".to_string(),
-                    arguments: json!({
-                        "project": project,
-                        "idempotency_key": key,
-                        "executable": "argv-helper",
-                        "args": ["detached"]
-                    }),
-                },
-                ToolCallContext {
-                    transport: ToolTransport::Api,
-                    session_id: None,
-                    auth: Some(&auth),
-                    window: None,
-                    record_oauth_scope_denials: true,
-                    host_file_import_trust:
-                        crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-                },
-            )
-            .await;
-        assert!(
-            !outcome.success,
-            "{label} unexpectedly admitted detached execution"
-        );
-        assert!(
-            outcome.error_status.is_some(),
-            "{label} should fail at scope gate"
-        );
-        assert!(runtime.runner_registry.list_jobs(Some(10)).await.is_empty());
-        assert!(probe_patch_agent_request(&runtime, "detached-scope-gate")
-            .await
-            .is_none());
-    }
-
-    let mut detach_only = auth_context(Some("alice"), false);
-    detach_only.scopes = vec![crate::auth::SCOPE_JOB_DETACH.to_string()];
-    let denied = runtime
-        .call_tool_with_context(
-            ToolCallRequest {
-                tool_name: "run_detached_process".to_string(),
-                arguments: json!({
-                    "project": project,
-                    "idempotency_key": "scope-detach-only",
-                    "executable": "argv-helper",
-                    "args": ["detached"]
-                }),
-            },
-            ToolCallContext {
-                transport: ToolTransport::Api,
-                session_id: None,
-                auth: Some(&detach_only),
-                window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-            },
-        )
-        .await;
-    assert!(!denied.success);
-    assert!(denied.error_status.is_some());
-    assert!(runtime.runner_registry.list_jobs(Some(10)).await.is_empty());
-    assert!(probe_patch_agent_request(&runtime, "detached-scope-gate")
-        .await
-        .is_none());
-
-    let mut both = auth_context(Some("alice"), false);
-    both.scopes = vec![
-        crate::auth::SCOPE_JOB_RUN.to_string(),
-        crate::auth::SCOPE_JOB_DETACH.to_string(),
-    ];
-    let admitted = runtime
-        .call_tool_with_context(
-            ToolCallRequest {
-                tool_name: "run_detached_process".to_string(),
-                arguments: json!({
-                    "project": project,
-                    "idempotency_key": "scope-both",
-                    "executable": "argv-helper",
-                    "args": ["detached"]
-                }),
-            },
-            ToolCallContext {
-                transport: ToolTransport::Api,
-                session_id: None,
-                auth: Some(&both),
-                window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-            },
-        )
-        .await;
-    assert!(
-        admitted.success,
-        "both scopes should reach admission: {admitted:?}"
-    );
-    let result = admitted.result.expect("admitted detached tool result");
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(runtime.runner_registry.list_jobs(Some(10)).await.len(), 1);
-    assert_eq!(
-        wait_for_patch_agent_request(&runtime, "detached-scope-gate")
-            .await
-            .kind,
-        "start_detached_process_job"
-    );
-    assert!(probe_patch_agent_request(&runtime, "detached-scope-gate")
-        .await
-        .is_none());
-}
-
-#[test]
-fn detached_process_audit_is_body_free_for_arbitrary_sentinel_and_digest() {
-    let sentinel = "wc-detached-private-sentinel-4d7a9e";
-    let digest = format!("{:x}", Sha256::digest(sentinel.as_bytes()));
-    let raw = json!({
-        "project": "agent:test:demo",
-        "idempotency_key": "privacy-key",
-        "executable": format!("/tmp/{sentinel}"),
-        "args": [format!("arg-{sentinel}")],
-        "stdin": format!("stdin-{sentinel}"),
-        "timeout_secs": 30,
-        "purpose": "operation"
-    });
-    let log = super::super::tool_audit::session_log_arguments_for_tool_request(
-        "run_detached_process",
-        &raw,
-    );
-    let retained =
-        super::super::sessions::session_input_summary_for_tool("run_detached_process", &raw);
-    let text = format!("{}\n{}", log, retained);
-    assert!(
-        !text.contains(sentinel),
-        "detached audit leaked raw body: {text}"
-    );
-    assert!(
-        !text.contains(&digest),
-        "detached audit leaked body digest: {text}"
-    );
-    assert!(
-        !text.contains("privacy-key"),
-        "detached audit leaked idempotency key: {text}"
-    );
-    assert_eq!(log["process_summary"], "detached process (1 args)");
-}
-
-#[tokio::test]
-async fn detached_process_idempotency_replays_same_intent_and_rejects_conflict() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project =
-        register_detached_process_job_agent(&runtime, "detached-idempotency", temp.path(), true)
-            .await;
-    let auth = auth_context(None, true);
-    let key = "same-public-initiation";
-    let first = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project.clone(),
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(first.success, "{:?}", first.error);
-    let job_id = observe_job_continuation_job_id(&first.output).to_string();
-    let request = wait_for_patch_agent_request(&runtime, "detached-idempotency").await;
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-
-    let replay = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project.clone(),
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(replay.success, "{:?}", replay.error);
-    assert_eq!(observe_job_continuation_job_id(&replay.output), job_id);
-    assert!(
-        probe_patch_agent_request(&runtime, "detached-idempotency")
-            .await
-            .is_none(),
-        "same-key same-intent replay must not redispatch"
-    );
-    assert_eq!(runtime.runner_registry.list_jobs(Some(10)).await.len(), 1);
-
-    // Same-key replay must not disguise already-terminal Job truth as a new
-    // pending handoff. The original execution is still never redispatched.
-    update_process_job(
-        &runtime,
-        "detached-idempotency",
-        &request,
-        "completed",
-        Some(ShellCommandExecutionState::Completed),
-        Some(0),
-        None,
-        None,
-        None,
-    )
-    .await;
-    let completed_replay = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project.clone(),
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(completed_replay.success, "{:?}", completed_replay.error);
-    assert_eq!(completed_replay.output["job_id"], job_id);
-    assert_eq!(completed_replay.output["status"], "completed");
-    assert_eq!(completed_replay.output["execution_state"], "completed");
-    assert_eq!(completed_replay.output["terminal"], true);
-    assert_eq!(completed_replay.output["command_started"], true);
-    assert_eq!(completed_replay.output["command_completed"], true);
-    assert!(
-        probe_patch_agent_request(&runtime, "detached-idempotency")
-            .await
-            .is_none(),
-        "terminal same-key replay must not redispatch"
-    );
-
-    let conflict = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project,
-                key,
-                "argv-helper",
-                vec!["different-intent".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(!conflict.success);
-    assert_eq!(conflict.output["failure_kind"], "idempotency_conflict");
-    assert_eq!(conflict.output["execution_state"], "not_started");
-    assert!(
-        probe_patch_agent_request(&runtime, "detached-idempotency")
-            .await
-            .is_none(),
-        "conflicting key must fail before redispatch"
-    );
-    assert_eq!(runtime.runner_registry.list_jobs(Some(10)).await.len(), 1);
-}
-
-#[tokio::test]
-async fn detached_process_lost_initiation_after_server_restart_recovers_same_job_without_redispatch(
-) {
-    let temp = tempfile::tempdir().unwrap();
-    let first_runtime = test_runtime();
-    let project = register_detached_process_job_agent(
-        &first_runtime,
-        "detached-restart-recovery",
-        temp.path(),
-        true,
-    )
-    .await;
-    let auth = auth_context(None, true);
-    let key = "lost-response-restart-key";
-    let first = first_runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project,
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(first.success, "{:?}", first.error);
-    let job_id = observe_job_continuation_job_id(&first.output).to_string();
-    let request = wait_for_patch_agent_request(&first_runtime, "detached-restart-recovery").await;
-    let context = request
-        .job_context
-        .clone()
-        .expect("durable detached context");
-    assert_eq!(context.command_preview, "detached process (1 args)");
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-
-    let restarted = test_runtime();
-    let capabilities = RunnerCapabilities {
-        shell: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        structured_validation_argv: true,
-        structured_process_argv: true,
-        structured_execution_jobs: true,
-        detached_process_jobs: true,
-        job_state_reconciliation: true,
-        coding_agent_runs: false,
-        ..Default::default()
-    };
-    restarted
-        .runner_registry
-        .register(crate::runner_protocol::RunnerRegisterRequest {
-            job_inventory: Some(crate::runner_protocol::ShellJobInventory {
-                active_complete: true,
-                jobs: vec![crate::runner_protocol::ShellJobSnapshot {
-                    job_id: job_id.clone(),
-                    request_id: request.request_id.clone(),
-                    status: "running".to_string(),
-                    update_seq: 1,
-                    created_at: request.created_at,
-                    started_at: Some(request.created_at),
-                    ended_at: None,
-                    exit_code: None,
-                    duration_ms: None,
-                    error: None,
-                    command_execution_state: None,
-                    context,
-                    stdout: Default::default(),
-                    stderr: Default::default(),
-                    validation_progress: None,
-                    test_count_evidence: None,
-                    format_mutation: None,
-                    build_artifacts: None,
-                    activity: Some(ShellJobActivity {
-                        state: ShellJobActivityState::Working,
-                        phase: ShellJobActivityPhase::ProcessRunning,
-                        source: ShellJobActivitySource::RunnerExecution,
-                    }),
-                }],
-            }),
-            ..crate::test_support::runner_registration(
-                "detached-restart-recovery",
-                "inst",
-                capabilities,
-            )
-        })
-        .await
-        .unwrap();
-    crate::test_support::apply_project_inventory_snapshot(
-        &restarted.runner_registry,
-        "detached-restart-recovery",
-        "inst",
-        vec![registered_project("demo", &temp.path().to_string_lossy())],
-    )
-    .await;
-    let restarted_project =
-        crate::tool_runtime::runner_project_runtime_id("detached-restart-recovery", "demo");
-    let retry = restarted
-        .dispatch_with_auth(
-            detached_process_call_with(
-                restarted_project,
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(
-        !retry.success,
-        "restart replay must require observation, not redispatch"
-    );
-    assert_eq!(
-        retry.output["failure_kind"],
-        "idempotency_recovery_required"
-    );
-    assert_eq!(retry.output["job_id"], job_id);
-    assert_eq!(retry.output["redispatched"], false);
-    assert!(
-        probe_patch_agent_request(&restarted, "detached-restart-recovery")
-            .await
-            .is_none(),
-        "lost-response recovery must not enqueue a second payload"
-    );
-    let status = restarted
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(status.job.job_id, job_id);
-    assert_eq!(status.job.status, "running");
-}
-
-#[tokio::test]
-async fn detached_process_requires_explicit_runner_authority_before_admission() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project =
-        register_detached_process_job_agent(&runtime, "detached-no-authority", temp.path(), false)
-            .await;
-    let auth = auth_context(None, true);
-    let result = runtime
-        .dispatch_with_auth(detached_process_call(project), Some(&auth))
-        .await;
-    assert!(!result.success);
-    assert_eq!(result.output["execution_state"], "not_started");
-    assert_eq!(result.output["failure_kind"], "capability_unavailable");
-    assert!(probe_patch_agent_request(&runtime, "detached-no-authority")
-        .await
-        .is_none());
-}
-
-#[tokio::test]
-async fn detached_process_uses_existing_job_identity_and_typed_runner_request() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project =
-        register_detached_process_job_agent(&runtime, "detached-product-path", temp.path(), true)
-            .await;
-    let auth = auth_context(None, true);
-    let result = runtime
-        .dispatch_with_auth(detached_process_call(project), Some(&auth))
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    let job_id =
-        assert_sparse_pending_job_handoff_with_unreported_policy(&result.output, 30).to_string();
-    assert_observe_job_continuation(&result.output);
-
-    let request = wait_for_patch_agent_request(&runtime, "detached-product-path").await;
-    assert_eq!(request.kind, "start_detached_process_job");
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-    assert!(request.process.is_some());
-    assert!(request.script.is_none());
-    assert!(probe_patch_agent_request(&runtime, "detached-product-path")
-        .await
-        .is_none());
-}
-
-#[tokio::test]
-async fn detached_process_reports_runner_policy_timeout_clamp_at_admission() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project = register_detached_process_job_agent_with_policy(
-        &runtime,
-        "detached-policy-clamp",
-        temp.path(),
-        RunnerPolicySummary {
-            max_timeout_secs: 3_600,
-            ..Default::default()
-        },
-    )
-    .await;
-    let auth = auth_context(None, true);
-    let mut call = detached_process_call(project);
-    let ToolCall::RunDetachedProcess { timeout_secs, .. } = &mut call else {
-        unreachable!("detached_process_call must return RunDetachedProcess");
-    };
-    *timeout_secs = Some(18_000);
-
-    let result = runtime.dispatch_with_auth(call, Some(&auth)).await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(
-        result.output["timeout"],
-        "3600s (requested 18000; capped by runner policy)"
-    );
-    assert_observe_job_continuation(&result.output);
-
-    let request = wait_for_patch_agent_request(&runtime, "detached-policy-clamp").await;
-    assert_eq!(request.timeout_secs, 18_000);
 }
 
 #[tokio::test]
@@ -2097,7 +1471,6 @@ async fn run_process_six_hour_handoff_is_queryable_once_and_keeps_the_original_b
         &runtime,
         "process-slow-job",
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: vec![
@@ -2111,6 +1484,8 @@ async fn run_process_six_hour_handoff_is_queryable_once_and_keeps_the_original_b
             sync_wait_secs: Some(45),
             cwd: None,
             purpose: Some(ExecutionPurpose::Diagnostic),
+            client_request_id: None,
+            sent_after_seq: None,
         },
         auth.clone(),
     )
@@ -2226,7 +1601,6 @@ async fn run_process_zero_sync_wait_fails_before_execution_start() {
         let result = runtime
             .dispatch_with_auth(
                 ToolCall::RunProcess {
-                    interactive: false,
                     project: project.clone(),
                     executable: "argv-helper".to_string(),
                     args: Vec::new(),
@@ -2236,6 +1610,8 @@ async fn run_process_zero_sync_wait_fails_before_execution_start() {
                     sync_wait_secs: Some(sync_wait_secs),
                     cwd: None,
                     purpose: None,
+                    client_request_id: None,
+                    sent_after_seq: None,
                 },
                 Some(&auth_context(None, true)),
             )
@@ -2266,7 +1642,6 @@ async fn run_process_short_timeout_stays_direct_without_job_headroom() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::RunProcess {
-                        interactive: false,
                         project,
                         executable: "argv-helper".to_string(),
                         args: Vec::new(),
@@ -2276,6 +1651,8 @@ async fn run_process_short_timeout_stays_direct_without_job_headroom() {
                         sync_wait_secs: None,
                         cwd: None,
                         purpose: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -2458,7 +1835,6 @@ async fn run_process_preserves_large_typed_argv_without_shell_parsing() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::RunProcess {
-                        interactive: false,
                         project,
                         executable: "argv-helper".to_string(),
                         args: large_args,
@@ -2468,6 +1844,8 @@ async fn run_process_preserves_large_typed_argv_without_shell_parsing() {
                         sync_wait_secs: Some(30),
                         cwd: None,
                         purpose: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth_context(None, true)),
                 )
@@ -2918,7 +2296,6 @@ async fn run_process_named_ssh_resource_fails_before_enqueue() {
         .is_none());
 
     let shell_form = ToolCall::RunProcess {
-        interactive: false,
         project: runner_project_runtime_id("process-ssh", "demo"),
         executable: "bash".to_string(),
         args: vec!["-c".to_string(), "printf unsafe".to_string()],
@@ -2928,6 +2305,8 @@ async fn run_process_named_ssh_resource_fails_before_enqueue() {
         sync_wait_secs: Some(30),
         cwd: None,
         purpose: None,
+        client_request_id: None,
+        sent_after_seq: None,
     };
     let denied = runtime
         .dispatch_with_auth(shell_form, Some(&auth_context(None, true)))
@@ -2949,7 +2328,6 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
 
     for invalid in [
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: String::new(),
             args: Vec::new(),
@@ -2959,9 +2337,10 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "sh".to_string(),
             args: vec!["-c".to_string(), "touch marker".to_string()],
@@ -2971,9 +2350,10 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: vec!["bad\0arg".to_string()],
@@ -2983,9 +2363,10 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: vec![String::new(); 257],
@@ -2995,9 +2376,10 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: vec!["x".repeat(8_193)],
@@ -3007,9 +2389,10 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: Vec::new(),
@@ -3019,9 +2402,10 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: Vec::new(),
@@ -3031,9 +2415,10 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: Some("bad\0cwd".to_string()),
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: Vec::new(),
@@ -3043,6 +2428,8 @@ async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() 
             sync_wait_secs: None,
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
     ] {
         let result = runtime
@@ -3416,7 +2803,6 @@ async fn shell_recovery_requires_raw_shell_policy_and_explicit_selection_capabil
         )
         .await;
         let call = ToolCall::RunProcess {
-            interactive: false,
             project: runner_project_runtime_id(client, "demo"),
             executable: "bash".to_string(),
             args: vec!["-c".to_string(), "printf unsafe".to_string()],
@@ -3426,6 +2812,8 @@ async fn shell_recovery_requires_raw_shell_policy_and_explicit_selection_capabil
             sync_wait_secs: Some(30),
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         };
         let result = runtime
             .dispatch_with_auth(call, Some(&bootstrap_auth_context()))

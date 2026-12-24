@@ -48,23 +48,6 @@ fn from_tool_name_records_public_result_expectations_before_parsing() {
         Some("observe")
     );
     assert_eq!(metadata.expectation.accepted_exit_codes, vec![0, 1]);
-
-    let (call, metadata) = parse_tool_call_with_recorder_metadata(
-        "cargo_test",
-        json!({
-            "project": "demo",
-            "filter": "reproduce_bug",
-            "result_expectation": "failure"
-        }),
-    )
-    .unwrap();
-    assert!(matches!(call, ToolCall::CargoTest { .. }));
-    assert!(metadata.expectation.expected_failure);
-    assert_eq!(
-        metadata.expectation.result_expectation.as_deref(),
-        Some("failure")
-    );
-    assert!(metadata.expectation.accepted_exit_codes.is_empty());
 }
 
 #[test]
@@ -85,28 +68,6 @@ fn from_tool_name_rejects_unsafe_result_expectation_combinations() {
                 "executable": "git",
                 "result_expectation": "failure",
                 "accepted_exit_codes": [0, 1]
-            }),
-        ),
-        (
-            "cargo_test",
-            json!({
-                "project": "demo",
-                "accepted_exit_codes": [0, 1]
-            }),
-        ),
-        (
-            "cargo_fmt",
-            json!({
-                "project": "demo",
-                "result_expectation": "failure"
-            }),
-        ),
-        (
-            "cargo_fmt",
-            json!({
-                "project": "demo",
-                "check": false,
-                "result_expectation": "observe"
             }),
         ),
         (

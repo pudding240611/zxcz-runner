@@ -478,10 +478,8 @@ impl ToolRuntime {
                         return Err(attach_permission(result, permission.as_ref()));
                     }
                     let Some(source_project_id) =
-                        crate::tool_runtime::lsp_tools::runner_local_project_id(
-                            &source.resolved_id,
-                        )
-                        .map(str::to_string)
+                        crate::tool_runtime::runner_local_project_id(&source.resolved_id)
+                            .map(str::to_string)
                     else {
                         return Err(attach_permission(
                             ToolResult::err_with_output(

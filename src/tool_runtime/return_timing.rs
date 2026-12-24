@@ -73,19 +73,8 @@ pub(super) fn normalize_structured_handoff(call: &mut ToolCall, policy: ToolRetu
 
     match call {
         ToolCall::RunProcess { sync_wait_secs, .. }
-        | ToolCall::RunScript { sync_wait_secs, .. }
         | ToolCall::RunShell { sync_wait_secs, .. }
-        | ToolCall::RunSkillResource { sync_wait_secs, .. }
-        | ToolCall::CargoCheck { sync_wait_secs, .. }
-        | ToolCall::CargoTest { sync_wait_secs, .. }
-        | ToolCall::GoTest { sync_wait_secs, .. } => {
-            constrain_sync_wait(sync_wait_secs, default, max_handoff_secs);
-        }
-        ToolCall::CargoFmt {
-            check,
-            sync_wait_secs,
-            ..
-        } if *check == Some(true) => {
+        | ToolCall::RunSkillResource { sync_wait_secs, .. } => {
             constrain_sync_wait(sync_wait_secs, default, max_handoff_secs);
         }
         _ => {}
@@ -148,44 +137,50 @@ mod tests {
     #[test]
     fn trusted_cap_applies_when_legacy_field_is_omitted_or_larger() {
         let policy = ToolReturnTimingPolicy::handoff_max_secs(5);
-        let mut omitted =
-            ToolCall::from_tool_name("cargo_check", serde_json::json!({"project":"demo"})).unwrap();
+        let mut omitted = ToolCall::from_tool_name(
+            "run_process",
+            serde_json::json!({"project":"demo","executable":"echo"}),
+        )
+        .unwrap();
         normalize_structured_handoff(&mut omitted, policy);
         match omitted {
-            ToolCall::CargoCheck { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
+            ToolCall::RunProcess { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
             _ => unreachable!(),
         }
 
         let mut larger = ToolCall::from_tool_name(
-            "cargo_test",
-            serde_json::json!({"project":"demo","sync_wait_secs":55}),
+            "run_shell",
+            serde_json::json!({"project":"demo","command":"true","sync_wait_secs":55}),
         )
         .unwrap();
         normalize_structured_handoff(&mut larger, policy);
         match larger {
-            ToolCall::CargoTest { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
+            ToolCall::RunShell { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
             _ => unreachable!(),
         }
 
         let mut shorter = ToolCall::from_tool_name(
-            "cargo_check",
-            serde_json::json!({"project":"demo","sync_wait_secs":1}),
+            "run_process",
+            serde_json::json!({"project":"demo","executable":"echo","sync_wait_secs":1}),
         )
         .unwrap();
         normalize_structured_handoff(&mut shorter, policy);
         match shorter {
-            ToolCall::CargoCheck { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(1)),
+            ToolCall::RunProcess { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(1)),
             _ => unreachable!(),
         }
     }
 
     #[test]
     fn unconstrained_policy_preserves_canonical_omission() {
-        let mut call =
-            ToolCall::from_tool_name("cargo_check", serde_json::json!({"project":"demo"})).unwrap();
+        let mut call = ToolCall::from_tool_name(
+            "run_process",
+            serde_json::json!({"project":"demo","executable":"echo"}),
+        )
+        .unwrap();
         normalize_structured_handoff(&mut call, ToolReturnTimingPolicy::unconstrained());
         match call {
-            ToolCall::CargoCheck { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, None),
+            ToolCall::RunProcess { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, None),
             _ => unreachable!(),
         }
     }

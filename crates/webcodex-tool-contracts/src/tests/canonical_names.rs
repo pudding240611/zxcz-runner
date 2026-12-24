@@ -5,25 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn canonical_names_do_not_rename_risk_or_native_protocol_vocabulary() {
-    let control = lookup_tool_definition("control_computer").unwrap();
-    assert_eq!(control.name, "control_computer");
     assert_eq!(
         crate::ToolRisk::ComputerControl.session_risk_class(),
         "computer_control"
     );
-    assert_eq!(
-        webcodex_core::runner_protocol::RUNNER_CAPABILITY_COMPUTER_CONTROL,
-        "computer_control"
-    );
-    assert_eq!(webcodex_core::job_input::CAPABILITY, "job_process_input_v1");
-    let input = ToolCall::from_tool_name(
-        "write_job_input",
-        serde_json::json!({
-            "project":"p", "job_id":"j", "input_id":"i", "data":"text"
-        }),
-    )
-    .unwrap();
-    assert_eq!(input.tool_name(), "write_job_input");
     let schema = crate::output_schema_for_tool("work_on_project");
     fn visit(value: &serde_json::Value) {
         if let Some(object) = value.as_object() {
@@ -123,18 +108,7 @@ fn canonical_operation_names_are_unique_verb_first_and_route_independent() {
         "manage_",
         "work_on_",
         "diagnose_",
-    ];
-    // Provider-specific validation and the three documented portable orchestration
-    // entries are not noun-first CRUD. Gateways name a distinct callable namespace.
-    let domain = [
-        "cargo_fmt",
-        "cargo_check",
-        "cargo_test",
-        "go_test",
-        "project_build",
-        "project_format",
-        "project_validate",
-        "plugin_tool",
+        "fence_",
     ];
     let mut names = BTreeSet::new();
     for definition in tool_definitions() {
@@ -148,7 +122,7 @@ fn canonical_operation_names_are_unique_verb_first_and_route_independent() {
             "{name}"
         );
         assert!(
-            domain.contains(&name) || verbs.iter().any(|prefix| name.starts_with(prefix)),
+            verbs.iter().any(|prefix| name.starts_with(prefix)),
             "operation-first name required: {name}"
         );
         assert!(
@@ -164,12 +138,10 @@ fn canonical_operation_names_are_unique_verb_first_and_route_independent() {
             .any(|prefix| name.starts_with(prefix)),
             "routing is not identity: {name}"
         );
-        if name.ends_with("_tool") {
-            assert!(
-                name == "plugin_tool",
-                "not a separate tool namespace: {name}"
-            );
-        }
+        assert!(
+            !name.ends_with("_tool"),
+            "not a separate tool namespace: {name}"
+        );
     }
 }
 
@@ -199,47 +171,32 @@ fn retired_v04_tool_names_are_not_admitted_or_reused_for_other_operations() {
         if let Some(definition) = lookup_tool_definition(new) {
             assert_eq!(definition.name, new);
             assert_eq!(crate::runtime_tool_metadata(new).name, new);
-        } else {
-            assert!(
-                new.contains("workspace_checkpoint") || new.contains("code_mode"),
-                "unexpected missing new definition: {new}"
-            );
         }
     }
-    let input = lookup_tool_definition("write_job_input").unwrap();
-    assert!(
-        input.adaptive_runtime_direct.is_some(),
-        "input's Direct policy must survive the rename"
-    );
-    assert!(!input.effect_annotations().read_only_hint);
-    assert!(input.effect_annotations().idempotent_hint);
-    assert_eq!(input.metadata().idempotency, crate::ToolIdempotency::Keyed);
 }
 
 #[test]
 fn retired_pdf_chunk_is_absent_from_catalog_and_parser() {
-    let retired = "read_pdf_chunk";
-    assert!(lookup_tool_definition(retired).is_none());
-    assert!(!known_tool_names().any(|name| name == retired));
-    let arguments = serde_json::json!({
-        "project": "agent:pdf:demo",
-        "path": "report.pdf",
-        "sha256": "a".repeat(64),
-        "bytes": 10,
-        "byte_offset": 0,
-    });
-    let error = ToolCall::from_tool_name(retired, arguments.clone())
-        .expect_err("unreleased PDF read adapter must remain retired");
-    assert!(error.contains("unknown tool"), "{error}");
-    let current = ToolCall::from_tool_name("read_app_artifact_chunk", arguments).unwrap();
-    assert_eq!(current.tool_name(), "read_app_artifact_chunk");
+    for retired in ["read_pdf_chunk", "read_app_artifact_chunk"] {
+        assert!(lookup_tool_definition(retired).is_none());
+        assert!(!known_tool_names().any(|name| name == retired));
+        let arguments = serde_json::json!({
+            "project": "agent:pdf:demo",
+            "path": "report.pdf",
+            "sha256": "a".repeat(64),
+            "bytes": 10,
+            "byte_offset": 0,
+        });
+        let error = ToolCall::from_tool_name(retired, arguments)
+            .expect_err("retired PDF read adapter must remain absent");
+        assert!(error.contains("unknown tool"), "{error}");
+    }
 }
 
 #[test]
 fn frequent_names_stay_readable_without_old_aliases_or_scope_changes() {
     for (name, old) in [
         ("import_host_files", "import_conversation_files_to_project"),
-        ("search_file_context", "search_and_read_project_texts"),
         ("read_session_handoff", "read_session_handoff_summary"),
     ] {
         let current = lookup_tool_definition(name).expect(name);
@@ -255,12 +212,6 @@ fn frequent_names_stay_readable_without_old_aliases_or_scope_changes() {
     assert!(import.adaptive_runtime_direct.is_some());
     assert!(import.metadata().requires_project);
     assert!(!import.effect_annotations().read_only_hint);
-    assert!(
-        lookup_tool_definition("search_file_context")
-            .unwrap()
-            .effect_annotations()
-            .read_only_hint
-    );
     assert!(
         lookup_tool_definition("read_session_handoff")
             .unwrap()

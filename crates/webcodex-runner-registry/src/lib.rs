@@ -12,11 +12,9 @@ mod dispatch_fence;
 pub use console_snapshot::{
     ActiveJobAggregate, ConsoleRegistrySnapshot, WorkspaceObservationIdentity,
 };
-pub use dispatch_fence::PersistentShellTarget;
 mod execution_admission;
 pub use execution_admission::ExecutionAdmissionError;
 mod job_index;
-mod job_input;
 mod job_status;
 mod job_updates;
 mod jobs;
@@ -48,9 +46,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use registry::clamp_grace;
 #[cfg(test)]
-pub(crate) use webcodex_core::{
-    artifact_policy, job_observation, lsp_bridge, mcp_gateway, runner_protocol,
-};
+pub(crate) use webcodex_core::{artifact_policy, job_observation, runner_protocol};
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -163,35 +159,33 @@ pub(crate) mod test_support {
     }
 }
 
-pub use access::{DetachedInitiatorIdentity, RunnerAccess, RunnerAccessGroup};
+pub use access::{RunnerAccess, RunnerAccessGroup};
 pub use capabilities::{RunnerFeature, RunnerFeatureSet};
 pub use job_status::job_status_is_active;
 pub use job_updates::{
     JobAttentionSnapshot, JobLogWait, JobLogWaitOutcome, JobShellTarget, JobStartContext,
     JobStartExecution, JobStartRequest, JobTelemetrySnapshot, JobValidationCorrelation,
-    JobValidationOutput, JobValidationPlan, RuntimeJobAggregateSnapshot, RuntimeJobRunnerCounts,
+    JobValidationOutput, RuntimeJobAggregateSnapshot, RuntimeJobRunnerCounts,
     ShellJobLogObservation, MAX_JOB_TELEMETRY_SNAPSHOTS,
 };
-pub use jobs::{command_preview, process_preview, script_preview, COMMAND_PREVIEW_MAX_CHARS};
+pub use jobs::{command_preview, process_preview, COMMAND_PREVIEW_MAX_CHARS};
 pub use maintenance::{
     MaintenanceGrant, MaintenanceScope, MaintenanceStore, SavedMaintenanceLease,
 };
 pub(crate) use protocol::AcceptedRunnerProtocol;
 pub use reconciliation::recovery_timeout_sweep;
 pub use registry::{
-    job_recovery_grace_secs, RunnerRegistry, RunnerTransport, DETACHED_IDEMPOTENCY_CONFLICT,
-    DETACHED_IDEMPOTENCY_RECOVERY_PREFIX, JOB_RECOVERY_GRACE_MAX_SECS, JOB_RECOVERY_GRACE_MIN_SECS,
-    JOB_RECOVERY_GRACE_SECS, RECOVERY_SWEEP_INTERVAL_SECS, RUNNER_ONLINE_WINDOW_SECS,
-    TRANSPORT_POLLING, TRANSPORT_QUIC, TRANSPORT_WEBSOCKET,
+    job_recovery_grace_secs, RunnerRegistry, RunnerTransport, JOB_RECOVERY_GRACE_MAX_SECS,
+    JOB_RECOVERY_GRACE_MIN_SECS, JOB_RECOVERY_GRACE_SECS, RECOVERY_SWEEP_INTERVAL_SECS,
+    RUNNER_ONLINE_WINDOW_SECS, TRANSPORT_POLLING, TRANSPORT_QUIC, TRANSPORT_WEBSOCKET,
 };
 pub(crate) use registry::{
     now_ts, LIVE_JOB_STREAM_RETENTION_BYTES, MAX_QUEUED_REQUESTS_PER_RUNNER,
     MAX_RETIRED_INSTANCES_PER_RUNNER, ORDINARY_RESULT_STREAM_RETENTION_BYTES,
 };
-pub use requests::{EnqueueLspError, EnqueueRunnerSkillError};
+pub use requests::EnqueueRunnerSkillError;
 pub use state::{JobRecoveryPhase, JobRecoveryReason};
 pub use state::{RunnerSemanticView, ShellJobVisibility};
 pub use telemetry::{
     NoopRunnerRegistryTelemetry, RunnerRegistryTelemetry, RunnerRequestCancellationReason,
-    ValidatedMcpToolResult,
 };

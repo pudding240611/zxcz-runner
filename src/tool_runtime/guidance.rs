@@ -63,10 +63,6 @@ static BUILTIN_GUIDANCE: GuidanceRegistry = GuidanceRegistry {
         &contributors::CODING_IMPLEMENTATION,
         &contributors::INDEPENDENT_REVIEW,
         &contributors::DIRECT,
-        &contributors::HOST_BATCHING,
-        &contributors::HOST_CONTINUATION,
-        #[cfg(feature = "experimental-code-mode")]
-        &contributors::CODE_MODE,
     ],
 };
 
@@ -75,9 +71,9 @@ pub(super) fn core_guidance() -> GuidanceProjection<'static> {
 }
 
 pub(super) fn tool_strategy_guidance(
-    profile: CodingGuidanceProfile,
+    _profile: CodingGuidanceProfile,
 ) -> GuidanceProjection<'static> {
-    BUILTIN_GUIDANCE.project(GuidanceTarget::Strategy(profile))
+    BUILTIN_GUIDANCE.project(GuidanceTarget::Strategy(CodingGuidanceProfile::Direct))
 }
 
 /// Optional task guidance, selected explicitly through the existing context

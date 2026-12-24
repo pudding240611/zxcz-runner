@@ -825,6 +825,8 @@ async fn read_only_session_rejects_run_shell_before_agent_enqueue() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&bootstrap),
         )
@@ -952,6 +954,8 @@ async fn deny_write_only_allows_read_and_shell_tools() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&bootstrap),
                 )
@@ -1001,6 +1005,8 @@ async fn deny_shell_only_allows_write_tools() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&bootstrap),
         )
@@ -1115,7 +1121,22 @@ fn project_tool_schemas_include_optional_session_id() {
         );
     }
     let specialist_specs = crate::tool_runtime::registry::exact_manifest_specialist_tool_specs();
-    for name in ["apply_patch", "apply_unified_diff", "write_project_file"] {
+    for name in ["apply_patch", "write_project_file"] {
+        let spec = spec_named(&specs, name);
+        assert!(
+            spec.input_schema["properties"].get("session_id").is_some(),
+            "{name} schema missing session_id"
+        );
+        assert!(
+            !spec.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field == "session_id"),
+            "{name} schema must not require session_id"
+        );
+    }
+    for name in ["apply_unified_diff"] {
         let spec = spec_named(&specialist_specs, name);
         assert!(
             spec.input_schema["properties"].get("session_id").is_some(),
@@ -1182,7 +1203,7 @@ fn project_tool_schemas_include_optional_session_id() {
     assert!(properties.get("session_id").is_none());
     assert_session_hint_contract(&properties["session_hint"]);
 
-    let write_project_file = spec_named(&specialist_specs, "write_project_file");
+    let write_project_file = spec_named(&specs, "write_project_file");
     let properties = &write_project_file.output_schema["properties"]["output"]["properties"];
     assert!(properties.get("session_recorded").is_none());
     assert!(properties.get("session_event_id").is_none());

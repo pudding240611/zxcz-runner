@@ -151,73 +151,10 @@ fn validate_read_project_artifact_expected_sha256(
     }
 }
 
-fn validate_structured_validation_sync_wait(name: &str, arguments: &Value) -> Result<(), String> {
-    if !matches!(name, "cargo_fmt" | "cargo_check" | "cargo_test" | "go_test") {
-        return Ok(());
-    }
-    let Some(object) = arguments.as_object() else {
-        return Ok(());
-    };
-    let Some(sync_wait_value) = object.get("sync_wait_secs") else {
-        return Ok(());
-    };
-    if sync_wait_value.is_null() {
-        return Ok(());
-    }
-    let Some(sync_wait_secs) = sync_wait_value.as_u64() else {
-        return Ok(()); // serde reports the canonical type error below.
-    };
-    if sync_wait_secs == 0 {
-        return Err(format!(
-            "invalid arguments for tool '{name}': sync_wait_secs must be at least 1"
-        ));
-    }
-    Ok(())
-}
-
-fn canonicalize_cargo_check_packages(name: &str, arguments: &mut Value) -> Result<(), String> {
-    if name != "cargo_check" {
-        return Ok(());
-    }
-    let Some(object) = arguments.as_object_mut() else {
-        return Ok(());
-    };
-    let package_present = object.get("package").is_some_and(|value| !value.is_null());
-    let packages_present = object.get("packages").is_some_and(|value| !value.is_null());
-    if package_present && packages_present {
-        return Err(
-            "invalid arguments for tool 'cargo_check': package and packages are mutually exclusive"
-                .to_string(),
-        );
-    }
-
-    let package = object.get("package").and_then(Value::as_str);
-    let packages = match object.get("packages") {
-        Some(Value::Array(values)) => values
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<Vec<_>>>()
-            .map(|values| values.into_iter().map(str::to_string).collect::<Vec<_>>()),
-        Some(Value::Null) | None => None,
-        Some(_) => return Ok(()), // serde reports the canonical type error.
-    };
-    if package_present && package.is_none() || packages_present && packages.is_none() {
-        return Ok(()); // serde reports the canonical item/type error.
-    }
-    let normalized = normalize_cargo_packages(package, packages.as_deref())
-        .map_err(|reason| format!("invalid arguments for tool 'cargo_check': {reason}"))?;
-    object.remove("package");
-    object.remove("packages");
-    if let Some(packages) = normalized {
-        object.insert("packages".to_string(), serde_json::json!(packages));
-    }
-    Ok(())
-}
-
 /// Only explicitly documented, lossless model-input spellings belong here.
 /// Business ToolCall variants and Runner payloads retain `args` alone.
 fn canonicalize_process_argv_alias(name: &str, arguments: &mut Value) -> Result<bool, String> {
-    if !matches!(name, "run_process" | "run_detached_process") {
+    if name != "run_process" {
         return Ok(false);
     }
     let Some(object) = arguments.as_object_mut() else {
@@ -292,7 +229,6 @@ impl ToolCall {
                 model_visible_tool_names_csv()
             )
         })?;
-        validate_structured_validation_sync_wait(name, &arguments)?;
         validate_project_artifact_arguments(name, &arguments)?;
         validate_read_project_artifact_expected_sha256(name, &arguments)?;
         if name == "apply_patch"
@@ -309,7 +245,6 @@ impl ToolCall {
         validate_run_shell_login(name, &arguments)?;
         let normalization = canonicalize_process_argv_alias(name, &mut arguments)?
             .then_some(crate::ToolInputNormalizationCode::ArgvToArgs);
-        canonicalize_cargo_check_packages(name, &mut arguments)?;
         if name == "read_tool_manifest" {
             if let Some(object) = arguments.as_object_mut() {
                 if !object.contains_key("include_recommended_flows") {
@@ -319,24 +254,6 @@ impl ToolCall {
                         "include_recommended_flows".to_string(),
                         Value::Bool(!exact_lookup),
                     );
-                }
-            }
-        }
-        if name == "cargo_test" {
-            if let Some(object) = arguments.as_object_mut() {
-                if object.get("lib").and_then(Value::as_bool) == Some(false) {
-                    object.remove("lib");
-                }
-            }
-        }
-        if name == "cargo_fmt" {
-            if let Some(object) = arguments.as_object_mut() {
-                // Positive sync_wait_secs is a recognized caller-shape hint in
-                // ensure-format mode, but that mode is intentionally synchronous.
-                // Canonicalize the inert hint away before concrete ToolCall serde
-                // so execution/audit truth has one representation: omission.
-                if object.get("check").and_then(Value::as_bool) != Some(true) {
-                    object.remove("sync_wait_secs");
                 }
             }
         }
@@ -398,23 +315,6 @@ impl ToolCall {
             wrapped.iter().map(|(key, value)| (*key, value)),
         ))
         .map_err(|error| safe_argument_error(name, input, error))?;
-        if let Self::SearchAndRead { query, queries, .. } = &call {
-            validate_search_context_query_selection(
-                query.is_some(),
-                queries.as_ref().map(Vec::len),
-            )
-            .map_err(|error| format!("invalid arguments for tool '{name}': {error}"))?;
-        }
-        if let Self::PluginTool(plugin) = &call {
-            plugin
-                .validate()
-                .map_err(|error| format!("invalid arguments for tool '{}': {}", name, error))?;
-        }
-        if let Self::SshResource(ssh_resource) = &call {
-            ssh_resource
-                .validate()
-                .map_err(|error| format!("invalid arguments for tool '{}': {}", name, error))?;
-        }
         Ok((call, normalization))
     }
 
@@ -423,9 +323,7 @@ impl ToolCall {
     /// the operator's preview config switch — it is never logged verbatim.
     pub fn command_text(&self) -> Option<&str> {
         match self {
-            Self::RunShell { command, .. }
-            | Self::SessionShellExec { command, .. }
-            | Self::RunJob { command, .. } => Some(command),
+            Self::RunShell { command, .. } => Some(command),
             _ => None,
         }
     }
@@ -436,9 +334,6 @@ impl ToolCall {
             Self::StartSession { .. } => "start_session",
             Self::WorkOnProject { .. } => "work_on_project",
             Self::FinishCodingTask { .. } => "finish_coding_task",
-            Self::PresentDocx { .. } => "present_docx",
-            Self::PresentPdf { .. } => "present_pdf",
-            Self::ReadAppArtifactChunk { .. } => "read_app_artifact_chunk",
             Self::PresentWorkResult { .. } => "present_work_result",
             Self::WorkResultState { .. } => "get_work_result_state",
             Self::WorkResultActivityDetail { .. } => "read_work_result_activity_detail",
@@ -461,52 +356,16 @@ impl ToolCall {
             Self::SessionDiscussionSummary { .. } => "read_session_discussion_summary",
             Self::SessionHandoffSummary { .. } => "read_session_handoff",
             Self::SessionHandoffState { .. } => "get_session_handoff_state",
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointCreate { .. } => "create_workspace_checkpoint",
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointList { .. } => "list_workspace_checkpoints",
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointShow { .. } => "read_workspace_checkpoint",
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointRestore { .. } => "restore_workspace_checkpoint",
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointDelete { .. } => "delete_workspace_checkpoint",
-            #[cfg(feature = "experimental-code-mode")]
-            Self::CodeModeExec { .. } => "execute_code_mode",
-            #[cfg(feature = "experimental-code-mode")]
-            Self::CodeModeExecEffectful { .. } => "execute_effectful_code_mode",
-            #[cfg(feature = "experimental-code-mode")]
-            Self::CodeModeExecMutating { .. } => "execute_mutating_code_mode",
             Self::RunProcess { .. } => "run_process",
-            Self::RunDetachedProcess { .. } => "run_detached_process",
-            Self::CodingAgentStart { .. } => "start_coding_agent",
-            Self::CodingAgentObserve { .. } => "observe_coding_agent",
-            Self::CodingAgentCancel { .. } => "cancel_coding_agent",
-            Self::CodingAgentDiagnose { .. } => "diagnose_coding_agent",
-            Self::RunScript { .. } => "run_script",
             Self::RunShell { .. } => "run_shell",
-            Self::OpenSessionShell { .. } => "open_session_shell",
-            Self::SessionShellExec { .. } => "execute_session_shell",
-            Self::SessionShellStatus { .. } => "get_session_shell_status",
-            Self::CloseSessionShell { .. } => "close_session_shell",
             Self::ApplyPatch { .. } => "apply_patch",
-            Self::ApplyUnifiedDiff { .. } => "apply_unified_diff",
             Self::DeleteProjectFiles { .. } => "delete_project_files",
             Self::GitRestorePaths { .. } => "restore_git_paths",
             Self::DiscardUntracked { .. } => "discard_untracked",
-            Self::GitCommitPaths { .. } => "commit_git_paths",
             Self::GitStatus { .. } => "get_git_status",
-            Self::GitDiffHunks { .. } => "read_git_diff_hunks",
-            Self::GitReviewSummary { .. } => "read_git_review_summary",
             Self::ReviewChanges { .. } => "review_changes",
             Self::GitLog { .. } => "read_git_log",
-            Self::CargoFmt { .. } => "cargo_fmt",
-            Self::CargoCheck { .. } => "cargo_check",
-            Self::CargoTest { .. } => "cargo_test",
-            Self::ProjectBuild { .. } => "project_build",
-            Self::ProjectFormat { .. } => "project_format",
-            Self::ProjectValidate { .. } => "project_validate",
-            Self::GoTest { .. } => "go_test",
+            Self::ReadGitBlob { .. } => "read_git_blob",
             Self::ReadFiles { .. } => "read_files",
             Self::SkillLoad { .. } => "load_skill",
             Self::RunSkillResource { .. } => "run_skill_resource",
@@ -574,12 +433,8 @@ impl ToolCall {
             Self::MemoryDelete { .. } => "delete_memory",
             Self::MemoryScopeList { .. } => "list_memory_scopes",
             Self::MemoryScopePurge { .. } => "purge_memory_scope",
-            Self::RunJob { .. } => "run_job",
             Self::StopJob { .. } => "stop_job",
-            Self::JobWriteInput { .. } => "write_job_input",
             Self::ObserveJobs { .. } => "observe_jobs",
-            Self::WaitForJobReadiness { .. } => "wait_for_job_readiness",
-            Self::WaitForJobTerminal { .. } => "wait_for_job_terminal",
             Self::PresentJobTerminalContinuation { .. } => "present_job_terminal_continuation",
             Self::JobTerminalContinuationBind { .. } => "bind_job_terminal_continuation",
             Self::JobTerminalContinuationState { .. } => "get_job_terminal_continuation_state",
@@ -587,13 +442,12 @@ impl ToolCall {
             Self::JobTerminalContinuationFinish { .. } => "finish_job_terminal_continuation",
             Self::JobTerminalContinuationUnbind { .. } => "unbind_job_terminal_continuation",
             Self::ListProjectFiles { .. } => "list_project_files",
-            Self::ListProjectTrackedFiles { .. } => "list_project_tracked_files",
             Self::ProjectOverview { .. } => "read_project_overview",
             Self::SearchProjectTexts { .. } => "search_project_texts",
-            Self::SearchAndRead { .. } => "search_file_context",
             Self::ShowChanges { .. } => "read_workspace_changes",
             Self::WorkspaceHygieneCheck { .. } => "check_workspace_hygiene",
             Self::ListJobs { .. } => "list_jobs",
+            Self::FenceExecutionRequests { .. } => "fence_execution_requests",
             Self::CurrentWindowActivity { .. } => "read_current_window_activity",
             Self::JobTail { .. } => "read_job_tail",
             Self::WriteProjectFile { .. } => "write_project_file",
@@ -601,7 +455,6 @@ impl ToolCall {
             Self::ImportConversationFilesToProject { .. } => "import_host_files",
             Self::TransferProjectArtifact { .. } => "transfer_project_artifact",
             Self::AcceptArtifactHandoff { .. } => "import_artifact_handoff",
-            Self::PresentSpreadsheet { .. } => "present_spreadsheet",
             Self::ProjectArtifact { .. } => "inspect_project_artifact",
             Self::ReadProjectArtifactMetadata { .. } => "read_project_artifact_metadata",
             Self::ReadProjectArtifact { .. } => "read_project_artifact_chunk",
@@ -610,19 +463,6 @@ impl ToolCall {
             Self::ArtifactUploadFinish { .. } => "finish_artifact_upload",
             Self::ArtifactUploadAbort { .. } => "abort_artifact_upload",
             Self::ApplyTextEdits { .. } => "edit_project_files",
-            Self::LspStatus { .. } => "get_lsp_status",
-            Self::DocumentSymbols { .. } => "list_document_symbols",
-            Self::DocumentDiagnostics { .. } => "read_document_diagnostics",
-            Self::Hover { .. } => "read_symbol_hover",
-            Self::WorkspaceSymbols { .. } => "list_workspace_symbols",
-            Self::GotoDefinition { .. } => "find_definition",
-            Self::FindReferences { .. } => "find_references",
-            Self::CallHierarchy { .. } => "read_call_hierarchy",
-            Self::BrowserObserve(..) => "observe_browser",
-            Self::BrowserAct(..) => "control_browser",
-            Self::ComputerObserve(..) => "observe_computer",
-            Self::ComputerControl(..) => "control_computer",
-            Self::ComputerSaveSnapshot { .. } => "save_computer_snapshot",
             Self::ResolveWorkspace { .. } => "resolve_workspace",
             Self::UnregisterProjects { .. } => "unregister_projects",
             Self::ListProjects { .. } => "list_projects",
@@ -632,8 +472,6 @@ impl ToolCall {
             Self::ListRunners { .. } => "list_runners",
             Self::RunnerConfigCheck { .. } => "check_runner_config",
             Self::RunnerConfigReload { .. } => "reload_runner_config",
-            Self::PluginTool(_) => "plugin_tool",
-            Self::SshResource(_) => "manage_ssh_resource",
             Self::RuntimeStatus { .. } => "get_runtime_status",
             Self::ReadToolTrace { .. } => "read_tool_trace",
             Self::ToolManifest { .. } => "read_tool_manifest",
@@ -647,32 +485,15 @@ impl ToolCall {
             // out of this generic recorder projection so adapter traffic cannot
             // become native Session evidence or consume the bounded event tail.
             Self::RecordExternalObservation { .. } | Self::ListExternalObservations { .. } => None,
-            #[cfg(feature = "experimental-code-mode")]
-            Self::CodeModeExec { session_id, .. }
-            | Self::CodeModeExecEffectful { session_id, .. }
-            | Self::CodeModeExecMutating { session_id, .. } => Some(session_id.as_str()),
             Self::RunProcess { session_id, .. }
-            | Self::RunDetachedProcess { session_id, .. }
-            | Self::RunScript { session_id, .. }
             | Self::RunShell { session_id, .. }
             | Self::ApplyPatch { session_id, .. }
-            | Self::ApplyUnifiedDiff { session_id, .. }
             | Self::DeleteProjectFiles { session_id, .. }
             | Self::GitRestorePaths { session_id, .. }
             | Self::DiscardUntracked { session_id, .. }
-            | Self::GitCommitPaths { session_id, .. }
             | Self::GitStatus { session_id, .. }
-            | Self::GitDiffHunks { session_id, .. }
-            | Self::GitReviewSummary { session_id, .. }
             | Self::ReviewChanges { session_id, .. }
             | Self::GitLog { session_id, .. }
-            | Self::CargoFmt { session_id, .. }
-            | Self::CargoCheck { session_id, .. }
-            | Self::CargoTest { session_id, .. }
-            | Self::ProjectBuild { session_id, .. }
-            | Self::ProjectFormat { session_id, .. }
-            | Self::ProjectValidate { session_id, .. }
-            | Self::GoTest { session_id, .. }
             | Self::ReadFiles { session_id, .. }
             | Self::SkillLoad { session_id, .. }
             | Self::RunSkillResource { session_id, .. }
@@ -686,17 +507,13 @@ impl ToolCall {
             | Self::MemoryRead { session_id, .. }
             | Self::MemorySet { session_id, .. }
             | Self::MemoryDelete { session_id, .. }
-            | Self::RunJob { session_id, .. }
             | Self::StopJob { session_id, .. }
             | Self::ListProjectFiles { session_id, .. }
-            | Self::ListProjectTrackedFiles { session_id, .. }
             | Self::ProjectOverview { session_id, .. }
             | Self::SearchProjectTexts { session_id, .. }
-            | Self::SearchAndRead { session_id, .. }
             | Self::ShowChanges { session_id, .. }
             | Self::WriteProjectFile { session_id, .. }
             | Self::SaveProjectArtifact { session_id, .. }
-            | Self::ComputerSaveSnapshot { session_id, .. }
             | Self::ProjectArtifact { session_id, .. }
             | Self::ReadProjectArtifactMetadata { session_id, .. }
             | Self::ReadProjectArtifact { session_id, .. }
@@ -705,20 +522,7 @@ impl ToolCall {
             | Self::ArtifactUploadFinish { session_id, .. }
             | Self::ArtifactUploadAbort { session_id, .. }
             | Self::ApplyTextEdits { session_id, .. }
-            | Self::WorkspaceHygieneCheck { session_id, .. }
-            | Self::LspStatus { session_id, .. }
-            | Self::DocumentSymbols { session_id, .. }
-            | Self::DocumentDiagnostics { session_id, .. }
-            | Self::Hover { session_id, .. }
-            | Self::WorkspaceSymbols { session_id, .. }
-            | Self::GotoDefinition { session_id, .. }
-            | Self::FindReferences { session_id, .. } => session_id.as_deref(),
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointCreate { session_id, .. }
-            | Self::WorkspaceCheckpointList { session_id, .. }
-            | Self::WorkspaceCheckpointShow { session_id, .. }
-            | Self::WorkspaceCheckpointRestore { session_id, .. }
-            | Self::WorkspaceCheckpointDelete { session_id, .. } => session_id.as_deref(),
+            | Self::WorkspaceHygieneCheck { session_id, .. } => session_id.as_deref(),
             Self::SessionHandoffSummary { session_id, .. }
             | Self::FinishCodingTask { session_id, .. } => Some(session_id.as_str()), // Window-card presentation/refresh never becomes generic Session recorder
             // evidence. An optional Session selector is association evidence only.
@@ -729,35 +533,9 @@ impl ToolCall {
             | Self::ChangesFileDiff { .. }
             | Self::SessionHandoffState { .. } => None,
             Self::ImportConversationFilesToProject { session_id, .. } => session_id.as_deref(),
-            Self::CallHierarchy { session_id, .. } => session_id.as_deref(),
             Self::WorkOnProject { session_id, .. } => session_id.as_deref(),
-            Self::OpenSessionShell { session_id, .. }
-            | Self::SessionShellExec { session_id, .. }
-            | Self::SessionShellStatus { session_id, .. }
-            | Self::CloseSessionShell { session_id, .. } => Some(session_id.as_str()),
             _ => None,
         }
-    }
-
-    /// Attach explicit generic recorder provenance to a CodingAgentStart only.
-    /// This never makes the recorder a business Session or Run authority.
-    pub fn with_coding_agent_recording_session_id(
-        mut self,
-        recorder_session_id: Option<String>,
-    ) -> Self {
-        if let (
-            Self::CodingAgentStart {
-                recording_session_id,
-                ..
-            },
-            Some(recorder_session_id),
-        ) = (&mut self, recorder_session_id)
-        {
-            if recording_session_id.is_none() {
-                *recording_session_id = Some(recorder_session_id);
-            }
-        }
-        self
     }
 
     /// Apply project-matched Session defaults without overwriting explicit
@@ -767,19 +545,12 @@ impl ToolCall {
         execution_context: &SessionExecutionContext,
     ) -> Self {
         match &mut self {
-            Self::RunProcess { cwd, .. }
-            | Self::RunDetachedProcess { cwd, .. }
-            | Self::RunScript { cwd, .. }
-            | Self::RunSkillResource { cwd, .. }
-            | Self::ProjectBuild { cwd, .. }
-            | Self::ProjectFormat { cwd, .. }
+            Self::RunProcess { cwd, .. } | Self::RunSkillResource { cwd, .. }
                 if cwd.is_none() =>
             {
                 *cwd = execution_context.default_cwd.clone();
             }
-            Self::RunShell { cwd, shell, .. }
-            | Self::RunJob { cwd, shell, .. }
-            | Self::OpenSessionShell { cwd, shell, .. } => {
+            Self::RunShell { cwd, shell, .. } => {
                 if cwd.is_none() {
                     *cwd = execution_context.default_cwd.clone();
                 }
@@ -797,43 +568,22 @@ impl ToolCall {
             Self::ListSessions { project, .. }
             | Self::RecordExternalObservation { project, .. }
             | Self::ListExternalObservations { project, .. } => Some(project),
-            #[cfg(feature = "experimental-code-mode")]
-            Self::CodeModeExec { project, .. }
-            | Self::CodeModeExecEffectful { project, .. }
-            | Self::CodeModeExecMutating { project, .. } => Some(project.as_str()),
             Self::AcceptArtifactHandoff {
                 destination_project,
                 ..
             } => Some(destination_project.as_str()),
             Self::RunProcess { project, .. }
-            | Self::RunDetachedProcess { project, .. }
-            | Self::CodingAgentStart { project, .. }
-            | Self::CodingAgentDiagnose { project, .. }
             | Self::StartAgentTaskCodingRun { project, .. }
-            | Self::RunScript { project, .. }
             | Self::RunShell { project, .. }
-            | Self::OpenSessionShell { project, .. }
-            | Self::SessionShellExec { project, .. }
-            | Self::SessionShellStatus { project, .. }
-            | Self::CloseSessionShell { project, .. }
             | Self::ApplyPatch { project, .. }
-            | Self::ApplyUnifiedDiff { project, .. }
             | Self::DeleteProjectFiles { project, .. }
             | Self::GitRestorePaths { project, .. }
             | Self::DiscardUntracked { project, .. }
-            | Self::GitCommitPaths { project, .. }
             | Self::GitStatus { project, .. }
-            | Self::GitDiffHunks { project, .. }
-            | Self::GitReviewSummary { project, .. }
             | Self::ReviewChanges { project, .. }
             | Self::GitLog { project, .. }
-            | Self::CargoFmt { project, .. }
-            | Self::CargoCheck { project, .. }
-            | Self::CargoTest { project, .. }
-            | Self::ProjectBuild { project, .. }
-            | Self::ProjectFormat { project, .. }
-            | Self::ProjectValidate { project, .. }
-            | Self::GoTest { project, .. }
+            | Self::ReadGitBlob { project, .. }
+            | Self::FenceExecutionRequests { project, .. }
             | Self::ReadFiles { project, .. }
             | Self::SkillLoad { project, .. }
             | Self::RunSkillResource { project, .. }
@@ -847,20 +597,14 @@ impl ToolCall {
             | Self::MemoryRead { project, .. }
             | Self::MemorySet { project, .. }
             | Self::MemoryDelete { project, .. }
-            | Self::RunJob { project, .. }
             | Self::StopJob { project, .. }
-            | Self::JobWriteInput { project, .. }
             | Self::ListProjectFiles { project, .. }
-            | Self::ListProjectTrackedFiles { project, .. }
             | Self::ProjectOverview { project, .. }
             | Self::SearchProjectTexts { project, .. }
-            | Self::SearchAndRead { project, .. }
             | Self::ShowChanges { project, .. }
             | Self::WriteProjectFile { project, .. }
             | Self::SaveProjectArtifact { project, .. }
-            | Self::ComputerSaveSnapshot { project, .. }
             | Self::ImportConversationFilesToProject { project, .. }
-            | Self::PresentSpreadsheet { project, .. }
             | Self::ProjectArtifact { project, .. }
             | Self::ReadProjectArtifactMetadata { project, .. }
             | Self::ReadProjectArtifact { project, .. }
@@ -869,28 +613,11 @@ impl ToolCall {
             | Self::ArtifactUploadFinish { project, .. }
             | Self::ArtifactUploadAbort { project, .. }
             | Self::ApplyTextEdits { project, .. }
-            | Self::WorkspaceHygieneCheck { project, .. }
-            | Self::LspStatus { project, .. }
-            | Self::DocumentSymbols { project, .. }
-            | Self::DocumentDiagnostics { project, .. }
-            | Self::Hover { project, .. }
-            | Self::WorkspaceSymbols { project, .. }
-            | Self::GotoDefinition { project, .. }
-            | Self::FindReferences { project, .. } => Some(project.as_str()),
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointCreate { project, .. }
-            | Self::WorkspaceCheckpointList { project, .. }
-            | Self::WorkspaceCheckpointShow { project, .. }
-            | Self::WorkspaceCheckpointRestore { project, .. }
-            | Self::WorkspaceCheckpointDelete { project, .. } => Some(project.as_str()),
-            Self::CallHierarchy { project, .. } => Some(project.as_str()),
+            | Self::WorkspaceHygieneCheck { project, .. } => Some(project.as_str()),
             Self::WorkOnProject { project, .. } if !project.trim().is_empty() => {
                 Some(project.as_str())
             }
             Self::FinishCodingTask { project, .. }
-            | Self::PresentDocx { project, .. }
-            | Self::PresentPdf { project, .. }
-            | Self::ReadAppArtifactChunk { project, .. }
             | Self::PresentWorkResult { project, .. }
             | Self::WorkResultState { project, .. }
             | Self::WorkResultActivityDetail { project, .. }
@@ -933,10 +660,6 @@ fn safe_argument_error(
     let mut names = HashSet::new();
     let schema = crate::input_schema_for_tool(name);
     collect_names(&schema, &mut names);
-    if name == "search_file_context" {
-        // Public compatibility alias intentionally omitted from model discovery.
-        names.insert("query".into());
-    }
     let mut path = String::new();
     let mut at_path = input;
     let truncated = error.path().iter().count() > 12;
@@ -1021,16 +744,4 @@ fn safe_argument_error(
             .unwrap_or_default()
     };
     format!("invalid arguments for tool '{name}': {path}: {reason}{expected}")
-}
-
-/// Canonical legacy-single/batch selection rule, shared by parsing and internal dispatch.
-pub fn validate_search_context_query_selection(
-    single: bool,
-    batch_len: Option<usize>,
-) -> Result<(), &'static str> {
-    match (single, batch_len) {
-        (true, None) | (false, Some(1..=8)) => Ok(()),
-        (true, Some(_)) => Err("search_file_context accepts query or queries, not both"),
-        _ => Err("search_file_context requires query or 1..8 queries"),
-    }
 }

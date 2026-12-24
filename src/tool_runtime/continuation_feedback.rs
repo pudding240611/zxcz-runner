@@ -5,7 +5,7 @@ use super::tool_definition::{
     runtime_tool_is_write_like,
 };
 #[cfg(test)]
-use super::validation_events::CurrentValidationEvidenceProjection;
+use super::closeout_evidence::CurrentValidationEvidenceProjection;
 
 #[cfg(test)]
 pub(crate) use webcodex_workflow_session::ContinuationValidationSnapshot;
@@ -17,7 +17,6 @@ pub(crate) use webcodex_workflow_session::{
 
 pub(crate) fn continuation_projection_hooks() -> ContinuationProjectionHooks {
     ContinuationProjectionHooks::new(root_tool_is_meaningful)
-        .with_failure_identity(webcodex_validation::complete_failure_identity_for_session_event)
 }
 
 #[cfg(test)]

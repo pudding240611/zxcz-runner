@@ -1,7 +1,5 @@
 # Contributing to WebCodex
 
-[简体中文](CONTRIBUTING.zh-CN.md)
-
 Contributions are welcome, including bug reports, documentation improvements,
 focused fixes, and new capabilities that fit WebCodex's current product
 direction.
@@ -96,9 +94,7 @@ A useful self-service workflow is:
 8. Open a pull request and link the issue when one exists.
 
 For the basic Rust/source toolchain and dogfood build, see
-[Build from source](README.md#build-from-source). Desktop fixes should follow
-[Desktop development and local packaging](docs/DESKTOP_DEVELOPMENT.md), including
-the native installer/DMG helpers where relevant.
+[Build from source](README.md#build-from-source).
 
 ## Development workflow
 
@@ -124,8 +120,6 @@ For documentation-only changes, run `python3 scripts/check_markdown_links.py`
 and `git diff --check`, then review changed commands, anchors, and claims against
 their sources. Update existing English/Chinese peers together; see
 [documentation maintenance](docs/MAINTENANCE.md).
-
-Desktop contributors should also use [docs/DESKTOP_DEVELOPMENT.md](docs/DESKTOP_DEVELOPMENT.md) for the source runtime, Tauri, native packaging, and installer/DMG smoke workflow.
 
 On developer machines, ordinary `dev` and `test` Cargo profiles intentionally omit
 source-line debuginfo to keep large test binaries and links smaller. Linux developers

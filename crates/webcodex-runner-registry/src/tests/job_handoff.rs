@@ -10,7 +10,7 @@ async fn job_handoff_promotion_is_authorized_atomic_and_never_replaces_execution
         request.context.project_id = Some("agent:handoff-fixture:repo".into());
         request.context.visibility = ShellJobVisibility::HiddenUntilHandoff;
         let job = registry
-            .start_job(request, "alice".into(), None, None)
+            .start_job(request, "alice".into(), None)
             .await
             .unwrap();
         {
@@ -78,7 +78,7 @@ async fn retained_terminal_logs_preserve_identity_authorization_and_do_not_publi
     request.context.project_id = Some("agent:log-fixture:repo".into());
     request.context.visibility = ShellJobVisibility::HiddenUntilHandoff;
     let job = registry
-        .start_job(request, "alice".into(), None, None)
+        .start_job(request, "alice".into(), None)
         .await
         .unwrap();
     let alice = auth_context(Some("alice"), false);

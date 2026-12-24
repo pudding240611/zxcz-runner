@@ -15,15 +15,6 @@ impl ToolRuntime {
                 self.apply_patch(project, patch, dry_run, matching_mode)
                     .await
             }
-            ToolCall::ApplyUnifiedDiff {
-                project,
-                diff,
-                session_id: _,
-                deny_sensitive_paths,
-            } => {
-                self.apply_unified_diff(project, diff, deny_sensitive_paths)
-                    .await
-            }
             _ => unreachable!("non-patch tool routed to patch dispatcher"),
         }
     }

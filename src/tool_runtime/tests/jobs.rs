@@ -12,207 +12,6 @@ use crate::runner_protocol::{
 use crate::tool_runtime::dispatch::DispatchContext;
 use serde_json::json;
 
-#[test]
-fn node_script_check_does_not_infer_lint_or_test_counts_from_arbitrary_output() {
-    use crate::tool_runtime::jobs::structured_validation_evidence;
-    let fake = "test result: ok. 500 passed; 0 failed;\n\
-                warning: suspicious\nerror[E0308]: fake rustc\n\
-                {\"code\":\"E001\",\"message\":\"fake lint\"}";
-    for truncated in [false, true] {
-        let evidence =
-            structured_validation_evidence("node:script:check", "check", fake, fake, truncated);
-        let diagnostics = evidence.diagnostics.unwrap();
-        assert!(!diagnostics.available);
-        assert!(diagnostics.diagnostic_count.is_none());
-        assert!(diagnostics.diagnostics.is_empty());
-        assert_eq!(diagnostics.truncated, Some(truncated));
-        assert_eq!(evidence.tests_run_count, None);
-        assert_eq!(evidence.tests_detected, None);
-        assert_eq!(evidence.tests_failed, None);
-        assert_eq!(evidence.warnings_count, None);
-        assert_eq!(evidence.errors_count, None);
-    }
-}
-
-#[test]
-fn validation_evidence_unknown_profiles_preserve_only_process_success() {
-    assert_unproven_validation_profiles(
-        &[("unknown_test", "test"), ("unknown_check", "check")],
-        true,
-    );
-}
-
-#[test]
-fn validation_evidence_known_mismatched_profiles_fail_even_without_minimum() {
-    assert_unproven_validation_profiles(
-        &[
-            ("cargo_check", "test"),
-            ("cargo_fmt", "test"),
-            ("cargo_test", "check"),
-            ("go_vet", "test"),
-            ("go_test", "check"),
-            ("python:pytest:test", "check"),
-            ("cargo_test", "format"),
-        ],
-        false,
-    );
-}
-
-fn assert_unproven_validation_profiles(profiles: &[(&str, &str)], generic_success: bool) {
-    use crate::tool_runtime::jobs::{structured_validation_evidence, validation_job_projection};
-
-    let stdout = "test result: ok. 20 passed; 0 failed; 0 ignored\n";
-    let stderr = "warning: unused import\nerror[E0308]: mismatched types\n";
-    for &(tool, kind) in profiles {
-        for truncated in [false, true] {
-            let evidence = structured_validation_evidence(tool, kind, stdout, stderr, truncated);
-            assert!(evidence.diagnostics.is_none(), "{tool}/{kind}");
-            assert!(evidence.tests_detected.is_none());
-            assert!(evidence.tests_run_count.is_none());
-            assert!(evidence.tests_passed.is_none());
-            assert!(evidence.tests_failed.is_none());
-            assert!(evidence.zero_tests_run.is_none());
-            assert!(evidence.warnings_count.is_none());
-            assert!(evidence.errors_count.is_none());
-            for minimum in [None, Some(0), Some(1)] {
-                let value = validation_job_projection(
-                    Some(tool),
-                    Some(kind),
-                    "completed",
-                    Some(0),
-                    stdout,
-                    stderr,
-                    truncated,
-                    minimum,
-                )
-                .unwrap();
-                assert_eq!(
-                    value["passed"],
-                    generic_success && minimum.is_none(),
-                    "{tool}/{kind}: {value}"
-                );
-                if let Some(minimum) = minimum {
-                    assert_eq!(value["test_count_assertion"]["status"], "unproven");
-                    assert_eq!(value["test_count_assertion"]["minimum_tests"], minimum);
-                    assert_eq!(
-                        value["test_count_assertion"]["reason_code"],
-                        "test_count_unproven"
-                    );
-                    assert!(value["test_count_assertion"]["actual_tests_run"].is_null());
-                } else {
-                    assert!(value.get("test_count_assertion").is_none());
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn validation_evidence_go_vet_preserves_historic_counters() {
-    use crate::tool_runtime::jobs::structured_validation_evidence;
-    let stderr = "warning: unused import\nerror[E0308]: mismatched types\n";
-    // Preserve known Go check counter compatibility while unknown tools
-    // cannot borrow the old generic Rustc counter fallback.
-    let go = structured_validation_evidence("go_vet", "check", "", stderr, false);
-    assert!(go.diagnostics.is_some());
-    assert_eq!(go.warnings_count, Some(1));
-    assert_eq!(go.errors_count, Some(1));
-}
-
-#[test]
-fn validation_evidence_authoritative_cargo_count_requires_matching_kind_and_tool() {
-    use crate::runner_protocol::ShellJobTestCountEvidence;
-    use webcodex_core::validation_evidence::CargoTestCountEvidenceStatus;
-
-    let count = ShellJobTestCountEvidence {
-        tests_passed: None,
-        tests_failed: None,
-        tests_detected: true,
-        tests_run_count: Some(20),
-        status: CargoTestCountEvidenceStatus::CompleteSummary,
-    };
-    for (tool, kind) in [
-        ("cargo_test", "check"),
-        ("unknown_test", "test"),
-        ("go_test", "test"),
-    ] {
-        let value = crate::tool_runtime::jobs::validation_job_projection_with_policy(
-            Some(tool),
-            Some(kind),
-            "completed",
-            Some(0),
-            "",
-            "",
-            true,
-            Some(&count),
-            Some(1),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(value["passed"], false, "{value}");
-        assert_eq!(value["test_count_assertion"]["status"], "unproven");
-        assert!(value["test_count_assertion"]["actual_tests_run"].is_null());
-    }
-}
-
-#[test]
-fn validation_evidence_known_profiles_preserve_counts_failures_zero_and_truncation() {
-    use crate::tool_runtime::jobs::validation_job_projection;
-
-    for (tool, stdout, passed, failed, status, exit) in [
-        ("cargo_test", "test result: ok. 2 passed; 0 failed; 0 ignored\n", 2, 0, "completed", 0),
-        ("cargo_test", "test result: FAILED. 1 passed; 1 failed; 0 ignored\n", 1, 1, "failed", 101),
-        ("cargo_test", "test result: ok. 0 passed; 0 failed; 0 ignored\n", 0, 0, "completed", 0),
-        ("go_test", "{\"Action\":\"pass\",\"Package\":\"example\",\"Test\":\"TestOne\"}\n{\"Action\":\"pass\",\"Package\":\"example\"}\n", 1, 0, "completed", 0),
-        ("go_test", "{\"Action\":\"fail\",\"Package\":\"example\",\"Test\":\"TestOne\"}\n{\"Action\":\"fail\",\"Package\":\"example\"}\n", 0, 1, "failed", 1),
-        ("python:pytest:test", "2 passed in 0.01s\n", 2, 0, "completed", 0),
-        ("python:pytest:test", "1 failed, 1 passed in 0.01s\n", 1, 1, "failed", 1),
-        ("python:pytest:test", "no tests ran in 0.01s\n", 0, 0, "failed", 5),
-    ] {
-        for truncated in [false, true] {
-            let value = validation_job_projection(
-                Some(tool), Some("test"), status, Some(exit), stdout, "", truncated, Some(1),
-            ).unwrap();
-            if truncated {
-                assert!(value["tests_run_count"].is_null(), "{value}");
-                assert!(value["tests_passed"].is_null());
-                assert!(value["tests_failed"].is_null());
-                assert!(value["zero_tests_run"].is_null());
-            } else {
-                assert_eq!(value["tests_run_count"], passed + failed, "{value}");
-                assert_eq!(value["tests_passed"], passed, "{value}");
-                assert_eq!(value["tests_failed"], failed, "{value}");
-                assert_eq!(value["zero_tests_run"], passed + failed == 0);
-                assert_eq!(value["diagnostics"]["available"], true);
-            }
-            assert_eq!(value["passed"], exit == 0 && passed > 0 && !truncated, "{value}");
-            if exit != 0 {
-                assert!(value.get("test_count_assertion").is_none());
-            } else {
-                assert_eq!(value["test_count_assertion"]["status"],
-                    if truncated { "unproven" } else if passed > 0 { "passed" } else { "failed" });
-            }
-        }
-    }
-    // Package-only Go output cannot prove zero; preserve that existing contract.
-    let go_no_tests = validation_job_projection(
-        Some("go_test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        "{\"Action\":\"pass\",\"Package\":\"example\"}\n",
-        "",
-        false,
-        Some(1),
-    )
-    .unwrap();
-    assert!(go_no_tests["tests_run_count"].is_null());
-    assert!(go_no_tests["zero_tests_run"].is_null());
-    assert_eq!(go_no_tests["passed"], false);
-    assert_eq!(go_no_tests["test_count_assertion"]["status"], "unproven");
-}
-
 fn run_jobs_test_in_large_stack_thread<F, Fut>(test: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -279,149 +78,6 @@ pub(super) fn compact_validation_job(
     .unwrap()
 }
 
-#[test]
-fn compact_validation_job_summary_reobserves_missing_crossed_and_restart_fences() {
-    let runtime = ToolRuntime::new_for_tests();
-    let project = "agent:compact-validation:demo";
-    let start = runtime.validation_sources.capture(project).unwrap();
-
-    let same = runtime
-        .model_job_summary_value_for_test(&compact_validation_job(project, Some(start.clone())));
-    assert_eq!(same["validation"]["source_state"]["freshness"], "unproven");
-    assert_eq!(
-        same["validation"]["source_state"]["observed_mutation_fence"],
-        "uncrossed"
-    );
-
-    let missing = runtime.model_job_summary_value_for_test(&compact_validation_job(project, None));
-    assert_eq!(
-        missing["validation"]["source_state"]["freshness"],
-        "unproven"
-    );
-    assert_eq!(
-        missing["validation"]["source_state"]["observed_mutation_fence"],
-        "unknown"
-    );
-
-    runtime
-        .validation_sources
-        .begin(project)
-        .unwrap()
-        .finish(&ToolResult::ok(json!({"state_changed": true})));
-    let crossed = runtime
-        .model_job_summary_value_for_test(&compact_validation_job(project, Some(start.clone())));
-    assert_eq!(crossed["validation"]["source_state"]["freshness"], "stale");
-    assert_eq!(
-        crossed["validation"]["source_state"]["observed_mutation_fence"],
-        "crossed"
-    );
-
-    let other_epoch = runtime
-        .validation_sources
-        .capture("agent:other:demo")
-        .unwrap();
-    let mismatch = runtime
-        .model_job_summary_value_for_test(&compact_validation_job(project, Some(other_epoch)));
-    assert_eq!(
-        mismatch["validation"]["source_state"]["freshness"],
-        "unproven"
-    );
-    assert_eq!(
-        mismatch["validation"]["source_state"]["observed_mutation_fence"],
-        "unknown"
-    );
-
-    let restarted = ToolRuntime::new_for_tests();
-    let after_restart =
-        restarted.model_job_summary_value_for_test(&compact_validation_job(project, Some(start)));
-    assert_eq!(
-        after_restart["validation"]["source_state"]["freshness"],
-        "unproven"
-    );
-    assert_eq!(
-        after_restart["validation"]["source_state"]["observed_mutation_fence"],
-        "unknown"
-    );
-
-    for summary in [&same, &missing, &crossed, &mismatch, &after_restart] {
-        let source_state = &summary["validation"]["source_state"];
-        assert!(source_state.get("start_fence").is_none());
-        assert!(source_state.get("epoch").is_none());
-        assert!(source_state.get("generation").is_none());
-        let encoded = serde_json::to_string(summary).unwrap();
-        assert!(!encoded.contains("secret validation command"));
-        assert!(!encoded.contains("secret assertion label"));
-        assert!(!encoded.contains("0123456789abcdef01234567"));
-    }
-}
-
-#[test]
-fn passive_validation_projection_separates_execution_result_from_source_freshness() {
-    let runtime = ToolRuntime::new_for_tests();
-    let project = "agent:passive-validation:demo";
-    let start = runtime.validation_sources.capture(project).unwrap();
-    let mut job = compact_validation_job(project, Some(start.clone()));
-    job.exit_code = Some(0);
-
-    let passed = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("structured validation projection");
-    assert_eq!(passed["tool"], "cargo_check");
-    assert_eq!(passed["passed"], true);
-    assert_eq!(passed["source_state"]["freshness"], "unproven");
-    assert_eq!(
-        passed["source_state"]["observed_mutation_fence"],
-        "uncrossed"
-    );
-    assert!(passed.get("diagnostics").is_none());
-
-    runtime
-        .validation_sources
-        .begin(project)
-        .unwrap()
-        .finish(&ToolResult::ok(json!({"state_changed": true})));
-    let stale = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("stale structured validation projection");
-    assert_eq!(
-        stale["passed"], true,
-        "execution success remains historical fact"
-    );
-    assert_eq!(stale["source_state"]["freshness"], "stale");
-    assert_eq!(stale["source_state"]["observed_mutation_fence"], "crossed");
-
-    job.exit_code = Some(1);
-    let failed = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("failed structured validation projection");
-    assert_eq!(failed["passed"], false);
-
-    let metadata = job.validation.as_mut().unwrap();
-    metadata.tool = "cargo_test".to_string();
-    metadata.kind = "test".to_string();
-    job.exit_code = Some(0);
-    job.test_count_evidence = None;
-    let mismatched = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("mismatched validation profile");
-    assert_eq!(mismatched["passed"], false);
-
-    // A consistent Cargo test identity without count evidence remains
-    // inconclusive, independently of source freshness.
-    let metadata = job.validation.as_mut().unwrap();
-    metadata.adapter = "cargo_test".to_string();
-    metadata.steps[0].name = "test".to_string();
-    metadata.steps[0].args = vec!["test".to_string()];
-    let inconclusive = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("test validation projection");
-    assert!(
-        inconclusive["passed"].is_null(),
-        "successful cargo_test without authoritative executed-test evidence must remain inconclusive"
-    );
-    assert_eq!(inconclusive["source_state"]["freshness"], "stale");
-}
-
 #[tokio::test]
 async fn run_shell_session_events_record_exit_without_stdio_bodies() {
     let runtime = runtime_with_agent_project("telemetry-shell");
@@ -451,6 +107,8 @@ async fn run_shell_session_events_record_exit_without_stdio_bodies() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&bootstrap),
                 )
@@ -495,6 +153,8 @@ async fn run_shell_session_events_record_exit_without_stdio_bodies() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&bootstrap),
                 )
@@ -799,6 +459,8 @@ async fn long_run_shell_hands_off_same_job_once_and_status_log_stop_observe_it()
                         cwd: Some(".".to_string()),
                         purpose: Some(ExecutionPurpose::Diagnostic),
                         shell: Some(ExecutionShell::Bash),
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -978,6 +640,8 @@ async fn long_run_shell_fast_terminal_returns_ordinary_result_without_visible_jo
                         shell: None,
                         session_id: Some(session_id),
                         login: false,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     DispatchContext::internal(Some(&auth), sessions::SessionTransport::Api, None),
                 )
@@ -1260,6 +924,8 @@ async fn long_run_shell_async_job_capability_does_not_bypass_shell_authority() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&auth),
         )
@@ -1416,27 +1082,6 @@ async fn raw_shell_tools_reject_authored_command_above_shared_bound_before_proje
         )));
     assert_eq!(run_shell.output["execution_state"], "not_started");
     assert_eq!(run_shell.output["failure_kind"], "runtime_error");
-
-    let run_job = test_runtime()
-        .run_job_for_auth(
-            "agent:missing:missing".to_string(),
-            command,
-            None,
-            Some(30),
-            None,
-            Vec::new(),
-            Some(&auth_context(None, true)),
-        )
-        .await;
-    assert!(!run_job.success);
-    assert!(run_job
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains(&format!(
-            "raw shell command exceeds the {}-byte UTF-8 limit",
-            crate::runner_protocol::RAW_SHELL_COMMAND_MAX_BYTES
-        )));
 }
 
 #[tokio::test]
@@ -1731,26 +1376,6 @@ async fn run_shell_transport_disconnect_after_dispatch_reports_unknown_outcome()
 }
 
 #[tokio::test]
-async fn run_job_rejects_server_configured_project_without_local_spawn() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let runtime = runtime_with_project(root, "demo");
-    let result = runtime
-        .run_job_for_auth(
-            "demo".to_string(),
-            "true".to_string(),
-            None,
-            Some(10),
-            None,
-            Vec::new(),
-            None,
-        )
-        .await;
-    assert!(!result.success);
-    assert!(result.error.unwrap().contains("unknown_project"));
-}
-
-#[tokio::test]
 async fn model_facing_stop_job_requires_confirm_without_stopping_or_approving() {
     let runtime = test_runtime();
     let auth = open_auth_context();
@@ -1921,23 +1546,14 @@ async fn model_facing_stop_job_stops_agent_job_with_same_session() {
     let session = runtime
         .sessions
         .start_session(Some(project.clone()), Some("agent stop".to_string()));
-    let run = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.clone(),
-                command: "echo queued".to_string(),
-                session_id: Some(session.session_id.clone()),
-                timeout_secs: None,
-                cwd: None,
-                purpose: None,
-                shell: None,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(run.success, "{:?}", run.error);
-    let job_id = run.output["job_id"].as_str().unwrap().to_string();
-    assert_observe_job_continuation(&run.output);
+    let job_id = start_agent_runtime_job_in_session(
+        &runtime,
+        "client-stop",
+        "proj-stop",
+        Some(&session.session_id),
+        &auth,
+    )
+    .await;
 
     let result = runtime
         .dispatch_with_auth(
@@ -1974,22 +1590,14 @@ async fn model_facing_stop_job_reports_requested_and_already_stop_requested() {
         Some(project.clone()),
         Some("agent stop pending".to_string()),
     );
-    let run = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.clone(),
-                command: "echo stop-pending".to_string(),
-                session_id: Some(session.session_id.clone()),
-                timeout_secs: None,
-                cwd: None,
-                purpose: None,
-                shell: None,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(run.success, "{:?}", run.error);
-    let job_id = run.output["job_id"].as_str().unwrap().to_string();
+    let job_id = start_agent_runtime_job_in_session(
+        &runtime,
+        "client-stop-pending",
+        "proj-stop-pending",
+        Some(&session.session_id),
+        &auth,
+    )
+    .await;
     let start_req =
         wait_for_runner_request_for_instance(&runtime, "client-stop-pending", "inst").await;
     assert_eq!(start_req.kind, "start_job");
@@ -2215,22 +1823,28 @@ pub(super) async fn start_agent_runtime_job_in_session(
     session_id: Option<&str>,
     auth: &crate::auth::AuthContext,
 ) -> String {
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: format!("agent:{client_id}:{project_id}"),
-                command: format!("echo {client_id}"),
-                session_id: session_id.map(str::to_string),
-                timeout_secs: None,
-                cwd: None,
-                purpose: None,
-                shell: None,
+    let access = crate::test_support::runner_access(auth);
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(format!("agent:{client_id}:{project_id}")),
+                    session_id: session_id.map(str::to_string),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(auth),
+            "job-test".to_string(),
+            Some(&access),
         )
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    result.output["job_id"].as_str().unwrap().to_string()
+        .await
+        .unwrap();
+    job.job_id
 }
 
 pub(super) async fn mark_next_agent_job_running(runtime: &ToolRuntime, client_id: &str) -> String {
@@ -3237,340 +2851,4 @@ fn run_shell_recovered_terminal_snapshot_stays_rich_after_projection() {
         "server_restart_reconciliation"
     );
     assert_run_shell_result_matches_schema(&result);
-}
-
-#[test]
-fn validation_ruff_profiles_keep_native_outcomes_and_do_not_borrow_counts() {
-    use crate::tool_runtime::jobs::{structured_validation_evidence, validation_job_projection};
-    for (tool, kind) in [
-        ("python:ruff:check", "check"),
-        ("python:ruff:format", "format"),
-    ] {
-        let stdout = "test result: ok. 20 passed; 0 failed; 0 ignored\n2 passed in 0.01s\n";
-        let evidence =
-            structured_validation_evidence(tool, kind, stdout, "error[E0308]: private", false);
-        assert_eq!(
-            evidence.diagnostics.as_ref().unwrap().parser,
-            "ruff_validation_parser_v1"
-        );
-        assert!(evidence.tests_run_count.is_none());
-        assert!(evidence.errors_count.is_none());
-        assert!(evidence.warnings_count.is_none());
-        for (status, exit, passed) in [
-            ("completed", 0, true),
-            ("failed", 1, false),
-            ("failed", 2, false),
-        ] {
-            let value = validation_job_projection(
-                Some(tool),
-                Some(kind),
-                status,
-                Some(exit),
-                stdout,
-                "",
-                false,
-                None,
-            )
-            .unwrap();
-            assert_eq!(value["passed"], passed);
-        }
-        for status in ["timed_out", "cancelled", "lost"] {
-            let value = validation_job_projection(
-                Some(tool),
-                Some(kind),
-                status,
-                None,
-                stdout,
-                "",
-                false,
-                None,
-            )
-            .unwrap();
-            assert!(value["passed"].is_null());
-        }
-    }
-    let contradiction = validation_job_projection(
-        Some("python:ruff:check"),
-        Some("check"),
-        "completed",
-        Some(0),
-        r#"{"code":"F401","location":{"row":1,"column":1},"filename":"private.py"}"#,
-        "",
-        false,
-        None,
-    )
-    .unwrap();
-    assert_eq!(contradiction["passed"], false);
-}
-
-#[test]
-fn node_native_test_evidence_requires_complete_tap_and_agrees_with_process_result() {
-    use crate::tool_runtime::jobs::validation_job_projection_with_policy;
-    let output = "TAP version 13\n# Subtest: works\nok 1 - works\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 13.3\n";
-    for (truncated, minimum, expected) in [(false, 1, true), (false, 2, false), (true, 1, false)] {
-        let result = validation_job_projection_with_policy(
-            Some("node:tap:test"),
-            Some("test"),
-            "completed",
-            Some(0),
-            output,
-            "",
-            truncated,
-            None,
-            Some(minimum),
-            Some(true),
-            None,
-        )
-        .unwrap();
-        assert_eq!(result["passed"], expected);
-        assert_eq!(
-            result["tests_run_count"],
-            if truncated {
-                serde_json::Value::Null
-            } else {
-                serde_json::json!(1)
-            }
-        );
-        assert_eq!(
-            result["test_count_assertion"]["status"],
-            if truncated {
-                "unproven"
-            } else if expected {
-                "passed"
-            } else {
-                "failed"
-            }
-        );
-    }
-    let unproven_without_minimum = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        "TAP version 13\n",
-        "",
-        false,
-        None,
-        None,
-        Some(false),
-        None,
-    )
-    .unwrap();
-    assert_eq!(unproven_without_minimum["passed"], false);
-    assert!(unproven_without_minimum["tests_run_count"].is_null());
-    let truncated_without_minimum = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        output,
-        "",
-        true,
-        None,
-        None,
-        Some(false),
-        None,
-    )
-    .unwrap();
-    assert_eq!(truncated_without_minimum["passed"], false);
-    let contradiction = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        &output
-            .replace("# fail 0", "# fail 1")
-            .replace("# tests 1", "# tests 2"),
-        "",
-        false,
-        None,
-        Some(1),
-        Some(true),
-        None,
-    )
-    .unwrap();
-    assert!(!contradiction["passed"].as_bool().unwrap());
-    assert!(contradiction["tests_run_count"].is_null());
-
-    let with_plain_diagnostics = output.replacen(
-        "\n1..1\n# tests",
-        "\n# pass phase complete\n# skipped optional setup\n1..1\n# tests",
-        1,
-    );
-    let accepted = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        &with_plain_diagnostics,
-        "",
-        false,
-        None,
-        Some(1),
-        Some(true),
-        None,
-    )
-    .unwrap();
-    assert_eq!(accepted["passed"], true);
-    assert_eq!(accepted["tests_run_count"], 1);
-
-    // A canonical exit cannot make malformed TAP accounting authoritative,
-    // including when the caller does not require a positive test count.
-    for forged in [
-        output.replace("\n1..1\n# tests", "\n    1..1\n# tests"),
-        output.replace("\n1..1\n# tests", "\n# pass 1\n1..1\n# tests"),
-        output.replace("# Subtest: works\nok 1 - works\n1..1", "1..0"),
-    ] {
-        for require_tests in [Some(true), Some(false)] {
-            let unproven = validation_job_projection_with_policy(
-                Some("node:tap:test"),
-                Some("test"),
-                "completed",
-                Some(0),
-                &forged,
-                "",
-                false,
-                None,
-                None,
-                require_tests,
-                None,
-            )
-            .unwrap();
-            assert_eq!(unproven["passed"], false);
-            assert_eq!(unproven["tests_detected"], false);
-            assert!(unproven["tests_run_count"].is_null());
-            assert!(unproven["tests_passed"].is_null());
-        }
-    }
-}
-
-#[test]
-fn node_json_validation_uses_only_owned_report_evidence_and_same_job_policy() {
-    use crate::runner_protocol::ShellJobTestCountEvidence;
-    use crate::tool_runtime::jobs::validation_job_projection_with_policy;
-    use webcodex_core::validation_evidence::CargoTestCountEvidenceStatus;
-    for tool in ["node:vitest:test", "node:jest:test"] {
-        let evidence = ShellJobTestCountEvidence {
-            tests_detected: true,
-            tests_run_count: Some(2),
-            tests_passed: Some(2),
-            tests_failed: Some(0),
-            status: CargoTestCountEvidenceStatus::CompleteSummary,
-        };
-        for (truncated, minimum, passed) in [(false, 1, true), (true, 1, true), (false, 3, false)] {
-            let value = validation_job_projection_with_policy(
-                Some(tool),
-                Some("test"),
-                "completed",
-                Some(0),
-                "arbitrary tests passed 999",
-                "",
-                truncated,
-                Some(&evidence),
-                Some(minimum),
-                Some(true),
-                None,
-            )
-            .unwrap();
-            assert_eq!(value["passed"], passed, "{tool}: {value}");
-            assert_eq!(value["tests_run_count"], 2);
-            assert_eq!(value["tests_passed"], 2);
-            assert_eq!(value["require_tests"], true);
-        }
-        let absent = validation_job_projection_with_policy(
-            Some(tool),
-            Some("test"),
-            "completed",
-            Some(0),
-            r#"{"numPassedTests":999}"#,
-            "",
-            false,
-            None,
-            None,
-            Some(false),
-            None,
-        )
-        .unwrap();
-        assert_eq!(absent["passed"], false);
-        assert!(absent["tests_run_count"].is_null());
-        let zero = ShellJobTestCountEvidence {
-            tests_detected: true,
-            tests_run_count: Some(0),
-            tests_passed: Some(0),
-            tests_failed: Some(0),
-            status: CargoTestCountEvidenceStatus::CompleteSummary,
-        };
-        for (required, minimum, expected) in [
-            (true, Some(1), false),
-            (false, None, true),
-            (false, Some(1), false),
-        ] {
-            let value = validation_job_projection_with_policy(
-                Some(tool),
-                Some("test"),
-                "completed",
-                Some(0),
-                "",
-                "",
-                false,
-                Some(&zero),
-                minimum,
-                Some(required),
-                None,
-            )
-            .unwrap();
-            assert_eq!(value["passed"], expected, "{tool}: {value}");
-            assert_eq!(value["zero_tests_run"], true);
-        }
-        for status in ["timeout", "stopped", "lost", "running"] {
-            let value = validation_job_projection_with_policy(
-                Some(tool),
-                Some("test"),
-                status,
-                Some(0),
-                "",
-                "",
-                false,
-                Some(&evidence),
-                Some(1),
-                Some(true),
-                None,
-            )
-            .unwrap();
-            assert!(
-                value["tests_run_count"].is_null(),
-                "{tool}/{status}: {value}"
-            );
-            assert_ne!(value["passed"], true);
-        }
-    }
-}
-
-#[test]
-fn rust_clippy_projection_requires_completed_zero_exit_and_keeps_warnings() {
-    use crate::tool_runtime::jobs::validation_job_projection;
-    for (status, exit, expected) in [
-        ("completed", Some(0), json!(true)),
-        ("completed", None, json!(false)),
-        ("failed", Some(101), json!(false)),
-        ("timed_out", None, serde_json::Value::Null),
-        ("cancelled", None, serde_json::Value::Null),
-        ("lost", None, serde_json::Value::Null),
-    ] {
-        let value = validation_job_projection(
-            Some("cargo_clippy"),
-            Some("lint"),
-            status,
-            exit,
-            "",
-            "warning: unused variable: `x`\n --> src/lib.rs:1:5\n",
-            false,
-            None,
-        )
-        .unwrap();
-        assert_eq!(value["passed"], expected, "{status}: {value}");
-        assert_eq!(value["kind"], "lint");
-        assert!(value.get("diagnostics").is_some());
-        assert!(value.get("tests_run_count").is_none());
-    }
 }

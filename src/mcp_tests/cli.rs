@@ -226,13 +226,7 @@ fn cli_reads_keep_raw_source_revision_partial_failures_and_fenced_continuation()
 
 #[test]
 fn cli_execution_projection_keeps_facts_without_workflow_fields_on_every_outcome() {
-    for tool in [
-        "run_job",
-        "run_process",
-        "run_shell",
-        "run_script",
-        "observe_jobs",
-    ] {
+    for tool in ["run_process", "run_shell", "observe_jobs"] {
         for outcome in [
             "completed",
             "pending",
@@ -637,7 +631,6 @@ async fn cli_default_project_discovery_and_direct_gateway_calls_agree() {
     for tool in [
         "list_projects",
         "list_project_files",
-        "list_project_tracked_files",
         "read_workspace_changes",
     ] {
         let mut response = TestClient::post("http://localhost/mcp")
@@ -673,7 +666,6 @@ async fn cli_scope_and_protocol_capability_checks_still_apply() {
             ("read_files", false),
             ("read_files", true),
             ("list_project_files", true),
-            ("list_project_tracked_files", true),
             ("read_workspace_changes", true),
         ] {
             let arguments = if tool == "read_files" {
@@ -718,8 +710,6 @@ async fn cli_scope_and_protocol_capability_checks_still_apply() {
 #[test]
 fn cli_manifest_routes_match_the_advertised_surface() {
     for (name, mode) in [
-        ("find_definition", "gateway"),
-        ("list_project_tracked_files", "gateway"),
         ("list_project_files", "gateway"),
         ("read_workspace_changes", "gateway"),
         ("get_runtime_status", "gateway"),
@@ -765,7 +755,7 @@ async fn cli_manifest_text_is_bounded_and_exact_schema_remains_complete() {
     let (_, exact) = post_cli(
         &service,
         "tools/call",
-        json!({"name":"read_tool_manifest","arguments":{"tool_name":"search_file_context"}}),
+        json!({"name":"read_tool_manifest","arguments":{"tool_name":"search_project_texts"}}),
         true,
     )
     .await;
@@ -779,7 +769,6 @@ async fn cli_manifest_text_is_bounded_and_exact_schema_remains_complete() {
     assert!(schema["properties"]["queries"]["items"]["properties"]["pattern"].is_object());
     assert!(rendered.contains("authority:"));
     assert!(rendered.contains("route:"));
-    assert!(rendered.contains("preserving per-query batch failures"));
 }
 
 #[tokio::test]

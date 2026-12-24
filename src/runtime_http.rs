@@ -160,9 +160,6 @@ fn prepare_action_tools_call_response(
     {
         summary["model_ergonomics"] = telemetry;
     }
-    if let Some(composition) = correlation.code_mode_composition_audit_summary() {
-        summary["code_mode_composition"] = composition;
-    }
     if let Some(expectation) = &correlation.failure_expectation_result {
         summary["failure_expectation_result"] = json!(expectation);
     }
@@ -459,46 +456,11 @@ pub async fn tools_call(req: &mut Request, depot: &mut Depot, res: &mut Response
 }
 
 fn tool_call_trace_raw_body(body: &Value) -> Value {
-    let Some(object) = body.as_object() else {
-        return body.clone();
-    };
-    if object.get(TOOL_CALL_TOOL_FIELD).and_then(Value::as_str)
-        != Some(crate::plugin_gateway::PLUGIN_TOOL_NAME)
-    {
-        return body.clone();
-    }
-    let plugin_arguments = object
-        .get(TOOL_CALL_PARAMS_FIELD)
-        .filter(|value| value.is_object())
-        .cloned()
-        .unwrap_or_else(|| {
-            let mut flattened = serde_json::Map::new();
-            for (key, value) in object {
-                if key == TOOL_CALL_TOOL_FIELD
-                    || key == TOOL_CALL_PARAMS_FIELD
-                    || key == TOOL_CALL_RECORDING_SESSION_ID_FIELD
-                {
-                    continue;
-                }
-                flattened.insert(key.clone(), value.clone());
-            }
-            Value::Object(flattened)
-        });
-    json!({
-        "tool": crate::plugin_gateway::PLUGIN_TOOL_NAME,
-        "arguments": crate::plugin_gateway::audit_arguments(&plugin_arguments),
-        "recording_session_id_present": object
-            .get(TOOL_CALL_RECORDING_SESSION_ID_FIELD)
-            .is_some(),
-    })
+    body.clone()
 }
 
-fn tool_call_trace_effective_arguments(tool: &str, params: &Value) -> Value {
-    if tool == crate::plugin_gateway::PLUGIN_TOOL_NAME {
-        crate::plugin_gateway::audit_arguments(params)
-    } else {
-        params.clone()
-    }
+fn tool_call_trace_effective_arguments(_tool: &str, params: &Value) -> Value {
+    params.clone()
 }
 
 /// Extract `(tool, params)` from the generic REST `/api/tools/call` body.

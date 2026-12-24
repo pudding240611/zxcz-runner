@@ -78,10 +78,6 @@ fn reload_field_classification_is_exhaustive_and_allowlisted() {
         .instructions
         .files
         .push(PathBuf::from("/tmp/global-AGENTS.md"));
-    hot_only.plugins.request_timeout_secs += 1;
-    hot_only.mcp_gateway.request_timeout_secs += 1;
-    hot_only.tool_providers.strategy =
-        webcodex_runner::config::ToolProviderStrategy::ClaudeCodeThenNative;
     assert!(webcodex_runner::config::restart_required_fields(&startup, &hot_only).is_empty());
 
     let mut changed = hot_only;
@@ -415,128 +411,9 @@ fn invalid_instruction_paths_are_structured_config_diagnostics() {
 }
 
 #[test]
-fn mcp_provider_config_is_hot_reloadable_with_exact_identity_replacement() {
-    let (_tmp, path, runtime) = reload_fixture();
-    assert!(runtime.mcp_gateway().provider_inventory().is_empty());
-    let executable = std::env::current_exe().unwrap();
-    let base = reload_toml(
-        "oe",
-        None,
-        60,
-        1024,
-        "sh",
-        "native",
-        false,
-        "claude",
-        "project_search_generation_1",
-    );
-    let candidate = format!(
-        "{base}\n[mcp]\nrequest_timeout_secs = 31\n[[mcp.providers]]\nid = \"hot-mcp\"\nname = \"Hot MCP\"\nexecutable = {:?}\nargs = []\n",
-        executable.to_string_lossy().as_ref()
-    );
-    std::fs::write(&path, &candidate).unwrap();
-
-    let checked = runtime.check_config();
-    assert_eq!(checked.valid, Some(true));
-    assert!(!checked.restart_required);
-    assert!(checked.restart_required_fields.is_empty());
-
-    let reloaded = runtime.reload_config(1);
-    assert_eq!(reloaded.valid, Some(true));
-    assert!(!reloaded.restart_required);
-    assert_eq!(reloaded.current_generation, Some(2));
-    let active = runtime.snapshot();
-    let (_, metadata_revision) = active
-        .external_tools
-        .claim_status_update()
-        .expect("a successful MCP-only reload must make current runtime metadata publishable");
-    active
-        .external_tools
-        .release_status_update(metadata_revision);
-    let added = runtime.mcp_gateway().provider_inventory();
-    assert_eq!(added.len(), 1);
-    assert_eq!(added[0].provider_id, "hot-mcp");
-    let first_instance = added[0].provider_instance_id.clone();
-
-    let timeout_only = candidate.replace("request_timeout_secs = 31", "request_timeout_secs = 32");
-    std::fs::write(&path, timeout_only).unwrap();
-    let reloaded = runtime.reload_config(2);
-    assert_eq!(reloaded.valid, Some(true));
-    assert!(!reloaded.restart_required);
-    assert_eq!(reloaded.current_generation, Some(3));
-    let timeout_updated = runtime.mcp_gateway().provider_inventory();
-    assert_eq!(timeout_updated[0].provider_instance_id, first_instance);
-
-    let changed_provider = candidate
-        .replace("request_timeout_secs = 31", "request_timeout_secs = 32")
-        .replace("name = \"Hot MCP\"", "name = \"Hot MCP v2\"");
-    std::fs::write(&path, changed_provider).unwrap();
-    let reloaded = runtime.reload_config(3);
-    assert_eq!(reloaded.valid, Some(true));
-    assert!(!reloaded.restart_required);
-    assert_eq!(reloaded.current_generation, Some(4));
-    let replaced = runtime.mcp_gateway().provider_inventory();
-    assert_ne!(replaced[0].provider_instance_id, first_instance);
-    let stale = runtime.mcp_gateway().handle(
-        webcodex_core::mcp_gateway::McpGatewayRequest::ProviderStatus {
-            provider_id: "hot-mcp".to_string(),
-            provider_instance_id: first_instance,
-        },
-    );
-    assert_eq!(
-        stale.dispatch_state,
-        webcodex_core::mcp_gateway::McpGatewayDispatchState::NotStarted
-    );
-    assert_eq!(stale.error.as_ref().unwrap().code, "stale_provider");
-}
-
-#[test]
-fn plugin_only_config_change_is_live_and_never_requires_runner_restart() {
-    let (_tmp, path, runtime) = reload_fixture();
-    let candidate = reload_toml(
-        "oe",
-        None,
-        60,
-        1024,
-        "sh",
-        "native",
-        false,
-        "claude",
-        "project_search_generation_1",
-    )
-    .replace(
-        "plugins.request_timeout_secs = 30",
-        "plugins.request_timeout_secs = 31",
-    );
-    std::fs::write(&path, candidate).unwrap();
-
-    let checked = runtime.check_config();
-    assert_eq!(checked.valid, Some(true));
-    assert!(!checked.restart_required);
-    assert!(checked.restart_required_fields.is_empty());
-    assert_eq!(checked.current_generation, Some(1));
-
-    let reloaded = runtime.reload_config(1);
-    assert_eq!(reloaded.valid, Some(true));
-    assert!(!reloaded.restart_required);
-    assert!(reloaded.restart_required_fields.is_empty());
-    assert_eq!(reloaded.current_generation, Some(2));
-    assert_eq!(runtime.snapshot().generation, 2);
-}
-
-#[test]
 fn valid_reload_switches_one_complete_generation_and_preserves_old_snapshot() {
     let (_tmp, path, runtime) = reload_fixture();
     let old = runtime.snapshot();
-
-    assert_eq!(
-        old.external_tools.configured_search_tool_name(),
-        Some("project_search_generation_1")
-    );
-    assert_eq!(
-        old.external_tools.status().claude_code.process_state,
-        "not_started"
-    );
 
     std::fs::write(
         &path,
@@ -546,7 +423,7 @@ fn valid_reload_switches_one_complete_generation_and_preserves_old_snapshot() {
             120,
             2048,
             "bash",
-            "claude_code_then_native",
+            "native",
             false,
             "claude",
             "project_search_generation_2",
@@ -567,11 +444,6 @@ fn valid_reload_switches_one_complete_generation_and_preserves_old_snapshot() {
         ),
         (1, 60, "sh")
     );
-    assert_eq!(old.external_tools.status().strategy, "native");
-    assert_eq!(
-        old.external_tools.configured_search_tool_name(),
-        Some("project_search_generation_1")
-    );
     assert_eq!(
         (
             new.policy.max_timeout_secs,
@@ -579,18 +451,6 @@ fn valid_reload_switches_one_complete_generation_and_preserves_old_snapshot() {
             new.shell.program.as_str()
         ),
         (120, 2048, "bash")
-    );
-    assert_eq!(
-        new.external_tools.status().strategy,
-        "claude_code_then_native"
-    );
-    assert_eq!(
-        new.external_tools.configured_search_tool_name(),
-        Some("project_search_generation_2")
-    );
-    assert_eq!(
-        new.external_tools.status().claude_code.process_state,
-        "not_started"
     );
 }
 
@@ -647,22 +507,6 @@ fn failed_reload_keeps_generation_and_can_recover() {
             "config_validation_failed",
             Some("max_concurrent_jobs"),
             Some("out_of_range"),
-        ),
-        (
-            reload_toml(
-                "oe",
-                None,
-                60,
-                1024,
-                "sh",
-                "native",
-                true,
-                "",
-                "project_search_generation_1",
-            ),
-            "provider_config_invalid",
-            None,
-            None,
         ),
     ] {
         std::fs::write(&path, candidate).unwrap();
@@ -774,10 +618,6 @@ fn first_class_check_validates_candidate_without_mutating_active_config() {
     assert_eq!(after.reload_status(), before_status);
     assert_eq!(after.policy.max_timeout_secs, 60);
     assert_eq!(after.shell.program, "sh");
-    assert_eq!(
-        after.external_tools.configured_search_tool_name(),
-        Some("project_search_generation_1")
-    );
 }
 
 #[test]

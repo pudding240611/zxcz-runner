@@ -361,34 +361,6 @@ async fn session_mutation_with_no_approval_skips_permission_evaluator() {
 }
 
 #[tokio::test]
-async fn coding_agent_cancel_inherits_start_approval_without_second_evaluator_decision() {
-    let counter = Arc::new(AtomicUsize::new(0));
-    let runtime = test_runtime().with_permission_evaluator(
-        PermissionEvaluator::with_mode(AuthorityMode::Restricted)
-            .with_eval_counter(counter.clone()),
-    );
-    let auth = auth_context(None, true);
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::CodingAgentCancel {
-                run_id: "wc_car_permission_semantics_missing".to_string(),
-            },
-            Some(&auth),
-        )
-        .await;
-
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "unknown_coding_agent_run");
-    assert_eq!(
-        counter.load(Ordering::SeqCst),
-        0,
-        "InheritFromStart must not trigger a second PermissionEvaluator decision"
-    );
-    assert!(result.output.get("permission").is_none());
-}
-
-#[tokio::test]
 async fn kernel_path_preserves_permission_denial_for_model_recovery() {
     let client_id = "perm-kernel-denied";
     let runtime = runtime_with_mode(client_id, AuthorityMode::Restricted);

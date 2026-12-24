@@ -1,11 +1,7 @@
 //! Canonical sanitized Window activity and observed timing projection shared by the Runtime Console and model tool.
 use super::ToolRuntime;
 use crate::auth::AuthContext;
-#[cfg(feature = "experimental-code-mode")]
-use serde::Deserialize;
 use serde::Serialize;
-#[cfg(feature = "experimental-code-mode")]
-use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,9 +42,6 @@ pub(crate) struct RuntimeConsoleWindowActivity {
     pub(crate) async_job_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) observed_job_ids: Vec<String>,
-    #[cfg(feature = "experimental-code-mode")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) code_mode_composition: Option<RuntimeConsoleCodeModeComposition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) recorder_gap_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,70 +62,6 @@ pub(crate) struct RuntimeConsoleWindowActivitySession {
     #[serde(skip_serializing_if = "Option::is_none")]
     project: Option<String>,
     relation: String,
-}
-
-#[cfg(feature = "experimental-code-mode")]
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RuntimeConsoleCodeModeComposition {
-    pub(crate) nested_calls: usize,
-    pub(crate) nested_successes: usize,
-    pub(crate) nested_failures: usize,
-    pub(crate) max_in_flight: usize,
-    pub(crate) duration_ms: u64,
-    pub(crate) slot_wait_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) input_bytes: Option<usize>,
-    pub(crate) returned_bytes: usize,
-    pub(crate) nested_raw_result_bytes_total: usize,
-    pub(crate) nested_tool_counts: BTreeMap<String, usize>,
-    pub(crate) consequential_calls: usize,
-    pub(crate) known_results: usize,
-    pub(crate) job_handoffs: usize,
-    pub(crate) outcome_unknown: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) mutation_state_changed: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) mutation_no_change: Option<usize>,
-}
-
-#[cfg(feature = "experimental-code-mode")]
-pub(crate) fn project_code_mode_composition(
-    value: &Value,
-) -> Option<RuntimeConsoleCodeModeComposition> {
-    let projection =
-        serde_json::from_value::<RuntimeConsoleCodeModeComposition>(value.clone()).ok()?;
-    let counted = projection
-        .nested_tool_counts
-        .values()
-        .try_fold(0usize, |total, value| total.checked_add(*value))?;
-    let consequential_counted = projection
-        .known_results
-        .checked_add(projection.job_handoffs)
-        .and_then(|total| total.checked_add(projection.outcome_unknown))?;
-    let mutation_counted = projection
-        .mutation_state_changed
-        .unwrap_or(0)
-        .checked_add(projection.mutation_no_change.unwrap_or(0))?;
-    if projection.nested_calls > 32
-        || projection.max_in_flight > 8
-        || projection
-            .nested_successes
-            .saturating_add(projection.nested_failures)
-            != projection.nested_calls
-        || counted != projection.nested_calls
-        || consequential_counted != projection.consequential_calls
-        || projection.consequential_calls > projection.nested_calls
-        || mutation_counted > projection.consequential_calls
-        || projection.nested_tool_counts.len() > 32
-        || projection
-            .nested_tool_counts
-            .keys()
-            .any(|tool| !crate::tool_runtime::code_mode_nested_tool_is_admitted(tool))
-    {
-        return None;
-    }
-    Some(projection)
 }
 
 pub(crate) fn project_window_loop_timings(
@@ -202,11 +131,6 @@ pub(crate) async fn project_visible_window_activity(
     event: webcodex_store::models::WindowActivityEventRecord,
     timing: WindowActivityTimingProjection,
 ) -> RuntimeConsoleWindowActivity {
-    #[cfg(feature = "experimental-code-mode")]
-    let code_mode_composition = event
-        .code_mode_composition
-        .as_ref()
-        .and_then(project_code_mode_composition);
     let mut activity_sessions = Vec::new();
     for link in event.workflow_links {
         if !super::window_activity::window_project_visible_cached(
@@ -259,8 +183,6 @@ pub(crate) async fn project_visible_window_activity(
         meaningful: event.meaningful,
         async_job_id: event.async_job_id,
         observed_job_ids: event.observed_job_ids,
-        #[cfg(feature = "experimental-code-mode")]
-        code_mode_composition,
         recorder_gap_session_id: event.recorder_gap_session_id,
         server_trace_id: event.server_trace_id,
         workflow_sessions: activity_sessions,

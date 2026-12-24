@@ -7,29 +7,6 @@ use base64::engine::general_purpose;
 use sha2::{Digest, Sha256};
 
 #[test]
-fn mcp_gateway_tool_call_params_do_not_retain_outer_meta() {
-    for meta in [
-        json!({"progressToken": "legacy-progress", "custom": {"private": true}}),
-        json!({
-            "io.modelcontextprotocol/protocolVersion": MCP_STATELESS_PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {"extensions": {}},
-            "io.modelcontextprotocol/clientInfo": {"name": "outer-host", "version": "2026"},
-            "openai/session": "chat-session-opaque-value"
-        }),
-    ] {
-        let parsed: McpToolCallParams = serde_json::from_value(json!({
-            "name": crate::mcp_gateway::MCP_TOOL_NAME,
-            "arguments": {"action": "list"},
-            "_meta": meta
-        }))
-        .unwrap();
-        let McpToolCallParams { name, arguments } = parsed;
-        assert_eq!(name, crate::mcp_gateway::MCP_TOOL_NAME);
-        assert_eq!(arguments, json!({"action": "list"}));
-    }
-}
-
-#[test]
 fn mcp_tool_action_audit_ids_keep_successful_business_session_internal_and_bounded() {
     let mut correlation = crate::tool_runtime::ToolCallCorrelation::default();
     correlation.business_session_id = Some("wc_sess_AAAAAAAAAAAAAAAA".to_string());
@@ -209,17 +186,6 @@ fn test_runtime_with_mcp_settings(compact_schemas: bool, apps_enabled: bool) -> 
     test_runtime_with_mcp_snapshot(compact_schemas, apps_enabled, false)
 }
 
-fn test_runtime_with_public_url(public_url: &str) -> ToolRuntime {
-    let runtime_info = crate::tool_runtime::RuntimeInfo {
-        configured_public_url: Some(public_url.to_string()),
-        ..Default::default()
-    };
-    ToolRuntime::new(
-        std::sync::Arc::new(crate::runner_http::RunnerRegistry::default()),
-        std::sync::Arc::new(runtime_info),
-    )
-}
-
 fn start_authorized_test_session(
     runtime: &ToolRuntime,
     auth: &crate::auth::AuthContext,
@@ -303,18 +269,10 @@ fn mcp_export_api_auth(api_key_id: &str, username: &str) -> crate::auth::AuthCon
     auth
 }
 
-#[path = "mcp_tests/agent_continuation_app.rs"]
-mod agent_continuation_app;
 #[path = "mcp_tests/artifact_export.rs"]
 mod artifact_export;
 #[path = "mcp_tests/cli.rs"]
 mod cli;
-#[path = "mcp_tests/computer_app.rs"]
-mod computer_app;
-#[path = "mcp_tests/computer_contracts.rs"]
-mod computer_contracts;
-#[path = "mcp_tests/computer_post_observation.rs"]
-mod computer_post_observation;
 #[path = "mcp_tests/conformance.rs"]
 mod conformance;
 #[path = "mcp_tests/execution_control.rs"]
@@ -327,28 +285,18 @@ mod experience_baseline;
 mod file_import;
 #[path = "mcp_tests/fixed_scope.rs"]
 mod fixed_scope;
-#[path = "mcp_tests/goal_plan_app.rs"]
-mod goal_plan_app;
 #[path = "mcp_tests/host_review.rs"]
 mod host_review;
 #[path = "mcp_tests/http_transport.rs"]
 mod http_transport;
 #[path = "mcp_tests/invocation_envelope.rs"]
 mod invocation_envelope;
-#[path = "mcp_tests/job_terminal_continuation_app.rs"]
-mod job_terminal_continuation_app;
 #[path = "mcp_tests/model_ergonomics.rs"]
 mod model_ergonomics;
 #[path = "mcp_tests/model_surface.rs"]
 mod model_surface;
 #[path = "mcp_tests/oauth_scope.rs"]
 mod oauth_scope;
-#[path = "mcp_tests/pdf_document_app.rs"]
-mod pdf_document_app;
-#[path = "mcp_tests/plugin_check.rs"]
-mod plugin_check;
-#[path = "mcp_tests/plugin_tools.rs"]
-mod plugin_tools;
 #[path = "mcp_tests/project_discovery.rs"]
 mod project_discovery;
 #[path = "mcp_tests/protocol.rs"]
@@ -359,24 +307,20 @@ mod request_policy;
 mod resource_references;
 #[path = "mcp_tests/response.rs"]
 mod response_tests;
-#[path = "mcp_tests/result_app.rs"]
-mod result_app;
 #[path = "mcp_tests/runner_discovery.rs"]
 mod runner_discovery;
 #[path = "mcp_tests/runtime_tools.rs"]
 mod runtime_tools;
-#[path = "mcp_tests/ssh_resource.rs"]
-mod ssh_resource;
 #[path = "mcp_tests/structured_failure.rs"]
 mod structured_failure;
 #[path = "mcp_tests/tool_exposure.rs"]
 mod tool_exposure;
 #[path = "mcp_tests/tools.rs"]
 mod tools;
-#[path = "mcp_tests/work_result_app.rs"]
-mod work_result_app;
 #[path = "mcp_tests/workbench_http.rs"]
 mod workbench_http;
+#[path = "mcp_tests/zxcz_v1.rs"]
+mod zxcz_v1;
 
 // =========================================================================
 // HTTP integration tests — exercise the real Salvo router + AuthMiddleware.
@@ -506,8 +450,6 @@ fn readiness_audit_correlation_retains_exact_jobs_without_guessing_project() {
     assert!(correlation.async_job_id.is_none());
 }
 
-#[path = "mcp_tests/workbench_app.rs"]
-mod workbench_app;
 #[path = "mcp_tests/workbench_upgrade.rs"]
 mod workbench_upgrade;
 
@@ -516,9 +458,6 @@ mod work_result_thread_empty;
 
 #[path = "mcp_tests/resource_mentions.rs"]
 mod resource_mentions;
-
-#[path = "mcp_tests/retired_app_resources.rs"]
-mod retired_app_resources;
 
 // Stateless App policy fixture. Window-aware carrier tests keep their own explicit identity.
 async fn handle_with_app_policy(
@@ -545,6 +484,3 @@ async fn handle_with_app_policy(
     )
     .await
 }
-
-#[path = "mcp_tests/docx_document_app.rs"]
-mod docx_document_app;

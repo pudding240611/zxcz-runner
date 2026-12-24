@@ -255,23 +255,8 @@ fn dispatch_request_edit_routes_to_file_handler() {
         persistent_shell: None,
     };
     let pdir = project_registry_dir(&cfg).unwrap();
-    let lsp = webcodex_runner::LspSupervisor::default();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
-    let ran = dispatch_request(
-        &sink,
-        &hot.snapshot(),
-        &hot,
-        &jobs,
-        &persistent_shells,
-        &pdir,
-        &lsp,
-        request,
-    )
-    .unwrap();
+    let ran = dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap();
     assert!(ran);
     let env = rx.try_recv().expect("result envelope was sent");
     match env {
@@ -299,10 +284,6 @@ fn dispatch_request_rejects_unsupported_file_kinds_without_starting_command() {
     let jobs = JobManager::new(max_concurrent_jobs(&cfg));
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     let kinds = [
         "file_replace_line_range",
         "file_insert_at_line",
@@ -341,17 +322,7 @@ fn dispatch_request_rejects_unsupported_file_kinds_without_starting_command() {
         .unwrap();
         let (sink, mut rx) = ws_sink("ws-client");
 
-        let ran = dispatch_request(
-            &sink,
-            &hot.snapshot(),
-            &hot,
-            &jobs,
-            &persistent_shells,
-            &pdir,
-            &webcodex_runner::LspSupervisor::default(),
-            request,
-        )
-        .unwrap();
+        let ran = dispatch_request(&sink, &hot.snapshot(), &hot, &jobs, &pdir, request).unwrap();
 
         assert!(ran, "{kind}");
         let env = rx.try_recv().expect("result envelope was sent");

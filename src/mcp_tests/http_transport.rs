@@ -2649,14 +2649,34 @@ async fn http_mcp_2026_tools_call_requires_matching_name_and_accepts_base64_sent
 }
 
 #[tokio::test]
-async fn http_mcp_2026_reads_computer_app_template_with_cache_contract() {
+async fn http_mcp_2026_bundled_ui_apps_are_empty_and_not_found() {
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db.clone(), runtime));
-    let params = mcp_2026_ui_params(json!({"uri": MCP_COMPUTER_UI_RESOURCE_URI}));
+    let service = Service::new(build_test_router(config, db, runtime));
 
-    let mut response = TestClient::post("http://localhost/mcp")
+    let mut listed = TestClient::post("http://localhost/mcp")
+        .bearer_auth("secret")
+        .add_header(
+            MCP_PROTOCOL_VERSION_HEADER,
+            MCP_STATELESS_PROTOCOL_VERSION,
+            true,
+        )
+        .add_header(MCP_METHOD_HEADER, "resources/list", true)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2060,
+            "method": "resources/list",
+            "params": mcp_2026_ui_params(json!({}))
+        }))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&listed), StatusCode::OK);
+    let list_body: Value = listed.take_json().await.unwrap();
+    assert_eq!(list_body["result"]["resources"], json!([]));
+
+    let uri = "ui://webcodex/computer/v12";
+    let mut read = TestClient::post("http://localhost/mcp")
         .bearer_auth("secret")
         .add_header(
             MCP_PROTOCOL_VERSION_HEADER,
@@ -2664,145 +2684,19 @@ async fn http_mcp_2026_reads_computer_app_template_with_cache_contract() {
             true,
         )
         .add_header(MCP_METHOD_HEADER, "resources/read", true)
-        .add_header(MCP_NAME_HEADER, MCP_COMPUTER_UI_RESOURCE_URI, true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2060,
-            "method": "resources/read",
-            "params": params
-        }))
-        .send(&service)
-        .await;
-
-    assert_eq!(effective_status(&response), StatusCode::OK);
-    let body: Value = response.take_json().await.unwrap();
-    assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(
-        body["result"]["ttlMs"],
-        Value::from(MCP_COMPUTER_UI_RESOURCE_TTL_MS)
-    );
-    assert_eq!(body["result"]["cacheScope"], "private");
-    assert_eq!(
-        body["result"]["contents"][0]["uri"],
-        MCP_COMPUTER_UI_RESOURCE_URI
-    );
-    assert_eq!(
-        body["result"]["contents"][0]["mimeType"],
-        MCP_UI_RESOURCE_MIME_TYPE
-    );
-    assert!(body["result"]["contents"][0]["_meta"]
-        .get("openai/widgetDomain")
-        .is_none());
-    let html = body["result"]["contents"][0]["text"].as_str().unwrap();
-    assert!(html.starts_with("<div id=\"app\""));
-    assert!(html.contains("HTML loaded"));
-    assert!(html.contains("ui/initialize"));
-    assert!(html.contains("ui/notifications/initialized"));
-    assert!(html.contains("ui/notifications/tool-result"));
-    assert!(!html.contains("tools/call"));
-    assert!(!html.contains("ui/request-display-mode"));
-
-    let (endpoint, action, operation, status, http_status, summary): (
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-    ) = {
-        let conn = db.conn_for_tests();
-        conn.query_row(
-            "SELECT endpoint, action_name, operation, status, http_status, summary_json FROM action_events ORDER BY started_at DESC LIMIT 1",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            },
-        )
-        .unwrap()
-    };
-    assert_eq!(endpoint, "/mcp");
-    assert_eq!(action, "resourcesRead");
-    assert_eq!(operation, "computer_app_resource_read");
-    assert_eq!(status, "success");
-    assert_eq!(http_status, 200);
-    let summary: Value = serde_json::from_str(&summary).unwrap();
-    assert_eq!(
-        summary,
-        json!({
-            "transport": "mcp",
-            "resource_uri": MCP_COMPUTER_UI_RESOURCE_URI,
-            "resource_version": "v12",
-            "protocol_era": "stateless_2026",
-            "ui_capability_present": true,
-            "mcp_error_code": Value::Null,
-        })
-    );
-    let durable = summary.to_string();
-    for forbidden in ["HTML loaded", "content_base64", "surface_", "Waiting for"] {
-        assert!(!durable.contains(forbidden));
-    }
-}
-
-#[tokio::test]
-async fn http_mcp_computer_app_resource_protocol_failure_is_audited_without_content() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db.clone(), runtime));
-    let mut params = mcp_2026_ui_params(json!({"uri": MCP_COMPUTER_UI_RESOURCE_URI}));
-    params["_meta"]["io.modelcontextprotocol/protocolVersion"] = Value::from("2099-01-01");
-
-    let mut response = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(MCP_PROTOCOL_VERSION_HEADER, "2099-01-01", true)
-        .add_header(MCP_METHOD_HEADER, "resources/read", true)
-        .add_header(MCP_NAME_HEADER, MCP_COMPUTER_UI_RESOURCE_URI, true)
+        .add_header(MCP_NAME_HEADER, uri, true)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 20601,
             "method": "resources/read",
-            "params": params
+            "params": mcp_2026_ui_params(json!({"uri": uri}))
         }))
         .send(&service)
         .await;
-
-    assert_eq!(effective_status(&response), StatusCode::BAD_REQUEST);
-    let body: Value = response.take_json().await.unwrap();
-    assert_eq!(body["error"]["code"], MCP_UNSUPPORTED_PROTOCOL_VERSION);
-
-    let (action, operation, status, http_status, summary): (String, String, String, i64, String) = {
-        let conn = db.conn_for_tests();
-        conn.query_row(
-            "SELECT action_name, operation, status, http_status, summary_json FROM action_events ORDER BY started_at DESC LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        )
-        .unwrap()
-    };
-    assert_eq!(action, "resourcesRead");
-    assert_eq!(operation, "computer_app_resource_read");
-    assert_eq!(status, "failed");
-    assert_eq!(http_status, 400);
-    let summary: Value = serde_json::from_str(&summary).unwrap();
-    assert_eq!(summary["resource_uri"], MCP_COMPUTER_UI_RESOURCE_URI);
-    assert_eq!(summary["resource_version"], "v12");
-    assert_eq!(summary["protocol_era"], "validation_failed");
-    assert_eq!(summary["ui_capability_present"], true);
-    assert_eq!(
-        summary["mcp_error_code"],
-        Value::from(MCP_UNSUPPORTED_PROTOCOL_VERSION)
-    );
-    let durable = summary.to_string();
-    for forbidden in ["HTML loaded", "content_base64", "surface_", "Waiting for"] {
-        assert!(!durable.contains(forbidden));
-    }
+    assert_eq!(effective_status(&read), StatusCode::BAD_REQUEST);
+    let read_body: Value = read.take_json().await.unwrap();
+    assert_eq!(read_body["error"]["code"], -32602);
+    assert_eq!(read_body["error"]["data"]["uri"], uri);
 }
 
 #[tokio::test]

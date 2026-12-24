@@ -22,6 +22,15 @@ use webcodex_core::runtime_contract::{
     BUILTIN_CODING_WORKFLOW_VERSION,
 };
 
+fn provider_inventory_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Current exact Runner ACP discovery; logical IDs and names only. Does not select a default or grant execution authority.",
+        "maxItems": webcodex_core::coding_agent::CODING_AGENT_MAX_PROVIDERS,
+        "items": crate::schema_generation::typed_host_schema::<webcodex_core::coding_agent::CodingAgentProviderSummary>()
+    })
+}
+
 fn finish_changes_schema() -> Value {
     json!({
         "type": "object",
@@ -308,7 +317,7 @@ fn startup_brief_schema(detail: &str) -> Value {
             "continuation": startup_continuation_schema(detail),
             "semantic_navigation": startup_semantic_navigation_schema(),
             "extensions": startup_extensions_schema(),
-            "coding_agent_providers": super::coding_agents::provider_inventory_schema(),
+            "coding_agent_providers": provider_inventory_schema(),
             "repository": startup_repository_schema(),
             "blockers": startup_issue_list_schema(true),
             "warnings": startup_issue_list_schema(false),
@@ -1213,7 +1222,7 @@ fn work_on_project_output_schema() -> Value {
         ("instructions", compact_instructions),
         ("semantic_navigation", compact_semantic_navigation),
         ("extensions", startup_extensions_schema()),
-        ("coding_agent_providers", super::coding_agents::provider_inventory_schema()),
+        ("coding_agent_providers", provider_inventory_schema()),
         ("jobs", compact_jobs),
         (
             "blockers",

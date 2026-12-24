@@ -1,4 +1,3 @@
-mod app_registry;
 mod cli;
 #[cfg(test)]
 pub(crate) use cli::parse_call_line_for_test;
@@ -67,8 +66,6 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use tokio::sync::Semaphore;
 
-#[cfg(test)]
-use app_registry::*;
 #[cfg(test)]
 use resources::*;
 #[cfg(test)]
@@ -256,46 +253,6 @@ enum McpOutcome {
     },
 }
 
-fn log_mcp_computer_app_resource_delivery(
-    uri: &str,
-    protocol_era: &str,
-    ui_capability_present: bool,
-    http_status: u16,
-    mcp_error_code: Option<i64>,
-) {
-    tracing::info!(
-        target: "webcodex::mcp",
-        uri,
-        protocol_era,
-        ui_capability_present,
-        http_status,
-        mcp_error_code = mcp_error_code.unwrap_or(-1),
-        "mcp_computer_app_resource_delivery"
-    );
-}
-
-fn log_mcp_computer_app_resource_outcome(
-    uri: &str,
-    protocol_era: McpProtocolEra,
-    ui_capability_present: bool,
-    outcome: &McpOutcome,
-) {
-    let (http_status, mcp_error_code) = match outcome {
-        McpOutcome::Ok(_) | McpOutcome::ArtifactExportStream { .. } => (200, None),
-        McpOutcome::BadRequest(body) => (400, body["error"]["code"].as_i64()),
-        McpOutcome::NotFound(body) => (404, body["error"]["code"].as_i64()),
-        McpOutcome::Notification => (202, None),
-        McpOutcome::Forbidden { .. } => (403, None),
-    };
-    log_mcp_computer_app_resource_delivery(
-        uri,
-        protocol::era_label(protocol_era),
-        ui_capability_present,
-        http_status,
-        mcp_error_code,
-    );
-}
-
 /// Payload-free measurements of the final MCP tool result, after surface
 /// projection. UTF-8 text bytes and JSON bytes are proxies, never Host tokens.
 /// The existing model_ergonomics metric continues to measure structured results.
@@ -326,6 +283,7 @@ fn mcp_tool_response_audit_summary(
         "surface": match surface {
             request_policy::McpSurface::Adaptive => "adaptive",
             request_policy::McpSurface::Cli => "cli",
+            request_policy::McpSurface::ZxczV1 => "zxcz-v1",
         },
         "result_json_bytes": serialized_json_len(result).ok()?,
         "text_utf8_bytes": text_utf8_bytes,
@@ -343,9 +301,7 @@ fn mcp_tools_list_audit_summary(
     let tools = result.get("tools")?.as_array()?;
     let serialized_tools_bytes = serialized_json_len(&result["tools"]).ok()? as u64;
     let serialized_result_bytes = serialized_json_len(result).ok()? as u64;
-    let gateway_tool_included = tools.iter().any(|tool| {
-        tool.get("name").and_then(Value::as_str) == Some(crate::mcp_gateway::MCP_TOOL_NAME)
-    });
+    let gateway_tool_included = false;
     Some(json!({
         "transport": "mcp",
         "tool_surface": {
@@ -575,18 +531,6 @@ fn mcp_tool_action_audit_ids(
     (!ids.is_empty()).then_some(Value::Object(ids))
 }
 
-tokio::task_local! {
-    static REQUEST_PUBLIC_ORIGIN: Option<String>;
-}
-
-pub(super) fn app_public_origin(runtime: &ToolRuntime) -> Option<String> {
-    REQUEST_PUBLIC_ORIGIN
-        .try_with(Clone::clone)
-        .ok()
-        .flatten()
-        .or_else(|| runtime.runtime_info.configured_public_url.clone())
-}
-
 #[handler]
 pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let mut guard = ToolRequestLifecycle::new("mcp", new_trace_id(), "-", "POST /mcp", None);
@@ -674,67 +618,10 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     guard.set_app_call_id(tools::agent_continuation_app_call_id_from_params(
         &request.params,
     ));
-    let computer_app_resource_uri = if request.method == "resources/read" {
-        request
-            .params
-            .get("uri")
-            .and_then(Value::as_str)
-            .filter(|uri| *uri == app_registry::MCP_COMPUTER_UI_RESOURCE_URI)
-            .map(str::to_string)
-    } else {
-        None
-    };
-    let computer_app_ui_capability_present = resources::request_supports_mcp_apps(&request.params);
-    // Computer App resource delivery is part of gray-card diagnosis, but its
-    // durable projection must remain metadata-only. Never persist App HTML,
-    // screenshot/tool-result content, tool arguments, window titles, or other
-    // request payload fields here.
-    let computer_app_resource_audit = computer_app_resource_uri.as_ref().and_then(|uri| {
-        request.id.as_ref().map(|_| {
-            (
-                ActionAudit::start(req, depot, "/mcp", "resourcesRead"),
-                uri.clone(),
-            )
-        })
-    });
-    let record_computer_app_resource_audit =
-        |protocol_era: &str, status: StatusCode, mcp_error_code: Option<i64>| {
-            if let Some((audit, uri)) = computer_app_resource_audit.as_ref() {
-                audit.record(
-                    ActionAuditRecord::new(
-                        "computer_app_resource_read",
-                        status.is_success(),
-                        status,
-                    )
-                    .summary(json!({
-                        "transport": "mcp",
-                        "resource_uri": uri,
-                        "resource_version": uri.rsplit('/').next().unwrap_or("unknown"),
-                        "protocol_era": protocol_era,
-                        "ui_capability_present": computer_app_ui_capability_present,
-                        "mcp_error_code": mcp_error_code,
-                    })),
-                );
-            }
-        };
     let protocol_era = match validate_http_protocol(req, &request) {
         Ok(protocol_era) => protocol_era,
         Err(body) => {
             guard.parsed("protocol_error");
-            if let Some(uri) = computer_app_resource_uri.as_deref() {
-                log_mcp_computer_app_resource_delivery(
-                    uri,
-                    "validation_failed",
-                    computer_app_ui_capability_present,
-                    400,
-                    body["error"]["code"].as_i64(),
-                );
-                record_computer_app_resource_audit(
-                    "validation_failed",
-                    StatusCode::BAD_REQUEST,
-                    body["error"]["code"].as_i64(),
-                );
-            }
             let estimated = estimate_json_bytes(&body);
             guard.response_serialized(400, estimated, Some(false), None, "protocol_error");
             res.status_code(StatusCode::BAD_REQUEST);
@@ -882,9 +769,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
             {
                 summary["model_ergonomics"] = telemetry;
             }
-            if let Some(composition) = correlation.code_mode_composition_audit_summary() {
-                summary["code_mode_composition"] = composition;
-            }
             if let Some(expectation) = &correlation.failure_expectation_result {
                 summary["failure_expectation_result"] = json!(expectation);
             }
@@ -965,6 +849,7 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     });
     let mut tool_correlation = crate::tool_runtime::ToolCallCorrelation::default();
     let mut model_ergonomics = None;
+    let mut canonical_result: Option<crate::tool_runtime::ToolResult> = None;
     // Window liveness needs request correlation even when trace retention is off.
     let active_trace_id = Some(server_trace_id.clone());
     // Keep the complete MCP dispatch future off the current thread's stack. The
@@ -973,27 +858,25 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     // ~2 MiB libtest/Tokio worker stack even when a request takes another arm.
     let outcome = match tokio::time::timeout(
         MCP_DISPATCH_HARD_TIMEOUT,
-        REQUEST_PUBLIC_ORIGIN.scope(
-            crate::public_ingress_auth::entry(depot).map(|entry| entry.origin.clone()),
-            scope_active_trace(
-                active_trace_id,
-                Box::pin(handle_mcp_request_for_surface(
-                    &runtime,
-                    request,
-                    auth.as_ref(),
-                    protocol_era,
-                    host_file_import_trust,
-                    window.identity.as_ref(),
-                    Some(&mut guard),
-                    Some(&mut model_ergonomics),
-                    compact_schemas,
-                    server_mcp_apps_enabled,
-                    Some(&mut tool_correlation),
-                    surface,
-                    default_project.as_deref(),
-                    text_json_compat,
-                )),
-            ),
+        scope_active_trace(
+            active_trace_id,
+            Box::pin(handle_mcp_request_for_surface_inner(
+                &runtime,
+                request,
+                auth.as_ref(),
+                protocol_era,
+                host_file_import_trust,
+                window.identity.as_ref(),
+                Some(&mut guard),
+                Some(&mut model_ergonomics),
+                compact_schemas,
+                server_mcp_apps_enabled,
+                Some(&mut tool_correlation),
+                Some(&mut canonical_result),
+                surface,
+                default_project.as_deref(),
+                text_json_compat,
+            )),
         ),
     )
     .await
@@ -1008,20 +891,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                     MCP_DISPATCH_HARD_TIMEOUT.as_secs()
                 ),
             );
-            if let Some(uri) = computer_app_resource_uri.as_deref() {
-                log_mcp_computer_app_resource_delivery(
-                    uri,
-                    protocol::era_label(protocol_era),
-                    computer_app_ui_capability_present,
-                    500,
-                    Some(-32000),
-                );
-                record_computer_app_resource_audit(
-                    protocol::era_label(protocol_era),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Some(-32000),
-                );
-            }
             let timeout_model_ergonomics = hard_timeout_model_ergonomics.take().map(|timer| {
                 timer
                     .finish()
@@ -1134,29 +1003,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         }
     }
 
-    if let Some(uri) = computer_app_resource_uri.as_deref() {
-        log_mcp_computer_app_resource_outcome(
-            uri,
-            protocol_era,
-            computer_app_ui_capability_present,
-            &outcome,
-        );
-        let (status, mcp_error_code) = match &outcome {
-            McpOutcome::Ok(_) | McpOutcome::ArtifactExportStream { .. } => (StatusCode::OK, None),
-            McpOutcome::BadRequest(body) => {
-                (StatusCode::BAD_REQUEST, body["error"]["code"].as_i64())
-            }
-            McpOutcome::NotFound(body) => (StatusCode::NOT_FOUND, body["error"]["code"].as_i64()),
-            McpOutcome::Notification => (StatusCode::ACCEPTED, None),
-            McpOutcome::Forbidden { .. } => (StatusCode::FORBIDDEN, None),
-        };
-        record_computer_app_resource_audit(
-            protocol::era_label(protocol_era),
-            status,
-            mcp_error_code,
-        );
-    }
-
     if matches!(
         outcome,
         McpOutcome::Ok(_) | McpOutcome::ArtifactExportStream { .. }
@@ -1196,8 +1042,18 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 &tool_correlation,
                 Some(&job_correlation),
             );
-            if surface == request_policy::McpSurface::Cli {
-                cli::project_response(tool_name.as_deref(), &mut body);
+            match surface {
+                request_policy::McpSurface::Cli => {
+                    cli::project_response(tool_name.as_deref(), &mut body);
+                }
+                request_policy::McpSurface::ZxczV1 => {
+                    cli::project_response_for_zxcz_v1(
+                        tool_name.as_deref(),
+                        &mut body,
+                        canonical_result,
+                    );
+                }
+                request_policy::McpSurface::Adaptive => {}
             }
             if let Some((event, _)) = audit_event.as_mut() {
                 if let Some(measurement) = body
@@ -1437,6 +1293,28 @@ async fn handle_mcp_request_with_lifecycle(
     .await
 }
 
+fn attach_zxcz_v1_capabilities(payload: &mut Value, runtime: &ToolRuntime) {
+    let Some(capabilities) = payload
+        .get_mut("capabilities")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let experimental = capabilities
+        .entry("experimental".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(experimental) = experimental.as_object_mut() {
+        experimental.insert(
+            "zxcz".to_string(),
+            json!({
+                "surface": "zxcz-v1",
+                "current_admission_seq": runtime.current_execution_admission_seq(),
+            }),
+        );
+    }
+}
+
+#[cfg(test)]
 async fn handle_mcp_request_for_surface(
     runtime: &ToolRuntime,
     request: JsonRpcRequest,
@@ -1453,8 +1331,44 @@ async fn handle_mcp_request_for_surface(
     default_project: Option<&str>,
     text_json_compat: bool,
 ) -> McpOutcome {
-    let server_mcp_apps_enabled =
-        server_mcp_apps_enabled && surface != request_policy::McpSurface::Cli;
+    handle_mcp_request_for_surface_inner(
+        runtime,
+        request,
+        auth,
+        protocol_era,
+        host_file_import_trust,
+        window,
+        lifecycle,
+        model_ergonomics_out,
+        compact_schemas,
+        server_mcp_apps_enabled,
+        correlation_out,
+        None,
+        surface,
+        default_project,
+        text_json_compat,
+    )
+    .await
+}
+
+async fn handle_mcp_request_for_surface_inner(
+    runtime: &ToolRuntime,
+    request: JsonRpcRequest,
+    auth: Option<&AuthContext>,
+    protocol_era: McpProtocolEra,
+    host_file_import_trust: HostFileImportTrust,
+    window: Option<&crate::client_window::ClientWindow>,
+    lifecycle: Option<&mut ToolRequestLifecycle>,
+    model_ergonomics_out: Option<&mut Option<ModelErgonomicsRecord>>,
+    compact_schemas: bool,
+    server_mcp_apps_enabled: bool,
+    correlation_out: Option<&mut crate::tool_runtime::ToolCallCorrelation>,
+    canonical_result_out: Option<&mut Option<crate::tool_runtime::ToolResult>>,
+    surface: request_policy::McpSurface,
+    default_project: Option<&str>,
+    text_json_compat: bool,
+) -> McpOutcome {
+    let server_mcp_apps_enabled = server_mcp_apps_enabled && !surface.is_cli_like();
     let exposure = runtime
         .runtime_info
         .mcp_tool_exposure
@@ -1530,23 +1444,33 @@ async fn handle_mcp_request_for_surface(
             let mut payload = protocol::server_discover_payload(resources::server_capabilities(
                 server_mcp_apps_enabled,
             ));
-            if surface == request_policy::McpSurface::Cli {
+            if surface.is_cli_like() {
                 payload["instructions"] = cli::initialize_instructions(default_project);
+            }
+            if surface == request_policy::McpSurface::ZxczV1 {
+                attach_zxcz_v1_capabilities(&mut payload, runtime);
             }
             rpc_result(id, payload)
         }
         "initialize" if !stateless_2026 => {
             let mut payload = protocol::legacy_initialize_payload(&request.params);
-            if surface == request_policy::McpSurface::Cli {
+            if surface.is_cli_like() {
                 payload["instructions"] = cli::initialize_instructions(default_project);
+            }
+            if surface == request_policy::McpSurface::ZxczV1 {
+                attach_zxcz_v1_capabilities(&mut payload, runtime);
             }
             rpc_result(id, payload)
         }
         "ping" if !stateless_2026 => rpc_result(id, json!({})),
         "tools/list" => {
-            if surface == request_policy::McpSurface::Cli {
-                let result =
-                    cli::tools_list_with_exposure(auth, default_project.is_some(), exposure);
+            if surface.is_cli_like() {
+                let result = cli::tools_list_with_exposure_for_surface(
+                    auth,
+                    default_project.is_some(),
+                    exposure,
+                    surface,
+                );
                 return McpOutcome::Ok(rpc_result(
                     id,
                     if stateless_2026 {
@@ -1616,6 +1540,7 @@ async fn handle_mcp_request_for_surface(
                 lifecycle,
                 model_ergonomics_out,
                 correlation_out,
+                canonical_result_out,
                 surface,
                 default_project,
                 text_json_compat,

@@ -142,7 +142,7 @@ content. Returned instruction material does not prove model reading/compliance.
 The current implementation does not add per-Window full-capture arming, automatic
 failure-triggered capture, or retroactive payload reconstruction. Those require
 an independently designed operator control boundary; ordinary diagnostics stay
-read-only. Details: [bounded metadata diagnostics](../implementation/bounded-meta-trace-diagnostics.md).
+read-only.
 
 ## Runner correlation
 

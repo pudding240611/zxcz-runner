@@ -67,8 +67,8 @@ fn typed_job_activity_schema_preserves_closed_nullable_wire_shape() {
 }
 
 #[test]
-fn typed_job_command_and_input_states_preserve_distinct_vocabularies() {
-    use webcodex_core::{job_input::InputWriteState, runner_protocol::ShellCommandExecutionState};
+fn typed_job_command_states_preserve_distinct_vocabularies() {
+    use webcodex_core::runner_protocol::ShellCommandExecutionState;
     let jobs = output_schema_for_tool("list_jobs");
     let command = &jobs["properties"]["output"]["properties"]["jobs"]["items"]["properties"]
         ["command_execution_state"];
@@ -83,20 +83,6 @@ fn typed_job_command_and_input_states_preserve_distinct_vocabularies() {
     }
     test_support::validate_schema_instance(&Value::Null, command).unwrap();
     assert!(test_support::validate_schema_instance(&json!("pending"), command).is_err());
-    let write = output_schema_for_tool("write_job_input");
-    let input = &write["properties"]["output"]["properties"]["state"];
-    assert_eq!(
-        input["enum"],
-        json!(["pending", "written", "closed", "outcome_unknown"])
-    );
-    for value in ["pending", "written", "closed", "outcome_unknown"] {
-        let typed: InputWriteState = serde_json::from_value(json!(value)).unwrap();
-        test_support::validate_schema_instance(&serde_json::to_value(typed).unwrap(), input)
-            .unwrap();
-    }
-    for invalid in [Value::Null, json!("completed"), json!("unknown"), json!(0)] {
-        assert!(test_support::validate_schema_instance(&invalid, input).is_err());
-    }
 }
 
 fn structured_execution_output(
@@ -160,67 +146,6 @@ fn structured_execution_output(
         }
     }
     instance
-}
-
-#[test]
-fn project_build_schema_accepts_same_job_queued_handoff() {
-    let schema = output_schema_for_tool("project_build");
-    let mut pending = structured_execution_output(
-        "project_build",
-        "queued",
-        false,
-        false,
-        true,
-        false,
-        Some("job-1"),
-        Some("agent_queued"),
-    );
-    pending["output"]["backend"] = serde_json::json!("rust");
-    pending["output"]["purpose"] = serde_json::json!("build");
-    pending["output"]["process_summary"] = serde_json::json!("cargo build");
-    pending["output"]["cwd"] = serde_json::json!(".");
-    pending["output"]["executor"] = serde_json::json!("agent");
-    test_support::validate_schema_instance(&pending, &schema)
-        .expect("project_build queued handoff must remain the same typed Job");
-}
-
-#[test]
-fn project_format_output_schema_admits_pending_job_handoff() {
-    let schema = output_schema_for_tool("project_format");
-    let states = schema["properties"]["output"]["properties"]["execution_state"]["enum"]
-        .as_array()
-        .expect("project_format lifecycle states");
-    assert!(states.contains(&json!("pending")));
-}
-
-#[test]
-fn project_format_schema_accepts_common_kernel_rejection_fields() {
-    let schema = output_schema_for_tool("project_format");
-    let denied = json!({
-        "success": false,
-        "output": {
-            "state_changed": false,
-            "execution_state": "not_started",
-            "failure_kind": "permission_denied",
-            "error_kind": "permission_denied",
-            "permission_reason": "session_guard",
-            "session_id": "wc_sess_example",
-        },
-        "error": "Project formatting was not admitted."
-    });
-    test_support::validate_schema_instance(&denied, &schema)
-        .expect("shared kernel denial metadata must fit the project_format output schema");
-}
-
-#[test]
-fn project_format_schema_rejects_unknown_success_payload_fields() {
-    let schema = output_schema_for_tool("project_format");
-    let unexpected = json!({
-        "success": true,
-        "output": {"state_changed": false, "unrecognized_metadata": "not part of the formatter contract"},
-        "error": null
-    });
-    assert!(test_support::validate_schema_instance(&unexpected, &schema).is_err());
 }
 
 #[test]
@@ -430,12 +355,7 @@ fn session_summary_output_schema_exposes_durable_retention_separately_from_respo
 #[test]
 fn observation_schemas_do_not_repeat_static_continuation_semantics() {
     let specs = registered_tool_specs();
-    for name in [
-        "start_coding_agent",
-        "observe_coding_agent",
-        "diagnose_coding_agent",
-        "observe_session_messages",
-    ] {
+    for name in ["observe_session_messages"] {
         let spec = spec_named(&specs, name);
         assert!(
             spec.output_schema["properties"]["output"]["properties"]
@@ -502,79 +422,6 @@ fn observation_schemas_do_not_repeat_static_continuation_semantics() {
 }
 
 #[test]
-fn git_diff_hunks_recovery_schema_accepts_only_sparse_actionable_lanes() {
-    let specs = registered_tool_specs();
-    let git = spec_named(&specs, "read_git_diff_hunks");
-    let schema = &git.output_schema["properties"]["output"]["properties"]["recovery"];
-    let arguments = json!({
-        "project": "agent:special:webcodex", "paths": ["a.txt"],
-        "max_hunks": 10, "max_hunk_lines": 400, "max_page_bytes": 65536, "cached": false
-    });
-    let refine = json!({"current_hunk": {
-        "reason_code": "larger_max_hunk_lines_available",
-        "next_call": {"follow_up_kind": "mechanically_followable", "tool": "read_git_diff_hunks", "arguments": arguments}
-    }});
-    test_support::validate_schema_instance(&refine, schema).unwrap();
-    let mut fragment = refine.clone();
-    fragment["current_hunk"]["reason_code"] = json!("hunk_fragment_continuation_available");
-    assert!(test_support::validate_schema_instance(&fragment, schema).is_err());
-    fragment["current_hunk"]["next_call"]["arguments"]["continuation"] = json!("wcdh2.fragment");
-    test_support::validate_schema_instance(&fragment, schema).unwrap();
-    let mut mixed = fragment.clone();
-    mixed["later_hunks"] = json!({"next_call": fragment["current_hunk"]["next_call"]});
-    mixed["later_hunks"]["next_call"]["arguments"]["continuation"] = json!("wcdh2.page");
-    test_support::validate_schema_instance(&mixed, schema).unwrap();
-    mixed.as_object_mut().unwrap().remove("current_hunk");
-    test_support::validate_schema_instance(&mixed, schema).unwrap();
-
-    for reason in [
-        "page_byte_budget_prevents_proven_recovery",
-        "max_hunk_lines_ceiling_reached",
-        "max_hunk_lines_ceiling_insufficient",
-        "bounded_recovery_unavailable",
-    ] {
-        let mut blocked = json!({"current_hunk": {"reason_code": reason}});
-        test_support::validate_schema_instance(&blocked, schema).unwrap();
-        blocked["current_hunk"]["next_call"] = fragment["current_hunk"]["next_call"].clone();
-        assert!(test_support::validate_schema_instance(&blocked, schema).is_err());
-    }
-    for field in [
-        "kind",
-        "arguments",
-        "tool",
-        "safe_continuation_for_omitted_lines",
-        "continuation",
-        "omitted_lines",
-    ] {
-        let mut duplicate = fragment.clone();
-        duplicate[field] = Value::Null;
-        assert!(test_support::validate_schema_instance(&duplicate, schema).is_err());
-    }
-    for field in [
-        "present",
-        "recoverable",
-        "continuation_semantics",
-        "paths",
-        "path_provenance",
-    ] {
-        let mut duplicate = fragment.clone();
-        duplicate["current_hunk"][field] = Value::Null;
-        assert!(test_support::validate_schema_instance(&duplicate, schema).is_err());
-    }
-    for invalid in [
-        json!({}),
-        json!({"later_hunks": {"next_call": null}}),
-        json!({"current_hunk": {"reason_code": "hunk_fragment_continuation_available"}}),
-    ] {
-        assert!(test_support::validate_schema_instance(&invalid, schema).is_err());
-    }
-    let mut invalid_refine = refine;
-    invalid_refine["current_hunk"]["next_call"]["arguments"]["continuation"] =
-        json!("wcdh2.fragment");
-    assert!(test_support::validate_schema_instance(&invalid_refine, schema).is_err());
-}
-
-#[test]
 fn inspection_truthfulness_schemas_keep_typed_missing_and_canonical_diff_recovery() {
     let specs = registered_tool_specs();
 
@@ -610,15 +457,6 @@ fn inspection_truthfulness_schemas_keep_typed_missing_and_canonical_diff_recover
         hunk["properties"]["source_completeness"]["enum"],
         json!(["complete", "unknown"])
     );
-    let handoff = &properties["diff_review_handoff"];
-    assert_eq!(handoff["required"], json!(["next_call"]));
-    assert_eq!(
-        handoff["properties"]["next_call"]["properties"]["tool"]["const"],
-        "read_git_diff_hunks"
-    );
-    for legacy in ["scope", "reason", "truncation_reasons", "recovery"] {
-        assert!(handoff["properties"].get(legacy).is_none(), "{legacy}");
-    }
 }
 
 #[test]
@@ -846,34 +684,25 @@ fn job_terminal_continuation_output_schemas_are_sparse_and_private_app_payload_i
 
 #[test]
 fn agent_task_coding_state_schemas_share_run_vocabulary_but_remain_nullable() {
-    let run = output_schema_for_tool("observe_coding_agent");
-    let run_fields = &run["properties"]["output"]["properties"];
-    for tool in [
-        "start_agent_task_coding_run",
-        "reconcile_agent_task_coding_run",
-    ] {
-        let schema = output_schema_for_tool(tool);
-        let fields = &schema["properties"]["output"]["properties"];
-        for (field, run_field) in [
-            ("run_state", "state"),
-            ("execution_state", "execution_state"),
-        ] {
-            let expected = json!({"anyOf": [run_fields[run_field], {"type": "null"}]});
-            assert_eq!(fields[field], expected, "{tool}.{field}");
-            crate::test_support::validate_schema_instance(&Value::Null, &fields[field]).unwrap();
-            for wire in run_fields[run_field]["enum"].as_array().unwrap() {
-                crate::test_support::validate_schema_instance(wire, &fields[field]).unwrap();
-            }
-            for invalid in [json!("unknown"), json!(0), json!({})] {
-                assert!(
-                    crate::test_support::validate_schema_instance(&invalid, &fields[field])
-                        .is_err(),
-                    "{tool}.{field} accepted {invalid}"
-                );
-            }
+    let start_schema = output_schema_for_tool("start_agent_task_coding_run");
+    let reconcile_schema = output_schema_for_tool("reconcile_agent_task_coding_run");
+    let start_fields = &start_schema["properties"]["output"]["properties"];
+    let reconcile_fields = &reconcile_schema["properties"]["output"]["properties"];
+    for field in ["run_state", "execution_state"] {
+        assert_eq!(start_fields[field], reconcile_fields[field], "{field}");
+        crate::test_support::validate_schema_instance(&Value::Null, &start_fields[field]).unwrap();
+        for wire in start_fields[field]["anyOf"][0]["enum"].as_array().unwrap() {
+            crate::test_support::validate_schema_instance(wire, &start_fields[field]).unwrap();
         }
-        // Task binding has a non-null terminal object with nullable evidence;
-        // the direct CodingAgent API instead makes the whole object nullable.
+        for invalid in [json!("unknown"), json!(0), json!({})] {
+            assert!(
+                crate::test_support::validate_schema_instance(&invalid, &start_fields[field])
+                    .is_err(),
+                "{field} accepted {invalid}"
+            );
+        }
+    }
+    for fields in [start_fields, reconcile_fields] {
         let terminal = &fields["terminal"];
         assert_eq!(terminal["type"], "object");
         assert_eq!(terminal["additionalProperties"], false);
@@ -1030,32 +859,6 @@ fn goal_plan_observability_schema_is_bounded_soft_and_payload_free() {
 }
 
 #[test]
-fn git_diff_hunks_output_schema_keeps_page_and_model_budgets_distinct() {
-    let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "read_git_diff_hunks");
-    let output = &spec.output_schema["properties"]["output"]["properties"];
-    assert!(output["max_page_bytes"]["description"]
-        .as_str()
-        .unwrap()
-        .contains("producer-page"));
-    let recovery = &output["recovery"]["properties"]["later_hunks"]["properties"]["next_call"]
-        ["properties"]["arguments"];
-    assert_eq!(
-        recovery["properties"]["max_page_bytes"]["minimum"],
-        16 * 1024
-    );
-    assert_eq!(
-        recovery["properties"]["max_page_bytes"]["maximum"],
-        192 * 1024
-    );
-    assert!(recovery["required"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|field| field == "max_page_bytes"));
-}
-
-#[test]
 fn git_log_and_directory_listing_expose_parser_ready_next_pages() {
     let specs = registered_tool_specs();
 
@@ -1103,44 +906,6 @@ fn git_log_and_directory_listing_expose_parser_ready_next_pages() {
         next["properties"]["arguments"]["additionalProperties"],
         false
     );
-}
-
-#[test]
-fn cargo_fmt_output_schema_exposes_bounded_ensure_format_effect_state() {
-    let specs = registered_tool_specs();
-    let output = output_schema_properties(&specs, "cargo_fmt");
-    for field in ["changed", "state_changed"] {
-        assert!(output[field]["anyOf"].is_array(), "cargo_fmt.{field}");
-        let description = output[field]["description"].as_str().unwrap_or_default();
-        assert!(
-            description.contains("check=false"),
-            "{field}: {description}"
-        );
-    }
-}
-
-#[test]
-fn tracked_listing_schema_separates_source_incomplete_from_safe_page_truncation() {
-    let specs = registered_tool_specs();
-    let properties = output_schema_properties(&specs, "list_project_tracked_files");
-    let truncated = properties["truncated"]["description"]
-        .as_str()
-        .unwrap()
-        .to_ascii_lowercase();
-    let next_offset = properties["next_offset"]["description"]
-        .as_str()
-        .unwrap()
-        .to_ascii_lowercase();
-    let list_truncated = properties["list_truncated"]["description"]
-        .as_str()
-        .unwrap()
-        .to_ascii_lowercase();
-    assert!(truncated.contains("completely acquired source"));
-    assert!(truncated.contains("list_truncated=true"));
-    assert!(next_offset.contains("null"));
-    assert!(next_offset.contains("list_truncated=true"));
-    assert!(list_truncated.contains("source acquisition"));
-    assert!(list_truncated.contains("narrow path"));
 }
 
 #[test]
@@ -1438,30 +1203,6 @@ fn model_visible_tool_definitions_have_explicit_output_schema_coverage() {
 }
 
 #[test]
-fn ssh_resource_declares_explicit_canonical_action_output_fields() {
-    let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "manage_ssh_resource");
-    let fields = output_schema_field_names(spec);
-    for field in [
-        "runner",
-        "binding",
-        "resources",
-        "resource",
-        "persisted",
-        "active",
-        "restart_required",
-        "error_kind",
-        "dispatch_state",
-    ] {
-        assert!(
-            fields.contains(field),
-            "manage_ssh_resource missing {field}"
-        );
-    }
-    assert_ne!(fields, default_output_schema_field_names());
-}
-
-#[test]
 fn key_tool_output_schemas_include_expected_fields() {
     let specs = registered_tool_specs();
     let has_output_field = |name: &str, field: &str| {
@@ -1624,172 +1365,34 @@ fn key_tool_output_schemas_include_expected_fields() {
         .is_err(),
         "an execution-style run_process denial must include the canonical lifecycle tuple"
     );
-    for (tool_name, schema) in [
-        ("run_process", run_process_schema),
-        (
-            "run_script",
-            &spec_named(&specs, "run_script").output_schema,
-        ),
-    ] {
-        assert!(
-            test_support::validate_schema_instance(
-                &serde_json::json!({
-                    "success": true,
-                    "output": {
-                        "execution_state": "completed",
-                        "command_started": true,
-                        "command_completed": true,
-                        "command_ok": true,
-                        "exit_code": 0,
-                        "observation_token": "orphan-observation"
-                    },
-                    "error": null
-                }),
-                schema,
-            )
-            .is_err(),
-            "{tool_name} must reject an observation_token without the full continuation tuple"
-        );
-    }
+    assert!(
+        test_support::validate_schema_instance(
+            &serde_json::json!({
+                "success": true,
+                "output": {
+                    "execution_state": "completed",
+                    "command_started": true,
+                    "command_completed": true,
+                    "command_ok": true,
+                    "exit_code": 0,
+                    "observation_token": "orphan-observation"
+                },
+                "error": null
+            }),
+            run_process_schema,
+        )
+        .is_err(),
+        "run_process must reject an observation_token without the full continuation tuple"
+    );
     let process_started_description =
         output_schema_property(&specs, "run_process", "command_started")["description"]
             .as_str()
             .expect("run_process command_started description");
     assert!(process_started_description.contains("outcome_unknown"));
 
-    for field in [
-        "duration_ms",
-        "exit_code",
-        "stdout_tail",
-        "stderr_tail",
-        "stdout_lines",
-        "stderr_lines",
-        "stdout_truncated",
-        "stderr_truncated",
-        "command_started",
-        "command_completed",
-        "command_ok",
-        "failure_kind",
-        "tool_failure",
-        "purpose",
-        "script_summary",
-        "language",
-        "cwd",
-        "executor",
-        "execution_source",
-        "execution_state",
-        "promoted_to_job",
-        "terminal",
-        "job_id",
-        "job_status",
-        "observation_token",
-        "effective_timeout_secs",
-        "continuation",
-        "sync_wait_secs",
-        "async_handoff_available",
-    ] {
-        assert!(
-            has_output_field("run_script", field),
-            "run_script missing {field}"
-        );
-    }
-    assert_eq!(
-        output_schema_property(&specs, "run_script", "language")["enum"],
-        serde_json::json!([
-            "sh",
-            "bash",
-            "powershell",
-            "python",
-            "javascript",
-            "typescript"
-        ])
-    );
-    assert_eq!(
-        output_schema_property(&specs, "run_script", "execution_source")["const"],
-        "run_script"
-    );
-    let run_script_schema = &spec_named(&specs, "run_script").output_schema;
-    for (state, command_started, command_completed) in [
-        ("not_started", false, false),
-        ("outcome_unknown", true, false),
-        ("completed", true, true),
-        ("timed_out", true, false),
-    ] {
-        test_support::validate_schema_instance(
-            &serde_json::json!({
-                "success": false,
-                "output": {
-                    "execution_source": "run_script",
-                    "execution_state": state,
-                    "command_started": command_started,
-                    "command_completed": command_completed
-                },
-                "error": null
-            }),
-            run_script_schema,
-        )
-        .unwrap_or_else(|error| panic!("run_script state {state} should validate: {error}"));
-    }
-    for (state, command_started, job_status) in [
-        ("queued", false, "agent_queued"),
-        ("running", true, "running"),
-    ] {
-        test_support::validate_schema_instance(
-            &structured_execution_output(
-                "run_script",
-                state,
-                command_started,
-                false,
-                true,
-                false,
-                Some("job-1"),
-                Some(job_status),
-            ),
-            run_script_schema,
-        )
-        .unwrap_or_else(|error| {
-            panic!("run_script handoff state {state} should validate: {error}")
-        });
-    }
-    assert!(
-        test_support::validate_schema_instance(
-            &serde_json::json!({
-                "success": false,
-                "output": {
-                    "execution_source": "run_script",
-                    "execution_state": "completed",
-                    "command_started": true,
-                    "command_completed": false
-                },
-                "error": null
-            }),
-            run_script_schema,
-        )
-        .is_err(),
-        "run_script must reject lifecycle booleans that contradict execution_state"
-    );
-    assert!(
-        test_support::validate_schema_instance(
-            &serde_json::json!({
-                "success": false,
-                "output": {
-                    "failure_kind": "permission_denied",
-                    "tool_failure": true
-                },
-                "error": "permission denied"
-            }),
-            run_script_schema,
-        )
-        .is_err(),
-        "an execution-style run_script denial must include the canonical lifecycle tuple"
-    );
-
-    for (tool, execution_source, schema) in [
-        ("run_process", "run_process", run_process_schema),
-        ("run_script", "run_script", run_script_schema),
-    ] {
+    {
         let mut uncertain = structured_execution_output(
-            execution_source,
+            "run_process",
             "outcome_unknown",
             true,
             false,
@@ -1806,17 +1409,18 @@ fn key_tool_output_schemas_include_expected_fields() {
         uncertain["output"]["command_ok"] = json!(false);
         uncertain["output"]["failure_kind"] = json!("outcome_unknown");
         uncertain["output"]["tool_failure"] = json!(true);
-        test_support::validate_schema_instance(&uncertain, schema).unwrap_or_else(|error| {
-            panic!("{tool} must admit an uncertain execution with its exact recovery Job: {error}")
-        });
+        test_support::validate_schema_instance(&uncertain, run_process_schema).unwrap_or_else(
+            |error| {
+                panic!(
+                    "run_process must admit an uncertain execution with its exact recovery Job: {error}"
+                )
+            },
+        );
     }
 
-    for (tool, execution_source, schema) in [
-        ("run_process", "run_process", run_process_schema),
-        ("run_script", "run_script", run_script_schema),
-    ] {
+    {
         let mut promoted_without_job_id = structured_execution_output(
-            execution_source,
+            "run_process",
             "running",
             true,
             false,
@@ -1834,7 +1438,7 @@ fn key_tool_output_schemas_include_expected_fields() {
             (
                 "running execution with command_started=false",
                 structured_execution_output(
-                    execution_source,
+                    "run_process",
                     "running",
                     false,
                     false,
@@ -1846,7 +1450,7 @@ fn key_tool_output_schemas_include_expected_fields() {
             ),
             ("promoted execution with async_handoff_available=false", {
                 let mut instance = structured_execution_output(
-                    execution_source,
+                    "run_process",
                     "running",
                     true,
                     false,
@@ -1861,7 +1465,7 @@ fn key_tool_output_schemas_include_expected_fields() {
             (
                 "queued execution with command_completed=true",
                 structured_execution_output(
-                    execution_source,
+                    "run_process",
                     "queued",
                     false,
                     true,
@@ -1874,7 +1478,7 @@ fn key_tool_output_schemas_include_expected_fields() {
             (
                 "completed execution promoted to a Job",
                 structured_execution_output(
-                    execution_source,
+                    "run_process",
                     "completed",
                     true,
                     true,
@@ -1886,7 +1490,7 @@ fn key_tool_output_schemas_include_expected_fields() {
             ),
             ("handoff without its observation token", {
                 let mut instance = structured_execution_output(
-                    execution_source,
+                    "run_process",
                     "running",
                     true,
                     false,
@@ -1904,7 +1508,7 @@ fn key_tool_output_schemas_include_expected_fields() {
             (
                 "not_started execution with command_started=true",
                 structured_execution_output(
-                    execution_source,
+                    "run_process",
                     "not_started",
                     true,
                     false,
@@ -1917,7 +1521,7 @@ fn key_tool_output_schemas_include_expected_fields() {
             (
                 "timed_out execution with command_completed=true",
                 structured_execution_output(
-                    execution_source,
+                    "run_process",
                     "timed_out",
                     true,
                     true,
@@ -1930,8 +1534,8 @@ fn key_tool_output_schemas_include_expected_fields() {
         ];
         for (description, instance) in impossible {
             assert!(
-                test_support::validate_schema_instance(&instance, schema,).is_err(),
-                "{tool} schema must reject {description}"
+                test_support::validate_schema_instance(&instance, run_process_schema).is_err(),
+                "run_process schema must reject {description}"
             );
         }
     }
@@ -1981,159 +1585,6 @@ fn key_tool_output_schemas_include_expected_fields() {
             "run_shell execution_state description missing {state}: {run_shell_state_description}"
         );
     }
-    for name in ["cargo_fmt", "cargo_check", "cargo_test", "go_test"] {
-        for redundant in [
-            "observation_token",
-            "continuation_semantics",
-            "execution_source",
-            "purpose",
-            "executor",
-            "shell",
-        ] {
-            assert!(
-                !has_output_field(name, redundant),
-                "{name} model projection must not expose {redundant}"
-            );
-        }
-        let continuation = output_schema_property(&specs, name, "continuation");
-        assert_eq!(continuation["properties"]["tool"]["const"], "observe_jobs");
-        assert_eq!(
-            continuation["properties"]["arguments"]["properties"]["wait_secs"]["maximum"],
-            webcodex_core::runtime_contract::MAX_JOB_OBSERVATION_WAIT_SECS
-        );
-        assert_eq!(
-            continuation["properties"]["arguments"]["properties"]["wait_secs"]["minimum"],
-            1
-        );
-        assert!(
-            continuation["properties"]["arguments"]["properties"]["wait_secs"]
-                .get("const")
-                .is_none()
-        );
-        assert_eq!(
-            continuation["properties"]["arguments"]["properties"]["wake_on"]["const"],
-            "terminal"
-        );
-        assert!(continuation["properties"]["arguments"]["required"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("items")));
-        assert_eq!(
-            continuation["properties"]["arguments"]["properties"]["items"]["items"]["properties"]
-                ["page"]["type"],
-            "boolean"
-        );
-        assert!(!has_output_field(name, "pending_strategy"));
-        assert!(
-            has_output_field(name, "failure_kind"),
-            "{name} missing failure_kind"
-        );
-        let description = output_schema_property(&specs, name, "failure_kind")["description"]
-            .as_str()
-            .expect("cargo failure_kind description");
-        assert!(
-            description.contains("validation_failed"),
-            "{name} failure_kind description should mention validation_failed: {description}"
-        );
-        assert!(
-            description.contains("outcome_unknown"),
-            "{name} failure_kind description should mention outcome_unknown: {description}"
-        );
-        let state_description = output_schema_property(&specs, name, "execution_state")
-            ["description"]
-            .as_str()
-            .expect("cargo execution_state description");
-        for state in [
-            "pending",
-            "not_started",
-            "outcome_unknown",
-            "completed",
-            "timed_out",
-        ] {
-            assert!(
-                state_description.contains(state),
-                "{name} execution_state description missing {state}: {state_description}"
-            );
-        }
-    }
-    for field in ["tests_detected", "tests_run_count", "zero_tests_run"] {
-        for name in ["cargo_test", "go_test"] {
-            assert!(has_output_field(name, field), "{name} missing {field}");
-        }
-        assert!(
-            !has_output_field("cargo_fmt", field),
-            "cargo_fmt should not expose cargo_test zero-tests metadata field {field}"
-        );
-        assert!(
-            !has_output_field("cargo_check", field),
-            "cargo_check should not expose cargo_test zero-tests metadata field {field}"
-        );
-    }
-    assert!(has_output_field("cargo_test", "diagnostics"));
-    assert!(has_output_field("cargo_check", "diagnostics"));
-    assert!(!has_output_field("cargo_fmt", "diagnostics"));
-    let diagnostics_schema = output_schema_property(&specs, "cargo_test", "diagnostics");
-    assert_eq!(diagnostics_schema["type"], "object");
-    let diagnostics_props = diagnostics_schema["properties"]
-        .as_object()
-        .expect("cargo_test diagnostics schema properties");
-    for field in [
-        "available",
-        "parser",
-        "reason",
-        "diagnostic_count",
-        "diagnostics",
-        "returned_diagnostic_count",
-        "diagnostics_truncated",
-        "invalid_diagnostics_omitted",
-        "test_summary",
-        "failed_test_details",
-        "failed_test_details_truncated",
-        "truncated",
-    ] {
-        assert!(
-            diagnostics_props.contains_key(field),
-            "cargo_test diagnostics schema missing {field}"
-        );
-    }
-    for removed in [
-        "first_diagnostic",
-        "failed_tests",
-        "first_failed_test",
-        "failed_tests_truncated",
-    ] {
-        assert!(
-            !diagnostics_props.contains_key(removed),
-            "cargo_test diagnostics schema must not retain removed field {removed}"
-        );
-    }
-    assert_eq!(diagnostics_props["diagnostics"]["maxItems"], 20);
-    assert_eq!(diagnostics_props["failed_test_details"]["maxItems"], 20);
-    assert_eq!(
-        diagnostics_props["parser"]["enum"],
-        json!(["structured_validation_parser"])
-    );
-    assert_eq!(
-        diagnostics_props["failed_test_details_truncated"]["type"],
-        "boolean"
-    );
-    assert_eq!(
-        diagnostics_schema["additionalProperties"], false,
-        "cargo_test diagnostics schema must close undeclared fields"
-    );
-    assert_eq!(
-        diagnostics_props["test_summary"]["additionalProperties"], false,
-        "cargo_test diagnostics.test_summary schema must close undeclared fields"
-    );
-    let summary_props = diagnostics_props["test_summary"]["properties"]
-        .as_object()
-        .expect("cargo_test diagnostics.test_summary properties");
-    for field in ["passed", "failed", "ignored"] {
-        assert!(
-            summary_props.contains_key(field),
-            "cargo_test diagnostics.test_summary missing {field}"
-        );
-    }
     for field in ["project", "path", "entries", "truncated"] {
         assert!(
             has_output_field("list_project_files", field),
@@ -2171,20 +1622,6 @@ fn key_tool_output_schemas_include_expected_fields() {
         assert!(
             file_entry_props.contains_key(field),
             "list_project_files entry missing {field}"
-        );
-    }
-    for field in [
-        "job_id",
-        "kind",
-        "status",
-        "project",
-        "ssh_resource",
-        "last_update_seq",
-        "continuation",
-    ] {
-        assert!(
-            has_output_field("run_job", field),
-            "run_job missing {field}"
         );
     }
     for field in [
@@ -2594,7 +2031,7 @@ fn cleanup_output_schemas_describe_result_metadata_only() {
 
 #[test]
 fn write_project_file_output_schema_include_metadata_fields() {
-    let specs = exact_manifest_specialist_tool_specs();
+    let specs = registered_tool_specs();
 
     // The removed legacy edit tools (`replace_in_file` and friends) are no
     // longer known tools, so they have no public ToolSpec/output schema.
@@ -2693,92 +2130,6 @@ fn cleanup_and_compatibility_write_output_schemas_do_not_advertise_broad_exfiltr
             );
         }
     }
-}
-
-#[test]
-fn computer_recovery_output_schemas_use_canonical_action_shapes() {
-    let specs = registered_tool_specs();
-    for spec in specs.iter().filter(|spec| {
-        crate::lookup_tool_definition(&spec.name)
-            .is_some_and(|d| d.category == crate::TOOL_CATEGORY_COMPUTER)
-    }) {
-        let props = spec.output_schema["properties"]["output"]["properties"]
-            .as_object()
-            .unwrap_or_else(|| panic!("{} output properties", spec.name));
-        assert!(
-            !props.contains_key("recovery_tool"),
-            "{} still declares legacy recovery_tool",
-            spec.name
-        );
-        assert!(
-            props.contains_key("suggested_call"),
-            "{} suggested_call",
-            spec.name
-        );
-        assert!(
-            props.contains_key("reconcile_with"),
-            "{} reconcile_with",
-            spec.name
-        );
-    }
-
-    let suggested = output_schema_property(&specs, "control_computer", "suggested_call");
-    let variants = suggested["oneOf"]
-        .as_array()
-        .expect("Computer suggested_call oneOf");
-    for (action, required) in [
-        ("windows", vec!["action", "client_id"]),
-        ("applications", vec!["action", "client_id"]),
-        ("displays", vec!["action", "client_id"]),
-        (
-            "snapshot_display",
-            vec!["action", "client_id", "display_id"],
-        ),
-    ] {
-        let variant = variants
-            .iter()
-            .find(|variant| {
-                variant["properties"]["tool"]["const"] == "observe_computer"
-                    && variant["properties"]["arguments"]["properties"]["action"]["const"] == action
-            })
-            .unwrap_or_else(|| panic!("missing Computer recovery action {action}"));
-        assert_eq!(
-            variant["properties"]["arguments"]["required"],
-            serde_json::json!(required)
-        );
-        assert_eq!(
-            variant["properties"]["arguments"]["additionalProperties"],
-            false
-        );
-    }
-    assert!(variants.iter().any(|variant| {
-        variant["properties"]["tool"]["const"] == "read_project_artifact_metadata"
-    }));
-
-    let schema = output_schema_for_tool("observe_computer");
-    let canonical_recovery = json!({
-        "success": false,
-        "output": {
-            "suggested_call": {
-                "follow_up_kind": "fallback_recovery",
-                "tool": "observe_computer",
-                "arguments": {"action": "windows", "client_id": "special"}
-            }
-        },
-        "error": "reobserve"
-    });
-    test_support::validate_schema_instance(&canonical_recovery, &schema).unwrap();
-    let mut duplicate_kind = canonical_recovery.clone();
-    duplicate_kind["output"]["recovery_kind"] = json!("reobserve");
-    assert!(test_support::validate_schema_instance(&duplicate_kind, &schema).is_err());
-
-    let mut legacy = canonical_recovery.clone();
-    legacy["output"]["recovery_tool"] = json!("computer_list_windows");
-    assert!(test_support::validate_schema_instance(&legacy, &schema).is_err());
-
-    let mut duplicate_recovery_shape = canonical_recovery;
-    duplicate_recovery_shape["output"]["reconcile_with"] = json!("observe_computer");
-    assert!(test_support::validate_schema_instance(&duplicate_recovery_shape, &schema).is_err());
 }
 
 #[test]
@@ -2890,14 +2241,14 @@ fn model_visible_output_schemas_admit_bounded_passive_job_attention() {
     let attention = json!({
         "items": [{
             "job_id": "wc_job_schema",
-            "tool": "cargo_test",
+            "tool": "run_process",
             "status": "completed",
             "state": "terminal",
             "outcome": "passed",
             "exit_code": 0,
             "command_ok": true,
             "validation": {
-                "tool": "cargo_test",
+                "tool": "run_process",
                 "kind": "test",
                 "state": "completed",
                 "passed": null,
@@ -2924,36 +2275,30 @@ fn model_visible_output_schemas_admit_bounded_passive_job_attention() {
         );
     }
 
-    let cargo_check = spec_named(&specs, "cargo_check");
-    let field = cargo_check.output_schema["properties"]["output"]["properties"]
+    let run_process = spec_named(&specs, "run_process");
+    let field = run_process.output_schema["properties"]["output"]["properties"]
         .get("job_attention")
-        .expect("cargo_check must declare passive job_attention");
+        .expect("run_process must declare passive job_attention");
     test_support::validate_schema_instance(&attention, field)
-        .expect("cargo_check passive job_attention shape must validate");
-    let pending = json!({
-        "success": true,
-        "output": {
-            "execution_state": "pending",
-            "continuation": {
-                "follow_up_kind": "fallback_recovery",
-                "tool": "observe_jobs",
-                "arguments": {
-                    "items": [{"job_id": "wc_job_pending", "after_observation_token": "wj3_AAAAAAAAAAAAAAAAAAAAAA.1.0.0"}],
-                    "wait_secs": 5,
-                    "wake_on": "terminal"
-                }
-            },
-            "job_attention": attention
-        },
-        "error": null
-    });
-    test_support::validate_schema_instance(&pending, &cargo_check.output_schema)
-        .expect("strict cargo_check output must admit the generic passive sidecar");
+        .expect("run_process passive job_attention shape must validate");
+    let mut pending = structured_execution_output(
+        "run_process",
+        "running",
+        true,
+        false,
+        true,
+        false,
+        Some("wc_job_pending"),
+        Some("running"),
+    );
+    pending["output"]["job_attention"] = attention;
+    test_support::validate_schema_instance(&pending, &run_process.output_schema)
+        .expect("strict run_process output must admit the generic passive sidecar");
 }
 
 #[test]
 fn passive_failure_diagnostics_schema_rejects_overflow_and_private_fields() {
-    let schema = output_schema_for_tool("cargo_check");
+    let schema = output_schema_for_tool("run_process");
     let field = &schema["properties"]["output"]["properties"]["job_attention"]["properties"]
         ["items"]["items"]["properties"]["validation"]["properties"]["diagnostics"];
     let safe = json!({"available": true, "diagnostic_count": 1,
@@ -3009,7 +2354,7 @@ fn model_facing_output_schemas_do_not_publish_recorder_only_telemetry() {
         }
     }
 
-    for tool in ["read_files", "search_project_texts", "cargo_check"] {
+    for tool in ["read_files", "search_project_texts", "run_process"] {
         let fields = output_schema_field_names(spec_named(&specs, tool));
         assert!(
             !fields.contains("session_id"),
@@ -3017,8 +2362,7 @@ fn model_facing_output_schemas_do_not_publish_recorder_only_telemetry() {
         );
     }
 
-    let specialist_specs = exact_manifest_specialist_tool_specs();
-    let patch_fields = output_schema_field_names(spec_named(&specialist_specs, "apply_patch"));
+    let patch_fields = output_schema_field_names(spec_named(&specs, "apply_patch"));
     assert!(
         !patch_fields.contains("session_id"),
         "apply_patch still publishes synthetic recorder session_id"
@@ -3219,17 +2563,6 @@ fn finish_coding_task_output_schema_describes_ledger_validation_summary() {
     assert_permission_summary_schema_fields(&output_props["permissions"]);
     assert_job_lifecycle_summary_schema_fields(&output_props["jobs"]);
     assert_review_evidence_schema_fields(&output_props["review_evidence"]);
-    let nested_show_changes = &output_props["changes"]["properties"]["read_workspace_changes"];
-    let nested_recovery =
-        &nested_show_changes["properties"]["diff_review_handoff"]["properties"]["next_call"];
-    assert_eq!(
-        nested_recovery["properties"]["tool"]["const"], "read_git_diff_hunks",
-        "finish_coding_task must formally expose nested read_workspace_changes recovery"
-    );
-    assert_eq!(
-        nested_recovery["properties"]["arguments"]["additionalProperties"],
-        false
-    );
     let description = schema["properties"]["output"]["properties"]["validation"]["description"]
         .as_str()
         .unwrap();
@@ -3598,582 +2931,11 @@ fn run_skill_resource_success_requires_provenance_and_keeps_lifecycle_constraint
 }
 
 #[test]
-fn node_project_check_success_schema_preserves_unproven_counts_and_native_identity() {
-    let specs = registered_tool_specs();
-    let schema = &spec_named(&specs, "project_validate").output_schema;
-    let rich = json!({
-        "success": true, "error": null,
-        "output": {
-            "source_state":{"freshness":"unproven","observed_mutation_fence":"unknown"},
-            "backend":"node", "action":"check", "adapter":"node:script:check",
-            "validation_target_id":"target:0123456789abcdef01234567",
-            "warnings_count":null, "errors_count":null,
-            "diagnostics":{
-                "available":false,
-                "parser":"structured_validation_parser",
-                "reason":"project script has no trusted structured diagnostics",
-                "diagnostic_count":null,
-                "diagnostics":[],
-                "returned_diagnostic_count":0,
-                "diagnostics_truncated":false,
-                "invalid_diagnostics_omitted":0,
-                "failed_test_details":[],
-                "failed_test_details_truncated":false,
-                "truncated":false
-            }
-        }
-    });
-    test_support::validate_schema_instance(&rich, schema).unwrap();
-    let mut fake_count = rich.clone();
-    fake_count["output"]["warnings_count"] = json!(0);
-    assert!(test_support::validate_schema_instance(&fake_count, schema).is_err());
-    let mut fake_tests = rich.clone();
-    fake_tests["output"]["tests_run_count"] = json!(12);
-    assert!(test_support::validate_schema_instance(&fake_tests, schema).is_err());
-    let mut forged_parser = rich.clone();
-    forged_parser["output"]["diagnostics"]["parser"] = json!("node_script_exit_status_v1");
-    assert!(test_support::validate_schema_instance(&forged_parser, schema).is_err());
-
-    let compact = json!({
-        "success":true, "error":null,
-        "output":{
-            "source_state":{"freshness":"unproven","observed_mutation_fence":"uncrossed"},
-            "adapter":"node:script:check",
-            "validation_target_id":"target:0123456789abcdef01234567"
-        }
-    });
-    test_support::validate_schema_instance(&compact, schema).unwrap();
-    let mut invalid = compact;
-    invalid["output"]["tests_run_count"] = json!(3);
-    assert!(test_support::validate_schema_instance(&invalid, schema).is_err());
-}
-
-#[test]
-fn node_project_check_unavailable_responses_keep_project_validate_schema_closed() {
-    let specs = registered_tool_specs();
-    let schema = &spec_named(&specs, "project_validate").output_schema;
-    for failure_kind in [
-        "validation_manifest_invalid",
-        "validation_check_unavailable",
-        "validation_scope_unsupported",
-        "validation_action_unsupported",
-        "dependency_policy_unsupported",
-    ] {
-        let output = json!({
-            "success": false,
-            "output": {
-                "execution_source": "project_validate",
-                "execution_state": "not_started",
-                "command_started": false,
-                "command_completed": false,
-                "failure_kind": failure_kind,
-                "detected_backend": "node"
-            },
-            "error": "Project validation unavailable"
-        });
-        test_support::validate_schema_instance(&output, schema)
-            .unwrap_or_else(|e| panic!("{failure_kind}: {e}"));
-    }
-    let invalid = json!({
-        "success": false,
-        "output": {
-            "execution_state": "not_started",
-            "command_started": true,
-            "command_completed": false,
-            "failure_kind": "validation_manifest_invalid",
-            "detected_backend": "node"
-        },
-        "error": "invalid lifecycle"
-    });
-    assert!(test_support::validate_schema_instance(&invalid, schema).is_err());
-}
-
-#[test]
-fn project_validate_schema_admits_canonical_planning_and_replan_failures() {
-    let specs = registered_tool_specs();
-    let schema = &spec_named(&specs, "project_validate").output_schema;
-    for failure_kind in [
-        "unknown_project",
-        "invalid_project_path",
-        "validation_recipe_not_found",
-        "validation_recipe_mismatch",
-        "validation_recipe_ambiguous",
-        "validation_manifest_invalid",
-        "validation_adapter_unavailable",
-        "validation_scope_invalid",
-        "validation_scope_unsupported",
-        "validation_scope_unavailable",
-        "validation_action_unsupported",
-        "dependency_policy_unsupported",
-        "dependency_resolution_policy_unsupported",
-        "test_filter_unsupported",
-        "validation_check_unavailable",
-    ] {
-        let result = json!({
-            "success": false,
-            "output": {
-                "execution_state": "not_started",
-                "command_started": false,
-                "command_completed": false,
-                "failure_kind": failure_kind,
-                "detected_backend": "python"
-            },
-            "error": "project validation planning unavailable"
-        });
-        test_support::validate_schema_instance(&result, schema).unwrap_or_else(|error| {
-            panic!("project_validate schema must admit planning failure {failure_kind}: {error}")
-        });
-    }
-
-    for failure_kind in [
-        "validation_plan_stale",
-        "validation_tool_unavailable",
-        "validation_unavailable",
-    ] {
-        let result = json!({
-            "success": false,
-            "output": {
-                "project": "agent:special:demo",
-                "command_summary": "python -I -B -m ruff check",
-                "cwd": ".",
-                "execution_state": "not_started",
-                "exit_code": null,
-                "duration_ms": null,
-                "stdout_tail": "",
-                "stderr_tail": "",
-                "stdout_lines": 0,
-                "stderr_lines": 0,
-                "stdout_truncated": false,
-                "stderr_truncated": false,
-                "promoted_to_job": false,
-                "terminal": true,
-                "command_started": false,
-                "command_completed": false,
-                "passed": false,
-                "effective_timeout_secs": 60,
-                "sync_wait_secs": 5,
-                "failure_kind": failure_kind
-            },
-            "error": "project validation did not start"
-        });
-        test_support::validate_schema_instance(&result, schema).unwrap_or_else(|error| {
-            panic!("project_validate schema must admit fenced failure {failure_kind}: {error}")
-        });
-    }
-}
-
-#[test]
-fn browser_observation_schema_accepts_canonical_runner_output_and_rejects_private_ids() {
-    let observe = crate::output_schema_for_tool("observe_browser");
-    let act = crate::output_schema_for_tool("control_browser");
-    let observe_ok = |output: Value| {
-        test_support::validate_schema_instance(
-            &json!({"success": true, "output": output, "error": null}),
-            &observe,
-        )
-    };
-    let act_ok = |output: Value| {
-        test_support::validate_schema_instance(
-            &json!({"success": true, "output": output, "error": null}),
-            &act,
-        )
-    };
-
-    let snapshot = json!({
-        "execution_state": "completed",
-        "state_changed": false,
-        "browser_id": "browser_abcdefghijklmnop",
-        "page_id": "page_abcdefghijklmnop",
-        "snapshot_generation": 4,
-        "snapshot_mode": "interactive",
-        "auto_compacted": true,
-        "max_nodes": 256,
-        "max_depth": 32,
-        "node_count": 3,
-        "truncated": false,
-        "nodes": [
-            {
-                "role": "combobox",
-                "name": "Fruit",
-                "description": "Choose one",
-                "required": true,
-                "disabled": false,
-                "element_id": "element_abcdefghijklmnop",
-                "actions": ["select_option"],
-                "actionable": true
-            },
-            {
-                "role": "option",
-                "name": "Apple",
-                "value": "a",
-                "group_id": "group_1",
-                "group_role": "combobox",
-                "group_label": "Fruit",
-                "selected": true,
-                "disabled": false,
-                "actionable": false
-            },
-            {
-                "role": "checkbox",
-                "name": "Agree",
-                "checked": "true",
-                "read_only": true,
-                "disabled": false,
-                "element_id": "element_bbcdefghijklmnop",
-                "actions": ["click"],
-                "actionable": true
-            }
-        ]
-    });
-    observe_ok(snapshot.clone()).expect("canonical compact snapshot");
-
-    let diagnostics = json!({
-        "execution_state": "completed",
-        "state_changed": false,
-        "cursor": 5,
-        "since_cursor": 3,
-        "delta_truncated": false,
-        "new_console_errors": 1,
-        "new_console_warnings": 0,
-        "new_failed_requests": 0,
-        "new_4xx": 1,
-        "new_5xx": 0,
-        "console_retained": 1,
-        "console_count": 1,
-        "console_truncated": false,
-        "console": [{"level": "error", "text": "boom", "source": null, "timestamp": 1.0}],
-        "network_retained": 1,
-        "network_count": 1,
-        "network_truncated": false,
-        "network": [{
-            "method": "GET",
-            "url": "https://example.test/api",
-            "resource_type": "Fetch",
-            "status": 404,
-            "failed_reason": null,
-            "timestamp": 2.0
-        }]
-    });
-    observe_ok(diagnostics).expect("canonical diagnostics delta");
-
-    let console = json!({
-        "execution_state": "completed",
-        "state_changed": false,
-        "cursor": 3,
-        "retained_count": 1,
-        "count": 1,
-        "truncated": false,
-        "entries": [{"level": "warning", "text": "warn", "source": null, "timestamp": 1.0}]
-    });
-    observe_ok(console).expect("canonical console observation");
-
-    let effect = json!({
-        "execution_state": "completed",
-        "state_changed": true,
-        "stability": {
-            "stable": false,
-            "waited_ms": 250,
-            "reason": "dom_quiet_with_long_lived_network"
-        }
-    });
-    act_ok(effect.clone()).expect("canonical effect stability");
-
-    let mut leaked_target = snapshot.clone();
-    leaked_target["target_id"] = json!("private-cdp-target");
-    assert!(observe_ok(leaked_target).is_err());
-    let mut leaked_backend = snapshot;
-    leaked_backend["nodes"][1]["backend_node_id"] = json!(11);
-    assert!(observe_ok(leaked_backend).is_err());
-    let mut unknown_action = json!({
-        "execution_state": "completed",
-        "state_changed": false,
-        "browser_id": "browser_abcdefghijklmnop",
-        "page_id": "page_abcdefghijklmnop",
-        "snapshot_generation": 1,
-        "node_count": 1,
-        "truncated": false,
-        "nodes": [{
-            "role": "button",
-            "actions": ["spinbutton"],
-            "actionable": true
-        }]
-    });
-    assert!(observe_ok(unknown_action.clone()).is_err());
-    unknown_action["nodes"][0]["actions"] = json!(["click"]);
-    observe_ok(unknown_action).expect("known click action");
-    let mut leaked_endpoint = effect;
-    leaked_endpoint["debug_endpoint"] = json!("ws://127.0.0.1/devtools");
-    assert!(act_ok(leaked_endpoint).is_err());
-}
-
-#[test]
-fn observe_browser_surface_geometry_is_not_capped_by_screenshot_dimensions() {
-    let observe = crate::output_schema_for_tool("observe_browser");
-    let admit = |output: Value| {
-        test_support::validate_schema_instance(
-            &json!({"success": true, "output": output, "error": null}),
-            &observe,
-        )
-    };
-    let screenshot = |width: u64, height: u64| {
-        json!({
-            "execution_state": "completed",
-            "state_changed": false,
-            "browser_id": "browser_abcdefghijklmnop",
-            "page_id": "page_abcdefghijklmnop",
-            "content_base64": "iVBORw0KGgo=",
-            "mime_type": "image/png",
-            "width": width,
-            "height": height,
-            "file_bytes": 8,
-            "sha256": "a".repeat(64)
-        })
-    };
-
-    admit(screenshot(4096, 1440)).expect("screenshot at the encoded-image bound must stay valid");
-    let oversized_screenshot = admit(screenshot(4097, 1440));
-    assert!(
-        oversized_screenshot.as_ref().is_err_and(|error| {
-            error.contains("$.output.width") && error.contains("above maximum")
-        }),
-        "screenshot width 4097 must stay outside the encoded-image contract, got {oversized_screenshot:?}"
-    );
-    let zero_screenshot = admit(screenshot(0, 1440));
-    assert!(
-        zero_screenshot
-            .as_ref()
-            .is_err_and(|error| error.contains("$.output.width") && error.contains("below minimum")),
-        "screenshot width 0 must stay outside the encoded-image contract, got {zero_screenshot:?}"
-    );
-
-    let surface = json!({
-        "execution_state": "completed",
-        "state_changed": false,
-        "surface_id": "surface_abcdefghijklmnop",
-        "application": "Browser",
-        "title": "Wide window",
-        "width": 5120,
-        "height": 1440,
-        "focused": null,
-        "active": true
-    });
-    admit(surface.clone())
-        .expect("observe_browser surface width is native window geometry and must accept 5120");
-    let mut minimized_surface = surface.clone();
-    minimized_surface["minimized"] = json!(true);
-    minimized_surface["focused"] = json!(false);
-    minimized_surface["active"] = json!(false);
-    admit(minimized_surface.clone()).expect("minimized native window metadata is accepted");
-    minimized_surface["minimized"] = json!("yes");
-    assert!(admit(minimized_surface).is_err());
-    let mut tall_surface = surface.clone();
-    tall_surface["width"] = json!(1440);
-    tall_surface["height"] = json!(4320);
-    admit(tall_surface).expect("surface height above 4096 is window geometry, not a screenshot");
-    let mut surface_floor = surface.clone();
-    surface_floor["width"] = json!(0);
-    let zero_surface = admit(surface_floor);
-    assert!(
-        zero_surface
-            .as_ref()
-            .is_err_and(|error| error.contains("$.output.width") && error.contains("below minimum")),
-        "surface width 0 is not emitted and stays below the published floor, got {zero_surface:?}"
-    );
-    let mut leaked = surface.clone();
-    leaked["process_id"] = json!(4242);
-    assert!(
-        admit(leaked).is_err(),
-        "surface observation must stay closed"
-    );
-
-    // Mirrors adapt_native_image_output_schema_for_mcp: it renames content_base64
-    // and does not rewrite allOf. The screenshot cap has to follow mime_type.
-    let mut mcp_schema = observe;
-    {
-        let properties = mcp_schema
-            .pointer_mut("/properties/output/properties")
-            .and_then(Value::as_object_mut)
-            .expect("observe_browser output properties");
-        properties.remove("content_base64");
-        properties.insert(
-            "content_delivery".to_string(),
-            json!({"type": "string", "const": "mcp_image"}),
-        );
-    }
-    let admit_mcp = |output: Value| {
-        test_support::validate_schema_instance(
-            &json!({"success": true, "output": output, "error": null}),
-            &mcp_schema,
-        )
-    };
-    admit_mcp(surface).expect("MCP surface geometry must keep the uncapped window size");
-    let mut mcp_screenshot = screenshot(4097, 1440);
-    mcp_screenshot
-        .as_object_mut()
-        .expect("screenshot object")
-        .remove("content_base64");
-    mcp_screenshot["content_delivery"] = json!("mcp_image");
-    let oversized_mcp = admit_mcp(mcp_screenshot);
-    assert!(
-        oversized_mcp.as_ref().is_err_and(|error| {
-            error.contains("$.output.width") && error.contains("above maximum")
-        }),
-        "MCP screenshot width 4097 must stay capped after the image-field rename, got {oversized_mcp:?}"
-    );
-}
-
-#[test]
-fn browser_batch_schema_is_closed_bounded_and_reports_partial_certainty() {
-    let schema = crate::input_schema_for_tool("control_browser");
-    let request = json!({
-        "action": "batch", "client_id": "mini",
-        "browser_id": "browser_abcdefghijklmnop", "page_id": "page_abcdefghijklmnop",
-        "operations": [
-            {"action": "input_text", "element_id": "element_abcdefghijklmnop", "text": "Alice"},
-            {"action": "select_option", "element_id": "element_abcdefghijklmnop", "option": "Bachelor"},
-            {"action": "set_value", "element_id": "element_abcdefghijklmnop", "value": "2027-06"},
-            {"action": "click", "element_id": "element_abcdefghijklmnop"},
-            {"action": "upload_file", "element_id": "element_abcdefghijklmnop", "project": "agent:mini:resume", "path": "resume.pdf"}
-        ]
-    });
-    test_support::validate_schema_instance(&request, &schema).unwrap();
-    let call: crate::tool_call::BrowserActToolCall =
-        serde_json::from_value(request.clone()).unwrap();
-    assert_eq!(call.action_name(), "batch");
-    for field in [
-        "page_id",
-        "browser_id",
-        "selector",
-        "xpath",
-        "backend_node_id",
-        "script",
-        "method",
-    ] {
-        let mut invalid = request.clone();
-        invalid["operations"][0][field] = json!("forbidden");
-        assert!(
-            test_support::validate_schema_instance(&invalid, &schema).is_err(),
-            "{field}"
-        );
-        assert!(serde_json::from_value::<crate::tool_call::BrowserActToolCall>(invalid).is_err());
-    }
-    for operations in [
-        vec![],
-        vec![request["operations"][0].clone(); 33],
-        vec![json!({"action": "navigate", "url": "https://example.test"})],
-    ] {
-        let mut invalid = request.clone();
-        invalid["operations"] = json!(operations);
-        assert!(test_support::validate_schema_instance(&invalid, &schema).is_err());
-    }
-    let output = crate::output_schema_for_tool("control_browser");
-    for (state, stopped_state, remaining) in [
-        ("completed", "not_started", 2),
-        ("outcome_unknown", "outcome_unknown", 1),
-        ("completed", "completed", 2),
-    ] {
-        test_support::validate_schema_instance(
-            &json!({"success": false, "error": "stopped", "output": {
-                "execution_state": state, "state_changed": true, "requested_count": 3,
-                "completed_count": 1, "stopped_at_index": 1, "remaining_count": remaining,
-                "stopped_execution_state": stopped_state, "needs_snapshot": true
-            }}),
-            &output,
-        )
-        .unwrap();
-    }
-}
-
-#[test]
-fn browser_complex_control_schema_has_bounded_semantics_and_no_raw_escape_hatch() {
-    let schema = crate::input_schema_for_tool("control_browser");
-    for operation in [
-        json!({"action": "select_choice", "element_id": "element_abcdefghijklmnop", "choice_path": ["硕士"]}),
-        json!({"action": "select_choice", "element_id": "element_abcdefghijklmnop", "choice_path": ["四川省", "成都市", "武侯区"]}),
-        json!({"action": "set_date", "element_id": "element_abcdefghijklmnop", "value": "2027-06"}),
-        json!({"action": "set_date", "element_id": "element_abcdefghijklmnop", "value": "2027-06-30"}),
-    ] {
-        let mut single = operation.clone();
-        single["client_id"] = json!("mini");
-        single["browser_id"] = json!("browser_abcdefghijklmnop");
-        single["page_id"] = json!("page_abcdefghijklmnop");
-        test_support::validate_schema_instance(&single, &schema).unwrap();
-        let parsed: crate::tool_call::BrowserActToolCall =
-            serde_json::from_value(single.clone()).unwrap();
-        assert_eq!(parsed.action_name(), operation["action"].as_str().unwrap());
-        let batch = json!({"action": "batch", "client_id": "mini",
-            "browser_id": "browser_abcdefghijklmnop", "page_id": "page_abcdefghijklmnop",
-            "operations": [operation.clone()]});
-        test_support::validate_schema_instance(&batch, &schema).unwrap();
-        for field in ["selector", "script", "method", "backend_node_id"] {
-            let mut invalid = single.clone();
-            invalid[field] = json!("forbidden");
-            assert!(test_support::validate_schema_instance(&invalid, &schema).is_err());
-            assert!(
-                serde_json::from_value::<crate::tool_call::BrowserActToolCall>(invalid).is_err()
-            );
-        }
-    }
-    for path in [
-        json!([]),
-        json!(vec!["a"; 5]),
-        json!([""]),
-        json!(["x".repeat(4097)]),
-    ] {
-        let invalid = json!({"action": "batch", "client_id": "mini",
-            "browser_id": "browser_abcdefghijklmnop", "page_id": "page_abcdefghijklmnop",
-            "operations": [{"action":"select_choice","element_id":"element_abcdefghijklmnop","choice_path":path}]});
-        assert!(test_support::validate_schema_instance(&invalid, &schema).is_err());
-    }
-    for value in [
-        "2027",
-        "June 2027",
-        "2027/06/30",
-        "2027-6-30",
-        "2027-06-30T00:00",
-    ] {
-        let invalid = json!({"action":"set_date","client_id":"mini",
-            "browser_id":"browser_abcdefghijklmnop","page_id":"page_abcdefghijklmnop",
-            "element_id":"element_abcdefghijklmnop","value":value});
-        assert!(test_support::validate_schema_instance(&invalid, &schema).is_err());
-    }
-}
-
-#[test]
-fn structured_validation_definitions_receive_the_validation_output_family() {
-    let mut count = 0;
-    for definition in tool_definitions().filter(|definition| {
-        definition
-            .execution
-            .is_some_and(|execution| execution.form == ToolExecutionForm::StructuredValidation)
-    }) {
-        count += 1;
-        let schema = output_schema_for_tool(definition.name);
-        let properties = schema["properties"]["output"]["properties"]
-            .as_object()
-            .unwrap_or_else(|| panic!("{} validation output properties", definition.name));
-        for field in [
-            "source_state",
-            "execution_state",
-            "failure_kind",
-            "continuation",
-        ] {
-            assert!(
-                properties.contains_key(field),
-                "{} missing {field}",
-                definition.name
-            );
-        }
-    }
-    assert!(count > 0);
-}
-
-#[test]
 fn passive_success_schema_keeps_source_truth_and_distinguishes_rich_failures() {
-    let schema = output_schema_for_tool("cargo_check");
+    let schema = output_schema_for_tool("run_process");
     let field = &schema["properties"]["output"]["properties"]["job_attention"];
     let compact = json!({"items":[{
-        "job_id":"wc_job_success", "tool":"cargo_test", "outcome":"passed",
+        "job_id":"wc_job_success", "tool":"run_process", "outcome":"passed",
         "validation":{"kind":"test", "tests_run_count":3, "zero_tests_run":false,
             "source_state":{"freshness":"unproven","observed_mutation_fence":"uncrossed"}}
     }]});
@@ -4196,21 +2958,6 @@ fn passive_success_schema_keeps_source_truth_and_distinguishes_rich_failures() {
         let mut failure = compact.clone();
         failure["items"][0]["outcome"] = json!(outcome);
         assert!(test_support::validate_schema_instance(&failure, field).is_err());
-    }
-}
-
-#[test]
-fn structured_validation_sparse_assertion_never_weakens_rejection_or_uncertainty() {
-    let schema = registry::output_schema_for_tool("cargo_test");
-    for output in [
-        serde_json::json!({"command_started":false,"command_completed":false,"failure_kind":"capability_unavailable"}),
-        serde_json::json!({"execution_state":"outcome_unknown","command_started":true,"command_completed":false,"terminal":false,"failure_kind":"outcome_unknown"}),
-    ] {
-        let mut wire =
-            serde_json::json!({"success":false,"error":"validation unavailable","output":output});
-        test_support::validate_schema_instance(&wire, &schema).unwrap();
-        wire["output"]["test_count_assertion"] = serde_json::json!({"minimum_tests":1});
-        assert!(test_support::validate_schema_instance(&wire, &schema).is_err());
     }
 }
 
@@ -4417,26 +3164,4 @@ fn job_metadata_schema_accepts_runtime_structured_execution_values() {
     accept(project_build);
     accept(run_skill_resource);
     accept(python);
-}
-
-#[test]
-fn detached_replay_execution_schema_accepts_retained_terminal_states() {
-    let schema = output_schema_for_tool("run_detached_process");
-    let execution = &schema["properties"]["output"]["properties"]["execution_state"];
-    for valid in [
-        "pending",
-        "not_started",
-        "outcome_unknown",
-        "timed_out",
-        "completed",
-    ] {
-        test_support::validate_schema_instance(&json!(valid), execution)
-            .unwrap_or_else(|error| panic!("{valid} rejected: {error}"));
-    }
-    for invalid in ["running", "unknown"] {
-        assert!(
-            test_support::validate_schema_instance(&json!(invalid), execution).is_err(),
-            "{invalid} must not expand the closed detached execution vocabulary"
-        );
-    }
 }

@@ -8,34 +8,21 @@
 mod agent_tasks;
 mod agent_waits;
 mod artifacts;
-mod browser;
-#[cfg(feature = "workspace-checkpoints")]
-mod checkpoints;
-#[cfg(feature = "experimental-code-mode")]
-mod code_mode;
-mod coding_agents;
 mod communication;
-mod computer;
 mod diagnostics;
 mod discovery;
-mod documents;
-mod docx;
 mod edits;
 mod files;
 mod git;
 mod goals;
 mod hygiene;
 mod jobs;
-mod lsp;
 mod memory;
 mod patches;
-mod plugins;
 mod resource_references;
 mod runner_config;
 mod sessions;
 mod skills;
-mod ssh_resources;
-mod testing;
 
 use super::metadata::{
     metadata as make_tool_metadata, ToolApprovalPolicy, ToolAuthorityPolicy, ToolEffect,
@@ -500,19 +487,7 @@ impl ToolAuditResultField {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolAuditSemanticResultPolicy {
-    /// Project heterogeneous Computer observation results into the same sparse,
-    /// privacy-preserving metadata retained by the pre-gateway read tools.
-    BrowserObservation,
-    BrowserControl,
-    ComputerObservation,
-    /// Project heterogeneous Computer control results into the sparse lifecycle
-    /// metadata retained by the pre-gateway effect tools.
-    ComputerControl,
-    /// Summarize coding-agent event kinds and body byte counts without retaining
-    /// any event body or provider message content.
-    CodingAgentObservation,
-}
+pub enum ToolAuditSemanticResultPolicy {}
 
 impl ToolAuditPolicy {
     /// Existing audit-safe behavior for tools without a narrower result
@@ -1400,7 +1375,6 @@ pub fn tool_definitions() -> impl Iterator<Item = &'static ToolDefinition> {
 const TOOL_DEFINITION_GROUPS: &[&[ToolDefinition]] = &[
     TOOL_DEFINITION_HEAD,
     sessions::DEFINITIONS,
-    documents::DEFINITIONS,
     communication::DEFINITIONS,
     goals::DEFINITIONS,
     agent_tasks::DEFINITIONS,
@@ -1408,31 +1382,19 @@ const TOOL_DEFINITION_GROUPS: &[&[ToolDefinition]] = &[
     memory::DEFINITIONS,
     skills::DEFINITIONS,
     hygiene::DEFINITIONS,
-    #[cfg(feature = "workspace-checkpoints")]
-    checkpoints::DEFINITIONS,
-    coding_agents::DEFINITIONS,
-    #[cfg(feature = "experimental-code-mode")]
-    code_mode::DEFINITIONS,
-    browser::DEFINITIONS,
-    computer::DEFINITIONS,
     diagnostics::DEFINITIONS,
     discovery::DEFINITIONS,
     resource_references::DEFINITIONS,
     runner_config::DEFINITIONS,
-    ssh_resources::DEFINITIONS,
-    plugins::DEFINITIONS,
     jobs::EXECUTION_DEFINITIONS,
     files::SEARCH_DEFINITIONS,
     git::SUMMARY_DEFINITIONS,
     jobs::LISTING_DEFINITIONS,
     files::READ_DEFINITIONS,
-    lsp::DEFINITIONS,
     git::DETAIL_DEFINITIONS,
-    testing::DEFINITIONS,
     patches::DEFINITIONS,
     hygiene::CLEANUP_DEFINITIONS,
     artifacts::DEFINITIONS,
-    docx::DEFINITIONS,
     edits::DEFINITIONS,
 ];
 

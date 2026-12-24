@@ -197,41 +197,8 @@ impl ToolRuntime {
                     actions["reconcile"] =
                         json!({"task_id":binding.task_id,"attempt_id":binding.attempt_id});
                 }
-                task["workbench_actions"] = actions.clone();
-                if check_runtime_tool_scope(auth, "observe_coding_agent").is_err() {
-                    continue;
-                }
-                // Reuse the authority-checked retained snapshot/Runner inventory.
-                // Homepage reads must never enqueue one blocking Observe per card.
-                let Ok(Some(snapshot)) = self
-                    .reconcile_coding_agent_run_snapshot(&binding.run_id, auth)
-                    .await
-                else {
-                    task["current_action"] = json!("Run observation unavailable; reconcile the original Attempt before further execution");
-                    continue;
-                };
-                actions["observe"] =
-                    json!({"project":binding.runtime_project_id,"run_id":binding.run_id});
-                if !snapshot.state.terminal()
-                    && binding.terminal_at_unix_ms.is_none()
-                    && binding.dispatch_state == crate::db::AgentTaskCodingRunDispatchState::Bound
-                    && check_runtime_tool_scope(auth, "cancel_coding_agent").is_ok()
-                {
-                    actions["cancel"] =
-                        json!({"project":binding.runtime_project_id,"run_id":binding.run_id});
-                }
                 task["workbench_actions"] = actions;
-                task["execution_observation"] = json!({
-                    "state": snapshot.state.as_str(),
-                    "execution_state": snapshot.execution_state.as_str(),
-                    "updated_at": snapshot.updated_at,
-                    "source": "retained_runner_inventory",
-                });
-                task["current_action"] = json!(format!(
-                    "{} · {}",
-                    snapshot.state.as_str(),
-                    snapshot.execution_state.as_str()
-                ));
+                task["current_action"] = json!("Run observation unavailable; reconcile the original Attempt before further execution");
             }
         }
         if let Some(error) = source_error {

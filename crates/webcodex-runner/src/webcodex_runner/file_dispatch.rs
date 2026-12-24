@@ -1,9 +1,5 @@
 //! Typed file-operation routing after Runner policy and target validation.
 use super::artifacts::handle_artifact_file_operation_with_store;
-#[cfg(feature = "workspace-checkpoints")]
-use super::checkpoints::handle_checkpoint_file_request;
-#[cfg(all(test, feature = "workspace-checkpoints"))]
-use super::checkpoints::is_checkpoint_request_kind;
 use super::config::RunnerPolicy;
 use super::files::{handle_basic_file_request, resolve_requested_path};
 use super::output::CommandResult;
@@ -23,10 +19,6 @@ use webcodex_core::{runner_operation::RunnerOperation, runner_protocol::RunnerRe
 
 #[cfg(test)]
 pub(crate) fn is_file_request_kind(kind: &str) -> bool {
-    #[cfg(feature = "workspace-checkpoints")]
-    if is_checkpoint_request_kind(kind) {
-        return true;
-    }
     is_basic_file_request_kind(kind)
         || is_structured_edit_request_kind(kind)
         || is_artifact_request_kind(kind)
@@ -116,20 +108,13 @@ pub(crate) fn handle_file_operation_with_artifact_store(
             start,
             artifact_store_root,
         ),
-        #[cfg(feature = "workspace-checkpoints")]
-        RunnerFileOperation::CheckpointCreate(_) | RunnerFileOperation::CheckpointRestore(_) => {
-            handle_checkpoint_file_request(operation, &resolved, start)
-        }
-        #[cfg(not(feature = "workspace-checkpoints"))]
         RunnerFileOperation::CheckpointCreate(_) | RunnerFileOperation::CheckpointRestore(_) => {
             CommandResult {
                 exit_code: None,
                 stdout: None,
                 stderr: None,
                 duration_ms: Some(start.elapsed().as_millis() as u64),
-                error: Some(
-                    "workspace checkpoints are unsupported in this Runner build".to_string(),
-                ),
+                error: Some("operation_removed_in_zxcz_runner".to_string()),
             }
         }
         RunnerFileOperation::Read(_)

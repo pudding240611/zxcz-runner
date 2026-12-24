@@ -29,8 +29,6 @@ pub enum CodingGuidanceProfile {
     #[default]
     Direct,
     HostCodeMode,
-    #[cfg(feature = "experimental-code-mode")]
-    CodeMode,
 }
 
 /// Preserve omission for transport-aware effective guidance selection while
@@ -96,21 +94,6 @@ impl GoalLifecycleInput {
             Self::Cancelled => "cancelled",
         }
     }
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-pub use webcodex_core::runtime_contract::{
-    CHECKPOINT_KIND_VALUES, CHECKPOINT_VALIDATION_STATUS_VALUES,
-};
-
-#[cfg(feature = "workspace-checkpoints")]
-pub fn is_checkpoint_kind(value: &str) -> bool {
-    CHECKPOINT_KIND_VALUES.contains(&value)
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-pub fn is_checkpoint_validation_status(value: &str) -> bool {
-    CHECKPOINT_VALIDATION_STATUS_VALUES.contains(&value)
 }
 
 // Exact edit primitives and kinds remain shared with the Runner wire contract,
@@ -399,17 +382,6 @@ impl<'de> Deserialize<'de> for ApplyFileChangeInput {
             expected_read_revision: wire.expected_read_revision,
         })
     }
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub struct CheckpointValidationInput {
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub commands: Vec<String>,
-    #[serde(default)]
-    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

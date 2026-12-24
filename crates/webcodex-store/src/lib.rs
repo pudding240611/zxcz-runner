@@ -27,10 +27,15 @@ mod history_budget;
 pub use history_budget::{HistoryReadBudget, HistoryReadDiagnostics};
 
 mod external_observations;
+mod execution_admissions;
 #[cfg(test)]
 mod external_observations_tests;
 mod optional_projection;
 mod store_primitives;
+pub use execution_admissions::{
+    AdmitExecutionRejection, ExistingExecutionAdmission, FenceExecutionRequestItemOutcome,
+    FenceExecutionRequestsOutcome, MAX_RETAINED_EXECUTION_ADMISSIONS,
+};
 pub use external_observations::{
     ExternalObservation, ExternalObservationError, MAX_EXTERNAL_OBSERVATIONS_PER_SESSION,
 };

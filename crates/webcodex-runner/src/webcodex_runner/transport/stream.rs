@@ -459,20 +459,10 @@ where
             "webcodex-runner stream disconnected with active jobs; reconnecting without waiting"
         );
     }
-    if !shutdown_requested && transport == StreamTransport::Quic {
-        runtime
-            .persistent_shells
-            .close_all("runner_transport_disconnected");
-    }
     drop(sink);
     drop(out_tx);
     let writer = (!writer_observed).then_some(writer_task);
     stream.finish(shutdown_requested, writer).await;
-    if !shutdown_requested && transport == StreamTransport::WebSocket {
-        runtime
-            .persistent_shells
-            .close_all("runner_transport_disconnected");
-    }
     if !shutdown_requested {
         observe_runner_stream_disconnect(transport);
     }

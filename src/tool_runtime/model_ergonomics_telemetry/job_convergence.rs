@@ -8,9 +8,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 const MAX_EVENTS: usize = webcodex_runner_registry::MAX_JOB_TELEMETRY_SNAPSHOTS;
-#[cfg(feature = "experimental-code-mode")]
-const MAX_CODE_MODE_RECEIPT_CHILDREN: usize = webcodex_code_mode::MAX_TOOL_CALLS;
-#[cfg(not(feature = "experimental-code-mode"))]
 const MAX_CODE_MODE_RECEIPT_CHILDREN: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -28,7 +28,6 @@ impl ResultProjectionRegistry {
 static BUILTIN_RESULT_PROJECTORS: ResultProjectionRegistry = ResultProjectionRegistry {
     projectors: &[
         super::waits::capture_agent_wait,
-        super::waits::capture_job_readiness,
         super::edits::capture,
         super::execution::capture,
         super::reads::capture,

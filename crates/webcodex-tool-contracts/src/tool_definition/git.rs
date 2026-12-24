@@ -1,43 +1,11 @@
 use super::RunnerCapabilityRequirement::GitOrShell;
-use super::ToolVisibility::ModelVisible;
 use super::{
-    adaptive_runtime_direct, change_summary_like, git_like, model_spec, require_all_scopes,
-    runner_project_read_def, ToolDeclaration, ToolDefinition, TOOL_CATEGORY_GIT,
+    adaptive_runtime_direct, change_summary_like, git_like, model_spec, runner_project_read_def,
+    ToolDefinition, TOOL_CATEGORY_GIT,
 };
-use crate::metadata::{
-    ToolPathHint::{None as NoPath, PathList},
-    ToolRisk::ProjectWrite,
-    JOB_RUN, PROJECT_WRITE, TOOL_PROVIDER_RUNNER,
-};
+use crate::metadata::ToolPathHint::{None as NoPath, SinglePath};
 
 pub(super) const SUMMARY_DEFINITIONS: &[ToolDefinition] = &[
-    change_summary_like(git_like(model_spec(
-        runner_project_read_def(
-            "read_git_review_summary",
-            super::ToolAuditPolicy::typed_fields(&[
-                super::ToolAuditResultField::value("project"),
-                super::ToolAuditResultField::value("scope"),
-                super::ToolAuditResultField::value("stats"),
-                super::ToolAuditResultField::value("coverage"),
-                super::ToolAuditResultField::value("truncation"),
-                super::ToolAuditResultField::value("deterministic"),
-                super::ToolAuditResultField::value("llm_summary"),
-                super::ToolAuditResultField::value("truncated"),
-                super::ToolAuditResultField::value("reason_code"),
-                super::ToolAuditResultField::array_len("signal_count", "signals"),
-                super::ToolAuditResultField::array_len("file_count", "files"),
-            ])
-            .drop_null_request_values(),
-            TOOL_CATEGORY_GIT,
-            GitOrShell,
-            NoPath,
-            super::ToolSessionEvidencePolicy::NONE
-                .review(super::ToolReviewEvidence::ReadOnlyInspection),
-        )
-        .with_composition_policy(super::ToolCompositionPolicy::Parallel)
-        .with_host_orchestration_hint(super::ToolHostOrchestrationHint::independent_parallel_read()),
-        "Summarize an exact committed Git range as bounded file/class/symbol metadata and change statistics, without returning patch bodies. Commits and the merge-base are pinned; incomplete coverage stays explicit. Ordinary review uses review_changes. Read-only.",
-    ).with_discovery_keywords(&["committed", "statistics", "summary", "commit", "range", "提交", "统计", "汇总", "范围"]))),
     adaptive_runtime_direct(
         change_summary_like(git_like(model_spec(
             runner_project_read_def(
@@ -90,34 +58,11 @@ pub(super) const SUMMARY_DEFINITIONS: &[ToolDefinition] = &[
                         .diff_review(super::ToolDiffReviewEvidence::ArgumentBool("include_diff")),
                 )
                 .with_composition_policy(super::ToolCompositionPolicy::Parallel),
-                "Read a structured workspace summary: Git branch, HEAD, staged/unstaged/untracked files and diff statistics, without a patch by default. Optional include_diff adds bounded unstaged hunks and safe untracked previews, not a complete staged patch. Protected or unverifiable tracked-file patches are omitted before capture, with explicit omitted counts and incomplete flags. Further diff review after such omissions requires explicitly selected ordinary paths in read_git_diff_hunks. Ordinary code review uses review_changes; recent Session event history is opt-in. Read-only.",
+                "Read a structured workspace summary: Git branch, HEAD, staged/unstaged/untracked files and diff statistics, without a patch by default. Optional include_diff adds bounded unstaged hunks and safe untracked previews, not a complete staged patch. Protected or unverifiable tracked-file patches are omitted before capture, with explicit omitted counts and incomplete flags. Ordinary code review uses review_changes; recent Session event history is opt-in. Read-only.",
             ).with_discovery_keywords(&["workspace", "summary", "changes", "modified", "files", "工作区", "汇总", "变动", "修改", "文件"]),
         )),
 ];
 pub(super) const DETAIL_DEFINITIONS: &[ToolDefinition] = &[
-    require_all_scopes(git_like(model_spec(
-        ToolDeclaration {
-            name: "commit_git_paths",
-            audit: super::ToolAuditPolicy::TYPED_CANONICAL.drop_null_request_values(),
-            visibility: ModelVisible,
-            category: TOOL_CATEGORY_GIT,
-            runner_capability: Some(GitOrShell),
-            provider_id: TOOL_PROVIDER_RUNNER,
-            semantic: super::ToolSemanticContract {
-                effect: super::ToolEffect::Mutate,
-                risk: ProjectWrite,
-                approval: super::ToolApprovalPolicy::Standard,
-                idempotency: super::ToolIdempotency::NonIdempotent,
-            },
-            required_scope: Some(PROJECT_WRITE),
-            requires_project: true,
-            path_hint: PathList,
-            destructive: false,
-            shell_like: false,
-            session_evidence: super::ToolSessionEvidencePolicy::NONE,
-        }.define(),
-        "Commit exactly requested changed file paths with an atomic expected_head fence and isolated temporary index; normal Git clean filters may run under job:run authority, ordinary commit hooks are bypassed so they cannot add unrelated paths, and the tool never pushes.",
-    )), &[PROJECT_WRITE, JOB_RUN]),
     git_like(model_spec(
         runner_project_read_def(
             "get_git_status",
@@ -134,40 +79,6 @@ pub(super) const DETAIL_DEFINITIONS: &[ToolDefinition] = &[
         ),
         "Read current Git dirty/staged/untracked status for one exact Project without generating a review diff; use review_changes for patch content.",
     ).with_discovery_keywords(&["check", "clean", "dirty", "working", "tree", "staged", "unstaged", "untracked", "status", "changes", "工作区", "干净", "状态", "暂存", "未暂存", "变动", "修改"])),
-    change_summary_like(git_like(
-        model_spec(
-            runner_project_read_def(
-                "read_git_diff_hunks",
-                super::ToolAuditPolicy::typed_fields(&[
-                    super::ToolAuditResultField::value("project"),
-                    super::ToolAuditResultField::value("scope"),
-                    super::ToolAuditResultField::value("cached"),
-                    super::ToolAuditResultField::value("hunk_count"),
-                    super::ToolAuditResultField::value("truncated"),
-                    super::ToolAuditResultField::value("truncation_reasons"),
-                    super::ToolAuditResultField::value("has_more"),
-                    super::ToolAuditResultField::value("exit_code"),
-                    super::ToolAuditResultField::value("error_kind"),
-                    super::ToolAuditResultField::value("reason_code"),
-                    super::ToolAuditResultField::array_len("file_count", "files"),
-                ])
-                .session_input(super::ToolAuditSessionInputPolicy::OmitTopLevel(&[
-                    "continuation",
-                ])),
-                TOOL_CATEGORY_GIT,
-                GitOrShell,
-                NoPath,
-                super::ToolSessionEvidencePolicy::NONE
-                    .review(super::ToolReviewEvidence::DiffReview)
-                    .diff_review(super::ToolDiffReviewEvidence::Always),
-            )
-            .with_composition_policy(super::ToolCompositionPolicy::Parallel)
-            .with_host_orchestration_hint(
-                super::ToolHostOrchestrationHint::independent_parallel_read(),
-            ),
-            "Read bounded Git diff hunks for selected paths: cached=true selects staged changes, omission selects unstaged changes; exact base_commit+head_commit selects a committed range. Preserves source fences, bounded page/hunk continuation and safe recovery. Use review_changes for a complete net-workspace review. Read-only.",
-        ).with_discovery_keywords(&["staged", "unstaged", "diff", "patch", "hunks", "lines", "暂存", "未暂存", "差异", "补丁", "变动", "差异行"]),
-    )),
     git_like(model_spec(
         runner_project_read_def(
             "read_git_log",
@@ -187,4 +98,28 @@ pub(super) const DETAIL_DEFINITIONS: &[ToolDefinition] = &[
         ).with_composition_policy(super::ToolCompositionPolicy::Parallel),
         "Return bounded structured recent git commit history for a project. The first page resolves current HEAD to one exact 40-hex head_commit and reads that commit snapshot; later pages may supply the same head_commit so branch movement or rewrites cannot drift the traversal. When truncated and bounded forward progress is available, suggested_call is the sole parser-ready continuation and carries project, exact head_commit, effective limit, next skip, and Session identity when present. next_skip remains domain metadata only; null means the final page or the existing 10000 skip bound prevents a safe forward page. If the exact commit snapshot is no longer available, fail closed rather than falling back to current HEAD. Retained-tail or malformed source records also fail closed. Does not return commit bodies or modify the worktree.",
     )),
+    git_like(model_spec(
+        runner_project_read_def(
+            "read_git_blob",
+            super::ToolAuditPolicy::typed_fields(&[
+                super::ToolAuditResultField::value("project"),
+                super::ToolAuditResultField::value("commit"),
+                super::ToolAuditResultField::value("path"),
+                super::ToolAuditResultField::value("start_line"),
+                super::ToolAuditResultField::value("end_line"),
+                super::ToolAuditResultField::value("total_lines"),
+                super::ToolAuditResultField::value("byte_length"),
+                super::ToolAuditResultField::value("truncated"),
+            ]),
+            TOOL_CATEGORY_GIT,
+            GitOrShell,
+            SinglePath,
+            super::ToolSessionEvidencePolicy::NONE,
+        )
+        .with_composition_policy(super::ToolCompositionPolicy::Parallel)
+        .with_host_orchestration_hint(
+            super::ToolHostOrchestrationHint::independent_parallel_read(),
+        ),
+        "Read one bounded UTF-8 file from an exact Git commit snapshot (HEAD or 40/64-hex commit SHA) without modifying the worktree. Enforces project-relative path validation, sensitive-path denial, 512 KiB source size cap, binary/NUL rejection, and optional 1-based inclusive start_line/end_line and max_result_bytes slicing. Read-only.",
+    ).with_discovery_keywords(&["git", "commit", "file", "history", "snapshot", "提交", "历史", "文件", "快照"])),
 ];

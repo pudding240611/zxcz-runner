@@ -3,9 +3,10 @@
 mod terminal_snapshot;
 
 use super::support::*;
-use super::validation_handoff::{cargo_test_update, completed_progress, running_progress};
 use crate::auth::AuthContext;
-use crate::runner_protocol::{RunnerCapabilities, RunnerRequest, ShellCommandExecutionState};
+use crate::runner_protocol::{
+    RunnerCapabilities, RunnerJobUpdateRequest, RunnerRequest, ShellCommandExecutionState,
+};
 use crate::tool_runtime::kernel::{
     HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolTransport,
 };
@@ -45,43 +46,57 @@ async fn invoke(
     .expect("canonical model result")
 }
 
-async fn update(runtime: &ToolRuntime, request: &RunnerRequest, tool: &str, terminal: bool) {
-    let mut update = cargo_test_update(
+fn execution_job_update(
+    client_id: &str,
+    request_id: &str,
+    job_id: &str,
+    status: &str,
+    stdout_chunk: &str,
+    stderr_chunk: &str,
+    exit_code: Option<i32>,
+    command_execution_state: Option<ShellCommandExecutionState>,
+    finished: bool,
+) -> RunnerJobUpdateRequest {
+    RunnerJobUpdateRequest {
+        request_id: Some(request_id.to_string()),
+        stdout_chunk: (!stdout_chunk.is_empty()).then(|| stdout_chunk.to_string()),
+        stderr_chunk: (!stderr_chunk.is_empty()).then(|| stderr_chunk.to_string()),
+        exit_code,
+        duration_ms: Some(25),
+        command_execution_state,
+        ..runner_job_update(
+            client_id.to_string(),
+            "inst".to_string(),
+            job_id.to_string(),
+            status.to_string(),
+            finished,
+        )
+    }
+}
+
+async fn update(runtime: &ToolRuntime, request: &RunnerRequest, _tool: &str, terminal: bool) {
+    let update = execution_job_update(
         &request.client_id,
         &request.request_id,
         request.job_id.as_deref().unwrap(),
         if terminal { "completed" } else { "running" },
         if terminal {
-            "test result: ok. 3 passed; 0 failed; 0 ignored\n"
+            "done\n"
         } else {
             "PRIVATE_STDOUT\n"
         },
         if terminal { "" } else { "PRIVATE_STDERR\n" },
         terminal.then_some(0),
-        if terminal {
-            completed_progress()
-        } else {
-            running_progress(if tool == "cargo_check" {
-                "check"
-            } else {
-                "test"
-            })
-        },
+        terminal.then_some(ShellCommandExecutionState::Completed),
         terminal,
     );
-    if !tool.starts_with("cargo_") {
-        update.validation_progress = None;
-        update.activity = None;
-        update.command_execution_state = terminal.then_some(ShellCommandExecutionState::Completed);
-    }
     runtime.runner_registry.update_job(update).await.unwrap();
 }
 
 async fn exercise(tool: &'static str, observation_failure: bool, race: Race) {
     let client = "handoff-fixture";
     let runtime = runtime_with_agent_project(client)
-        .with_structured_execution_sync_wait(Duration::from_millis(20))
-        .with_validation_sync_wait(Duration::from_millis(20));
+        .with_structured_execution_sync_wait(Duration::from_millis(20));
     register_agent(
         &runtime,
         client,
@@ -89,10 +104,7 @@ async fn exercise(tool: &'static str, observation_failure: bool, race: Race) {
         RunnerCapabilities {
             shell: true,
             async_shell_jobs: true,
-            structured_validation_argv: true,
-            structured_cargo_test_lib: true,
             structured_process_argv: true,
-            structured_script_payload: true,
             ..Default::default()
         },
     )
@@ -103,9 +115,6 @@ async fn exercise(tool: &'static str, observation_failure: bool, race: Race) {
     let mut arguments = match tool {
         "run_shell" => json!({"command": "printf PRIVATE_COMMAND"}),
         "run_process" => json!({"executable": "printf", "args": ["PRIVATE_COMMAND"]}),
-        "run_script" => json!({"language": "sh", "script": "printf PRIVATE_COMMAND"}),
-        "cargo_check" => json!({"all_targets": false}),
-        "cargo_test" => json!({"lib": true}),
         _ => unreachable!(),
     };
     arguments["project"] = json!(project);
@@ -125,10 +134,7 @@ async fn exercise(tool: &'static str, observation_failure: bool, race: Race) {
         request = wait_for_patch_agent_request(&runtime, client) => request,
     };
     assert!(
-        matches!(
-            request.kind.as_str(),
-            "start_job" | "start_process_job" | "start_script_job" | "start_validation_job"
-        ),
+        matches!(request.kind.as_str(), "start_job" | "start_process_job"),
         "{}",
         request.kind
     );
@@ -312,33 +318,22 @@ async fn run_shell_handoff_recovery_preserves_public_identity_without_redispatch
 }
 
 #[tokio::test]
-async fn typed_process_and_script_share_same_execution_recovery() {
-    for tool in ["run_process", "run_script"] {
-        for observation in [false, true] {
-            exercise(tool, observation, Race::Public).await;
-        }
-    }
-}
-
-#[tokio::test]
-async fn validation_handoff_recovery_stays_actionable_until_same_job_reconciles() {
-    for tool in ["cargo_check", "cargo_test"] {
-        for observation in [false, true] {
-            exercise(tool, observation, Race::Public).await;
-        }
+async fn typed_process_shares_same_execution_recovery() {
+    for observation in [false, true] {
+        exercise("run_process", observation, Race::Public).await;
     }
 }
 
 #[tokio::test]
 async fn terminal_race_returns_initiating_result_not_hidden_continuation() {
-    for tool in ["run_shell", "cargo_check", "cargo_test"] {
+    for tool in ["run_shell", "run_process"] {
         exercise(tool, false, Race::Terminal).await;
     }
 }
 
 #[tokio::test]
 async fn cleanup_pending_handoff_fails_closed_with_parser_ready_inventory_recovery() {
-    for tool in ["run_shell", "cargo_check", "cargo_test"] {
+    for tool in ["run_shell", "run_process"] {
         exercise(tool, false, Race::Cleanup).await;
     }
 }

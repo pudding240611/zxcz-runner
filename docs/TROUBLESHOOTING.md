@@ -35,7 +35,7 @@ Runner. First determine whether the request reached WebCodex at all.
 | ChatGPT reports `FORBIDDEN: This conversation does not support developer MCPs` or says the current conversation disabled the developer MCP server | ChatGPT Host / conversation MCP admission, when no matching request reaches WebCodex | Verify WebCodex independently from the operator/Runner host; then test the Host connection separately |
 | WebCodex returns HTTP 401/403, an MCP authentication error, or a normal structured ToolResult failure | Server authentication / authorization / ToolRuntime | Check the user/API credential, OAuth scopes, Server logs, and the exact WebCodex error |
 | `get_runtime_status` succeeds but shows the Runner offline or the project missing | Runner / project registration | Use `webcodex runner status` and bounded Runner logs on the Runner host |
-| `plugin_tool` reaches WebCodex and returns `ready=false`, `plugin_check_busy`, `plugin_reload_busy`, or another Plugin diagnostic | WebCodex Native Tool Plugin runtime | Use `webcodex plugin check/list/describe/reload` and the [Native Tool Plugin guide](PLUGINS.md) |
+| `plugin_tool` reaches WebCodex and returns `ready=false`, `plugin_check_busy`, `plugin_reload_busy`, or another Plugin diagnostic | WebCodex Native Tool Plugin runtime | Use `webcodex plugin check/list/describe/reload` |
 
 The first row is important: if the ChatGPT Host refuses to dispatch
 `get_runtime_status`, the displayed `FORBIDDEN` text is **not** a WebCodex
@@ -380,4 +380,4 @@ unsafe binary extensions.
 
 ## Desktop Diagnostics Center
 
-**Settings → Troubleshooting** provides problem-specific page links, safe report/support-bundle export, Off/Metadata/Full request tracing, and local diagnostic locations. Local service controls are in **Settings → Runtime & services**. The main sidebar’s **Runtime Console** destination provides its credential-free browser launch and separate sign-in credential action. Full tracing and copying a managed user credential require explicit confirmation. See [Desktop Runtime compatibility](DESKTOP_RUNTIME_COMPATIBILITY.md) for ownership-aware recovery and how to interpret response handoff/continuation evidence.
+**Settings → Troubleshooting** provides problem-specific page links, safe report/support-bundle export, Off/Metadata/Full request tracing, and local diagnostic locations. Local service controls are in **Settings → Runtime & services**. The main sidebar’s **Runtime Console** destination provides its credential-free browser launch and separate sign-in credential action. Full tracing and copying a managed user credential require explicit confirmation.

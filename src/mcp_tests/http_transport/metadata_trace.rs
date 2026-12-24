@@ -38,7 +38,7 @@ async fn exercise() {
         ),
         (
             "call_runtime_tool",
-            json!({"tool":"run_script","arguments":{"project":"agent:missing:demo","language":"python","script":"body-only-private-sentinel".repeat(1_000)},"_wc":{"context":["project.instructions"]}}),
+            json!({"tool":"write_project_file","arguments":{"project":"agent:missing:demo","path":"example.txt","content":"body-only-private-sentinel".repeat(1_000)},"_wc":{"context":["project.instructions"]}}),
             StatusCode::OK,
         ),
         (
@@ -125,10 +125,10 @@ async fn exercise() {
     );
     let gateway = supplied
         .iter()
-        .find(|item| item["tool"] == "run_script")
+        .find(|item| item["tool"] == "write_project_file")
         .unwrap();
     assert_eq!(gateway["entry_tool"], "call_runtime_tool");
-    assert_eq!(gateway["arguments"]["script"]["omitted"], "body");
+    assert_eq!(gateway["arguments"]["content"]["omitted"], "body");
     assert_eq!(
         supplied
             .iter()

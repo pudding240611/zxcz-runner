@@ -40,8 +40,6 @@ const MAX_RECENT_FAILED_TOOLS: usize = 10;
 const MAX_RECENT_PROGRESS: usize = 10;
 const MAX_RECENT_DECISIONS: usize = 10;
 const MAX_OPEN_ITEMS: usize = 20;
-#[cfg(feature = "workspace-checkpoints")]
-const MAX_RECENT_CHECKPOINTS: usize = 10;
 const HANDOFF_MESSAGE_CHARS: usize = 240;
 
 pub(crate) use super::closeout_facts::VALIDATION_IDENTITY_REUSE_ACTION;
@@ -191,11 +189,9 @@ impl ToolRuntime {
         // workspace/checkpoint request may open that root for live evidence.
         let deferred_target = authorized_target.as_ref().filter(|p| p.root_probe_deferred);
         let include_workspace = include_workspace.unwrap_or(deferred_target.is_none());
-        let include_checkpoints = include_checkpoints.unwrap_or(deferred_target.is_none());
+        let _include_checkpoints = include_checkpoints;
         let include_validation = include_validation.unwrap_or(true);
-        let observed = if let Some(target) = deferred_target.filter(|_| {
-            include_workspace || (cfg!(feature = "workspace-checkpoints") && include_checkpoints)
-        }) {
+        let observed = if let Some(target) = deferred_target.filter(|_| include_workspace) {
             let observed = self
                 .resolve_project_input_for_auth(&target.input, auth)
                 .await
@@ -252,12 +248,6 @@ impl ToolRuntime {
         // The exact authorized business Session owns recovery. Recorder identity
         // never selects its Project or changes its evidence. Local/dev authority
         // deliberately returns no resolved target, so independently resolve the
-        // already-authorized stored Project instead of treating it as unscoped.
-        let policy_root = observed
-            .as_ref()
-            .or(requested_project.as_ref())
-            .filter(|target| target.runner_connected)
-            .and_then(|target| target.root_fingerprint.clone());
         let project = if let Some(requested) = requested_project {
             Some(requested.resolved_id)
         } else {
@@ -268,23 +258,6 @@ impl ToolRuntime {
             // target here.
             session_project
         };
-        let configured_quality = project
-            .as_deref()
-            .is_some_and(|id| self.project_quality_policies.get(id).is_some());
-        let policy_root = if configured_quality && policy_root.is_none() {
-            if let Some(id) = project.as_deref() {
-                self.resolve_project_metadata_for_auth(id, auth)
-                    .await
-                    .ok()
-                    .filter(|target| target.runner_connected && target.resolved_id == id)
-                    .and_then(|target| target.root_fingerprint)
-            } else {
-                None
-            }
-        } else {
-            policy_root
-        };
-        let include_validation = include_validation || configured_quality;
         let observed_revision = self.sessions.handoff_revision(&session_id);
 
         // --- session basic info + display-bounded events ---
@@ -475,14 +448,6 @@ impl ToolRuntime {
         }
 
         // --- optional checkpoint candidates ---
-        #[cfg(feature = "workspace-checkpoints")]
-        if has_project && include_checkpoints {
-            let project = project.clone().unwrap_or_default();
-            let checkpoints = self
-                .handoff_checkpoint_summary(&project, observed.as_ref(), limit)
-                .await;
-            output["checkpoints"] = checkpoints;
-        }
 
         // --- optional ledger-derived validation summary ---
         // Validation shares the independent fixed closeout snapshot above, so
@@ -565,16 +530,6 @@ impl ToolRuntime {
             }
         }
 
-        if let Some(project) = project.as_deref().filter(|_| configured_quality) {
-            self.apply_project_quality_requirements(
-                &mut facts,
-                project,
-                policy_root.as_deref(),
-                &evidence.summary,
-                session_changed_during_snapshot || external_observations_changed_during_snapshot,
-                evidence.revision,
-            );
-        }
         // --- bounded suggested next actions ---
         output["suggested_next_actions"] =
             json!(handoff_suggested_next_actions(&output, &facts, &discussion));
@@ -788,110 +743,6 @@ impl ToolRuntime {
             observation,
         )
     }
-
-    /// Build a bounded checkpoint summary using the read-only
-    /// `list_workspace_checkpoints` path. Returns the latest
-    /// `last_known_good` checkpoint (preferring `validation_status == passed`)
-    /// and a bounded recent list. Never returns validation.commands or diffs.
-    #[cfg(feature = "workspace-checkpoints")]
-    async fn handoff_checkpoint_summary(
-        &self,
-        project: &str,
-        observed: Option<&super::ResolvedProject>,
-        limit: usize,
-    ) -> Value {
-        let list_result = match observed {
-            Some(target) => {
-                self.list_resolved_checkpoints(project, &target.resolved_id, Some(limit))
-            }
-            None => {
-                self.workspace_checkpoint_list(project.to_string(), Some(limit))
-                    .await
-            }
-        };
-        if !list_result.success {
-            return json!({
-                "latest_last_known_good": Value::Null,
-                "recent": [],
-            });
-        }
-        let checkpoints = list_result.output["checkpoints"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-
-        // Find the latest last_known_good, preferring validation_status == passed.
-        let mut latest_lkg: Option<&Value> = None;
-        for checkpoint in &checkpoints {
-            let kind = checkpoint.get("kind").and_then(Value::as_str).unwrap_or("");
-            if kind != "last_known_good" {
-                continue;
-            }
-            let candidate_status = checkpoint
-                .get("validation_status")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            let is_passed = candidate_status == "passed";
-            match &latest_lkg {
-                None => {
-                    latest_lkg = Some(checkpoint);
-                }
-                Some(current) => {
-                    let current_status = current
-                        .get("validation_status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    let current_passed = current_status == "passed";
-                    let candidate_time = checkpoint
-                        .get("created_at")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    let current_time = current
-                        .get("created_at")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    // Prefer passed; among same pass status prefer newer.
-                    if (is_passed && !current_passed)
-                        || (is_passed == current_passed && candidate_time > current_time)
-                    {
-                        latest_lkg = Some(checkpoint);
-                    }
-                }
-            }
-        }
-
-        let latest_lkg_value = latest_lkg
-            .map(|checkpoint| {
-                json!({
-                    "checkpoint_id": checkpoint.get("checkpoint_id").cloned().unwrap_or(Value::Null),
-                    "kind": checkpoint.get("kind").cloned().unwrap_or(Value::Null),
-                    "labels": checkpoint.get("labels").cloned().unwrap_or_else(|| json!([])),
-                    "validation_status": checkpoint.get("validation_status").cloned().unwrap_or(json!("unknown")),
-                    "created_at": checkpoint.get("created_at").cloned().unwrap_or(Value::Null),
-                    "title": checkpoint.get("title").cloned().unwrap_or(Value::Null),
-                })
-            })
-            .unwrap_or(Value::Null);
-
-        let recent: Vec<Value> = checkpoints
-            .iter()
-            .take(MAX_RECENT_CHECKPOINTS)
-            .map(|checkpoint| {
-                json!({
-                    "checkpoint_id": checkpoint.get("checkpoint_id").cloned().unwrap_or(Value::Null),
-                    "kind": checkpoint.get("kind").cloned().unwrap_or(Value::Null),
-                    "validation_status": checkpoint.get("validation_status").cloned().unwrap_or(json!("unknown")),
-                    "created_at": checkpoint.get("created_at").cloned().unwrap_or(Value::Null),
-                    "title": checkpoint.get("title").cloned().unwrap_or(Value::Null),
-                })
-            })
-            .collect();
-
-        json!({
-            "latest_last_known_good": latest_lkg_value,
-            "recent": recent,
-        })
-    }
 }
 
 /// Bound a list of session messages for handoff output: limit count and
@@ -1097,11 +948,6 @@ fn handoff_suggested_next_actions(
             &mut actions,
             "cargo_test ran zero tests; verify the test filter or command",
         );
-    }
-    if facts.quality_policy_error.is_some() || !facts.required_validation.is_empty() {
-        for action in super::closeout_facts::evaluate_closeout(facts, &[]).actions {
-            push(&mut actions, &action);
-        }
     }
     if actions.is_empty() {
         push(

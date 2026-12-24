@@ -17,10 +17,7 @@ use crate::tool_runtime::tool_inputs::CodingGuidanceProfile;
 use serde_json::Value;
 mod agent_work;
 mod agents;
-#[cfg(feature = "experimental-code-mode")]
-mod code_mode;
 mod execution;
-mod gateways;
 mod goals;
 mod governance;
 mod job_continuation;
@@ -157,6 +154,15 @@ impl ToolRuntime {
         let context_guidance_profile = self.context_guidance_profile(&call, transport);
         let immediate_tool_name = call.tool_name();
         let immediate_expectation = context.recorder.expectation.clone();
+        let admission_req_id = match &call {
+            ToolCall::RunShell {
+                client_request_id, ..
+            }
+            | ToolCall::RunProcess {
+                client_request_id, ..
+            } => client_request_id.clone(),
+            _ => None,
+        };
         let mut correlation = super::window_activity::ToolCallCorrelation::default();
         // Edit usage telemetry retains only fixed safe classifications. For
         // apply_patch it captures the requested matching enum before the call is
@@ -165,6 +171,27 @@ impl ToolRuntime {
         let mut result = self
             .govern_dispatch(call, &mut context, &mut correlation, &mut result_projection)
             .await;
+        if matches!(immediate_tool_name, "run_shell" | "run_process")
+            && result.output.get("current_admission_seq").is_none()
+        {
+            super::execution_admissions::annotate_execution_lifecycle_and_admission(
+                &mut result,
+                admission_req_id.as_deref(),
+                self.current_execution_admission_seq(),
+            );
+        } else if immediate_tool_name == "fence_execution_requests"
+            && result.output.get("current_admission_seq").is_none()
+        {
+            if !result.output.is_object() {
+                result.output = serde_json::json!({});
+            }
+            if let Some(map) = result.output.as_object_mut() {
+                map.insert(
+                    "current_admission_seq".to_string(),
+                    serde_json::json!(self.current_execution_admission_seq()),
+                );
+            }
+        }
         super::mcp_timing::normalize_result_timing(&mut result, transport, self.mcp_host_policy);
         correlation.failure_expectation_result =
             webcodex_workflow_session::tool_result_expectation_classification(
@@ -223,6 +250,8 @@ mod tests {
             cwd: None,
             purpose: None,
             shell: None,
+            client_request_id: None,
+            sent_after_seq: None,
         };
         // Shell execution receives the authorized ResolvedProject directly.
         assert!(canonical_execution_project_binding(&mut shell).is_none());

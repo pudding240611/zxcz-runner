@@ -65,8 +65,8 @@ pub(crate) fn session_tool_contract(tool_name: &str) -> SessionToolContract {
 pub(crate) fn console_validation_hooks() -> ConsoleValidationHooks {
     ConsoleValidationHooks {
         event_observes_validation_activity:
-            super::validation_events::event_observes_validation_activity,
-        validation_summary_from_events: super::validation_events::validation_summary_from_events,
+            super::closeout_evidence::event_observes_validation_activity,
+        validation_summary_from_events: super::closeout_evidence::validation_summary_from_events,
     }
 }
 

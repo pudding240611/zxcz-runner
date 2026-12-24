@@ -19,7 +19,7 @@ The CLI produces three binaries when built from source:
 
 `webcodex --help` lists the top-level namespaces. The sections below explain what each namespace is for. This is the complete CLI reference; ordinary users do not need to understand every command, credential, or internal configuration field before their first successful setup.
 
-For everyday development, follow the [Full Setup guide](PERSONAL_SETUP.md) and use a regular Server + Runner. `webcodex share` is the explicit **temporary one-project trial/share** entry on Linux, macOS, and Windows; it prepares the temporary project environment, Server, Runner, and optional Tunnel for that foreground run and ends when the process exits. Running bare `webcodex` in an interactive Git checkout remains a Linux/macOS convenience shortcut into that same temporary `share` flow.
+For everyday development, use a regular Server + Runner (see [Deployment](DEPLOYMENT.md)). `webcodex share` is the explicit **temporary one-project trial/share** entry on Linux, macOS, and Windows; it prepares the temporary project environment, Server, Runner, and optional Tunnel for that foreground run and ends when the process exits. Running bare `webcodex` in an interactive Git checkout remains a Linux/macOS convenience shortcut into that same temporary `share` flow.
 
 ## Command map
 
@@ -33,9 +33,9 @@ standalone Tunnel service or restarts a running Server implicitly. Local user/Ru
 credentials are created internally; no pairing input is needed. Linux user services
 depend on linger for post-logout persistence; macOS LaunchAgents and Windows
 interactive tasks require a signed-in owner. Scope changes do not adopt existing
-services. [Lifecycle and compatibility details](implementation/personal-environment-lifecycle.md).
+services.
 
-`webcodex environment` and Desktop call the same setup core. This namespace configures the machine's persistent environment; the existing project-level `webcodex setup` command keeps its original meaning. Installer availability and native acceptance are tracked in [Unified installation](unified-installation.md) and [Deployment validation](unified-deployment-validation.md).
+`webcodex environment` configures the machine's persistent environment; the existing project-level `webcodex setup` command keeps its original meaning.
 
 | Command | Purpose |
 | --- | --- |
@@ -96,8 +96,8 @@ type and use the documented manual release path.
 
 Installer acknowledgement is distinct from completed replacement and service
 recovery. An uncertain result is not permission to retry installation or race a
-rollback. Inspect the operation with `environment update status --json` and use
-[the existing upgrade/recovery procedure](unified-installation.md). Interrupting
+rollback. Inspect the operation with `environment update status --json` and follow
+the documented upgrade/recovery procedure. Interrupting
 a download cancels only the download; interrupting after dispatch does not claim
 that installation was canceled. Original service state, configuration, identities,
 projects and Tunnel credentials remain governed by the existing Core transaction.
@@ -401,7 +401,7 @@ quick answer.
 
 ## Common examples
 
-Full everyday use: first follow the [Full Setup guide](PERSONAL_SETUP.md) to start a regular Server, then enroll the project machine and start its Runner:
+Full everyday use: first start a regular Server (see [Deployment](DEPLOYMENT.md)), then enroll the project machine and start its Runner:
 
 ```bash
 webcodex login https://your-server.example --code <wc_pair_...> \

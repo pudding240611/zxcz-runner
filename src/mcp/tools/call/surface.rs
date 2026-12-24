@@ -159,7 +159,7 @@ impl RuntimeSurface {
             && !protocol_extension_admitted
             && !via_adaptive_runtime_gateway
             && (!context.exposure.is_direct(context.surface, &params.name)
-                || (context.surface == crate::mcp::request_policy::McpSurface::Cli
+                || (context.surface.is_cli_like()
                     && context.default_project.is_some()
                     && params.name == "list_projects"));
         if direct_denied {
@@ -169,8 +169,7 @@ impl RuntimeSurface {
             }
             // A recovery hint must name a real, currently admitted route. Retired
             // names and unavailable App tools cannot become valid through a gateway.
-            let gateway_available =
-                if context.surface == crate::mcp::request_policy::McpSurface::Cli {
+            let gateway_available = if context.surface.is_cli_like() {
                     matches!(
                         crate::mcp::cli::default_project_route(
                             &params.name,
@@ -209,16 +208,22 @@ impl RuntimeSurface {
                 format!(
                     "tool '{}' is not directly callable on {}; use call_runtime_tool with its current canonical arguments and normal authorization",
                     params.name,
-                    if context.surface == crate::mcp::request_policy::McpSurface::Cli { "CLI" } else { "Adaptive Runtime" }
+                    match context.surface {
+                        crate::mcp::request_policy::McpSurface::Cli => "CLI",
+                        crate::mcp::request_policy::McpSurface::ZxczV1 => "zxcz-v1",
+                        crate::mcp::request_policy::McpSurface::Adaptive => "Adaptive Runtime",
+                    }
                 )
             };
             return Err(McpOutcome::BadRequest(rpc_error(id, -32602, message)));
         }
 
-        let execution_only = context.surface == crate::mcp::request_policy::McpSurface::Cli;
+        let execution_only = context.surface.is_cli_like();
         Ok(Self {
             capabilities: ToolProtocolCapabilities {
                 execution_only,
+                preserve_canonical_result: context.surface
+                    == crate::mcp::request_policy::McpSurface::ZxczV1,
                 control_sidecars: stateless_2026 && !execution_only,
                 context_sidecar: stateless_2026 && !execution_only,
                 skill_runtime: stateless_2026 && !execution_only,

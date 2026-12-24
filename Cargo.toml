@@ -2,17 +2,11 @@
 members = [
     "crates/webcodex-admin",
     "crates/webcodex-build-info",
-    "crates/webcodex-browser",
-    "crates/webcodex-computer",
-    "crates/webcodex-computer-control",
-    "crates/webcodex-code-mode",
     "crates/webcodex-runner-config",
     "crates/webcodex-cli",
     "crates/webcodex-core",
     "crates/webcodex-environment",
-    "crates/webcodex-lsp",
     "crates/webcodex-openai-tunnel",
-    "crates/webcodex-persistent-shell",
     "crates/webcodex-process",
     "crates/webcodex-runner",
     "crates/webcodex-runner-registry",
@@ -21,7 +15,6 @@ members = [
     "crates/webcodex-workflow-session",
     "crates/webcodex-tool-contracts",
     "crates/webcodex-tool-runtime-contracts",
-    "crates/webcodex-validation",
 ]
 resolver = "2"
 
@@ -38,17 +31,6 @@ edition.workspace = true
 
 [features]
 default = []
-experimental-code-mode = [
-    "dep:webcodex-code-mode",
-    "webcodex-code-mode/v8-runtime",
-    "webcodex-tool-contracts/experimental-code-mode",
-    "webcodex-tool-runtime-contracts/experimental-code-mode",
-]
-workspace-checkpoints = [
-    "webcodex-tool-contracts/workspace-checkpoints",
-    "webcodex-tool-runtime-contracts/workspace-checkpoints",
-    "webcodex-workspace/workspace-checkpoints",
-]
 
 [[bin]]
 name = "webcodex-server"
@@ -58,7 +40,6 @@ path = "src/bin/webcodex-server.rs"
 webcodex-openai-tunnel = { path = "crates/webcodex-openai-tunnel", version = "0.1.0", default-features = false }
 webcodex-admin = { path = "crates/webcodex-admin" }
 webcodex-build-info = { path = "crates/webcodex-build-info" }
-webcodex-code-mode = { path = "crates/webcodex-code-mode", optional = true }
 webcodex-runner-config = { path = "crates/webcodex-runner-config" }
 webcodex-runner-registry = { path = "crates/webcodex-runner-registry" }
 webcodex-core = { path = "crates/webcodex-core" }
@@ -66,7 +47,6 @@ webcodex-environment = { path = "crates/webcodex-environment" }
 webcodex-process = { path = "crates/webcodex-process" }
 webcodex-tool-contracts = { path = "crates/webcodex-tool-contracts" }
 webcodex-tool-runtime-contracts = { path = "crates/webcodex-tool-runtime-contracts" }
-webcodex-validation = { path = "crates/webcodex-validation", features = ["session-evidence"] }
 webcodex-workflow-session = { path = "crates/webcodex-workflow-session" }
 webcodex-store = { path = "crates/webcodex-store" }
 webcodex-workspace = { path = "crates/webcodex-workspace" }
@@ -95,7 +75,6 @@ url = "2"
 sha2 = "0.10"
 tempfile = "3"
 zstd = "0.13"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 unicase = "2.9"
 # Custom QUIC agent transport. Quinn reuses the
 # rustls 0.23 + aws-lc-rs provider already present transitively (via

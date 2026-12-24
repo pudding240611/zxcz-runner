@@ -57,8 +57,7 @@ hashes guard the final acceptance evidence.
 Workflow Session handoff is bounded saved context and optional evidence
 provenance. It does not own the managed Attempt. External reports remain
 reported claims; they cannot supply native Job or managed backend terminal
-authority. See [the current managed binding contract](acp-coding-agent-run.md#managed-agenttask-binding)
-and [the integration guide](../../integrations/codex/README.md).
+authority. See [the current managed binding contract](acp-coding-agent-run.md#managed-agenttask-binding).
 
 ## Real run 01
 

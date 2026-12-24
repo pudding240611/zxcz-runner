@@ -1,10 +1,9 @@
 use super::jobs::PendingRequestEnqueueError;
-use super::{DETACHED_IDEMPOTENCY_CONFLICT, DETACHED_IDEMPOTENCY_RECOVERY_PREFIX};
 use std::fmt;
 
 /// A rejection before this request is enqueued. This is not execution outcome
-/// evidence: detached recovery can refer to an already existing logical Job.
-/// Keep the reason typed until the caller projects its machine code and message.
+/// evidence. Keep the reason typed until the caller projects its machine code
+/// and message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionAdmissionError(AdmissionRejection);
 
@@ -17,10 +16,6 @@ enum AdmissionRejection {
     TargetChanged(String),
     Unavailable(String),
     AsyncJobsUnavailable(String),
-    FormatExecutionUnavailable,
-    FormatRunnerReplaced,
-    IdempotencyConflict(String),
-    IdempotencyRecoveryRequired { job_id: String },
 }
 
 impl ExecutionAdmissionError {
@@ -61,32 +56,6 @@ impl ExecutionAdmissionError {
         matches!(self.0, AdmissionRejection::AsyncJobsUnavailable(_))
     }
 
-    pub(crate) fn format_execution_unavailable() -> Self {
-        Self(AdmissionRejection::FormatExecutionUnavailable)
-    }
-
-    pub(crate) fn format_runner_replaced() -> Self {
-        Self(AdmissionRejection::FormatRunnerReplaced)
-    }
-
-    /// Specific stable rejection facts for callers with a narrower output
-    /// contract. This never derives classification from diagnostic prose.
-    pub fn reason_code(&self) -> Option<&'static str> {
-        match self.0 {
-            AdmissionRejection::FormatExecutionUnavailable => Some("format_execution_unavailable"),
-            AdmissionRejection::FormatRunnerReplaced => Some("format_runner_replaced"),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn idempotency_conflict(message: impl Into<String>) -> Self {
-        Self(AdmissionRejection::IdempotencyConflict(message.into()))
-    }
-
-    pub(crate) fn idempotency_recovery(job_id: String) -> Self {
-        Self(AdmissionRejection::IdempotencyRecoveryRequired { job_id })
-    }
-
     /// Stable ToolRuntime projection; display text and caller identifiers never
     /// participate in classification. Lifecycle state remains owned by the caller.
     pub fn failure_kind(&self) -> &'static str {
@@ -102,28 +71,11 @@ impl ExecutionAdmissionError {
             AdmissionRejection::CapabilityUnavailable(_)
             | AdmissionRejection::AsyncJobsUnavailable(_) => "capability_unavailable",
             AdmissionRejection::PermissionDenied(_) => "permission_denied",
-            AdmissionRejection::IdempotencyConflict(_) => "idempotency_conflict",
-            AdmissionRejection::IdempotencyRecoveryRequired { .. } => {
-                "idempotency_recovery_required"
-            }
             AdmissionRejection::Pending(PendingRequestEnqueueError::QueueFull { .. })
             | AdmissionRejection::Pending(PendingRequestEnqueueError::Maintenance)
             | AdmissionRejection::TargetChanged(_)
-            | AdmissionRejection::Unavailable(_)
-            | AdmissionRejection::FormatExecutionUnavailable
-            | AdmissionRejection::FormatRunnerReplaced => "runtime_error",
+            | AdmissionRejection::Unavailable(_) => "runtime_error",
         }
-    }
-
-    pub fn recovery_job_id(&self) -> Option<&str> {
-        match &self.0 {
-            AdmissionRejection::IdempotencyRecoveryRequired { job_id } => Some(job_id),
-            _ => None,
-        }
-    }
-
-    pub fn is_idempotency_conflict(&self) -> bool {
-        matches!(&self.0, AdmissionRejection::IdempotencyConflict(_))
     }
 }
 
@@ -143,18 +95,6 @@ impl fmt::Display for ExecutionAdmissionError {
             | AdmissionRejection::PermissionDenied(message)
             | AdmissionRejection::TargetChanged(message)
             | AdmissionRejection::Unavailable(message) => formatter.write_str(message),
-            AdmissionRejection::FormatExecutionUnavailable => {
-                formatter.write_str("format_execution_unavailable")
-            }
-            AdmissionRejection::FormatRunnerReplaced => {
-                formatter.write_str("format_runner_replaced")
-            }
-            AdmissionRejection::IdempotencyConflict(message) => {
-                write!(formatter, "{DETACHED_IDEMPOTENCY_CONFLICT}: {message}")
-            }
-            AdmissionRejection::IdempotencyRecoveryRequired { job_id } => {
-                write!(formatter, "{DETACHED_IDEMPOTENCY_RECOVERY_PREFIX}{job_id}")
-            }
         }
     }
 }

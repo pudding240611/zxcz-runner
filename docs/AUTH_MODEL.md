@@ -6,7 +6,7 @@ WebCodex has several ways to authenticate because Server administration, model/A
 
 ## The short version
 
-For normal daily use, follow [Full Setup](PERSONAL_SETUP.md): redeem a one-time login code, let `webcodex login` create the local user and Runner credentials, and use the connection values it reports for ChatGPT.
+For normal daily use, redeem a one-time login code, let `webcodex login` create the local user and Runner credentials, and use the connection values it reports for MCP clients.
 
 If you are using an existing hosted shared-key Server, use the shared key supplied by its operator with `webcodex connect`. If you are only trying one repository temporarily, use the credential printed by `webcodex share` for that run.
 
@@ -56,7 +56,7 @@ local authorization file uses bootstrap internally, while the ChatGPT connection
 contains no WebCodex secret. This trusted self-hosted connection carries that owner's
 authority; it is not a restricted delegated user. No additional Tunnel token is needed.
 Use the existing delegated credentials when connecting a different trust domain.
-[Personal deployment lifecycle](implementation/personal-environment-lifecycle.md).
+Personal deployment lifecycle details are governed by the CLI and environment runtime.
 
 ## Pairing and managed login
 
@@ -137,7 +137,7 @@ task. See [Authority model](agent/permission-model.md) for maintainer-level deta
 
 Computer Use permissions are intentionally separate from ordinary project/runtime access. Read-only Computer observation requires `computer:read`; effectful control requires `computer:control`; launching applications uses `computer:launch`. Full-display, pointer, and global clipboard operations have additional explicit scopes and are not silently inherited by older credentials.
 
-OAuth clients receive these optional permissions only through explicit operator/user opt-in. The runtime still rechecks the current Runner capability and native OS permission at the moment of the call. See [Computer Use](COMPUTER_USE.md) for the product-facing feature overview.
+OAuth clients receive these optional permissions only through explicit operator/user opt-in. The runtime still rechecks the current Runner capability and native OS permission at the moment of the call.
 
 For `control_computer(action=press|input_text, observe_after=...)`, both
 `computer:control` and `computer:read` are required before the action. The optional

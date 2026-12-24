@@ -78,13 +78,6 @@ impl ToolRuntime {
             );
         };
         let principal = Some((principal_kind.as_str(), principal_id.as_str()));
-        #[cfg(feature = "experimental-code-mode")]
-        let raw = db.list_window_activity_events_with_code_mode_composition(
-            window.key(),
-            principal,
-            SCAN_LIMIT,
-        );
-        #[cfg(not(feature = "experimental-code-mode"))]
         let raw = db.list_window_activity_events(window.key(), principal, SCAN_LIMIT);
         let Ok(raw) = raw else {
             return ToolResult::ok(

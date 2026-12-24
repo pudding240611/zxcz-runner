@@ -214,12 +214,8 @@ async fn mcp_tools_list_uses_adaptive_inventory_in_both_schema_modes() {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert!(names.contains(&crate::model_surface::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME));
-        assert!(names.contains(&"run_script"));
         assert!(!names.contains(&"search_memory"));
         for direct in crate::model_surface::adaptive_runtime_direct_tool_specs() {
-            if direct.name == crate::plugin_gateway::PLUGIN_TOOL_NAME {
-                continue;
-            }
             assert!(
                 names.contains(&direct.name.as_str()),
                 "missing {}",
@@ -274,67 +270,6 @@ async fn mcp_tools_list_uses_adaptive_inventory_in_both_schema_modes() {
                 assert!(tool["outputSchema"].is_object(), "{}", tool["name"]);
             }
         }
-    }
-}
-
-#[tokio::test]
-async fn stateless_mcp_gateway_advertises_peer_ack_without_session_wrappers() {
-    let mut auth = crate::auth::AuthContext::new(crate::auth::AuthKind::OAuth2Token);
-    auth.scopes = vec![crate::auth::SCOPE_MCP_LOCAL.to_string()];
-
-    let legacy =
-        crate::mcp::tools::handle_list(Some(Value::from(3004)), Some(&auth), false, false, false)
-            .await;
-    let McpOutcome::Ok(legacy) = legacy else {
-        panic!("expected legacy tools/list success");
-    };
-    let legacy_mcp_tool = legacy["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["name"] == crate::mcp_gateway::MCP_TOOL_NAME)
-        .expect("legacy mcp_tool spec");
-    assert!(!legacy_mcp_tool["inputSchema"]["properties"]
-        .as_object()
-        .unwrap()
-        .contains_key(crate::tool_runtime::sessions::TOOL_CALL_ACK_SESSION_MESSAGE_IDS_FIELD));
-
-    let stateless =
-        crate::mcp::tools::handle_list(Some(Value::from(3005)), Some(&auth), true, false, false)
-            .await;
-    let McpOutcome::Ok(stateless) = stateless else {
-        panic!("expected stateless tools/list success");
-    };
-    let stateless_mcp_tool = stateless["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["name"] == crate::mcp_gateway::MCP_TOOL_NAME)
-        .expect("stateless mcp_tool spec");
-    let properties = stateless_mcp_tool["inputSchema"]["properties"]
-        .as_object()
-        .unwrap();
-    let envelope_properties = properties["_wc"]["properties"].as_object().unwrap();
-    assert_eq!(
-        envelope_properties
-            .keys()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>(),
-        ["ack", "ack_ref", "record"].into_iter().collect()
-    );
-    for field in [
-        "recording_session_id",
-        "ack_session_message_ids",
-        "ack_ref",
-        "session_message_resolution",
-        "window_reply",
-        "context_request",
-        "_control",
-    ] {
-        assert!(
-            !properties.contains_key(field),
-            "legacy root wrapper leaked: {field}"
-        );
     }
 }
 
@@ -1820,7 +1755,6 @@ async fn mcp_compact_preserves_stateless_wrappers_app_metadata_and_exact_manifes
         "work_on_project",
         "run_skill_resource",
         "inspect_project_artifact",
-        "read_git_diff_hunks",
         "import_host_files",
     ] {
         let McpOutcome::Ok(value) = handle_mcp_request(
@@ -1858,14 +1792,7 @@ fn assert_compact_tool_diff(full: &Value, compact: &Value) {
     let name = full["name"].as_str().unwrap();
     let mut expected = full.clone();
     let mut actual = compact.clone();
-    if name == "mcp_tool" {
-        assert!(
-            full.get("outputSchema").is_none(),
-            "gateway has no output schema"
-        );
-    } else {
-        assert!(full["outputSchema"].is_object(), "{name}");
-    }
+    assert!(full["outputSchema"].is_object(), "{name}");
     assert!(compact.get("outputSchema").is_none(), "{name}");
     expected.as_object_mut().unwrap().remove("outputSchema");
     // Independent, closed allowlist of actual removed annotations. A changed
@@ -1989,34 +1916,6 @@ async fn mcp_compact_preserves_safety_patterns_and_wrapper_bounds() {
             64,
         ),
         ("run_skill_resource", "path", "^scripts/.+$", 9, 512),
-        (
-            "read_git_review_summary",
-            "base_commit",
-            "^[0-9A-Fa-f]{40}$",
-            40,
-            40,
-        ),
-        (
-            "read_git_review_summary",
-            "head_commit",
-            "^[0-9A-Fa-f]{40}$",
-            40,
-            40,
-        ),
-        (
-            "read_git_diff_hunks",
-            "base_commit",
-            "^[0-9A-Fa-f]{40}$",
-            40,
-            40,
-        ),
-        (
-            "read_git_diff_hunks",
-            "head_commit",
-            "^[0-9A-Fa-f]{40}$",
-            40,
-            40,
-        ),
     ] {
         let property = &schema(name)["properties"][field];
         assert_eq!(property["pattern"], pattern, "{name}.{field}");
@@ -2343,12 +2242,8 @@ fn mcp_execution_descriptions_share_canonical_source_across_surfaces() {
     for name in [
         "run_process",
         "run_shell",
-        "run_script",
-        "run_job",
-        "run_detached_process",
         "observe_jobs",
         "list_jobs",
-        "wait_for_job_readiness",
     ] {
         let definition = webcodex_tool_contracts::lookup_tool_definition(name).unwrap();
         let canonical = definition.model_spec.unwrap().description;
@@ -2438,43 +2333,6 @@ fn mcp_execution_descriptions_share_canonical_source_across_surfaces() {
             }
         }
     }
-    let process = webcodex_tool_contracts::lookup_tool_definition("run_process")
-        .unwrap()
-        .model_spec
-        .unwrap()
-        .description;
-    assert!(process.contains(
-        "stdin pipe via keyed write_job_input, no PTY/SSH/initial stdin/structured validation evidence"
-    ));
-    let detached = webcodex_tool_contracts::lookup_tool_definition("run_detached_process")
-        .unwrap()
-        .model_spec
-        .unwrap()
-        .description;
-    for boundary in [
-        "supervisor-owned",
-        "before payload start",
-        "identity and lifetime fence",
-        "expired keys never authorize retry",
-        "outcome_unknown never authorizes redispatch",
-        "No shell, script or SSH fallback",
-    ] {
-        assert!(detached.contains(boundary), "{boundary}");
-    }
-    let asynchronous = webcodex_tool_contracts::lookup_tool_definition("run_job")
-        .unwrap()
-        .model_spec
-        .unwrap()
-        .description;
-    for boundary in [
-        "stable job_id, including while queued",
-        "same execution when pending",
-        "Runner replacement does not inherit",
-        "Pending or outcome_unknown",
-        "never redispatch",
-    ] {
-        assert!(asynchronous.contains(boundary), "{boundary}");
-    }
 }
 
 #[test]
@@ -2486,38 +2344,6 @@ fn mcp_compact_descriptions_preserve_selection_and_schema_literals() {
     let compact = mcp_tools_list_payload_with_compact(true);
     let tools = compact["tools"].as_array().unwrap();
     for (name, phrases) in [
-        (
-            "project_build",
-            vec![
-                "Build Rust/Go/Python/Node",
-                "no installs",
-                "profile/targets/artifact_policy=observe",
-                "no creation/correctness/freshness proof",
-                "scope.exclude_packages",
-                "all_packages=true",
-                "project_workspace_exclusions_v1",
-                "dependency_resolution_policy=offline",
-                "not OS sandbox",
-                "Other scope/policy: read_tool_manifest",
-                "Scripts may write/network",
-                "Pending same Job: observe_jobs, never retry/redispatch",
-            ],
-        ),
-        (
-            "project_validate",
-            vec![
-                "Validate Rust/Go/Python/Node",
-                "no installs",
-                "scope.exclude_packages",
-                "all_packages=true",
-                "project_workspace_exclusions_v1",
-                "Structured evidence proves counts",
-                "Vitest/Jest need project_validation_node_json_v1",
-                "Scripts may write/network",
-                "Pending same Job; observe_jobs, never retry",
-                "Other scope/filter/policy: read_tool_manifest",
-            ],
-        ),
         (
             "run_process",
             vec!["native executable", "literal argv", "observe_jobs"],
@@ -2532,14 +2358,6 @@ fn mcp_compact_descriptions_preserve_selection_and_schema_literals() {
                 "observation_token",
                 "after_observation_token",
                 "Never redispatch",
-            ],
-        ),
-        (
-            "wait_for_job_terminal",
-            vec![
-                "Optional durable terminal attention",
-                "Not a blocking wait",
-                "current turn",
             ],
         ),
         (
@@ -2561,30 +2379,12 @@ fn mcp_compact_descriptions_preserve_selection_and_schema_literals() {
             ],
         ),
     ] {
-        let descriptor = if name == "wait_for_job_terminal" {
-            assert!(!tools.iter().any(|tool| tool["name"] == name));
-            // Durable wait remains a gateway tool; its exact compact copy
-            // still needs the current-turn guidance.
-            let definition = webcodex_tool_contracts::lookup_tool_definition(name).unwrap();
-            let mut descriptor = json!({
-                "name": name,
-                "description": definition.model_spec.unwrap().description,
-                "inputSchema": webcodex_tool_contracts::input_schema_for_tool(name),
-            });
-            compact_tool(&mut descriptor);
-            descriptor
-        } else {
-            tools
-                .iter()
-                .find(|tool| tool["name"] == name)
-                .unwrap()
-                .clone()
-        };
+        let descriptor = tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap()
+            .clone();
         let description = descriptor["description"].as_str().unwrap();
-        if name == "project_build" {
-            assert_eq!(description, "Build Rust/Go/Python/Node; no installs. Rust profile/targets/artifact_policy=observe: no creation/correctness/freshness proof. Rust scope.exclude_packages needs all_packages=true + project_workspace_exclusions_v1. Rust dependency_resolution_policy=offline: Cargo only, not OS sandbox. Other scope/policy: read_tool_manifest. Scripts may write/network. Pending same Job: observe_jobs, never retry/redispatch.");
-            assert!(!description.contains("artifact contract"));
-        }
         for phrase in phrases {
             assert!(description.contains(phrase), "{name}: {description}");
         }
@@ -2749,8 +2549,6 @@ fn report_discovery_costs(tools: &[Value]) {
     for name in [
         "list_jobs",
         "stop_job",
-        "run_detached_process",
-        "wait_for_job_terminal",
         "transfer_project_artifact",
         "import_host_files",
         "read_session_discussion_summary",
@@ -3235,26 +3033,6 @@ async fn list_jobs_direct_descriptor_preserves_read_only_contract_and_recovery_g
             }
         }
     }
-}
-
-#[tokio::test]
-async fn project_build_is_exposed_directly_on_adaptive_mcp_surface() {
-    let runtime = test_runtime();
-    let outcome = handle_mcp_request(
-        &runtime,
-        rpc("tools/list", Some(Value::from(30)), json!({})),
-        None,
-    )
-    .await;
-    let McpOutcome::Ok(value) = outcome else {
-        panic!("expected Adaptive tools/list success, got {outcome:?}");
-    };
-    let tools = value["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|tool| tool["name"] == "project_build"));
-    assert_eq!(
-        crate::model_surface::adaptive_runtime_tool_invocation_route("project_build"),
-        ("direct", None)
-    );
 }
 
 #[tokio::test]
@@ -5151,7 +4929,6 @@ async fn mcp_compact_general_workflow_preserves_recovery_and_business_schemas() 
             "edit_project_files",
             "run_process",
             "run_shell",
-            "run_script",
         ] {
             let full = lists[0].iter().find(|tool| tool["name"] == name).unwrap();
             let compact = lists[1].iter().find(|tool| tool["name"] == name).unwrap();
@@ -5209,50 +4986,6 @@ async fn mcp_compact_general_workflow_preserves_recovery_and_business_schemas() 
                 }
             }
         }
-    }
-}
-
-#[tokio::test]
-async fn mcp_published_validation_success_sparse_schema_contract() {
-    let runtime = test_runtime_with_mcp_settings(false, true);
-    let McpOutcome::Ok(value) = handle_mcp_request(
-        &runtime,
-        rpc("tools/list", Some(json!(8001)), mcp_2026_params(json!({}))),
-        None,
-    )
-    .await
-    else {
-        panic!("tools/list failed");
-    };
-    let tools = value["result"]["tools"].as_array().unwrap();
-    let published = &tools
-        .iter()
-        .find(|tool| tool["name"] == "project_validate")
-        .expect("project_validate must be the published validation descriptor")["outputSchema"];
-    for output in [
-        json!({
-            "adapter":"cargo_check",
-            "validation_target_id":"target:0123456789abcdef01234567",
-            "source_state":{"freshness":"unproven","observed_mutation_fence":"uncrossed"}
-        }),
-        json!({
-            "adapter":"cargo_test",
-            "validation_target_id":"target:0123456789abcdef01234567",
-            "tests_run_count":28,
-            "stdout_lines":2,
-            "stdout_tail":"running 28 tests\ntest result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
-            "source_state":{"freshness":"unproven","observed_mutation_fence":"uncrossed"}
-        }),
-    ] {
-        let mut wire = json!({"success":true,"error":null,"output":output});
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&wire, published)
-            .unwrap();
-        wire["output"]["tests_failed"] = json!(0);
-        assert!(
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&wire, published)
-                .is_err(),
-            "project_validate"
-        );
     }
 }
 

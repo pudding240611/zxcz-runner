@@ -1,5 +1,3 @@
-#[cfg(feature = "workspace-checkpoints")]
-use super::auth::auth_context;
 use super::runtime::test_runtime;
 use crate::runner_http::RunnerRegistry;
 use crate::runner_protocol::{
@@ -8,11 +6,7 @@ use crate::runner_protocol::{
     RunnerResultRequest, ShellCommandExecutionState, ShellProfileSummaryEntry,
     EXTERNAL_SEARCH_REQUEST_PREFIX,
 };
-#[cfg(feature = "workspace-checkpoints")]
-use crate::tool_runtime::ToolResult;
 use crate::tool_runtime::{RuntimeInfo, ToolCall, ToolRuntime};
-#[cfg(feature = "workspace-checkpoints")]
-use crate::workspace_checkpoint::{create_workspace_checkpoint, restore_workspace_checkpoint};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -440,6 +434,20 @@ fn run_runner_file_read_request_locally(req: &RunnerRequest) -> (i32, String, St
     }
 }
 
+fn request_root(req: &RunnerRequest) -> PathBuf {
+    let path = req.path.as_deref().unwrap_or(".");
+    let raw = PathBuf::from(path);
+    if raw.is_absolute() {
+        raw
+    } else {
+        req.cwd
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(raw)
+    }
+}
+
 fn run_runner_skill_list_packages_locally(req: &RunnerRequest) -> (i32, String, String) {
     let root = request_root(req);
     let limit = req
@@ -648,104 +656,6 @@ pub(in crate::tool_runtime::tests) async fn complete_project_overview_agent_requ
         "",
     )
     .await;
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-pub(in crate::tool_runtime::tests) fn run_runner_checkpoint_request_locally(
-    req: &RunnerRequest,
-) -> (i32, String, String) {
-    let root = request_root(req);
-    let payload = req
-        .content
-        .as_deref()
-        .and_then(|content| serde_json::from_str::<Value>(content).ok())
-        .unwrap_or_else(|| json!({}));
-    let output = match req.kind.as_str() {
-        "file_checkpoint_create" => {
-            let include_untracked = payload
-                .get("include_untracked")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            create_workspace_checkpoint(&root, include_untracked)
-        }
-        "file_checkpoint_restore" => {
-            let checkpoint = payload.get("checkpoint").unwrap_or(&Value::Null);
-            restore_workspace_checkpoint(&root, checkpoint)
-        }
-        other => panic!("unexpected checkpoint request kind: {other}"),
-    };
-    (0, serde_json::to_string(&output).unwrap(), String::new())
-}
-
-fn request_root(req: &RunnerRequest) -> PathBuf {
-    let path = req.path.as_deref().unwrap_or(".");
-    let raw = PathBuf::from(path);
-    if raw.is_absolute() {
-        raw
-    } else {
-        req.cwd
-            .as_deref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(raw)
-    }
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-pub(in crate::tool_runtime::tests) async fn dispatch_checkpoint_with_local_agent(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    call: ToolCall,
-) -> ToolResult {
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime.dispatch_with_auth(call, Some(&bootstrap)).await
-        }
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let req = loop {
-        let request = probe_patch_agent_request(runtime, client_id).await;
-        if request.is_some() || task.is_finished() {
-            break request;
-        }
-        if Instant::now() >= deadline {
-            panic!("checkpoint Runner request readiness failed for client {client_id} within 10 seconds");
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    };
-    let req = match req {
-        Some(req) => req,
-        None => {
-            let result = task.await.unwrap();
-            panic!("checkpoint did not enqueue an agent file request: {result:?}");
-        }
-    };
-    assert!(
-        matches!(
-            req.kind.as_str(),
-            "file_checkpoint_create" | "file_checkpoint_restore"
-        ),
-        "unexpected checkpoint request kind: {}",
-        req.kind
-    );
-    assert!(
-        req.command.is_empty(),
-        "checkpoint native request must not use a shell command: {}",
-        req.command
-    );
-    let (exit_code, stdout, stderr) = run_runner_checkpoint_request_locally(&req);
-    complete_patch_agent_request(
-        runtime,
-        client_id,
-        &req.request_id,
-        exit_code,
-        &stdout,
-        &stderr,
-    )
-    .await;
-    task.await.unwrap()
 }
 
 pub(in crate::tool_runtime::tests) fn runtime_with_agent_project(client_id: &str) -> ToolRuntime {
@@ -1030,22 +940,26 @@ pub(in crate::tool_runtime::tests) async fn seed_session_projection_job(
     auth: &crate::auth::AuthContext,
 ) -> String {
     assert!(matches!(status, "running" | "stop_requested"));
+    let access = crate::test_support::runner_access(auth);
     let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.to_string(),
-                command: "echo projection-job".to_string(),
-                session_id: Some(session_id.to_string()),
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(crate::tool_runtime::tool_inputs::ExecutionPurpose::Test),
-                shell: None,
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(project.to_string()),
+                    session_id: Some(session_id.to_string()),
+                    purpose: Some("test".to_string()),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(client_id, "echo projection-job")
             },
-            Some(auth),
+            "projection-test".to_string(),
+            Some(&access),
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = started.job_id;
     let request = wait_for_runner_request_for_instance(runtime, client_id, "inst").await;
     assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
     runtime

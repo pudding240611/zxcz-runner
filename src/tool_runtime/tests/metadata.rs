@@ -14,7 +14,6 @@ use crate::tool_runtime::kernel::{
 use crate::tool_runtime::project_resolution::{
     ProjectKnowledgeSourceResolution, ProjectKnowledgeUnavailableReason,
 };
-use crate::tool_runtime::tool_call::ComputerObserveToolCall;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -337,32 +336,6 @@ async fn register_pointer_target_for_auth(
         .await
         .unwrap();
 }
-#[tokio::test]
-async fn computer_gateway_rejects_missing_exact_action_capability_before_dispatch() {
-    let runtime = test_runtime();
-    let auth = crate::auth::shared_key_context("computer-capability-fence");
-    register_pointer_target_for_auth(&runtime, "pointer-only", "Pointer Only", &auth).await;
-
-    let result = runtime
-        .dispatch_computer_tool(
-            ToolCall::ComputerObserve(ComputerObserveToolCall::SnapshotDisplay {
-                client_id: "pointer-only".to_string(),
-                display_id: "display_iavN7wEjRWeJq83v".to_string(),
-                max_width: None,
-                max_height: None,
-            }),
-            Some(&auth),
-        )
-        .await;
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "capability_unavailable");
-    assert!(result
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("computer_display_observe"));
-}
-
 async fn register_clipboard_target_for_auth(
     runtime: &ToolRuntime,
     client_id: &str,
@@ -427,41 +400,6 @@ async fn register_agent_projects_for_auth(
         )],
     )
     .await;
-}
-
-#[tokio::test]
-async fn coding_agent_start_uses_canonical_runner_capability_gate() {
-    let runtime = test_runtime();
-    register_agent_with_projects(
-        &runtime,
-        "coding-capability-gate",
-        None,
-        RunnerCapabilities::default(),
-        vec![registered_project("demo", "/tmp/coding-capability-gate")],
-    )
-    .await;
-    let project = runner_project_runtime_id("coding-capability-gate", "demo");
-
-    let result = runtime
-        .coding_agent_start(
-            project,
-            "codex".to_string(),
-            "c3b-canonical-capability-gate".to_string(),
-            "prove capability admission".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "coding_agent_unsupported");
-    assert!(result
-        .error
-        .as_deref()
-        .is_some_and(|error| error.contains("does not advertise CodingAgentRun")));
 }
 
 #[tokio::test]
@@ -1087,6 +1025,8 @@ async fn repository_knowledge_association_revalidates_identity_availability_and_
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -1262,6 +1202,8 @@ async fn replacement_runner_pending_inventory_has_zero_project_routing_authority
             cwd: None,
             purpose: None,
             shell: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::ReadFiles {
             project: project_id.clone(),
@@ -1283,14 +1225,18 @@ async fn replacement_runner_pending_inventory_has_zero_project_routing_authority
             overwrite: None,
             expected_read_revision: None,
         },
-        ToolCall::RunJob {
+        ToolCall::RunShell {
             project: project_id.clone(),
             command: "pwd".to_string(),
             session_id: None,
             timeout_secs: Some(30),
+            sync_wait_secs: Some(1),
             cwd: None,
             purpose: None,
             shell: None,
+            login: false,
+            client_request_id: None,
+            sent_after_seq: None,
         },
     ];
     for call in pending_calls {
@@ -1348,6 +1294,8 @@ async fn replacement_runner_pending_inventory_has_zero_project_routing_authority
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -1421,6 +1369,8 @@ async fn replacement_runner_removed_project_never_inherits_old_authority() {
                     cwd: None,
                     purpose: None,
                     shell: None,
+                    client_request_id: None,
+                    sent_after_seq: None,
                 },
                 Some(&auth),
             )
@@ -1675,6 +1625,8 @@ async fn unique_short_agent_project_id_is_resolved_by_runtime_surface() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&bootstrap),
                 )
@@ -1742,6 +1694,8 @@ async fn runner_capability_rejection_matrix_names_required_capability() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             CapabilityCase::GitStatus => ToolCall::GitStatus {
                 project,
@@ -1780,6 +1734,8 @@ async fn runner_tool_unknown_client_returns_unknown_project_error() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&bootstrap),
         )
@@ -1800,6 +1756,7 @@ async fn agent_tool_authority_admission_matrix() {
         "authority-agent",
         Some("alice"),
         RunnerCapabilities {
+            shell: true,
             async_shell_jobs: true,
             ..Default::default()
         },
@@ -1819,14 +1776,18 @@ async fn agent_tool_authority_admission_matrix() {
     for (label, auth, should_succeed) in cases {
         let result = runtime
             .dispatch_with_auth(
-                ToolCall::RunJob {
+                ToolCall::RunShell {
                     project: project.clone(),
                     command: "echo hi".to_string(),
                     session_id: None,
                     timeout_secs: None,
+                    sync_wait_secs: Some(1),
                     cwd: None,
                     purpose: None,
                     shell: None,
+                    login: false,
+                    client_request_id: None,
+                    sent_after_seq: None,
                 },
                 auth,
             )
@@ -2488,7 +2449,7 @@ async fn runtime_status_preserves_allowlisted_effective_config_across_projection
 async fn runtime_status_reports_effective_mcp_host_budget_override() {
     let runtime = test_runtime().with_mcp_host_policy(
         crate::mcp_host::McpHostConfig {
-            profile: crate::mcp_host::McpHostProfile::HostCodeMode,
+            profile: crate::mcp_host::McpHostProfile::Direct,
             host_budget_secs: Some(9),
         }
         .runtime_policy(),
@@ -2497,7 +2458,7 @@ async fn runtime_status_reports_effective_mcp_host_budget_override() {
     let result = runtime.dispatch(runtime_status_call()).await;
     assert!(result.success, "{:?}", result.error);
     let mcp_host = &result.output["effective_config"]["mcp_host"];
-    assert_eq!(mcp_host["profile"], "host_code_mode");
+    assert_eq!(mcp_host["profile"], "direct");
     assert_eq!(mcp_host["host_budget_secs"], 9);
     assert_eq!(mcp_host["max_sync_wait_secs"], 4);
     assert_eq!(mcp_host["continuation_wait_secs"], 4);
@@ -2510,7 +2471,7 @@ async fn runtime_status_reports_deployment_timing_overrides_without_exposing_sou
         env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
         env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
         crate::mcp_host::McpHostConfig {
-            profile: crate::mcp_host::McpHostProfile::HostCodeMode,
+            profile: crate::mcp_host::McpHostProfile::Direct,
             host_budget_secs: None,
         }
         .runtime_policy()
@@ -3125,248 +3086,6 @@ async fn runtime_status_policy_summary_is_null_for_older_agents() {
         clients[0]["job_concurrency"],
         json!({"limit": null, "running": 0, "queued": 0})
     );
-}
-
-#[tokio::test]
-async fn computer_list_targets_is_minimal_capability_filtered_and_auth_scoped() {
-    let runtime = test_runtime();
-    let shared_a = shared_key_auth_context("computer-targets-a");
-    let shared_b = shared_key_auth_context("computer-targets-b");
-
-    register_computer_target_for_auth(
-        &runtime,
-        "a-accessibility",
-        "Alice Accessibility",
-        &shared_a,
-        false,
-        false,
-        true,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "a-none",
-        "Alice No Computer",
-        &shared_a,
-        false,
-        false,
-        false,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "a-region-only",
-        "Alice Region Only",
-        &shared_a,
-        false,
-        true,
-        false,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "a-observe",
-        "Alice Desktop",
-        &shared_a,
-        true,
-        true,
-        false,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "b-private",
-        "Bob Private Desktop",
-        &shared_b,
-        true,
-        true,
-        true,
-    )
-    .await;
-    register_application_target_for_auth(
-        &runtime,
-        "a-app-discovery",
-        "Alice Applications",
-        &shared_a,
-        true,
-        false,
-    )
-    .await;
-    register_display_target_for_auth(&runtime, "a-display-only", "Alice Full Display", &shared_a)
-        .await;
-    register_pointer_target_for_auth(&runtime, "a-pointer-only", "Alice Pointer", &shared_a).await;
-    register_clipboard_target_for_auth(
-        &runtime,
-        "a-clipboard-read",
-        "Alice Clipboard Read",
-        &shared_a,
-        true,
-        false,
-    )
-    .await;
-    register_clipboard_target_for_auth(
-        &runtime,
-        "a-clipboard-write",
-        "Alice Clipboard Write",
-        &shared_a,
-        false,
-        true,
-    )
-    .await;
-
-    register_application_target_for_auth(
-        &runtime,
-        "a-launch-only",
-        "Alice Launch",
-        &shared_a,
-        false,
-        true,
-    )
-    .await;
-
-    let result = runtime
-        .dispatch_computer_tool(
-            ToolCall::ComputerObserve(ComputerObserveToolCall::Targets),
-            Some(&shared_a),
-        )
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["count"], 8);
-    assert_eq!(result.output["total_count"], 8);
-    assert_eq!(result.output["truncated"], false);
-    let targets = result.output["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 8);
-    let target = |client_id: &str| {
-        targets
-            .iter()
-            .find(|target| target["client_id"] == client_id)
-            .unwrap()
-    };
-    let accessibility = target("a-accessibility");
-    assert_eq!(accessibility["display_name"], "Alice Accessibility");
-    assert_eq!(accessibility["connected"], true);
-    assert_eq!(accessibility["capabilities"]["computer_observe"], false);
-    assert_eq!(
-        accessibility["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(
-        accessibility["capabilities"]["computer_application_launch"],
-        false
-    );
-    assert_eq!(
-        accessibility["capabilities"]["computer_snapshot_region"],
-        false
-    );
-    assert_eq!(
-        accessibility["capabilities"]["computer_accessibility_observe"],
-        true
-    );
-    let observe = target("a-observe");
-    assert_eq!(observe["capabilities"]["computer_observe"], true);
-    assert_eq!(
-        observe["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(
-        observe["capabilities"]["computer_application_launch"],
-        false
-    );
-    assert_eq!(observe["capabilities"]["computer_snapshot_region"], true);
-    let discovery = target("a-app-discovery");
-    assert_eq!(
-        discovery["capabilities"]["computer_application_discovery"],
-        true
-    );
-    assert_eq!(
-        discovery["capabilities"]["computer_application_launch"],
-        false
-    );
-    assert_eq!(discovery["capabilities"]["computer_observe"], false);
-    let launch = target("a-launch-only");
-    assert_eq!(
-        launch["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(launch["capabilities"]["computer_application_launch"], true);
-    assert_eq!(launch["capabilities"]["computer_observe"], false);
-    assert_eq!(launch["capabilities"]["computer_display_observe"], false);
-    let display = target("a-display-only");
-    assert_eq!(display["capabilities"]["computer_display_observe"], true);
-    assert_eq!(display["capabilities"]["computer_observe"], false);
-    assert_eq!(display["capabilities"]["computer_snapshot_region"], false);
-    assert_eq!(display["capabilities"]["computer_pointer_control"], false);
-    assert_eq!(
-        display["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(
-        display["capabilities"]["computer_application_launch"],
-        false
-    );
-    let pointer = target("a-pointer-only");
-    assert_eq!(pointer["capabilities"]["computer_pointer_control"], true);
-    assert_eq!(pointer["capabilities"]["computer_display_observe"], false);
-    assert_eq!(pointer["capabilities"]["computer_clipboard_read"], false);
-    assert_eq!(pointer["capabilities"]["computer_clipboard_write"], false);
-    let clipboard_read = target("a-clipboard-read");
-    assert_eq!(
-        clipboard_read["capabilities"]["computer_clipboard_read"],
-        true
-    );
-    assert_eq!(
-        clipboard_read["capabilities"]["computer_clipboard_write"],
-        false
-    );
-    assert_eq!(
-        clipboard_read["capabilities"]["computer_pointer_control"],
-        false
-    );
-    assert_eq!(clipboard_read["capabilities"]["computer_observe"], false);
-    let clipboard_write = target("a-clipboard-write");
-    assert_eq!(
-        clipboard_write["capabilities"]["computer_clipboard_write"],
-        true
-    );
-    assert_eq!(
-        clipboard_write["capabilities"]["computer_clipboard_read"],
-        false
-    );
-    assert_eq!(
-        clipboard_write["capabilities"]["computer_display_observe"],
-        false
-    );
-
-    for target in targets {
-        let object = target.as_object().unwrap();
-        assert_eq!(
-            object.len(),
-            4,
-            "target projection must stay minimal: {object:?}"
-        );
-        for forbidden in [
-            "owner",
-            "hostname",
-            "projects",
-            "policy",
-            "pending_requests",
-            "transport",
-            "active_jobs",
-            "job_concurrency",
-            "tool_providers",
-        ] {
-            assert!(
-                !object.contains_key(forbidden),
-                "Computer target projection leaked {forbidden}: {target}"
-            );
-        }
-    }
-    let serialized = result.output.to_string();
-    assert!(!serialized.contains("a-none"));
-    assert!(!serialized.contains("a-region-only"));
-    assert!(!serialized.contains("Bob Private Desktop"));
-    assert!(!serialized.contains("b-private"));
-    assert!(!serialized.contains("/tmp/private"));
 }
 
 #[tokio::test]

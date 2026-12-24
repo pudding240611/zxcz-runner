@@ -1,4 +1,4 @@
-//! Shared filesystem inspection and Git checkpoint implementations.
+//! Shared filesystem inspection implementations.
 
 pub mod file_read_normalize;
 pub mod file_read_range;
@@ -9,5 +9,3 @@ pub mod project_recipe;
 
 #[cfg(test)]
 mod project_recipe_tests;
-#[cfg(feature = "workspace-checkpoints")]
-pub mod workspace_checkpoint;

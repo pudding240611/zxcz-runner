@@ -39,19 +39,6 @@ impl ToolRuntime {
                 limit,
                 offset,
             } => self.list_project_files(project, path, limit, offset).await,
-            ToolCall::ListProjectTrackedFiles {
-                query,
-                project,
-                session_id: _,
-                path,
-                globs,
-                depth,
-                limit,
-                offset,
-            } => {
-                self.list_project_tracked_files(project, path, globs, query, depth, limit, offset)
-                    .await
-            }
             ToolCall::ProjectOverview {
                 project,
                 session_id: _,
@@ -69,52 +56,6 @@ impl ToolRuntime {
                 Some(Err(error)) => error.into_tool_result(),
                 None => self.search_project_texts(project, queries).await,
             },
-            ToolCall::SearchAndRead {
-                project,
-                query,
-                queries,
-                session_id,
-                read_before,
-                read_after,
-                max_reads,
-                with_line_numbers,
-            } => {
-                if let Err(error) = webcodex_tool_contracts::validate_search_context_query_selection(
-                    query.is_some(),
-                    queries.as_ref().map(Vec::len),
-                ) {
-                    return ToolResult::err(error);
-                }
-                let queries =
-                    queries.unwrap_or_else(|| vec![query.expect("validated query selection")]);
-                match project_resolution {
-                    Some(Ok(resolved)) => {
-                        self.search_and_read_resolved(
-                            &resolved,
-                            queries,
-                            session_id,
-                            read_before,
-                            read_after,
-                            max_reads,
-                            with_line_numbers,
-                        )
-                        .await
-                    }
-                    Some(Err(error)) => error.into_tool_result(),
-                    None => {
-                        self.search_and_read(
-                            project,
-                            queries,
-                            session_id,
-                            read_before,
-                            read_after,
-                            max_reads,
-                            with_line_numbers,
-                        )
-                        .await
-                    }
-                }
-            }
             ToolCall::WriteProjectFile {
                 project,
                 path,
@@ -172,22 +113,6 @@ impl ToolRuntime {
                     transport,
                 )
                 .await
-            }
-            ToolCall::PresentSpreadsheet { project: _, path } => {
-                if !matches!(transport, SessionTransport::Mcp) {
-                    ToolResult::err_with_output(
-                        "present_spreadsheet requires MCP resource presentation transport",
-                        serde_json::json!({"error_kind": "unsupported_transport", "required_transport": "mcp"}),
-                    )
-                } else {
-                    match project_resolution {
-                        Some(Ok(resolved)) => self.present_spreadsheet(&resolved, path, auth).await,
-                        Some(Err(error)) => error.into_tool_result(),
-                        None => ToolResult::err(
-                            "present_spreadsheet requires an exact resolved Runner project",
-                        ),
-                    }
-                }
             }
             ToolCall::ProjectArtifact {
                 project,

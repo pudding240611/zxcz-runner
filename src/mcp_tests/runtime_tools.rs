@@ -104,14 +104,10 @@ async fn mcp_tools_list_exposes_canonical_coding_bootstrap_and_runtime_status_ux
         assert!(work_props.contains_key(field), "MCP schema missing {field}");
     }
     assert!(work_props["guidance_profile"].get("default").is_none());
-    assert_eq!(
-        work_props["guidance_profile"]["enum"],
-        if cfg!(feature = "experimental-code-mode") {
-            json!(["direct", "host_code_mode", "code_mode"])
-        } else {
-            json!(["direct", "host_code_mode"])
-        }
-    );
+    assert!(work_props["guidance_profile"]["enum"]
+        .as_array()
+        .expect("guidance_profile enum")
+        .contains(&json!("direct")));
     assert_eq!(work_props["include_extension_catalog"]["default"], true);
     assert_eq!(work_props["mode"]["enum"], json!(["checkout", "worktree"]));
     assert_eq!(work_props["mode"]["default"], "checkout");
@@ -500,22 +496,17 @@ fn mcp_pending_and_success_attention_match_published_output_schema() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "project_validate")
+        .find(|tool| tool["name"] == "run_process")
         .unwrap();
     let continuation = json!({"follow_up_kind":"fallback_recovery", "tool":"observe_jobs", "arguments":{
         "items":[{"job_id":"wc_job_pending", "after_observation_token":"wj3_AAAAAAAAAAAAAAAAAAAAAA.1.0.0"}], "wait_secs":5, "wake_on":"terminal"
     }});
     let mut result = ToolResult::ok(
         json!({"execution_state":"pending", "continuation":continuation,
-            "job_attention":{"items":[{"job_id":"wc_job_done","tool":"project_validate","outcome":"passed",
-                "validation":{"kind":"check","source_state":{"freshness":"unproven","observed_mutation_fence":"uncrossed"}}}]}
+            "job_attention":{"items":[{"job_id":"wc_job_done","tool":"run_process","outcome":"passed"}]}
         }),
     );
-    project_tool_result_suggested_calls("project_validate", &mut result, &|target| {
-        // This descriptor comes from the non-stateless MCP surface. The
-        // operator-extension bit is target-specific admission, not a blanket
-        // statement that the adapter supports extensions; observe_jobs remains
-        // a direct target here just as it does in production MCP routing.
+    project_tool_result_suggested_calls("run_process", &mut result, &|target| {
         suggested_tool_call_route(target, false)
     });
     let envelope = serde_json::to_value(&result).unwrap();

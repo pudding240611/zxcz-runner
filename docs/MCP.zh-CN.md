@@ -6,7 +6,7 @@ WebCodex 通过 MCP endpoint，让 ChatGPT、Claude 与其他 MCP client 使用�
 
 ## ChatGPT：推荐的完整使用方式
 
-日常使用推荐普通 Server + Runner。按照[完整使用指南](PERSONAL_SETUP.zh-CN.md)完成一次性登录和项目注册，并在同一次 `webcodex login` 中使用 `--print-mcp-config` 获取普通 HTTPS MCP 连接信息。公网 HTTPS、Cloudflare Tunnel 或 OpenAI Secure MCP Tunnel 只负责到达 Server，不改变这条完整开发路径本身的能力。
+日常使用推荐普通 Server + Runner。完成一次性登录和项目注册时，在 `webcodex login` 中使用 `--print-mcp-config` 获取普通 HTTPS MCP 连接信息。公网 HTTPS、Cloudflare Tunnel 或 OpenAI Secure MCP Tunnel 只负责到达 Server，不改变这条完整开发路径本身的能力。
 
 如果只是临时试用一个仓库，再使用下面的 `share` 路径。
 
@@ -276,7 +276,7 @@ http_headers = { "X-WebCodex-MCP-Surface" = "cli", "X-WebCodex-MCP-Profile" = "d
 
 ### Desktop Cloudflare 配置
 
-在 Desktop 使用 **连接 → 连接 Gemini** 可自动准备 Quick 连接，也可选择固定地址。普通用户请按[桌面连接步骤](desktop-guide.zh-CN.md#连接-gemini-网页版)完成 Gemini 首次授权。以下 CLI 步骤供隔离环境诊断。
+以下 CLI 步骤供隔离环境诊断。
 
 在独立测试环境中准备 Desktop 持久化 Environment，启用私有 Server 认证，连接属于托管用户的 Runner，并创建 Cloudflare Quick 或 Named Profile。新建时可在本地 `webcodex environment configure-tunnel` 命令中加上 `--oauth-dcr true`。若已通过 Desktop 保存 Profile，请使用其实际 ID 和当前修订号。将 `TEST_ENVIRONMENT` 设为测试 Environment 目录，以下命令中的 `trial` 替换为实际 Profile ID，`N` 替换为 `configured_revision` 或首次保存返回的修订号。
 
@@ -286,7 +286,7 @@ webcodex environment configure-tunnel trial --environment-dir "$TEST_ENVIRONMENT
   --expected-revision N --oauth-dcr true --json
 ```
 
-按配置结果启动或重启对应组件。未启用自动启动的嵌入式 Profile，使用**新的**修订号执行 `webcodex environment cloudflare-start trial --environment-dir "$TEST_ENVIRONMENT" --expected-revision N --json`。Named 还需在 Cloudflare 将远端主机名转发到专用的本地入口。等 `cloudflare-status` 显示正在运行及 HTTPS `public_origin`，访问该来源的 `/.well-known/oauth-authorization-server`，确认 `registration_endpoint` 指向其自身的 `/oauth/register`。入口提供 Owner 和 Issuer。普通 Server 的 `WEBCODEX_OAUTH2_DCR_OWNER_USER_ID` 仅对其自身监听器生效。[Cloudflare Profile 和转发配置](CLOUDFLARE_CONNECTIONS.md#configure-and-connect)
+按配置结果启动或重启对应组件。未启用自动启动的嵌入式 Profile，使用**新的**修订号执行 `webcodex environment cloudflare-start trial --environment-dir "$TEST_ENVIRONMENT" --expected-revision N --json`。Named 还需在 Cloudflare 将远端主机名转发到专用的本地入口。等 `cloudflare-status` 显示正在运行及 HTTPS `public_origin`，访问该来源的 `/.well-known/oauth-authorization-server`，确认 `registration_endpoint` 指向其自身的 `/oauth/register`。入口提供 Owner 和 Issuer。普通 Server 的 `WEBCODEX_OAUTH2_DCR_OWNER_USER_ID` 仅对其自身监听器生效。
 
 在 Gemini Developer Mode 输入当前公网来源加 `/mcp`。如提示选择认证方式，选 **Dynamic Client Registration**。在 WebCodex 来源下的登录页输入 Profile 所有者的用户 PAT，核对回调地址、申请的权限，确认授权。在 **Available actions** 核对工具，发起一次 Runtime 状态查询，在 Gemini **Event Log** 查看成功调用。注册只签发客户端凭据。调用 MCP 需要经过授权和 S256 PKCE 换取 Access Token。也可在 Desktop 的连接编辑器中设置开关。原生 `save_tunnel_profile` 请求接受可选的 `oauth_dynamic_registration_enabled` 和已有的 `expected_revision`。编辑时省略开关会沿用已有值，Profile 快照缺少该字段表示关闭。[Google Developer Mode 说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
 
@@ -333,7 +333,7 @@ TLS 证书验证和禁止重定向仍然生效。不过，HTTP CONNECT 代理会
 不会使用 WebCodex 直连模式固定的 DNS 地址，因此只能配置自己控制且信任的本机代理。
 配置不接受远程代理地址、带凭据的 URL 或主机名形式的代理端点。
 
-如果在 Windows 上使用普通独立 Server + Runner 并通过 OpenAI Tunnel 接入，或排查“本地 MCP 正常但 ChatGPT Connector 创建失败”的情况，见 [Windows + OpenAI Secure MCP Tunnel 深入实操](WINDOWS_OPENAI_TUNNEL.zh-CN.md)。它是深入配置/排障文档，不是普通用户第一次必须阅读的教程。
+如果在外部隧道后运行仅监听回环地址的 Server，请先验证本地 `/health` 与 OAuth 元数据，再创建远端 Connector。
 
 ## 结果卡片
 
@@ -380,10 +380,9 @@ DOM 节点/属性使用允许列表，拒绝不安全 URL，链接保持不可�
 行或选区回传对话尚未实现。App 隐藏时暂停自动刷新；展示与私下刷新不创建 live Window
 工作活动。
 
-[卡片导航](ui/work-result/README.md)、
 [读取所有权与失效](architecture/work-result-read-lifetimes.md)、
 [renderer 与构建边界](architecture/work-result-sections.md) 说明具体 UI 设计。
-[App registry](../src/mcp/app_registry/builtin.rs) 拥有当前资源身份，旧 URI 不指向新模板。
+App registry（`src/mcp/app_registry/builtin.rs`，已在 zxcz-runner Phase 1C 移除）曾拥有当前资源身份，旧 URI 不指向新模板。
 descriptor 更新后刷新 Host schema 并重新打开缓存卡片。展示入口保留 model/App
 可见性；私有 bridge 只返回数据，不声明 `ui.resourceUri`，见
 [App presentation 合同](architecture/mcp-presentation-families.md)。
@@ -596,9 +595,9 @@ work_on_project
 
 `present_work_result` 是 substantial coding 的一次性可视化层，不是 correctness primitive。挂载后，卡片通过 App-only state read 持续显示 Progress、Workspace、Validation 与 Review，无需模型轮询。`finish_coding_task` 在 non-blocking closeout 时把 eligible final changes seal 到 presentation cache，同一张卡随后发现这份 immutable snapshot，并按文件 lazy 展开 diff。tiny/read-only 工作应跳过这张卡，同一 Session 不应重复 presentation。
 
-需要有意修改 Go 源码格式时，`project_format` 接受 `adapter="go"`，或配合显式 `.go` 路径使用 `auto`；一次选择同一最近且无歧义 `go.mod` recipe 下的 1–8 个文件。需要 `project:write`、`job:run`、`project_format_v1` 及新增的 `project_format_go_v1` Runner capability。已安装的 `gofmt` 使用固定空参数，从 stdin 读取私有源内容、向 stdout 输出候选；受保护写入和持久 `state_changed` 证据仍由 Runner 管理。不增加工作区遍历、`-w`/重写/简化参数、goimports、模块加载、安装或自动重试。`go.mod` 仅作有界 UTF-8 范围与文件身份凭据，不解析模块语义；保留 gofmt stdin 接受代码片段的原生行为，格式化不等于编译验证。工具缺失时明确失败。pending 或不确定结果须观察原 Job，不得重新派发。详见[有界项目格式化](implementation/project-format-lifecycle.md)。
+需要有意修改 Go 源码格式时，`project_format` 接受 `adapter="go"`，或配合显式 `.go` 路径使用 `auto`；一次选择同一最近且无歧义 `go.mod` recipe 下的 1–8 个文件。需要 `project:write`、`job:run`、`project_format_v1` 及新增的 `project_format_go_v1` Runner capability。已安装的 `gofmt` 使用固定空参数，从 stdin 读取私有源内容、向 stdout 输出候选；受保护写入和持久 `state_changed` 证据仍由 Runner 管理。不增加工作区遍历、`-w`/重写/简化参数、goimports、模块加载、安装或自动重试。`go.mod` 仅作有界 UTF-8 范围与文件身份凭据，不解析模块语义；保留 gofmt stdin 接受代码片段的原生行为，格式化不等于编译验证。工具缺失时明确失败。pending 或不确定结果须观察原 Job，不得重新派发。
 
-普通的有界 Project validation 优先使用 `project_validate`；项目自定义脚本与测试仍可能修改文件或访问网络。它只接受封闭的 `format_check` / `check` / `lint` / `test` intent，以及可选的 `auto` / `rust` / `go` / `python` / `node` adapter hint；Runner 在自己注册的真实文件系统上解析最近且无歧义的 recipe，然后进入现有 structured validation Job。Rust 分别映射到 `cargo fmt -- --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D clippy::correctness`、`cargo test`；Go 映射到 `go vet ./...` 或 `go test -json ./...`。Go project validation 由 Runner 固定为 single-module 模式（`GO111MODULE=on`、`GOWORK=off`），因此 ambient module mode 或父目录 `go.work` 选择不会静默改变 gateway 的 workspace 语义；其 validation target identity 与 ambient Go specialist evidence 做 domain separation，因此不同 workspace 语义下产生的成功不会消解 gateway failure。独立的 `go_test` specialist 保持现有环境语义。可选 `scope` 只允许二选一的 portable package intent：有界 `packages`（1..8 项）把 Rust check/lint/test 映射为重复 Cargo `-p` selector，把 Go check/test 映射为 project-relative package pattern；`all_packages=true` 则选择完整 project unit。Rust all-packages 可附加 `exclude_packages`（1..8 个精确 Cargo workspace member 名称）；未知名称或排除全部成员会在执行前拒绝。Rust build 与 check/lint/test 支持排除；Go/Node/Python 和 `format_check` 明确拒绝。新增能力 `project_workspace_exclusions_v1` 同时门控 planning 与 typed Job admission。Rust all-packages 只有在 Runner 证明 effective Cargo workspace root 与 registered Project root 完全一致后才映射为 Cargo `--workspace`，并把 Project 内 Cargo manifest graph 绑定到既有 re-plan fence；Go all-packages 保持 canonical `./...` single-module scope。带 scope 的格式检查会 fail closed。Python 使用 configured/profile/PATH 中已有的 Python 3 执行 pytest test（`python -m pytest --color=no -rA`），也支持项目本地 Ruff check/format_check（显式 target-version、禁用自动修复、缓存与字节码）；Python 的 scope 与 dependency policy 均 fail closed。Node 已支持 Runner 管理的脚本式 `check`（#995），并在 `package.json` 的 `scripts.test` 精确声明 `node --test`（或 `node --test --test-reporter=tap`）时支持独立的原生 TAP `test`。Node 测试由 Runner 使用固定 argv 直接启动，仅完整 TAP v13 汇总可证明测试数量，且需要独立能力 `project_validation_node_tap_v1`。复合/自定义 test 脚本、scope 和 filter 仍不支持；下面说明独立的原生 Vitest/Jest JSON profile。详见 [Node 原生 TAP 验证](implementation/node-native-tap-project-validation.md)。Python test 的 planning 与 Job 准入要求 `project_validation_python_pytest_v1`，Ruff check/format_check 则独立要求 `project_validation_python_ruff_v1`；所选工具缺失时明确 not-started，不自动安装或 fallback。环境、证据与同 Job 行为见 [Python/pytest validation](implementation/python-pytest-project-validation.md)。请求不会携带 arbitrary executable、argv、shell grammar、安装动作或显式修改源文件的意图；项目脚本和测试仍可能产生副作用；需要 ecosystem-specific 高级参数时继续使用现有 `cargo_*` / `go_test`。`project_validate` 依赖 additive `project_validation_v1` Runner capability；显式 `packages` 额外要求 `project_validation_package_scope_v1`，而 `all_packages=true` 要求 `project_all_packages_v1`；Go project-validation Job 准入还额外要求 `project_go_single_module_v1`，因此 Server 不会把 Go gateway plan 交给仍可能继承 ambient workspace 状态的旧 Runner。
+普通的有界 Project validation 优先使用 `project_validate`；项目自定义脚本与测试仍可能修改文件或访问网络。它只接受封闭的 `format_check` / `check` / `lint` / `test` intent，以及可选的 `auto` / `rust` / `go` / `python` / `node` adapter hint；Runner 在自己注册的真实文件系统上解析最近且无歧义的 recipe，然后进入现有 structured validation Job。Rust 分别映射到 `cargo fmt -- --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D clippy::correctness`、`cargo test`；Go 映射到 `go vet ./...` 或 `go test -json ./...`。Go project validation 由 Runner 固定为 single-module 模式（`GO111MODULE=on`、`GOWORK=off`），因此 ambient module mode 或父目录 `go.work` 选择不会静默改变 gateway 的 workspace 语义；其 validation target identity 与 ambient Go specialist evidence 做 domain separation，因此不同 workspace 语义下产生的成功不会消解 gateway failure。独立的 `go_test` specialist 保持现有环境语义。可选 `scope` 只允许二选一的 portable package intent：有界 `packages`（1..8 项）把 Rust check/lint/test 映射为重复 Cargo `-p` selector，把 Go check/test 映射为 project-relative package pattern；`all_packages=true` 则选择完整 project unit。Rust all-packages 可附加 `exclude_packages`（1..8 个精确 Cargo workspace member 名称）；未知名称或排除全部成员会在执行前拒绝。Rust build 与 check/lint/test 支持排除；Go/Node/Python 和 `format_check` 明确拒绝。新增能力 `project_workspace_exclusions_v1` 同时门控 planning 与 typed Job admission。Rust all-packages 只有在 Runner 证明 effective Cargo workspace root 与 registered Project root 完全一致后才映射为 Cargo `--workspace`，并把 Project 内 Cargo manifest graph 绑定到既有 re-plan fence；Go all-packages 保持 canonical `./...` single-module scope。带 scope 的格式检查会 fail closed。Python 使用 configured/profile/PATH 中已有的 Python 3 执行 pytest test（`python -m pytest --color=no -rA`），也支持项目本地 Ruff check/format_check（显式 target-version、禁用自动修复、缓存与字节码）；Python 的 scope 与 dependency policy 均 fail closed。Node 已支持 Runner 管理的脚本式 `check`（#995），并在 `package.json` 的 `scripts.test` 精确声明 `node --test`（或 `node --test --test-reporter=tap`）时支持独立的原生 TAP `test`。Node 测试由 Runner 使用固定 argv 直接启动，仅完整 TAP v13 汇总可证明测试数量，且需要独立能力 `project_validation_node_tap_v1`。复合/自定义 test 脚本、scope 和 filter 仍不支持；下面说明独立的原生 Vitest/Jest JSON profile。Python test 的 planning 与 Job 准入要求 `project_validation_python_pytest_v1`，Ruff check/format_check 则独立要求 `project_validation_python_ruff_v1`；所选工具缺失时明确 not-started，不自动安装或 fallback。请求不会携带 arbitrary executable、argv、shell grammar、安装动作或显式修改源文件的意图；项目脚本和测试仍可能产生副作用；需要 ecosystem-specific 高级参数时继续使用现有 `cargo_*` / `go_test`。`project_validate` 依赖 additive `project_validation_v1` Runner capability；显式 `packages` 额外要求 `project_validation_package_scope_v1`，而 `all_packages=true` 要求 `project_all_packages_v1`；Go project-validation Job 准入还额外要求 `project_go_single_module_v1`，因此 Server 不会把 Go gateway plan 交给仍可能继承 ambient workspace 状态的旧 Runner。
 
 空 `exclude_packages: []` 等价于省略，配合显式 `packages` 时也成立，且不要求排除能力。非空排除仅影响 Cargo workspace 顶层选择；被排除的成员仍可能作为依赖构建。这不是执行权限或依赖图过滤。
 
@@ -613,7 +612,7 @@ Node `project_validate(action=test)` 还支持 `scripts.test` 精确为 `vitest`
 
 两个 gateway 都可选接受 `dependency_policy: {"mode":"locked"}`。这是 portable 的依赖解析保证，而不是宣称不同生态的原生 flag 完全等价：Rust build/check/lint/test 映射为 Cargo `--locked`，Go build/vet/test 映射为 `-mod=readonly`。它要求 adapter 不得为了让本次操作成功而修复或改写项目级依赖选择状态，但**不**表示关闭 registry/module/toolchain 网络访问；#962 中的 Rust build/check/test 已新增可选的离线依赖解析策略。`project_validate(action="format_check")` 会拒绝该 policy，而不是静默忽略。携带 policy 的 planning 与 typed Job admission 都要求 additive `project_dependency_policy_v1` Runner capability。locked validation 使用独立的 durable validation target identity；省略 policy 的请求保持原有 argv 与 identity。
 
-Rust `project_build` 另支持可选 `profile`、`targets: {"library": true, "binaries": ["server"]}` 与 `artifact_policy: "observe"`，要求新增 `project_build_rust_options_v1`；其他后端拒绝，省略时保留默认行为。观察有界、沿用原 durable Job，核验所选 Project 内的 Cargo 输出，缓存产物不代表本次创建、正确性或源码新鲜度。缺失、截断或不安全证据使观察失败，但保留原生退出码。见 [Rust 构建选择与产物观察](implementation/rust-build-selection-artifacts.zh-CN.md)。
+Rust `project_build` 另支持可选 `profile`、`targets: {"library": true, "binaries": ["server"]}` 与 `artifact_policy: "observe"`，要求新增 `project_build_rust_options_v1`；其他后端拒绝，省略时保留默认行为。观察有界、沿用原 durable Job，核验所选 Project 内的 Cargo 输出，缓存产物不代表本次创建、正确性或源码新鲜度。缺失、截断或不安全证据使观察失败，但保留原生退出码。
 
 Rust `project_validate(action="lint", adapter="rust"|"auto")` 使用 Runner 固定的 Cargo Clippy 命令 `--all-targets -- -D clippy::correctness`，采用独立的 `cargo_clippy` 工具/证据身份与 `lint` kind。Rust check/test 与 Node lint 身份保持不变；Node lint 仍只选择 `scripts.lint`，保留 check 证据。scope 支持 1..8 个排序去重 package，或经证明的 Cargo workspace（`all_packages=true`）。独立的 `dependency_policy: {"mode":"locked"}` 添加 `--locked` 并改变目标身份。Rust lint 支持 `dependency_resolution_policy=offline`，可独立组合 `--locked`；planning（含 auto）及类型化 Job 准入前均要求 additive `project_validation_rust_clippy_offline_v1`。缓存不足时直接失败，不在线重试；它仅限制 Cargo 依赖解析，不限制构建脚本或操作系统网络访问（[#1274](https://github.com/yyjeqhc/webcodex/issues/1274)）。显式 Rust lint planning 和所有已解析 Clippy Job 准入均要求 `project_validation_rust_clippy_v1`；auto planning 保留现有 Node 支持，并在执行前检查实际 backend 能力。Clippy 缺失时在验证命令启动前返回 `validation_tool_unavailable`，不会安装、接受任意 argv、回退 shell 或重新派发。Go/Python lint 明确不支持。队列准入与执行前重新验证 manifest/lock/workspace provenance，发生漂移则 fail closed。同一个持久 Job 负责执行和观察。退出码为零时可保留警告；非零、缺失退出码、超时或取消均不能产生成功 lint 证据。
 
@@ -660,8 +659,6 @@ Adaptive Stateless MCP 2026 的执行工具可通过 `_wc.compact_execution=true
 它将稳定的 `output.execution` 控制事实与 `output.details` 分开（`observe_jobs`
 按条目处理），同时保留日志、恢复和协作义务。只有 `outcome=passed` 才能证明执行成功；
 工具接受请求或成功返回观察结果本身不能证明成功。该选项不会等待或重试命令。
-支持的工具、gateway 放置位置、未知结果及 pending-chain 设计限制见
-[Host execution control](experiments/host-execution-control.md)。
 
 长时间 command 与 validation 使用 canonical WebCodex Job。发起调用返回 exact Job 后，用 `observe_jobs` 观察同一个 Job；只有 Job identity 确实丢失时才用 `list_jobs` 恢复，不要重复启动。Jobs 不再包装成 MCP Tasks，WebCodex 也不再 advertise 原 Connector-specific MCP Tasks extension。
 
@@ -878,8 +875,7 @@ MCP 适配器验证并移除该字段后才进入 ToolRuntime。Agent 调用保�
 
 Goal Plan 隐藏时目标轮询间隔为 30 秒，仍保留 75 秒观测租约与 10 秒 RPC 超时。
 接近租约到期时按已过时间缩短间隔，过期尝试之后退避；增加的余量无法保证浏览器
-不会继续节流。Agent 隐藏心跳仍为 15 秒。用户辅助的基线/候选版本证据流程见
-[真实 Host 对照步骤](implementation/mcp-app-auto-resume-restoration.md#goal-hidden-cadence-baseline-and-candidate-comparison)。
+不会继续节流。Agent 隐藏心跳仍为 15 秒。
 
 单独获授权后，可在真实 ChatGPT 中绑定 Agent 载体并展示精确关联的 Goal，启用本地
 诊断和 metadata trace，对比前台轮询与隐藏聊天/浏览器超过 75 秒的行为。将实际

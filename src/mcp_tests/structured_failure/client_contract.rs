@@ -227,7 +227,7 @@ async fn http_json_text_compat_preserves_workbench_tool_and_resource_framing() {
         assert_eq!(status, StatusCode::OK);
         assert_success_text(&body["result"], true);
 
-        let uri = MCP_WORKBENCH_UI_RESOURCE_URI;
+        let uri = "ui://webcodex/workbench/v9";
         let (status, body) = http_request(
             &service,
             "resources/read",
@@ -236,14 +236,8 @@ async fn http_json_text_compat_preserves_workbench_tool_and_resource_framing() {
             true,
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
-        let resource = &body["result"]["contents"][0];
-        assert_eq!(resource["uri"], uri);
-        assert_eq!(resource["mimeType"], "text/html;profile=mcp-app");
-        assert!(resource["text"]
-            .as_str()
-            .unwrap()
-            .contains("ui/update-model-context"));
-        assert!(body["result"].get("structuredContent").is_none());
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], -32602);
+        assert!(body.get("result").is_none());
     }
 }

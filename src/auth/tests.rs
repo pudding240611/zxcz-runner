@@ -63,9 +63,6 @@ fn is_runner_transport_path_allows_only_the_seven_exact_paths() {
     assert!(is_runner_transport_path("/api/shell/agent/offline"));
     assert!(is_runner_transport_path("/api/shell/agent/poll"));
     assert!(is_runner_transport_path("/api/shell/agent/result"));
-    assert!(is_runner_transport_path(
-        "/api/shell/agent/persistent_shell_result"
-    ));
     assert!(is_runner_transport_path("/api/shell/agent/job_update"));
     assert!(is_runner_transport_path("/api/agents/ws"));
 
@@ -300,7 +297,6 @@ fn gate_router(config: Arc<crate::Config>, db: Arc<crate::Database>) -> Router {
                 .push(Router::with_path("shell/agent/offline").post(echo_ok))
                 .push(Router::with_path("shell/agent/poll").post(echo_ok))
                 .push(Router::with_path("shell/agent/result").post(echo_ok))
-                .push(Router::with_path("shell/agent/persistent_shell_result").post(echo_ok))
                 .push(Router::with_path("shell/agent/job_update").post(echo_ok))
                 .push(Router::with_path("agents/ws").get(echo_ok)),
         )
@@ -1203,7 +1199,6 @@ fn enforce_token_surface_matrix() {
         "/api/shell/agent/offline",
         "/api/shell/agent/poll",
         "/api/shell/agent/result",
-        "/api/shell/agent/persistent_shell_result",
         "/api/shell/agent/job_update",
         "/api/agents/ws",
     ];

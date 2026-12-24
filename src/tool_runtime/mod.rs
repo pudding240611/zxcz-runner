@@ -9,34 +9,19 @@ pub(crate) mod admin_dashboard;
 mod agent_task;
 mod agent_wait;
 mod artifact_transfer;
-mod browser_tools;
-mod cargo;
-mod cargo_tools;
 mod changes;
-#[cfg(feature = "workspace-checkpoints")]
-mod checkpoint;
-#[cfg(feature = "experimental-code-mode")]
-mod code_mode;
-#[cfg(feature = "experimental-code-mode")]
-mod orchestration_host;
-mod validation;
-#[cfg(feature = "experimental-code-mode")]
-pub(crate) use code_mode::is_admitted_nested_tool as code_mode_nested_tool_is_admitted;
 mod closeout_evidence;
 mod closeout_facts;
 mod closeout_projection;
-mod coding_agent;
 mod coding_task;
 mod coding_task_tools;
 mod communication;
-mod computer_tools;
 pub(crate) mod context_projection;
 mod continuation_feedback;
 pub(crate) mod control_sidecar;
 pub(crate) mod conversation_import;
 mod discovery_tools;
 mod dispatch;
-mod docx_document;
 mod edit_tool_telemetry;
 mod file_tools;
 pub(crate) mod files;
@@ -66,16 +51,14 @@ mod hygiene_tools;
 mod instruction_projection;
 mod job_attention;
 pub(crate) mod job_audit;
-mod job_input;
 mod job_query;
 mod job_terminal_wait;
 mod job_tools;
 mod jobs;
 pub(crate) mod kernel;
-mod lsp_tools;
 mod mcp_timing;
 mod review_changes;
-pub(crate) use lsp_tools::runner_local_project_id;
+pub(crate) use project_resolution::runner_local_project_id;
 pub(crate) mod memory;
 pub(crate) mod model_ergonomics_telemetry;
 mod model_references;
@@ -87,8 +70,6 @@ pub(crate) mod peer_collaboration;
 pub(crate) mod permissions;
 mod presentation;
 mod process;
-mod project_build;
-mod project_format;
 mod project_resolution;
 mod projection_text;
 pub(crate) mod window_collaboration;
@@ -109,10 +90,7 @@ mod runtime;
 mod runtime_compatibility;
 mod runtime_info;
 pub(crate) mod runtime_metrics;
-mod script;
-mod search_and_read;
 mod search_project_texts;
-mod semantic_navigation;
 mod session_context;
 pub(crate) use session_context::runtime_observation_principal;
 pub(crate) use session_context::SESSION_ATTENTION_MAX_MESSAGES;
@@ -120,7 +98,6 @@ pub(crate) use window_activity::{
     ToolCallCorrelation, WindowActivityGuard, WindowLoopTransition, WorkflowSessionCorrelation,
     WorkflowSessionCorrelationRelation,
 };
-mod session_shell;
 mod session_tools;
 pub(crate) mod sessions;
 mod shell;
@@ -133,8 +110,6 @@ mod structured_execution;
 mod surface;
 pub(crate) use tool_audit::session_log_result_for_tool as audit_safe_result_for_tool;
 mod current_window_activity;
-mod validation_events;
-pub(crate) mod validation_profile;
 mod validation_source;
 pub(crate) mod window_activity;
 pub(crate) mod window_activity_projection;
@@ -149,7 +124,6 @@ pub(crate) use webcodex_tool_contracts::{
 #[cfg(test)]
 pub(crate) use webcodex_tool_runtime_contracts::recorder_metadata::parse_tool_call_with_recorder_metadata;
 pub(crate) use webcodex_tool_runtime_contracts::{tool_audit, tool_result};
-mod pdf_document;
 mod work_result;
 mod work_result_workspace;
 mod workbench_execution;
@@ -190,14 +164,12 @@ pub(crate) use tool_definition::{
 };
 pub use webcodex_tool_contracts::tool_call::{
     AgentWaitEventSelectorCall, AgentWaitModeCall, HostFileImportProvenance, ObserveJobsItem,
-    ObserveJobsWakeOn, PluginToolCall, ProjectArtifactAction, ReadFilesItem, SearchPatternMode,
-    SearchProjectTextsQuery, SearchResultMode, SshResourceToolCall, ToolCall,
+    ObserveJobsWakeOn, ProjectArtifactAction, ReadFilesItem, SearchPatternMode,
+    SearchProjectTextsQuery, SearchResultMode, ToolCall,
 };
 pub(crate) use webcodex_tool_contracts::tool_call::{TOOL_CALL_PARAMS_FIELD, TOOL_CALL_TOOL_FIELD};
 #[cfg(test)]
 pub use webcodex_tool_contracts::tool_inputs::ApplyFileChangeInput;
-#[cfg(all(test, feature = "workspace-checkpoints"))]
-pub use webcodex_tool_contracts::tool_inputs::CheckpointValidationInput;
 #[cfg(test)]
 pub use webcodex_tool_contracts::tool_inputs::{
     ApplyFileChangeKind, ApplyTextEditInput, ApplyTextEditKind, SessionMode, StartupDetail,
@@ -223,7 +195,6 @@ pub(crate) use registry::{
     work_result_app_tool_specs,
 };
 pub(crate) use session_context::{add_session_hint, unknown_session_result};
-pub(crate) use session_shell::SessionShellRegistry;
 #[cfg(test)]
 pub(crate) use surface::registered_tool_categories;
 
@@ -231,6 +202,7 @@ pub(crate) use surface::registered_tool_categories;
 mod tests;
 
 mod edit_outcome;
+pub(crate) mod execution_admissions;
 pub(crate) mod execution_control;
 mod execution_outcome;
 mod external_observations;

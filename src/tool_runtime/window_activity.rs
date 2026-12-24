@@ -63,8 +63,6 @@ pub(crate) struct ToolCallCorrelation {
     /// Bounded content-free Job trace captured from Server-held canonical state.
     /// ActionAudit-only; never projected to the model or used as execution authority.
     pub(crate) job_audit: Option<super::job_audit::JobAuditTrace>,
-    #[cfg(feature = "experimental-code-mode")]
-    pub(crate) code_mode_composition: Option<super::code_mode::CodeModeCompositionSummary>,
 }
 
 impl ToolCallCorrelation {
@@ -83,22 +81,6 @@ impl ToolCallCorrelation {
         self.job_audit
             .as_ref()
             .and_then(|trace| serde_json::to_value(trace).ok())
-    }
-
-    /// Bounded diagnostic-only composition projection for outer ActionAudit.
-    /// The feature-off build deliberately exposes no new durable shape.
-    pub(crate) fn code_mode_composition_audit_summary(&self) -> Option<serde_json::Value> {
-        #[cfg(feature = "experimental-code-mode")]
-        {
-            return self
-                .code_mode_composition
-                .as_ref()
-                .and_then(|summary| serde_json::to_value(summary).ok());
-        }
-        #[cfg(not(feature = "experimental-code-mode"))]
-        {
-            None
-        }
     }
 }
 

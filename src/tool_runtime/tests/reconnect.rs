@@ -215,6 +215,8 @@ async fn runner_disconnect_and_reconnect_change_layers_independently() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&bootstrap),
                 )
@@ -555,7 +557,6 @@ async fn agent_job_lost_on_disconnect_stays_terminal_after_reconnect() {
         .start_job(
             JobStartRequest::shell("job-agent".to_string(), "sleep 60".to_string()),
             "reconnect-test".to_string(),
-            None,
             None,
         )
         .await

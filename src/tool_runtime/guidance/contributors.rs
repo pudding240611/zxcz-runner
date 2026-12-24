@@ -66,38 +66,3 @@ pub(super) static DIRECT: GuidanceContributor = GuidanceContributor {
         "Known target: bounded targeted reads. Broad discovery: small files/count search then targeted reads. Avoid ritual turns.",
     ],
 };
-
-pub(super) static HOST_BATCHING: GuidanceContributor = GuidanceContributor {
-    target: GuidanceTarget::Strategy(CodingGuidanceProfile::HostCodeMode),
-    items: &[
-        "Host-native Code Mode is model guidance only: no new authority/effects/retry/idempotency; does not require WebCodex nested Code Mode. Host support is not verified by WebCodex; emit compact evidence. Forward nonempty session_attention/operator_messages/peer_messages/job_attention in text(...) output; never drop.",
-        "Same-kind: batch read_files(items), search_project_texts(queries), project_validate with scope.packages, or one edit_project_files batch; do not Promise.all same-kind micro-calls. Read-only CLI: one bounded run_shell with exit checks, no effects. Never per-Job waits, Promise.race, or automatic redispatch.",
-        "Independent cross-tool read-only observations: native batches first; then Promise.allSettled for partial evidence or Promise.all for all-or-nothing. Prefer search_file_context for search→read; keep mechanically determined dependent chains in one Host cell. Never use observe_jobs heartbeat polling.",
-    ],
-};
-
-pub(super) static HOST_CONTINUATION: GuidanceContributor = GuidanceContributor {
-    target: GuidanceTarget::Strategy(CodingGuidanceProfile::HostCodeMode),
-    items: &[
-        "Run to quiescence: finish ready independent calls; follow only follow_up_kind=mechanically_followable with generated arguments unchanged after current input-schema validation. Continue ready work in the same cell. Job terminal does not imply mechanically_followable; fallback_recovery never auto-runs.",
-        "Return to the model for semantic choice, ambiguous result, new user decision, authority/permission change, outcome_unknown, competing recovery, unresolved mutation intent or effect uncertainty. Child-call completion alone is not a boundary. Cell return is not turn completion.",
-        "Exact stale-source reread may be mechanical. reread_required=true or direct_retry_safe=false stops effectful replay; recovery is not mutation retry authority. Keep full ToolResults in the Host cell; preserve exact pending continuations, observation_ref/read_revision, and failure/recovery fields.",
-        "execution_state=pending: retain exact Job identity/continuation as fallback. Run currently-ready independent calls. Ready work exhausted: wait_for_job_readiness join barrier on the entire exact blocked set. any when one terminal Job can unlock a useful branch; all only when every blocked dependency is required.",
-        "Choose wait_secs as the largest safe value from the remaining Host activation budget, up to the 45s maximum; do not prefer fixed 10/15/20s slices. Deadline: recompute ready work and the blocked set; do not mechanically repeat the same-set wait. Final validation: freeze covered source; edits invalidate evidence.",
-    ],
-};
-
-#[cfg(feature = "experimental-code-mode")]
-pub(super) static CODE_MODE: GuidanceContributor = GuidanceContributor {
-    target: GuidanceTarget::Strategy(CodingGuidanceProfile::CodeMode),
-    items: &[
-        "For one simple observation use a direct primitive; do not wrap it in Code Mode. If one bounded search will immediately inspect its matches, prefer direct search_file_context. Native commands and structured tools are first-class; choose the simplest sufficient primitive. Narrow broad discovery before targeted reads.",
-        "Prefer read-only execute_code_mode for multi-step related search/read observations, cross-file/module investigation, or synthesis of independent observations when it reduces outer model round trips. Three or more related observations is a soft heuristic, never a correctness rule.",
-        "Keep adaptive follow-up inside one cell: search, inspect result, dependent read, inspect, further search, compact final projection. Dependent calls remain sequential inside the cell; they need not cross model turns.",
-        "Plan each cell as a small dependency DAG: use Promise.all for independent observations and keep true dependencies sequential. Prefer a native batch shape (read_files items, search_project_texts queries) over same-kind calls. Use JavaScript for branching/cross-tool composition, not avoidable micro-calls.",
-        "Keep raw child ToolResults inside the cell. Filter, extract, cross-reference and synthesize search results, file bodies and diff chunks before text(...). Emit only compact structured evidence needed for the next model decision; no fixed JSON shape is required.",
-        "Avoid raw-result dumping: do not batch calls then text(results). Project proactively before hitting the bounded outer-output limit. If nested signatures or result fields are not retained, exact read_tool_manifest on the selected Code Mode entry returns its bounded callable contract.",
-        "Canonical mutation is the default edit path; structured validation is the default validation path. Consider effectful Code Mode only to reduce outer round trips for multiple related validations; mutating Code Mode only when adaptive read -> one guarded edit benefits.",
-        "This profile grants no capability or nested admission. All children retain canonical Project/Session authority, permission, risk, approval, effects, idempotency, validation evidence, Job continuation, retry and effect-certainty semantics.",
-    ],
-};

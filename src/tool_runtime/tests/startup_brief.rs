@@ -1096,7 +1096,6 @@ async fn startup_uses_project_scoped_lifecycle_aware_job_summary() {
             },
             "startup-test".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();

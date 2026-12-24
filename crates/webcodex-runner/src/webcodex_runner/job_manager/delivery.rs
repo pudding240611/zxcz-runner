@@ -60,16 +60,10 @@ pub(super) struct PendingJobUpdateDelivery {
     pub(super) duration_ms: Option<u64>,
     pub(super) error: Option<String>,
     pub(super) command_execution_state: Option<ShellCommandExecutionState>,
-    pub(super) validation_progress: Option<ShellJobValidationProgress>,
-    pub(super) test_count_evidence: Option<ShellJobTestCountEvidence>,
-    pub(super) format_mutation: Option<webcodex_core::project_format::ProjectFormatMutationReport>,
-    pub(super) build_artifacts: Option<Vec<webcodex_core::project_build::ProjectBuildArtifact>>,
     pub(super) activity: Option<ShellJobActivity>,
     pub(super) finished: bool,
     /// Sequence-only liveness marker. Delivery must not project the current
-    /// snapshot's logs/activity/result fields into this older sequence. Active
-    /// validation Jobs repeat their unchanged progress cursor because the Server
-    /// validation protocol requires that proof on every running validation update.
+    /// snapshot's logs/activity/result fields into this older sequence.
     pub(super) liveness_only: bool,
 }
 
@@ -82,10 +76,6 @@ impl PendingJobUpdateDelivery {
             duration_ms: update.duration_ms,
             error: update.error.clone(),
             command_execution_state: update.command_execution_state,
-            validation_progress: update.validation_progress.clone(),
-            test_count_evidence: update.test_count_evidence.clone(),
-            format_mutation: update.format_mutation,
-            build_artifacts: update.build_artifacts.clone(),
             activity: update.activity,
             finished: update.finished,
             liveness_only: false,
@@ -100,10 +90,6 @@ impl PendingJobUpdateDelivery {
             duration_ms: None,
             error: None,
             command_execution_state: None,
-            validation_progress: job.snapshot.validation_progress.clone(),
-            test_count_evidence: None,
-            format_mutation: None,
-            build_artifacts: None,
             activity: None,
             finished: false,
             liveness_only: true,
@@ -241,7 +227,7 @@ pub(super) fn job_update_from_delivery(
             duration_ms: None,
             error: None,
             command_execution_state: None,
-            validation_progress: pending.validation_progress.clone(),
+            validation_progress: None,
             test_count_evidence: None,
             format_mutation: None,
             build_artifacts: None,
@@ -258,10 +244,6 @@ pub(super) fn job_update_from_delivery(
     update.duration_ms = pending.duration_ms;
     update.error = pending.error.clone();
     update.command_execution_state = pending.command_execution_state;
-    update.validation_progress = pending.validation_progress.clone();
-    update.test_count_evidence = pending.test_count_evidence.clone();
-    update.format_mutation = pending.format_mutation;
-    update.build_artifacts = pending.build_artifacts.clone();
     update.activity = pending.activity;
     update.finished = pending.finished;
     update
@@ -395,19 +377,7 @@ pub(super) fn queue_job_heartbeat_batch(
     let pending_heartbeats = {
         let mut jobs = lock_unpoison(jobs_map);
         jobs.values_mut()
-            .filter(|job| {
-                runner_job_is_active(&job.snapshot.status)
-                    // Detached Jobs have a separate durable supervisor/store that
-                    // owns update_seq across Runner replacement. Advancing the same
-                    // sequence only in JobManager memory lets heartbeat traffic run
-                    // ahead of durable state, after which the detached observer
-                    // rejects the real terminal record as a sequence regression.
-                    // Runner transport liveness remains independently heartbeated;
-                    // detached semantic/output changes come from the durable observer.
-                    && !job.snapshot.context.structured_execution.as_ref().is_some_and(
-                        |metadata| metadata.execution_source == "run_detached_process",
-                    )
-            })
+            .filter(|job| runner_job_is_active(&job.snapshot.status))
             .map(|job| {
                 job.snapshot.update_seq = job.snapshot.update_seq.saturating_add(1);
                 (
@@ -581,40 +551,18 @@ impl JobManager {
             }
 
             if snapshot.update_seq > registered_seq && queue.is_empty() {
-                let replay_safe = if snapshot.context.validation_steps.is_empty() {
-                    true
-                } else {
-                    let previous_completed = registered_snapshot
-                        .and_then(|item| item.validation_progress.as_ref())
-                        .map(|progress| progress.completed)
-                        .unwrap_or(0);
-                    let current_completed = snapshot
-                        .validation_progress
-                        .as_ref()
-                        .map(|progress| progress.completed)
-                        .unwrap_or(0);
-                    current_completed <= previous_completed.saturating_add(1)
+                let marker = PendingJobUpdateDelivery {
+                    update_seq: snapshot.update_seq,
+                    status: snapshot.status.clone(),
+                    exit_code: snapshot.exit_code,
+                    duration_ms: snapshot.duration_ms,
+                    error: snapshot.error.clone(),
+                    command_execution_state: snapshot.command_execution_state,
+                    activity: snapshot.activity,
+                    finished: runner_job_is_terminal(&snapshot.status),
+                    liveness_only: false,
                 };
-                if replay_safe {
-                    let marker = PendingJobUpdateDelivery {
-                        update_seq: snapshot.update_seq,
-                        status: snapshot.status.clone(),
-                        exit_code: snapshot.exit_code,
-                        duration_ms: snapshot.duration_ms,
-                        error: snapshot.error.clone(),
-                        command_execution_state: snapshot.command_execution_state,
-                        validation_progress: snapshot.validation_progress.clone(),
-                        test_count_evidence: snapshot.test_count_evidence.clone(),
-                        format_mutation: snapshot.format_mutation,
-                        build_artifacts: snapshot.build_artifacts.clone(),
-                        activity: snapshot.activity,
-                        finished: runner_job_is_terminal(&snapshot.status),
-                        liveness_only: false,
-                    };
-                    let _ = queue.enqueue(marker, true);
-                } else {
-                    queue.suspended_until_reconciliation = true;
-                }
+                let _ = queue.enqueue(marker, true);
             }
             if queue.is_empty() && !queue.suspended_until_reconciliation {
                 remove.push(snapshot.job_id);

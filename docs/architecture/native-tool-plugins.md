@@ -1,7 +1,6 @@
 # Native Tool Plugin architecture and development plan
 
-Status: active development design note. The current runtime and operator contract
-remains [`../PLUGINS.md`](../PLUGINS.md). This document records the architectural
+Status: active development design note. This document records the architectural
 boundary and staged development direction so authoring ergonomics can improve
 without moving execution authority out of the Runner.
 
@@ -107,7 +106,7 @@ known.
 ### Server owns
 
 - action-aware scope, permission and explicit Workflow Session governance in
-  [`plugin_gateway::invoke`](../../src/plugin_gateway.rs);
+  `plugin_gateway::invoke` (`src/plugin_gateway.rs`, removed in Phase 3);
 - the bounded, process-local opaque `PluginBinding` store, binding the observed
   Runner instance, provider instance, tool/schema and optional exact Project;
 - current Runner visibility/ownership and Project reauthorization on every call;
@@ -117,8 +116,8 @@ The binding is an observation of exact targets, not a bearer credential. A Serve
 restart or binding eviction requires a fresh describe; Runner/provider replacement
 or a changed Project root cannot silently retarget it. The Runner remains the
 owner of the process and local admission. See
-[`project_binding.rs`](../../src/plugin_gateway/project_binding.rs) and the
-[scope, reload and replacement regressions](../../src/mcp_tests/plugin_tools.rs).
+`src/plugin_gateway/project_binding.rs` and the
+scope, reload and replacement regressions (`src/mcp_tests/plugin_tools.rs`) (removed in Phase 3).
 
 An unhandled effectful handler exception must therefore not be normalized by the
 SDK into a fabricated `isError=true` ToolResult. If the provider dies after the

@@ -28,15 +28,6 @@ pub(super) fn normalize_observation_call_timing(
         return;
     }
     match call {
-        ToolCall::WaitForJobReadiness { wait_secs, .. } => {
-            // A join may use the remaining request budget, not the 5s handoff
-            // slice. Still honor a smaller client budget and the return guard.
-            let safe_wait = policy
-                .host_budget_secs
-                .saturating_sub(crate::mcp_host::HOST_RETURN_GUARD_SECS)
-                .max(1);
-            *wait_secs = (*wait_secs).min(safe_wait);
-        }
         ToolCall::ObserveJobs { wait_secs, .. } | ToolCall::JobTail { wait_secs, .. } => {
             if let Some(wait_secs) = wait_secs.as_mut() {
                 *wait_secs = (*wait_secs).min(policy.continuation_wait_secs);
@@ -71,10 +62,10 @@ mod tests {
     use super::*;
     use crate::mcp_host::{McpHostConfig, McpHostProfile};
 
-    fn host_code_mode_policy() -> McpHostRuntimePolicy {
+    fn tight_budget_policy() -> McpHostRuntimePolicy {
         McpHostConfig {
-            profile: McpHostProfile::HostCodeMode,
-            host_budget_secs: None,
+            profile: McpHostProfile::Direct,
+            host_budget_secs: Some(10),
         }
         .runtime_policy()
     }
@@ -93,7 +84,7 @@ mod tests {
     #[test]
     fn structured_handoff_and_observation_use_independent_caps() {
         for (sync_cap, continuation_cap) in [(3, 7), (9, 2)] {
-            let mut policy = host_code_mode_policy();
+            let mut policy = tight_budget_policy();
             policy.max_sync_wait_secs = sync_cap;
             policy.continuation_wait_secs = continuation_cap;
 
@@ -128,17 +119,6 @@ mod tests {
                 _ => unreachable!(),
             }
 
-            let mut ready = ToolCall::from_tool_name(
-                "wait_for_job_readiness",
-                serde_json::json!({"job_ids":["job"],"mode":"any","wait_secs":45}),
-            )
-            .unwrap();
-            normalize_observation_call_timing(&mut ready, SessionTransport::Mcp, policy);
-            match ready {
-                ToolCall::WaitForJobReadiness { wait_secs, .. } => assert_eq!(wait_secs, 45),
-                _ => unreachable!(),
-            }
-
             let mut result = ToolResult::ok(serde_json::json!({
                 "continuation": {
                     "tool": "observe_jobs",
@@ -159,7 +139,7 @@ mod tests {
             let mut env = crate::test_support::TestEnvGuard::new();
             env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
             env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
-            host_code_mode_policy()
+            McpHostRuntimePolicy::default()
                 .with_timing_overrides(crate::mcp_host::McpHostTimingOverrides::from_env().unwrap())
         };
         let mut run = ToolCall::from_tool_name(
@@ -181,17 +161,6 @@ mod tests {
         normalize_observation_call_timing(&mut observe, SessionTransport::Mcp, policy);
         match observe {
             ToolCall::ObserveJobs { wait_secs, .. } => assert_eq!(wait_secs, Some(12)),
-            _ => unreachable!(),
-        }
-
-        let mut ready = ToolCall::from_tool_name(
-            "wait_for_job_readiness",
-            serde_json::json!({"job_ids":["job"],"mode":"any","wait_secs":45}),
-        )
-        .unwrap();
-        normalize_observation_call_timing(&mut ready, SessionTransport::Mcp, policy);
-        match ready {
-            ToolCall::WaitForJobReadiness { wait_secs, .. } => assert_eq!(wait_secs, 45),
             _ => unreachable!(),
         }
 
@@ -218,7 +187,7 @@ mod tests {
 
     #[test]
     fn mcp_structured_execution_defaults_and_clamps_sync_wait() {
-        let policy = host_code_mode_policy();
+        let policy = tight_budget_policy();
         let mut default_call = ToolCall::from_tool_name(
             "run_shell",
             serde_json::json!({"project":"demo","command":"true"}),
@@ -231,13 +200,13 @@ mod tests {
         }
 
         let mut explicit_call = ToolCall::from_tool_name(
-            "cargo_test",
-            serde_json::json!({"project":"demo","sync_wait_secs":55}),
+            "run_process",
+            serde_json::json!({"project":"demo","executable":"echo","sync_wait_secs":55}),
         )
         .unwrap();
         normalize_structured_for_transport(&mut explicit_call, SessionTransport::Mcp, policy);
         match explicit_call {
-            ToolCall::CargoTest { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
+            ToolCall::RunProcess { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(5)),
             _ => unreachable!(),
         }
     }
@@ -257,20 +226,20 @@ mod tests {
         }
 
         let mut explicit_call = ToolCall::from_tool_name(
-            "cargo_check",
-            serde_json::json!({"project":"demo","sync_wait_secs":100}),
+            "run_process",
+            serde_json::json!({"project":"demo","executable":"echo","sync_wait_secs":100}),
         )
         .unwrap();
         normalize_structured_for_transport(&mut explicit_call, SessionTransport::Mcp, policy);
         match explicit_call {
-            ToolCall::CargoCheck { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(55)),
+            ToolCall::RunProcess { sync_wait_secs, .. } => assert_eq!(sync_wait_secs, Some(55)),
             _ => unreachable!(),
         }
     }
 
     #[test]
     fn api_transport_preserves_canonical_timing_inputs() {
-        let policy = host_code_mode_policy();
+        let policy = tight_budget_policy();
         let mut call = ToolCall::from_tool_name(
             "run_shell",
             serde_json::json!({"project":"demo","command":"true","sync_wait_secs":55}),
@@ -286,7 +255,7 @@ mod tests {
     #[test]
     fn result_normalization_does_not_add_missing_continuation() {
         let mut result = ToolResult::ok(serde_json::json!({"value": 1}));
-        normalize_result_timing(&mut result, SessionTransport::Mcp, host_code_mode_policy());
+        normalize_result_timing(&mut result, SessionTransport::Mcp, tight_budget_policy());
         assert_eq!(result.output, serde_json::json!({"value": 1}));
     }
 
@@ -312,7 +281,7 @@ mod tests {
             }),
         );
         assert!(!result.success);
-        normalize_result_timing(&mut result, SessionTransport::Mcp, host_code_mode_policy());
+        normalize_result_timing(&mut result, SessionTransport::Mcp, tight_budget_policy());
         assert_eq!(result.output["continuation"]["arguments"]["wait_secs"], 5);
         assert_eq!(
             result.output["continuation"]["arguments"]["items"][0]["job_id"],
@@ -337,7 +306,7 @@ mod tests {
                 }
             }
         }));
-        normalize_result_timing(&mut result, SessionTransport::Mcp, host_code_mode_policy());
+        normalize_result_timing(&mut result, SessionTransport::Mcp, tight_budget_policy());
         assert_eq!(result.output["continuation"]["arguments"]["wait_secs"], 5);
         assert_eq!(
             result.output["continuation"]["arguments"]["items"][0]["job_id"],
@@ -350,51 +319,13 @@ mod tests {
 
         let mut api = ToolResult::ok(result.output.clone());
         api.output["continuation"]["arguments"]["wait_secs"] = serde_json::json!(55);
-        normalize_result_timing(&mut api, SessionTransport::Api, host_code_mode_policy());
+        normalize_result_timing(&mut api, SessionTransport::Api, tight_budget_policy());
         assert_eq!(api.output["continuation"]["arguments"]["wait_secs"], 55);
     }
 
     #[test]
-    fn readiness_explicit_wait_is_not_generic_five_second_handoff() {
-        let mut call = ToolCall::from_tool_name(
-            "wait_for_job_readiness",
-            serde_json::json!({"job_ids":["job"],"mode":"any","wait_secs":45}),
-        )
-        .unwrap();
-        let policy = host_code_mode_policy();
-        assert_eq!(policy.continuation_wait_secs, 5);
-        normalize_observation_call_timing(&mut call, SessionTransport::Mcp, policy);
-        assert!(matches!(
-            call,
-            ToolCall::WaitForJobReadiness { wait_secs: 45, .. }
-        ));
-    }
-
-    #[test]
-    fn readiness_honors_smaller_request_budget_without_changing_api_waits() {
-        for profile in [McpHostProfile::Direct, McpHostProfile::HostCodeMode] {
-            let policy = McpHostConfig {
-                profile,
-                host_budget_secs: Some(9),
-            }
-            .runtime_policy();
-            for (transport, expected) in [(SessionTransport::Mcp, 4), (SessionTransport::Api, 45)] {
-                let mut call = ToolCall::from_tool_name(
-                    "wait_for_job_readiness",
-                    serde_json::json!({"job_ids":["job"],"mode":"all","wait_secs":45}),
-                )
-                .unwrap();
-                normalize_observation_call_timing(&mut call, transport, policy);
-                assert!(
-                    matches!(call, ToolCall::WaitForJobReadiness { wait_secs, .. } if wait_secs == expected)
-                );
-            }
-        }
-    }
-
-    #[test]
     fn mcp_job_observation_waits_are_host_bounded() {
-        let policy = host_code_mode_policy();
+        let policy = tight_budget_policy();
         let mut observe = ToolCall::from_tool_name(
             "observe_jobs",
             serde_json::json!({"items":[{"job_id":"job"}],"wait_secs":100}),

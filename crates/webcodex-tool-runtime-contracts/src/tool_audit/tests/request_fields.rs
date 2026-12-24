@@ -80,29 +80,3 @@ fn unknown_and_malformed_audit_requests_have_no_raw_argument_fallback() {
         );
     }
 }
-
-#[cfg(feature = "workspace-checkpoints")]
-#[test]
-fn checkpoint_audit_fields_keep_optional_values_and_omit_recorder_session() {
-    for (tool, fields) in [
-        ("list_workspace_checkpoints", json!({"limit": null})),
-        (
-            "read_workspace_checkpoint",
-            json!({"checkpoint_id": "checkpoint-1", "include_diff_stat": false}),
-        ),
-        (
-            "restore_workspace_checkpoint",
-            json!({"checkpoint_id": "checkpoint-1", "confirm": false}),
-        ),
-        (
-            "delete_workspace_checkpoint",
-            json!({"checkpoint_id": "checkpoint-1", "confirm": true}),
-        ),
-    ] {
-        let mut expected = fields;
-        expected["project"] = json!("demo");
-        let mut arguments = expected.clone();
-        arguments["session_id"] = json!(format!("wc_sess_{}", "1".repeat(32)));
-        assert_request_projection(tool, arguments, expected);
-    }
-}

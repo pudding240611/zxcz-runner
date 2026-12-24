@@ -15,7 +15,6 @@ impl ToolRuntime {
     ) -> ToolResult {
         match call {
             ToolCall::RunProcess {
-                interactive,
                 project: _,
                 executable,
                 args,
@@ -25,23 +24,9 @@ impl ToolRuntime {
                 sync_wait_secs,
                 cwd,
                 purpose,
+                client_request_id,
+                sent_after_seq,
             } => {
-                if interactive {
-                    return self
-                        .run_interactive_process(
-                            target,
-                            executable,
-                            args,
-                            stdin,
-                            timeout_secs,
-                            cwd,
-                            purpose,
-                            ssh_resource,
-                            session_id,
-                            auth,
-                        )
-                        .await;
-                }
                 self.run_process_with_contract_for_resource(
                     target,
                     executable,
@@ -53,61 +38,8 @@ impl ToolRuntime {
                     purpose,
                     ssh_resource,
                     session_id,
-                    validation_assertion_name,
-                    auth,
-                )
-                .await
-            }
-            ToolCall::RunDetachedProcess {
-                project: _,
-                idempotency_key,
-                executable,
-                args,
-                stdin,
-                session_id,
-                timeout_secs,
-                cwd,
-                purpose,
-            } => {
-                self.run_detached_process_with_contract(
-                    target,
-                    idempotency_key,
-                    executable,
-                    args,
-                    stdin,
-                    timeout_secs,
-                    cwd,
-                    purpose,
-                    ssh_resource,
-                    session_id,
-                    auth,
-                )
-                .await
-            }
-            ToolCall::RunScript {
-                project: _,
-                language,
-                script,
-                args,
-                stdin,
-                session_id,
-                timeout_secs,
-                sync_wait_secs,
-                cwd,
-                purpose,
-            } => {
-                self.run_script_with_contract_for_resource(
-                    target,
-                    language,
-                    script,
-                    args,
-                    stdin,
-                    timeout_secs,
-                    sync_wait_secs,
-                    cwd,
-                    purpose,
-                    ssh_resource,
-                    session_id,
+                    client_request_id,
+                    sent_after_seq,
                     validation_assertion_name,
                     auth,
                 )
@@ -123,6 +55,8 @@ impl ToolRuntime {
                 purpose,
                 shell,
                 login,
+                client_request_id,
+                sent_after_seq,
             } => {
                 self.run_shell_with_contract_for_resource(
                     std::future::ready(Ok(target)),
@@ -135,6 +69,8 @@ impl ToolRuntime {
                     login,
                     ssh_resource,
                     session_id.as_deref(),
+                    client_request_id,
+                    sent_after_seq,
                     auth,
                 )
                 .await

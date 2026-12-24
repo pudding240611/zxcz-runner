@@ -1162,7 +1162,6 @@ mod tests {
                 },
                 "tester".to_string(),
                 None,
-                None,
             )
             .await
             .unwrap();
@@ -1259,7 +1258,6 @@ mod tests {
                     ..JobStartRequest::shell("quic-disc".to_string(), "sleep 10".to_string())
                 },
                 "tester".to_string(),
-                None,
                 None,
             )
             .await

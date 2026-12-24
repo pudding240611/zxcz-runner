@@ -20,25 +20,9 @@ impl RunnerRuntimeState {
     ) -> Self {
         let config = Arc::new(ReloadableRunnerConfig::new(cfg.clone(), path));
         let jobs = config.jobs.clone();
-        // Persistent shells reuse the same authenticated OpenSSH multiplex pool
-        // as async jobs: one transport per (session, resource, generation),
-        // never a second SSH configuration or connection pool.
-        let persistent_shells = PersistentShellManager::new(&cfg.shell, jobs.ssh_pool().clone());
         Self {
-            lsp: LspSupervisor::default(),
-            browser: {
-                #[cfg(test)]
-                {
-                    BrowserSupervisor::new()
-                }
-                #[cfg(not(test))]
-                {
-                    BrowserSupervisor::new_with_extension_bridge()
-                }
-            },
             config,
             jobs,
-            persistent_shells,
             coordinator: Arc::new(ShutdownCoordinator::new(budget)),
             reload_threads: Arc::new(BackgroundThreads::default()),
             background_threads: Arc::new(BackgroundThreads::default()),
@@ -62,18 +46,10 @@ impl RunnerRuntimeState {
         );
         #[cfg(windows)]
         if let Some(diagnostics) = self.exit_diagnostics.as_ref() {
-            // Persist signal provenance before any cleanup work. If the process
-            // disappears while cleanup is in progress, the lifecycle record must
-            // still distinguish an interrupted graceful shutdown from an exit
-            // that never entered Rust shutdown handling.
             diagnostics.mark_shutdown_signal_received();
         }
-        let deadline = self.coordinator.deadline().instant();
         self.config.begin_shutdown();
         self.jobs.stop_accepting_work();
-        self.persistent_shells.close_all("runner_shutdown");
-        self.browser.begin_shutdown();
-        self.lsp.begin_shutdown_until(deadline);
     }
 
     pub(super) fn shutdown_flag(&self) -> Arc<AtomicBool> {
@@ -332,7 +308,7 @@ impl RunnerRuntimeState {
     }
 
     pub(super) fn cleanup(&self, deadline: ShutdownDeadline) -> Vec<ShutdownPhaseResult> {
-        let mut phases = Vec::with_capacity(11);
+        let mut phases = Vec::with_capacity(9);
 
         let started = Instant::now();
         phases.push(if self.coordinator.signal_received() {
@@ -344,9 +320,6 @@ impl RunnerRuntimeState {
         let started = Instant::now();
         self.config.begin_shutdown();
         self.jobs.stop_accepting_work();
-        self.persistent_shells.close_all("runner_shutdown");
-        self.browser.begin_shutdown();
-        self.lsp.begin_shutdown_until(deadline.instant());
         phases.push(ShutdownPhaseResult::completed(
             "stop_accepting_work",
             started,
@@ -422,32 +395,6 @@ impl RunnerRuntimeState {
         ));
 
         let started = Instant::now();
-        let browser = self
-            .browser
-            .shutdown_until(deadline.phase_deadline(BROWSER_SHUTDOWN_BUDGET));
-        phases.push(shutdown_phase(
-            "browser_runtimes_stop",
-            started,
-            browser.browsers,
-            browser.timed_out,
-            browser.failures,
-            "browser_shutdown_failed",
-        ));
-
-        let started = Instant::now();
-        let lsp = self
-            .lsp
-            .shutdown_until(deadline.phase_deadline(LSP_SHUTDOWN_BUDGET));
-        phases.push(shutdown_phase(
-            "lsp_servers_stop",
-            started,
-            lsp.servers,
-            lsp.timed_out + usize::from(lsp.reaper_timed_out),
-            lsp.failures,
-            "lsp_shutdown_failed",
-        ));
-
-        let started = Instant::now();
         let background_deadline = deadline.phase_deadline(BACKGROUND_JOIN_BUDGET);
         let background_resources = self.reload_threads.pending()
             + self.background_threads.pending()
@@ -457,22 +404,16 @@ impl RunnerRuntimeState {
         let joined = self.background_threads.join_until(background_deadline);
         let workers_done = self.jobs.wait_for_workers(background_deadline);
         let dispatches_done = self.dispatches.wait_until(background_deadline);
-        let coding_agents = self
-            .config
-            .coding_agents()
-            .map(|manager| manager.drain_workers_until(background_deadline))
-            .unwrap_or_default();
         let background_timeouts = reload_retry.timed_out
             + joined.timed_out
             + usize::from(!workers_done)
-            + usize::from(!dispatches_done)
-            + coding_agents.timed_out;
+            + usize::from(!dispatches_done);
         phases.push(shutdown_phase(
             "background_threads_join",
             started,
-            background_resources + coding_agents.resources,
+            background_resources,
             background_timeouts,
-            reload_retry.panicked + joined.panicked + coding_agents.panicked,
+            reload_retry.panicked + joined.panicked,
             "background_thread_panicked",
         ));
 

@@ -45,8 +45,6 @@ enum WorkOnProjectMode {
 #[serde(rename_all = "snake_case")]
 enum WorkOnProjectGuidanceProfile {
     Direct,
-    HostCodeMode,
-    CodeMode,
     Invalid,
 }
 
@@ -54,11 +52,6 @@ impl WorkOnProjectGuidanceProfile {
     fn explicit_request(self) -> Option<CodingGuidanceProfile> {
         match self {
             Self::Direct => Some(CodingGuidanceProfile::Direct),
-            Self::HostCodeMode => Some(CodingGuidanceProfile::HostCodeMode),
-            #[cfg(feature = "experimental-code-mode")]
-            Self::CodeMode => Some(CodingGuidanceProfile::CodeMode),
-            #[cfg(not(feature = "experimental-code-mode"))]
-            Self::CodeMode => None,
             Self::Invalid => None,
         }
     }
@@ -66,9 +59,7 @@ impl WorkOnProjectGuidanceProfile {
     fn from_effective(profile: CodingGuidanceProfile) -> Self {
         match profile {
             CodingGuidanceProfile::Direct => Self::Direct,
-            CodingGuidanceProfile::HostCodeMode => Self::HostCodeMode,
-            #[cfg(feature = "experimental-code-mode")]
-            CodingGuidanceProfile::CodeMode => Self::CodeMode,
+            _ => Self::Direct,
         }
     }
 }
@@ -594,14 +585,6 @@ fn work_on_project_facts(
     let guidance_profile = match object.get("guidance_profile") {
         None => WorkOnProjectGuidanceProfile::Direct,
         Some(Value::String(profile)) if profile == "direct" => WorkOnProjectGuidanceProfile::Direct,
-        Some(Value::String(profile)) if profile == "host_code_mode" => {
-            WorkOnProjectGuidanceProfile::HostCodeMode
-        }
-        Some(Value::String(profile))
-            if cfg!(feature = "experimental-code-mode") && profile == "code_mode" =>
-        {
-            WorkOnProjectGuidanceProfile::CodeMode
-        }
         _ => WorkOnProjectGuidanceProfile::Invalid,
     };
     let (include_extension_catalog, include_extension_catalog_explicit) =
@@ -856,11 +839,7 @@ mod tests {
         )
         .unwrap();
         timer.resolve_work_on_project_guidance_profile(
-            crate::mcp_host::McpHostConfig {
-                profile: crate::mcp_host::McpHostProfile::HostCodeMode,
-                host_budget_secs: None,
-            }
-            .runtime_policy(),
+            crate::mcp_host::McpHostConfig::default().runtime_policy(),
             true,
         );
         let record = timer
@@ -868,33 +847,8 @@ mod tests {
             .record_for_tool_result(&ToolResult::ok(json!({})))
             .unwrap();
         let facts = record.work_on_project.unwrap();
-        assert_eq!(
-            facts.guidance_profile,
-            WorkOnProjectGuidanceProfile::HostCodeMode
-        );
-        assert!(!facts.guidance_profile_explicit);
-
-        let mut explicit = ModelErgonomicsTimer::start_with_arguments(
-            "work_on_project",
-            &json!({"project":"agent:private:project","instruction":"private instruction","guidance_profile":"direct"}),
-        )
-        .unwrap();
-        explicit.resolve_work_on_project_guidance_profile(
-            crate::mcp_host::McpHostConfig {
-                profile: crate::mcp_host::McpHostProfile::HostCodeMode,
-                host_budget_secs: None,
-            }
-            .runtime_policy(),
-            true,
-        );
-        let facts = explicit
-            .finish_after(Duration::ZERO)
-            .record_for_tool_result(&ToolResult::ok(json!({})))
-            .unwrap()
-            .work_on_project
-            .unwrap();
         assert_eq!(facts.guidance_profile, WorkOnProjectGuidanceProfile::Direct);
-        assert!(facts.guidance_profile_explicit);
+        assert!(!facts.guidance_profile_explicit);
     }
 
     #[test]
@@ -967,36 +921,14 @@ mod tests {
     }
 
     #[test]
-    fn work_on_project_host_code_mode_profile_is_not_feature_gated() {
-        let record = work_on_project_record(json!({
-            "project": "agent:private:project",
-            "instruction": "private instruction",
-            "guidance_profile": "host_code_mode"
-        }));
-        let facts = record.work_on_project.expect("work_on_project facts");
-        assert_eq!(
-            facts.guidance_profile,
-            WorkOnProjectGuidanceProfile::HostCodeMode
-        );
-        assert!(facts.guidance_profile_explicit);
-    }
-
-    #[test]
-    fn work_on_project_code_mode_profile_telemetry_matches_compiled_availability() {
+    fn work_on_project_code_mode_profile_telemetry_marks_retired_profiles_invalid() {
         let record = work_on_project_record(json!({
             "project": "agent:private:project",
             "instruction": "private instruction",
             "guidance_profile": "code_mode"
         }));
         let facts = record.work_on_project.expect("work_on_project facts");
-        assert_eq!(
-            facts.guidance_profile,
-            if cfg!(feature = "experimental-code-mode") {
-                WorkOnProjectGuidanceProfile::CodeMode
-            } else {
-                WorkOnProjectGuidanceProfile::Invalid
-            }
-        );
+        assert_eq!(facts.guidance_profile, WorkOnProjectGuidanceProfile::Invalid);
         assert!(facts.guidance_profile_explicit);
     }
 

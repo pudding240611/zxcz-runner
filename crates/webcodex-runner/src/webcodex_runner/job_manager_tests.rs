@@ -2,33 +2,18 @@ use super::super::config::DEFAULT_MAX_CONCURRENT_JOBS;
 use super::super::output_text::OutputTextDecoder;
 use super::super::transport::WS_OUTGOING_CAPACITY;
 use super::*;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::webcodex_runner::detached_job::{
-    handoff_detached_job, DetachedJobPhase, DetachedJobStore, DetachedLaunchSpec,
-    DetachedStartRequest,
-};
 use serde_json::json;
 use std::ffi::OsString;
-#[cfg(feature = "runner-real-process-tests")]
-use std::io::BufReader;
-#[cfg(feature = "runner-real-process-tests")]
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use tempfile::TempDir;
-use webcodex_core::runner_protocol::{RunnerEnvelope, VALIDATION_STEP_WAIT_FAILED_CODE};
+use webcodex_core::runner_protocol::{RunnerEnvelope, ShellJobValidationProgress};
 
 #[path = "job_manager_tests/capacity.rs"]
 mod capacity;
 #[path = "job_manager_tests/heartbeat.rs"]
 mod heartbeat;
-#[path = "job_manager_tests/node_json.rs"]
-mod node_json;
-#[path = "job_manager_tests/project_build.rs"]
-mod project_build;
-#[path = "job_manager_tests/project_validation.rs"]
-mod project_validation;
 
 fn retained_terminal_job(job_id: &str, ended_at: i64) -> RunningJob {
     let mut snapshot = test_job_snapshot(job_id);
@@ -40,7 +25,6 @@ fn retained_terminal_job(job_id: &str, ended_at: i64) -> RunningJob {
         client_id: "test-agent".to_string(),
         runner_instance_id: "test-instance".to_string(),
         snapshot,
-        input: None,
         child: None,
         stop_requested: Arc::new(AtomicBool::new(false)),
         slot_reserved: false,
@@ -62,7 +46,6 @@ fn rejected_job_timestamps_preserve_server_creation_time() {
             1,
             RunnerPolicy::default(),
             ShellConfig::default(),
-            SshConfig::default(),
             temp.path().join("projects"),
             request,
         ),
@@ -100,7 +83,6 @@ fn retained_job_timestamps_preserve_causal_order_across_clocks() {
                 client_id: "test-agent".to_string(),
                 runner_instance_id: "test-instance".to_string(),
                 snapshot,
-                input: None,
                 child: None,
                 stop_requested: Arc::new(AtomicBool::new(false)),
                 slot_reserved: true,
@@ -219,39 +201,12 @@ fn heartbeat_batch_advances_only_runner_owned_active_lifecycles() {
                 client_id: "test-agent".to_string(),
                 runner_instance_id: "test-instance".to_string(),
                 snapshot,
-                input: None,
                 child: None,
                 stop_requested: Arc::new(AtomicBool::new(status == "stop_requested")),
                 slot_reserved: runner_job_is_active(status),
             },
         );
     }
-
-    let mut detached = test_job_snapshot("heartbeat-detached");
-    detached.status = "running".to_string();
-    detached.context.structured_execution =
-        Some(runner_protocol::ShellJobStructuredExecutionMetadata {
-            execution_source: "run_detached_process".to_string(),
-            language: None,
-            script_bytes: None,
-            arg_count: 0,
-            stdin_present: false,
-            validation_identity: None,
-            validation_tool: None,
-            assertion_name: None,
-        });
-    lock_unpoison(&manager.jobs).insert(
-        "heartbeat-detached".to_string(),
-        RunningJob {
-            client_id: "test-agent".to_string(),
-            runner_instance_id: "test-instance".to_string(),
-            snapshot: detached,
-            input: None,
-            child: None,
-            stop_requested: Arc::new(AtomicBool::new(false)),
-            slot_reserved: true,
-        },
-    );
 
     assert_eq!(
         queue_job_heartbeat_batch(
@@ -275,7 +230,6 @@ fn heartbeat_batch_advances_only_runner_owned_active_lifecycles() {
         "heartbeat-server-queued",
         "heartbeat-legacy-started",
         "heartbeat-terminal",
-        "heartbeat-detached",
     ] {
         assert_eq!(jobs[job_id].snapshot.update_seq, 1, "{job_id}");
     }
@@ -299,7 +253,6 @@ fn heartbeat_batch_advances_only_runner_owned_active_lifecycles() {
         "heartbeat-server-queued",
         "heartbeat-legacy-started",
         "heartbeat-terminal",
-        "heartbeat-detached",
     ] {
         assert!(!pending.contains_key(job_id), "{job_id}");
     }
@@ -330,7 +283,6 @@ fn heartbeat_delivery_is_minimal_liveness_only_payload() {
             client_id: "test-agent".to_string(),
             runner_instance_id: "test-instance".to_string(),
             snapshot,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -361,14 +313,7 @@ fn heartbeat_delivery_is_minimal_liveness_only_payload() {
     assert!(update.duration_ms.is_none());
     assert!(update.error.is_none());
     assert!(update.command_execution_state.is_none());
-    assert_eq!(
-        update.validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 1,
-            current_step: Some("test".to_string()),
-            failed_step: None,
-        })
-    );
+    assert!(update.validation_progress.is_none());
     assert!(update.test_count_evidence.is_none());
     assert!(update.activity.is_none());
     assert!(!update.finished);
@@ -384,7 +329,6 @@ fn heartbeat_delivery_stays_behind_meaningful_updates_and_stops_at_terminal() {
             client_id: "test-agent".to_string(),
             runner_instance_id: "test-instance".to_string(),
             snapshot: test_job_snapshot(job_id),
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -610,7 +554,6 @@ fn delivery_worker_waits_for_sequence_barrier_before_selecting_candidate() {
             client_id: "test-agent".into(),
             runner_instance_id: "test-instance".into(),
             snapshot,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -636,10 +579,6 @@ fn delivery_worker_waits_for_sequence_barrier_before_selecting_candidate() {
         duration_ms: None,
         error: None,
         command_execution_state: None,
-        validation_progress: None,
-        test_count_evidence: None,
-        format_mutation: None,
-        build_artifacts: None,
         activity: None,
         finished: false,
         liveness_only: false,
@@ -693,7 +632,6 @@ fn job_reconciliation_inventory_prioritizes_active_and_bounds_terminal_history()
             client_id: "test-agent".to_string(),
             runner_instance_id: "test-instance".to_string(),
             snapshot: active,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -814,7 +752,6 @@ fn job_reconciliation_inventory_drops_terminal_payload_before_active_jobs() {
             client_id: "test-agent".to_string(),
             runner_instance_id: "test-instance".to_string(),
             snapshot: active,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -850,15 +787,13 @@ fn job_reconciliation_inventory_drops_terminal_payload_before_active_jobs() {
 #[test]
 fn job_reconciliation_local_snapshot_advances_before_best_effort_send() {
     let manager = JobManager::new(1);
-    let mut snapshot = test_job_snapshot("offline-terminal-job");
-    snapshot.context.validation_steps = vec!["check".to_string()];
+    let snapshot = test_job_snapshot("offline-terminal-job");
     lock_unpoison(&manager.jobs).insert(
         snapshot.job_id.clone(),
         RunningJob {
             client_id: "test-agent".to_string(),
             runner_instance_id: "test-instance".to_string(),
             snapshot,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -877,11 +812,6 @@ fn job_reconciliation_local_snapshot_advances_before_best_effort_send() {
         RunnerJobDelta {
             status: "running".to_string(),
             stdout_chunk: Some("one\n".to_string()),
-            validation_progress: Some(ShellJobValidationProgress {
-                completed: 0,
-                current_step: Some("check".to_string()),
-                failed_step: None,
-            }),
             ..Default::default()
         },
     );
@@ -902,11 +832,6 @@ fn job_reconciliation_local_snapshot_advances_before_best_effort_send() {
             stdout_chunk: Some("two\n".to_string()),
             exit_code: Some(0),
             duration_ms: Some(25),
-            validation_progress: Some(ShellJobValidationProgress {
-                completed: 1,
-                current_step: None,
-                failed_step: None,
-            }),
             finished: true,
             ..Default::default()
         },
@@ -923,14 +848,6 @@ fn job_reconciliation_local_snapshot_advances_before_best_effort_send() {
     assert_eq!(retained.stdout.next_line, 3);
     assert_eq!(retained.exit_code, Some(0));
     assert_eq!(retained.duration_ms, Some(25));
-    assert_eq!(
-        retained.validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 1,
-            current_step: None,
-            failed_step: None,
-        })
-    );
     let record = lock_unpoison(&manager.jobs)
         .get("offline-terminal-job")
         .cloned()
@@ -1062,420 +979,6 @@ fn job_reconciliation_utf8_log_tail_is_bounded_with_absolute_cursor() {
     assert_eq!(long_partial.next_line, observed_next);
 }
 
-#[test]
-fn validation_wait_failure_is_executor_owned_without_a_failed_check() {
-    let error = std::io::Error::other("synthetic wait failure");
-    let encoded = wait_failure_error(true, &error);
-    assert_eq!(encoded, VALIDATION_STEP_WAIT_FAILED_CODE);
-    assert_eq!(
-        validation_failed_step("failed", Some(&encoded), "check"),
-        None
-    );
-
-    let ordinary = wait_failure_error(false, &error);
-    assert_eq!(ordinary, "failed to wait job: synthetic wait failure");
-    assert_eq!(
-        validation_failed_step("failed", Some("check exited non-zero"), "check"),
-        Some("check".to_string())
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn detached_job_request(
-    cwd: &std::path::Path,
-    job_id: &str,
-    scenario: &str,
-    mut env: Vec<(String, String)>,
-) -> DetachedStartRequest {
-    env.push((
-        "WEBCODEX_DETACHED_JOB_MANAGER_SCENARIO".to_string(),
-        scenario.to_string(),
-    ));
-    DetachedStartRequest {
-        job_id: job_id.to_string(),
-        request_id: format!("request-{job_id}"),
-        client_id: "detached-agent".to_string(),
-        runner_instance_id: "old-runner-instance".to_string(),
-        context: ShellJobContext {
-            runtime_project_id: Some("agent:detached-agent:project".to_string()),
-            workflow_session_id: None,
-            ssh_resource: None,
-            project_cwd: Some(cwd.to_string_lossy().into_owned()),
-            cwd: Some(cwd.to_string_lossy().into_owned()),
-            purpose: Some("test".to_string()),
-            shell: Some("direct_argv".to_string()),
-            command_preview: "detached test process".to_string(),
-            validation_steps: Vec::new(),
-            validation: None,
-            structured_execution: Some(runner_protocol::ShellJobStructuredExecutionMetadata {
-                execution_source: "run_detached_process".to_string(),
-                language: None,
-                script_bytes: None,
-                arg_count: 3,
-                stdin_present: false,
-                validation_identity: None,
-                validation_tool: None,
-                assertion_name: None,
-            }),
-        },
-        launch: DetachedLaunchSpec {
-            process: runner_protocol::ShellProcessArgv {
-                executable: std::env::current_exe()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-                args: vec![
-                    "--exact".to_string(),
-                    "webcodex_runner::job_manager::job_manager_tests::detached_job_payload_subprocess_entrypoint".to_string(),
-                    "--nocapture".to_string(),
-                ],
-            },
-            cwd: Some(cwd.to_string_lossy().into_owned()),
-            stdin: None,
-            env,
-            timeout_secs: 30,
-        },
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn detached_job_payload_subprocess_entrypoint() {
-    let Ok(scenario) = std::env::var("WEBCODEX_DETACHED_JOB_MANAGER_SCENARIO") else {
-        return;
-    };
-    match scenario.as_str() {
-        "terminal_output" => {
-            let marker = PathBuf::from(std::env::var_os("MARKER").unwrap());
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(marker)
-                .unwrap();
-            writeln!(file, "run").unwrap();
-            file.flush().unwrap();
-            println!("before");
-            std::io::stdout().flush().unwrap();
-            std::thread::sleep(Duration::from_secs(2));
-            println!("after");
-        }
-        "sleep" => {
-            println!("ready");
-            std::io::stdout().flush().unwrap();
-            std::thread::sleep(Duration::from_secs(30));
-        }
-        "pid_sleep" => {
-            let marker = PathBuf::from(std::env::var_os("PID_MARKER").unwrap());
-            std::fs::write(marker, std::process::id().to_string()).unwrap();
-            std::thread::sleep(Duration::from_secs(30));
-        }
-        other => panic!("unknown detached JobManager payload scenario: {other}"),
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn detached_recovery_uses_same_inventory_and_observes_terminal_output() {
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("runs");
-    let store = DetachedJobStore::new(temp.path().join("state"));
-    let request = detached_job_request(
-        temp.path(),
-        "detached-recovery-terminal",
-        "terminal_output",
-        vec![("MARKER".to_string(), marker.to_string_lossy().into_owned())],
-    );
-    let outcome = handoff_detached_job(&store, request.clone()).unwrap();
-    assert!(matches!(
-        outcome,
-        crate::webcodex_runner::detached_job::DetachedHandoffOutcome::Accepted { .. }
-    ));
-    assert!(wait_until(Duration::from_secs(5), || store
-        .read(&request.job_id)
-        .is_ok_and(|record| record.phase == DetachedJobPhase::Running)));
-
-    let manager = JobManager::new(1);
-    assert_eq!(
-        manager
-            .recover_detached_jobs(store.clone(), "detached-agent", "new-runner-instance")
-            .unwrap(),
-        1
-    );
-    let recovered = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == request.job_id)
-        .unwrap();
-    assert_eq!(recovered.status, "running");
-    let local = lock_unpoison(&manager.jobs)
-        .get(&request.job_id)
-        .cloned()
-        .unwrap();
-    assert_eq!(local.runner_instance_id, "new-runner-instance");
-    assert!(local.child.is_none());
-    assert!(lock_unpoison(&manager.detached_jobs).contains_key(&request.job_id));
-
-    // Generic liveness heartbeats must never advance the public sequence for a
-    // detached Job. Its durable supervisor/store is the sequence authority, and
-    // the later terminal record must remain admissible to this observer.
-    let durable_seq = recovered.update_seq;
-    assert_eq!(
-        queue_job_heartbeat_batch(
-            &manager.jobs,
-            &manager.pending_job_updates,
-            &manager.job_update_delivery_order,
-            &manager.delivery_signal,
-        ),
-        0
-    );
-    let after_heartbeat = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == request.job_id)
-        .unwrap();
-    assert_eq!(after_heartbeat.update_seq, durable_seq);
-
-    assert!(wait_until(Duration::from_secs(10), || manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == request.job_id)
-        .is_some_and(|snapshot| snapshot.status == "completed")));
-    let terminal = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == request.job_id)
-        .unwrap();
-    assert_eq!(terminal.status, "completed");
-    assert!(terminal.stdout.tail.contains("before\n"));
-    assert!(terminal.stdout.tail.contains("after\n"));
-    assert_eq!(std::fs::read_to_string(marker).unwrap().lines().count(), 1);
-    assert!(!lock_unpoison(&manager.detached_jobs).contains_key(&request.job_id));
-    wait_for_job_workers(&manager);
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn detached_recovery_runner_shutdown_preserves_supervisor_ownership() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = DetachedJobStore::new(temp.path().join("state"));
-    let request = detached_job_request(
-        temp.path(),
-        "detached-recovery-shutdown",
-        "sleep",
-        Vec::new(),
-    );
-    let _ = handoff_detached_job(&store, request.clone()).unwrap();
-    assert!(wait_until(Duration::from_secs(5), || store
-        .read(&request.job_id)
-        .is_ok_and(|record| record.phase == DetachedJobPhase::Running)));
-    let manager = JobManager::new(1);
-    manager
-        .recover_detached_jobs(store.clone(), "detached-agent", "new-runner-instance")
-        .unwrap();
-    assert!(
-        !manager.has_work(),
-        "detached ownership must not block current Runner-owned work drain"
-    );
-    let supervisor_pid = store.read(&request.job_id).unwrap().supervisor.unwrap().pid;
-    assert!(process_running(supervisor_pid));
-
-    manager.stop_accepting_work();
-    let batch = manager.signal_all_for_shutdown();
-    assert_eq!(batch.running, 0);
-    assert!(batch.targets.is_empty());
-    assert!(!store.read(&request.job_id).unwrap().stop_requested);
-    drop(manager);
-    assert!(wait_until(Duration::from_secs(2), || process_running(
-        supervisor_pid
-    )));
-    let still_running = store.read(&request.job_id).unwrap();
-    assert!(!still_running.stop_requested);
-
-    store
-        .request_stop(&request.job_id, &still_running.execution_id)
-        .unwrap();
-    assert!(wait_until(Duration::from_secs(5), || store
-        .read(&request.job_id)
-        .is_ok_and(|record| record.phase == DetachedJobPhase::Terminal)));
-    assert_eq!(
-        store
-            .read(&request.job_id)
-            .unwrap()
-            .terminal
-            .unwrap()
-            .status,
-        "stopped"
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn detached_recovery_stop_uses_durable_control_without_managed_child() {
-    let temp = tempfile::tempdir().unwrap();
-    let pid_marker = temp.path().join("payload.pid");
-    let store = DetachedJobStore::new(temp.path().join("state"));
-    let request = detached_job_request(
-        temp.path(),
-        "detached-recovery-stop",
-        "pid_sleep",
-        vec![(
-            "PID_MARKER".to_string(),
-            pid_marker.to_string_lossy().into_owned(),
-        )],
-    );
-    let _ = handoff_detached_job(&store, request.clone()).unwrap();
-    let payload_pid = wait_for_pid_marker(
-        &pid_marker,
-        Instant::now() + Duration::from_secs(5),
-        "detached recovery payload",
-    );
-    assert!(process_running(payload_pid));
-
-    let manager = JobManager::new(1);
-    manager
-        .recover_detached_jobs(store.clone(), "detached-agent", "new-runner-instance")
-        .unwrap();
-    assert!(lock_unpoison(&manager.jobs)
-        .get(&request.job_id)
-        .unwrap()
-        .child
-        .is_none());
-    manager.stop(&request.job_id).unwrap();
-    let terminal = store.read(&request.job_id).unwrap();
-    assert_eq!(terminal.phase, DetachedJobPhase::Terminal);
-    assert!(terminal.stop_requested);
-    assert_eq!(terminal.terminal.unwrap().status, "stopped");
-    assert!(wait_until(Duration::from_secs(5), || !process_running(
-        payload_pid
-    )));
-    wait_for_job_workers(&manager);
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn detached_recovery_observer_start_failure_retains_durable_control_and_stop_routing() {
-    let temp = tempfile::tempdir().unwrap();
-    let pid_marker = temp.path().join("payload.pid");
-    let store = DetachedJobStore::new(temp.path().join("state"));
-    let request = detached_job_request(
-        temp.path(),
-        "detached-observer-start-failure",
-        "pid_sleep",
-        vec![(
-            "PID_MARKER".to_string(),
-            pid_marker.to_string_lossy().into_owned(),
-        )],
-    );
-    let _ = handoff_detached_job(&store, request.clone()).unwrap();
-    let payload_pid = wait_for_pid_marker(
-        &pid_marker,
-        Instant::now() + Duration::from_secs(5),
-        "detached observer start-failure payload",
-    );
-    assert!(process_running(payload_pid));
-
-    let manager = JobManager::new(1);
-    manager
-        .fail_detached_observer_spawn
-        .store(true, Ordering::SeqCst);
-    assert_eq!(
-        manager
-            .recover_detached_jobs(store.clone(), "detached-agent", "replacement-instance")
-            .unwrap(),
-        1
-    );
-    assert!(lock_unpoison(&manager.detached_jobs).contains_key(&request.job_id));
-    assert!(lock_unpoison(&manager.jobs).contains_key(&request.job_id));
-    assert!(
-        !manager.has_work(),
-        "detached durable ownership must remain excluded from Runner work drain"
-    );
-    manager.stop_accepting_work();
-    let shutdown = manager.signal_all_for_shutdown();
-    assert_eq!(shutdown.running, 0);
-    assert!(shutdown.targets.is_empty());
-    assert!(!store.read(&request.job_id).unwrap().stop_requested);
-
-    manager.stop(&request.job_id).unwrap();
-    let terminal = store.read(&request.job_id).unwrap();
-    assert!(terminal.stop_requested);
-    assert_eq!(terminal.phase, DetachedJobPhase::Terminal);
-    assert_eq!(terminal.terminal.unwrap().status, "stopped");
-    assert!(wait_until(Duration::from_secs(5), || !process_running(
-        payload_pid
-    )));
-    assert!(!lock_unpoison(&manager.detached_jobs).contains_key(&request.job_id));
-    wait_for_job_workers(&manager);
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn detached_recovery_observer_marks_later_supervisor_loss() {
-    let temp = tempfile::tempdir().unwrap();
-    let pid_marker = temp.path().join("payload.pid");
-    let store = DetachedJobStore::new(temp.path().join("state"));
-    let request = detached_job_request(
-        temp.path(),
-        "detached-recovery-supervisor-loss",
-        "pid_sleep",
-        vec![(
-            "PID_MARKER".to_string(),
-            pid_marker.to_string_lossy().into_owned(),
-        )],
-    );
-    let _ = handoff_detached_job(&store, request.clone()).unwrap();
-    let payload_pid = wait_for_pid_marker(
-        &pid_marker,
-        Instant::now() + Duration::from_secs(5),
-        "detached supervisor-loss payload",
-    );
-    let supervisor_pid = store.read(&request.job_id).unwrap().supervisor.unwrap().pid;
-
-    let manager = JobManager::new(1);
-    manager
-        .recover_detached_jobs(store.clone(), "detached-agent", "new-runner-instance")
-        .unwrap();
-    assert!(process_running(supervisor_pid));
-    assert!(process_running(payload_pid));
-
-    // Test-only fault: kill the exact PID just read from the durable record.
-    // Production recovery never signals by PID; it only observes native start
-    // identity plus the lifetime lock and persists supervisor_lost.
-    unsafe {
-        libc::kill(supervisor_pid as i32, libc::SIGKILL);
-    }
-    assert!(wait_until(Duration::from_secs(5), || !process_running(
-        supervisor_pid
-    )));
-    assert!(wait_until(Duration::from_secs(5), || !process_running(
-        payload_pid
-    )));
-    assert!(wait_until(Duration::from_secs(5), || manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == request.job_id)
-        .is_some_and(|snapshot| {
-            snapshot.status == "lost"
-                && snapshot.command_execution_state
-                    == Some(ShellCommandExecutionState::OutcomeUnknown)
-        })));
-    assert_eq!(
-        store
-            .read(&request.job_id)
-            .unwrap()
-            .terminal
-            .unwrap()
-            .status,
-        "supervisor_lost"
-    );
-    wait_for_job_workers(&manager);
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn job_manager_stop_terminates_the_process_group() {
@@ -1508,7 +1011,6 @@ fn job_manager_stop_terminates_the_process_group() {
             client_id: "test-agent".into(),
             runner_instance_id: "test-instance".into(),
             snapshot: test_job_snapshot("process-group-job"),
-            input: None,
             child: Some(child.clone()),
             stop_requested: stop_requested.clone(),
             slot_reserved: true,
@@ -1556,7 +1058,6 @@ fn job_shutdown_reaps_a_sigterm_responsive_child() {
             client_id: "test-agent".into(),
             runner_instance_id: "test-instance".into(),
             snapshot: test_job_snapshot("term-responsive"),
-            input: None,
             child: Some(Arc::clone(&child)),
             stop_requested: Arc::clone(&stop_requested),
             slot_reserved: true,
@@ -1605,7 +1106,6 @@ fn job_shutdown_escalates_ignored_sigterm_for_parent_and_descendant() {
             client_id: "test-agent".into(),
             runner_instance_id: "test-instance".into(),
             snapshot: test_job_snapshot("term-ignoring"),
-            input: None,
             child: Some(Arc::clone(&child)),
             stop_requested: Arc::clone(&stop_requested),
             slot_reserved: true,
@@ -1775,18 +1275,6 @@ fn structured_process_context(
     context
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn detached_process_context(cwd: &Path, arg_count: usize, stdin_present: bool) -> ShellJobContext {
-    let mut context = structured_process_context(cwd, arg_count, stdin_present);
-    context.command_preview = format!("detached process ({arg_count} args)");
-    context
-        .structured_execution
-        .as_mut()
-        .expect("structured detached metadata")
-        .execution_source = "run_detached_process".to_string();
-    context
-}
-
 #[cfg(unix)]
 fn structured_script_context(
     cwd: &Path,
@@ -1877,7 +1365,6 @@ fn enqueue_structured_process_job_with_policy(
             1,
             policy,
             ShellConfig::default(),
-            SshConfig::default(),
             cwd.join("project-registry"),
             serde_json::from_value(json!({
                 "request_id": format!("request-{job_id}"),
@@ -1900,130 +1387,6 @@ fn enqueue_structured_process_job_with_policy(
             .unwrap(),
         ),
     );
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn enqueue_detached_process_job(
-    manager: &JobManager,
-    sink: RunnerSink,
-    cwd: &Path,
-    job_id: &str,
-    executable: &Path,
-    args: Vec<String>,
-    stdin: Option<String>,
-    timeout_secs: u64,
-) {
-    let context = detached_process_context(cwd, args.len(), stdin.is_some());
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            ShellConfig::default(),
-            SshConfig::default(),
-            cwd.join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": format!("request-{job_id}"),
-                "client_id": "structured-agent",
-                "kind": "start_detached_process_job",
-                "job_id": job_id,
-                "cwd": cwd,
-                "command": "",
-                "process": {
-                    "executable": executable,
-                    "args": args,
-                },
-                "stdin": stdin,
-                "timeout_secs": timeout_secs,
-                "requested_by": "test",
-                "created_at": chrono::Utc::now().timestamp(),
-                "job_context": context,
-            }))
-            .unwrap(),
-        ),
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn detached_process_jobmanager_initiation_handoffs_once_and_stops_via_durable_control() {
-    let temp = tempfile::tempdir().unwrap();
-    let state_root = temp.path().join("detached-state");
-    let store = DetachedJobStore::new(state_root.clone());
-    let helper = structured_process_helper();
-    let marker = temp.path().join("starts.log");
-    let job_id = "detached-jobmanager-initiation";
-    let nonce = "phase3-init-once";
-    let args = vec![
-        "mark-sleep".to_string(),
-        marker.to_string_lossy().into_owned(),
-        nonce.to_string(),
-        "30000".to_string(),
-    ];
-    let manager = JobManager::new(1);
-    *lock_unpoison(&manager.detached_store_root_override) = Some(state_root);
-    let (sink, _rx) = structured_test_sink("structured-agent", "inst");
-
-    enqueue_detached_process_job(
-        &manager,
-        sink,
-        temp.path(),
-        job_id,
-        &helper.path,
-        args,
-        None,
-        60,
-    );
-    assert!(wait_until(Duration::from_secs(5), || marker.exists()));
-    assert!(wait_until(Duration::from_secs(5), || store
-        .read(job_id)
-        .is_ok_and(|record| record.phase == DetachedJobPhase::Running)));
-    let running = store.read(job_id).unwrap();
-    assert_eq!(running.context.command_preview, "detached process (4 args)");
-    assert_eq!(
-        running
-            .context
-            .structured_execution
-            .as_ref()
-            .unwrap()
-            .execution_source,
-        "run_detached_process"
-    );
-    assert!(wait_until(Duration::from_secs(5), || lock_unpoison(
-        &manager.detached_jobs
-    )
-    .get(job_id)
-    .is_some_and(
-        |detached| detached.execution_id == running.execution_id
-    )));
-    let starts = std::fs::read_to_string(&marker).unwrap();
-    assert_eq!(starts.lines().count(), 1);
-    assert!(starts.contains(nonce));
-    let payload_pid: u32 = starts
-        .lines()
-        .next()
-        .unwrap()
-        .split(':')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(process_running(payload_pid));
-
-    manager.stop(job_id).unwrap();
-    let terminal = store.read(job_id).unwrap();
-    assert_eq!(terminal.phase, DetachedJobPhase::Terminal);
-    assert!(terminal.stop_requested);
-    assert_eq!(terminal.terminal.unwrap().status, "stopped");
-    assert!(wait_until(Duration::from_secs(5), || !process_running(
-        payload_pid
-    )));
-    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1);
-    assert!(!lock_unpoison(&manager.detached_jobs).contains_key(job_id));
-    wait_for_job_workers(&manager);
 }
 
 #[cfg(unix)]
@@ -2049,7 +1412,6 @@ fn enqueue_shell_job(
                 ..RunnerPolicy::default()
             },
             ShellConfig::default(),
-            SshConfig::default(),
             cwd.join("project-registry"),
             serde_json::from_value(json!({
                 "request_id": format!("request-{job_id}"),
@@ -2139,7 +1501,6 @@ fn enqueue_gated_structured_job_for_project(
                 ..RunnerPolicy::default()
             },
             ShellConfig::default(),
-            SshConfig::default(),
             cwd.join("project-registry"),
             serde_json::from_value(json!({
                 "request_id": format!("request-{}", job.job_id),
@@ -2495,7 +1856,6 @@ fn phase_e2_prestart_structured_failure_releases_slot_for_queued_job() {
             client_id: "structured-agent".to_string(),
             runner_instance_id: "structured-instance".to_string(),
             snapshot: failed_snapshot,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -2529,7 +1889,6 @@ fn phase_e2_prestart_structured_failure_releases_slot_for_queued_job() {
             ..RunnerPolicy::default()
         },
         ShellConfig::default(),
-        SshConfig::default(),
         temp.path().join("project-registry"),
         failed_request,
     ));
@@ -2597,101 +1956,6 @@ fn phase_e2_stopped_queued_job_never_executes_after_slot_release() {
     assert!(lock_unpoison(&manager.queued)
         .iter()
         .all(|entry| entry.operation.job_id() != stopped.job_id));
-}
-
-#[cfg(unix)]
-#[test]
-fn phase_e2_validation_job_shares_the_same_job_manager_slot_limit() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().unwrap();
-    let helper = structured_process_helper();
-    let (sink, _rx) = structured_test_sink("structured-agent", "structured-instance");
-    let manager = JobManager::new(1);
-    let blocker = GatedStructuredJob::new(temp.path(), "validation-slot-blocker");
-    enqueue_gated_structured_job(&manager, &sink, temp.path(), &helper, &blocker);
-    wait_for_all_started(std::slice::from_ref(&blocker));
-
-    let bin = temp.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    let validation_marker = temp.path().join("validation.started");
-    std::fs::write(
-        &cargo,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' validation > \"{}\"\n",
-            validation_marker.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let steps = vec![ShellJobValidationStep {
-        name: "check".to_string(),
-        program: "cargo".to_string(),
-        args: vec!["check".to_string(), "--all-targets".to_string()],
-        env: Vec::new(),
-    }];
-    let mut shell = ShellConfig::default();
-    shell.path_prepend.push(bin);
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            shell,
-            SshConfig::default(),
-            temp.path().join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": "request-validation-shared-slot",
-                "client_id": "structured-agent",
-                "kind": "start_validation_job",
-                "job_id": "validation-shared-slot",
-                "cwd": temp.path(),
-                "command": serde_json::to_string(&steps).unwrap(),
-                "timeout_secs": 20,
-                "requested_by": "test",
-                "created_at": chrono::Utc::now().timestamp(),
-                "job_context": test_job_context(temp.path(), vec!["check".to_string()]),
-            }))
-            .unwrap(),
-        ),
-    );
-    assert!(!validation_marker.exists());
-    assert_eq!(
-        manager
-            .inventory()
-            .jobs
-            .iter()
-            .find(|snapshot| snapshot.job_id == "validation-shared-slot")
-            .unwrap()
-            .status,
-        "agent_queued"
-    );
-
-    blocker.release();
-    assert!(
-        wait_until(Duration::from_secs(10), || validation_marker.exists()),
-        "validation Job did not start after the shared slot opened"
-    );
-    wait_for_job_workers(&manager);
-    let validation = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == "validation-shared-slot")
-        .unwrap();
-    assert_eq!(validation.status, "completed");
-    assert_eq!(
-        validation.validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 1,
-            current_step: None,
-            failed_step: None,
-        })
-    );
 }
 
 #[test]
@@ -2850,7 +2114,6 @@ fn output_only_delivery_coalescing_preserves_authoritative_snapshot_invariants()
             client_id: "test-agent".into(),
             runner_instance_id: "test-instance".into(),
             snapshot,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -3524,7 +2787,6 @@ fn phase_f_windows_shell_job_stream_reconstructs_split_utf8_and_oem() {
                 ..RunnerPolicy::default()
             },
             ShellConfig::default(),
-            SshConfig::default(),
             temp.path().join("project-registry"),
             serde_json::from_value(json!({
                 "request_id": "request-phase-f-stream",
@@ -3569,7 +2831,6 @@ fn phase_f_windows_shell_job_stream_reconstructs_split_utf8_and_oem() {
                 ..RunnerPolicy::default()
             },
             ShellConfig::default(),
-            SshConfig::default(),
             temp.path().join("project-registry"),
             serde_json::from_value(json!({
                 "request_id": "request-phase-f-oem-stream",
@@ -3691,7 +2952,6 @@ fn structured_script_job_keeps_its_temporary_file_until_terminal_then_removes_it
                 ..RunnerPolicy::default()
             },
             ShellConfig::default(),
-            SshConfig::default(),
             temp.path().join("project-registry"),
             request,
         ),
@@ -3778,7 +3038,6 @@ fn structured_script_job_drains_large_output_without_log_observation_and_runs_on
                 ..RunnerPolicy::default()
             },
             ShellConfig::default(),
-            SshConfig::default(),
             temp.path().join("project-registry"),
             serde_json::from_value(json!({
                 "request_id": "request-structured-script-chatty",
@@ -3861,7 +3120,6 @@ fn structured_job_snapshot_preserves_post_spawn_outcome_unknown() {
             client_id: "structured-agent".to_string(),
             runner_instance_id: "structured-instance".to_string(),
             snapshot,
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
@@ -3890,1014 +3148,6 @@ fn structured_job_snapshot_preserves_post_spawn_outcome_unknown() {
     );
     assert!(retained.started_at.is_some());
 }
-/// The outcome the executor emits when a step could not be spawned at all.
-///
-/// This is a modeled result, not a bug — `validation_spawn_failure_is_
-/// infrastructure_without_failed_assertion` pins it, and the connector treats
-/// it as infrastructure rather than as a failed assertion. Recognising it here
-/// keeps a machine-level spawn failure from being read as a fail-fast
-/// regression.
-#[cfg(unix)]
-fn is_validation_spawn_failure(update: &RunnerJobUpdateRequest) -> bool {
-    update.finished
-        && update.status == "failed"
-        && update.exit_code.is_none()
-        && update.error.as_deref() == Some(VALIDATION_STEP_SPAWN_FAILED_CODE)
-}
-
-#[cfg(unix)]
-fn describe_update(update: &RunnerJobUpdateRequest) -> String {
-    format!(
-        "status={:?} finished={} exit_code={:?} error={:?} progress={:?}",
-        update.status, update.finished, update.exit_code, update.error, update.validation_progress
-    )
-}
-
-#[cfg(unix)]
-fn run_fail_fast_validation_job(attempt: usize) -> FailFastAttempt {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().unwrap();
-    let bin = temp.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    std::fs::write(
-        &cargo,
-        "#!/bin/sh\ncase \"$1\" in\nfmt) echo 'format passed';;\ncheck) exit 7;;\ntest) touch should-not-run;;\nesac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-    let sink = RunnerSink::WebSocket {
-        tx,
-        client_id: "validation-agent".into(),
-        runner_instance_id: "validation-instance".into(),
-    };
-    let steps = vec![
-        ShellJobValidationStep {
-            name: "format".into(),
-            program: "cargo".into(),
-            args: vec!["fmt".into(), "--".into(), "--check".into()],
-            env: Vec::new(),
-        },
-        ShellJobValidationStep {
-            name: "check".into(),
-            program: "cargo".into(),
-            args: vec!["check".into(), "--all-targets".into()],
-            env: Vec::new(),
-        },
-        ShellJobValidationStep {
-            name: "test".into(),
-            program: "cargo".into(),
-            args: vec!["test".into()],
-            env: Vec::new(),
-        },
-    ];
-    let mut shell = ShellConfig::default();
-    shell.path_prepend.push(bin);
-    let manager = JobManager::new(1);
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                // These tests run jobs in a temp dir; the boundary itself is
-                // covered separately, and RunnerPolicy::default() is fail-closed.
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            shell,
-            SshConfig::default(),
-            temp.path().join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": format!("validation-request-{attempt}"),
-                "client_id": "validation-agent",
-                "kind": "start_validation_job",
-                "job_id": format!("validation-job-{attempt}"),
-                "cwd": temp.path(),
-                "command": serde_json::to_string(&steps).unwrap(),
-                // Two `sh` one-liners. A timeout here would mean a hang, not a busy
-                // machine, which is the point of the gap between this and the
-                // collector deadline below.
-                "timeout_secs": 60,
-                "requested_by": "test",
-                "created_at": 1,
-                "job_context": test_job_context(
-                    temp.path(),
-                    steps.iter().map(|step| step.name.clone()).collect(),
-                )
-            }))
-            .unwrap(),
-        ),
-    );
-    let updates = collect_job_updates(&mut rx, Duration::from_secs(120));
-    FailFastAttempt {
-        test_step_ran: temp.path().join("should-not-run").exists(),
-        updates,
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn cargo_test_terminal_count_evidence_survives_runner_stream_retention() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().unwrap();
-    let bin = temp.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    std::fs::write(
-        &cargo,
-        "#!/bin/sh\ni=0\nwhile [ $i -lt 7000 ]; do printf 'noise-%04d\\n' \"$i\"; i=$((i + 1)); done\nprintf 'running 120 tests\\n'\nprintf 'test result: ok. 100 passed; 0 failed; 0 ignored\\n'\nprintf 'test result: ok. 20 passed; 0 failed; 0 ignored\\n'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let step = ShellJobValidationStep {
-        name: "test".into(),
-        program: "cargo".into(),
-        args: vec!["test".into()],
-        env: Vec::new(),
-    };
-    let mut context = test_job_context(temp.path(), vec!["test".to_string()]);
-    context.purpose = Some("test".to_string());
-    context.validation = Some(runner_protocol::ShellJobValidationMetadata {
-        project_validation: None,
-        source_fence: None,
-        tool: "cargo_test".to_string(),
-        kind: "test".to_string(),
-        steps: vec![step.clone()],
-        effective_timeout_secs: 60,
-        sync_wait_secs: 10,
-        adapter: "cargo_test".to_string(),
-        validation_target_id: None,
-        minimum_tests: Some(100),
-        require_tests: Some(true),
-        no_run: None,
-    });
-
-    let (sink, mut rx) = structured_test_sink("validation-agent", "validation-instance");
-    let mut shell = ShellConfig::default();
-    shell.path_prepend.push(bin);
-    let manager = JobManager::new(1);
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            shell,
-            SshConfig::default(),
-            temp.path().join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": "cargo-count-retention-request",
-                "client_id": "validation-agent",
-                "kind": "start_validation_job",
-                "job_id": "cargo-count-retention-job",
-                "cwd": temp.path(),
-                "command": serde_json::to_string(&[step]).unwrap(),
-                "timeout_secs": 60,
-                "requested_by": "test",
-                "created_at": 1,
-                "job_context": context,
-            }))
-            .unwrap(),
-        ),
-    );
-
-    let updates = collect_job_updates(&mut rx, Duration::from_secs(30));
-    let terminal = updates
-        .iter()
-        .rev()
-        .find(|update| update.finished)
-        .expect("cargo test terminal update");
-    assert_eq!(terminal.status, "completed", "{terminal:?}");
-    assert_eq!(terminal.exit_code, Some(0));
-    let logs = terminal
-        .log_snapshot
-        .as_ref()
-        .expect("terminal bounded logs");
-    assert!(logs.stdout.truncated);
-    assert!(logs.stdout.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
-    let evidence = terminal
-        .test_count_evidence
-        .as_ref()
-        .expect("authoritative terminal test-count evidence");
-    assert!(evidence.tests_detected);
-    assert_eq!(evidence.tests_run_count, Some(120));
-    assert_eq!(
-        evidence.status,
-        webcodex_core::validation_evidence::CargoTestCountEvidenceStatus::CompleteSummary
-    );
-
-    let snapshot = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == "cargo-count-retention-job")
-        .expect("terminal snapshot in Runner inventory");
-    assert!(snapshot.stdout.truncated);
-    assert_eq!(snapshot.test_count_evidence, terminal.test_count_evidence);
-}
-
-#[cfg(unix)]
-#[test]
-fn validation_job_exposes_activity_during_silent_step_and_clears_terminal() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().unwrap();
-    let bin = temp.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    let started = temp.path().join("silent-validation.started");
-    let release = temp.path().join("silent-validation.release");
-    std::fs::write(
-        &cargo,
-        format!(
-            "#!/bin/sh\n: > {}\nwhile [ ! -e {} ]; do sleep 0.05; done\n",
-            sh_quote(&started),
-            sh_quote(&release),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let steps = vec![ShellJobValidationStep {
-        name: "check".into(),
-        program: "cargo".into(),
-        args: vec!["check".into(), "--all-targets".into()],
-        env: Vec::new(),
-    }];
-    let mut shell = ShellConfig::default();
-    shell.path_prepend.push(bin);
-    let (sink, _rx) = structured_test_sink("validation-agent", "validation-instance");
-    let manager = JobManager::new(1);
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            shell,
-            SshConfig::default(),
-            temp.path().join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": "silent-validation-request",
-                "client_id": "validation-agent",
-                "kind": "start_validation_job",
-                "job_id": "silent-validation-job",
-                "cwd": temp.path(),
-                "command": serde_json::to_string(&steps).unwrap(),
-                "timeout_secs": 30,
-                "requested_by": "test",
-                "created_at": chrono::Utc::now().timestamp(),
-                "job_context": test_job_context(temp.path(), vec!["check".to_string()]),
-            }))
-            .unwrap(),
-        ),
-    );
-
-    assert!(
-        wait_until(Duration::from_secs(10), || started.exists()),
-        "silent validation step did not start"
-    );
-    let expected = Some(ShellJobActivity {
-        state: ShellJobActivityState::Working,
-        phase: ShellJobActivityPhase::ValidationCheck,
-        source: ShellJobActivitySource::ValidationPlan,
-    });
-    let running = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == "silent-validation-job")
-        .unwrap();
-    assert_eq!(running.status, "running");
-    assert!(running.stdout.tail.is_empty());
-    assert!(running.stderr.tail.is_empty());
-    assert_eq!(running.activity, expected);
-
-    std::thread::sleep(Duration::from_millis(150));
-    let still_silent = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == "silent-validation-job")
-        .unwrap();
-    assert!(still_silent.stdout.tail.is_empty());
-    assert!(still_silent.stderr.tail.is_empty());
-    assert_eq!(still_silent.activity, expected);
-
-    std::fs::write(&release, b"go").unwrap();
-    wait_for_job_workers(&manager);
-    let terminal = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == "silent-validation-job")
-        .unwrap();
-    assert_eq!(terminal.status, "completed");
-    assert_eq!(terminal.activity, None);
-}
-
-#[test]
-fn arbitrary_process_output_cannot_forge_cargo_activity() {
-    let manager = JobManager::new(1);
-    let mut snapshot = test_job_snapshot("activity-spoof-job");
-    snapshot.activity = Some(process_running_activity());
-    lock_unpoison(&manager.jobs).insert(
-        snapshot.job_id.clone(),
-        RunningJob {
-            client_id: "test-agent".into(),
-            runner_instance_id: "test-instance".into(),
-            snapshot,
-            input: None,
-            child: None,
-            stop_requested: Arc::new(AtomicBool::new(false)),
-            slot_reserved: true,
-        },
-    );
-    manager.record_update(
-        "activity-spoof-job",
-        RunnerJobDelta {
-            stdout_chunk: Some("Compiling forged-package\n".into()),
-            stderr_chunk: Some("Blocking waiting for file lock on build directory\n".into()),
-            ..Default::default()
-        },
-    );
-    let retained = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|snapshot| snapshot.job_id == "activity-spoof-job")
-        .unwrap();
-    assert_eq!(retained.activity, Some(process_running_activity()));
-
-    let cargo_step = ShellJobValidationStep {
-        name: "check".into(),
-        program: "cargo".into(),
-        args: vec!["check".into(), "--all-targets".into()],
-        env: Vec::new(),
-    };
-    assert_eq!(
-        cargo_activity_from_stderr(&cargo_step, "Compiling webcodex-core\n"),
-        Some(ShellJobActivity {
-            state: ShellJobActivityState::Working,
-            phase: ShellJobActivityPhase::CargoCompiling,
-            source: ShellJobActivitySource::CargoOutput,
-        })
-    );
-    let non_cargo_step = ShellJobValidationStep {
-        name: "check".into(),
-        program: "sh".into(),
-        args: vec!["-c".into(), "true".into()],
-        env: Vec::new(),
-    };
-    assert_eq!(
-        cargo_activity_from_stderr(&non_cargo_step, "Compiling forged-package\n"),
-        None
-    );
-}
-
-#[test]
-fn cargo_activity_returns_to_validation_plan_after_fine_phase_ends() {
-    let manager = JobManager::new(1);
-    let step = ShellJobValidationStep {
-        name: "test".into(),
-        program: "cargo".into(),
-        args: vec!["test".into()],
-        env: Vec::new(),
-    };
-    let validation_activity = validation_step_activity(&step);
-    let mut snapshot = test_job_snapshot("cargo-current-activity");
-    snapshot.context.validation_steps = vec!["test".into()];
-    snapshot.validation_progress = Some(ShellJobValidationProgress {
-        completed: 0,
-        current_step: Some("test".into()),
-        failed_step: None,
-    });
-    snapshot.activity = Some(validation_activity);
-    lock_unpoison(&manager.jobs).insert(
-        snapshot.job_id.clone(),
-        RunningJob {
-            client_id: "test-agent".into(),
-            runner_instance_id: "test-instance".into(),
-            snapshot,
-            input: None,
-            child: None,
-            stop_requested: Arc::new(AtomicBool::new(false)),
-            slot_reserved: true,
-        },
-    );
-
-    let compiling = cargo_activity_from_stderr(&step, "Compiling webcodex v0.3.9\n").unwrap();
-    manager.record_update(
-        "cargo-current-activity",
-        RunnerJobDelta {
-            status: "running".into(),
-            activity: Some(compiling),
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        manager
-            .inventory()
-            .jobs
-            .into_iter()
-            .find(|job| job.job_id == "cargo-current-activity")
-            .unwrap()
-            .activity,
-        Some(compiling)
-    );
-
-    let phase_ended = cargo_activity_from_stderr(
-        &step,
-        "Finished `test` profile [unoptimized] target(s) in 0.10s\nRunning unittests src/lib.rs\n",
-    )
-    .unwrap();
-    assert_eq!(phase_ended, validation_activity);
-    manager.record_update(
-        "cargo-current-activity",
-        RunnerJobDelta {
-            status: "running".into(),
-            activity: Some(phase_ended),
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        manager
-            .inventory()
-            .jobs
-            .into_iter()
-            .find(|job| job.job_id == "cargo-current-activity")
-            .unwrap()
-            .activity,
-        Some(validation_activity)
-    );
-
-    manager.record_update(
-        "cargo-current-activity",
-        RunnerJobDelta {
-            status: "completed".into(),
-            exit_code: Some(0),
-            validation_progress: Some(ShellJobValidationProgress {
-                completed: 1,
-                current_step: None,
-                failed_step: None,
-            }),
-            finished: true,
-            ..Default::default()
-        },
-    );
-    let terminal = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|job| job.job_id == "cargo-current-activity")
-        .unwrap();
-    assert_eq!(terminal.status, "completed");
-    assert_eq!(terminal.activity, None);
-}
-
-#[test]
-fn activity_only_delivery_coalesces_without_consuming_required_semantic_queue() {
-    let manager = JobManager::new(1);
-    let check = ShellJobValidationStep {
-        name: "check".into(),
-        program: "cargo".into(),
-        args: vec!["check".into(), "--all-targets".into()],
-        env: Vec::new(),
-    };
-    let test = ShellJobValidationStep {
-        name: "test".into(),
-        program: "cargo".into(),
-        args: vec!["test".into()],
-        env: Vec::new(),
-    };
-    let mut snapshot = test_job_snapshot("activity-backpressure");
-    snapshot.context.validation_steps = vec!["check".into(), "test".into()];
-    snapshot.validation_progress = Some(ShellJobValidationProgress {
-        completed: 0,
-        current_step: Some("check".into()),
-        failed_step: None,
-    });
-    snapshot.activity = Some(validation_step_activity(&check));
-    lock_unpoison(&manager.jobs).insert(
-        snapshot.job_id.clone(),
-        RunningJob {
-            client_id: "test-agent".into(),
-            runner_instance_id: "test-instance".into(),
-            snapshot,
-            input: None,
-            child: None,
-            stop_requested: Arc::new(AtomicBool::new(false)),
-            slot_reserved: true,
-        },
-    );
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    tx.try_send(RunnerEnvelope::Ping { ts: 11 }).unwrap();
-    manager.install_sink(RunnerSink::WebSocket {
-        tx,
-        client_id: "test-agent".into(),
-        runner_instance_id: "test-instance".into(),
-    });
-
-    let compiling = ShellJobActivity {
-        state: ShellJobActivityState::Working,
-        phase: ShellJobActivityPhase::CargoCompiling,
-        source: ShellJobActivitySource::CargoOutput,
-    };
-    let checking = ShellJobActivity {
-        state: ShellJobActivityState::Working,
-        phase: ShellJobActivityPhase::CargoChecking,
-        source: ShellJobActivitySource::CargoOutput,
-    };
-    for index in 0..64 {
-        manager.update_and_send(
-            "activity-backpressure",
-            RunnerJobDelta {
-                status: "running".into(),
-                activity: Some(if index % 2 == 0 { compiling } else { checking }),
-                ..Default::default()
-            },
-        );
-    }
-    {
-        let pending = lock_unpoison(&manager.pending_job_updates);
-        let queue = pending
-            .get("activity-backpressure")
-            .expect("coalesced activity pending delivery");
-        assert!(queue.required.is_empty());
-        assert_eq!(queue.output_only.as_ref().unwrap().activity, Some(checking));
-        assert!(!queue.suspended_until_reconciliation);
-    }
-    assert_eq!(
-        manager
-            .inventory()
-            .jobs
-            .into_iter()
-            .find(|job| job.job_id == "activity-backpressure")
-            .unwrap()
-            .activity,
-        Some(checking)
-    );
-
-    manager.update_and_send(
-        "activity-backpressure",
-        RunnerJobDelta {
-            status: "running".into(),
-            validation_progress: Some(ShellJobValidationProgress {
-                completed: 1,
-                current_step: Some("test".into()),
-                failed_step: None,
-            }),
-            activity: Some(validation_step_activity(&test)),
-            ..Default::default()
-        },
-    );
-    {
-        let pending = lock_unpoison(&manager.pending_job_updates);
-        let queue = pending.get("activity-backpressure").unwrap();
-        assert_eq!(queue.required.len(), 1);
-        assert!(queue.output_only.is_none());
-        assert!(!queue.suspended_until_reconciliation);
-    }
-
-    for index in 0..64 {
-        manager.update_and_send(
-            "activity-backpressure",
-            RunnerJobDelta {
-                status: "running".into(),
-                activity: Some(if index % 2 == 0 { checking } else { compiling }),
-                ..Default::default()
-            },
-        );
-    }
-    {
-        let pending = lock_unpoison(&manager.pending_job_updates);
-        let queue = pending.get("activity-backpressure").unwrap();
-        assert_eq!(queue.required.len(), 1);
-        assert_eq!(
-            queue.output_only.as_ref().unwrap().activity,
-            Some(compiling)
-        );
-        assert!(!queue.suspended_until_reconciliation);
-    }
-    assert_eq!(
-        manager
-            .inventory()
-            .jobs
-            .into_iter()
-            .find(|job| job.job_id == "activity-backpressure")
-            .unwrap()
-            .activity,
-        Some(compiling)
-    );
-
-    manager.update_and_send(
-        "activity-backpressure",
-        RunnerJobDelta {
-            status: "completed".into(),
-            exit_code: Some(0),
-            validation_progress: Some(ShellJobValidationProgress {
-                completed: 2,
-                current_step: None,
-                failed_step: None,
-            }),
-            finished: true,
-            ..Default::default()
-        },
-    );
-    {
-        let pending = lock_unpoison(&manager.pending_job_updates);
-        let queue = pending.get("activity-backpressure").unwrap();
-        assert_eq!(queue.required.len(), 2);
-        assert!(queue.output_only.is_none());
-        assert!(!queue.suspended_until_reconciliation);
-    }
-    let terminal = manager
-        .inventory()
-        .jobs
-        .into_iter()
-        .find(|job| job.job_id == "activity-backpressure")
-        .unwrap();
-    assert_eq!(terminal.status, "completed");
-    assert_eq!(terminal.activity, None);
-
-    assert!(matches!(rx.try_recv(), Ok(RunnerEnvelope::Ping { ts: 11 })));
-    let updates = collect_job_updates(&mut rx, Duration::from_secs(5));
-    assert_eq!(updates.len(), 2, "{updates:?}");
-    assert_eq!(
-        updates[0].validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 1,
-            current_step: Some("test".into()),
-            failed_step: None,
-        })
-    );
-    assert_eq!(updates[0].activity, Some(validation_step_activity(&test)));
-    assert_eq!(updates[1].status, "completed");
-    assert_eq!(updates[1].activity, None);
-    assert!(updates[1].finished);
-}
-
-#[cfg(unix)]
-#[test]
-fn noisy_validation_progress_delivery_stays_ordered_after_transport_backpressure() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().unwrap();
-    let helper = structured_process_helper();
-    let steps_log = temp.path().join("validation-steps.log");
-    let bin = temp.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    std::fs::write(
-        &cargo,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\nexec {} chatty 96\n",
-            sh_quote(&steps_log),
-            sh_quote(&helper.path)
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let steps = vec![
-        ShellJobValidationStep {
-            name: "format".into(),
-            program: "cargo".into(),
-            args: vec!["fmt".into(), "--".into(), "--check".into()],
-            env: Vec::new(),
-        },
-        ShellJobValidationStep {
-            name: "check".into(),
-            program: "cargo".into(),
-            args: vec!["check".into(), "--all-targets".into()],
-            env: Vec::new(),
-        },
-        ShellJobValidationStep {
-            name: "test".into(),
-            program: "cargo".into(),
-            args: vec!["test".into()],
-            env: Vec::new(),
-        },
-    ];
-    let mut shell = ShellConfig::default();
-    shell.path_prepend.push(bin);
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    tx.try_send(RunnerEnvelope::Ping { ts: 9 }).unwrap();
-    let sink = RunnerSink::WebSocket {
-        tx,
-        client_id: "validation-agent".into(),
-        runner_instance_id: "validation-instance".into(),
-    };
-    let manager = JobManager::new(1);
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            shell,
-            SshConfig::default(),
-            temp.path().join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": "validation-backpressure-request",
-                "client_id": "validation-agent",
-                "kind": "start_validation_job",
-                "job_id": "validation-backpressure-job",
-                "cwd": temp.path(),
-                "command": serde_json::to_string(&steps).unwrap(),
-                "timeout_secs": 60,
-                "requested_by": "test",
-                "created_at": chrono::Utc::now().timestamp(),
-                "job_context": test_job_context(
-                    temp.path(),
-                    steps.iter().map(|step| step.name.clone()).collect(),
-                )
-            }))
-            .unwrap(),
-        ),
-    );
-
-    assert!(
-        wait_until(Duration::from_secs(30), || {
-            manager.inventory().jobs.iter().any(|snapshot| {
-                snapshot.job_id == "validation-backpressure-job" && snapshot.status == "completed"
-            })
-        }),
-        "validation job did not finish locally while transport remained full"
-    );
-    wait_for_job_workers(&manager);
-    assert_eq!(
-        std::fs::read_to_string(&steps_log)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        vec!["fmt", "check", "test"]
-    );
-    {
-        let pending = lock_unpoison(&manager.pending_job_updates);
-        let queue = pending
-            .get("validation-backpressure-job")
-            .expect("validation semantic updates remain pending");
-        assert_eq!(queue.required.len(), 4);
-        assert!(queue.required.len() <= JOB_UPDATE_REQUIRED_PENDING_MAX);
-        assert!(queue.output_only.is_none());
-    }
-
-    assert!(matches!(rx.try_recv(), Ok(RunnerEnvelope::Ping { ts: 9 })));
-    let updates = collect_job_updates(&mut rx, Duration::from_secs(10));
-    assert_eq!(updates.len(), 4, "{updates:?}");
-    let expected_steps = ["format", "check", "test"];
-    let mut previous_completed = 0usize;
-    let mut previous_sequence = 0u64;
-    let mut previous_stdout_cursor = 0usize;
-    for update in &updates {
-        let sequence = update.update_seq.expect("sequenced validation update");
-        assert!(sequence > previous_sequence, "{updates:?}");
-        previous_sequence = sequence;
-        let progress = update
-            .validation_progress
-            .as_ref()
-            .expect("validation progress");
-        assert!(progress.completed >= previous_completed, "{updates:?}");
-        assert!(
-            progress.completed <= previous_completed.saturating_add(1),
-            "server live validation progress would reject a skipped step: {updates:?}"
-        );
-        previous_completed = progress.completed;
-        if update.finished {
-            assert_eq!(progress.completed, expected_steps.len());
-            assert!(progress.current_step.is_none());
-            assert_eq!(update.activity, None);
-        } else {
-            assert_eq!(
-                progress.current_step.as_deref(),
-                expected_steps.get(progress.completed).copied()
-            );
-            assert_eq!(
-                update.activity,
-                Some(validation_step_activity(&steps[progress.completed]))
-            );
-        }
-        let stdout_cursor = update
-            .log_snapshot
-            .as_ref()
-            .expect("authoritative logs")
-            .stdout
-            .next_line;
-        assert!(stdout_cursor >= previous_stdout_cursor);
-        previous_stdout_cursor = stdout_cursor;
-    }
-    let final_update = updates.last().unwrap();
-    assert_eq!(final_update.status, "completed");
-    assert_eq!(final_update.exit_code, Some(0));
-    assert!(final_update.finished);
-}
-
-#[cfg(unix)]
-#[test]
-fn validation_job_progress_is_executor_owned_and_fail_fast() {
-    // Spawning a step can fail for reasons that belong to the machine rather
-    // than to the state machine — `fork` returning EAGAIN under a loaded test
-    // suite, or ETXTBSY on a script written moments earlier. The executor
-    // reports that as `validation_step_spawn_failed` with no exit code, which
-    // is the correct answer to a question this test is not asking. Retrying
-    // those attempts is what keeps a busy machine from deciding whether the
-    // fail-fast contract holds; asserting on the first attempt is not.
-    const ATTEMPTS: usize = 3;
-    let mut spawn_failures = Vec::new();
-
-    for attempt in 0..ATTEMPTS {
-        let FailFastAttempt {
-            updates,
-            test_step_ran,
-        } = run_fail_fast_validation_job(attempt);
-        let final_update = updates.last().unwrap_or_else(|| {
-            panic!("attempt {attempt}: validation job emitted no updates before the deadline")
-        });
-        assert!(
-            final_update.finished,
-            "attempt {attempt}: job never finished; last update was {}",
-            describe_update(final_update)
-        );
-        if is_validation_spawn_failure(final_update) {
-            spawn_failures.push(format!(
-                "attempt {attempt}: {}",
-                describe_update(final_update)
-            ));
-            continue;
-        }
-
-        assert_eq!(
-            final_update.status,
-            "failed",
-            "attempt {attempt}: {}",
-            describe_update(final_update)
-        );
-        assert_eq!(
-            final_update.exit_code,
-            Some(7),
-            "attempt {attempt}: the failing step's exit code must reach the final update: {}",
-            describe_update(final_update)
-        );
-        assert_eq!(
-            final_update.validation_progress,
-            Some(ShellJobValidationProgress {
-                completed: 1,
-                current_step: None,
-                failed_step: Some("check".into()),
-            }),
-            "attempt {attempt}: {}",
-            describe_update(final_update)
-        );
-        assert!(
-            updates.iter().any(|update| {
-                update.validation_progress
-                    == Some(ShellJobValidationProgress {
-                        completed: 1,
-                        current_step: Some("check".into()),
-                        failed_step: None,
-                    })
-            }),
-            "attempt {attempt}: no update announced 'check' as the running step; saw {:?}",
-            updates.iter().map(describe_update).collect::<Vec<_>>()
-        );
-        assert!(
-            !test_step_ran,
-            "attempt {attempt}: the plan ran 'test' after 'check' failed"
-        );
-        return;
-    }
-
-    panic!(
-        "every attempt failed to spawn a validation step, so the fail-fast path \
-         was never exercised:\n{}",
-        spawn_failures.join("\n")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn validation_spawn_failure_is_infrastructure_without_failed_assertion() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut shell = ShellConfig::default();
-    shell.env.insert(
-        "PATH".to_string(),
-        temp.path().to_string_lossy().into_owned(),
-    );
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let sink = RunnerSink::WebSocket {
-        tx,
-        client_id: "validation-agent".into(),
-        runner_instance_id: "validation-instance".into(),
-    };
-    let manager = JobManager::new(1);
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                // These tests run jobs in a temp dir; the boundary itself is
-                // covered separately, and RunnerPolicy::default() is fail-closed.
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            shell,
-            SshConfig::default(),
-            temp.path().join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": "spawn-failure-request",
-                "client_id": "validation-agent",
-                "kind": "start_validation_job",
-                "job_id": "spawn-failure-job",
-                "cwd": temp.path(),
-                "command": serde_json::to_string(&[ShellJobValidationStep {
-                    name: "check".into(),
-                    program: "cargo".into(),
-                    args: vec!["check".into(), "--all-targets".into()],
-                env: Vec::new(),
-                }]).unwrap(),
-                "timeout_secs": 10,
-                "requested_by": "test",
-                "created_at": 1,
-                "job_context": test_job_context(temp.path(), vec!["check".to_string()])
-            }))
-            .unwrap(),
-        ),
-    );
-    let update = collect_job_updates(&mut rx, Duration::from_secs(5))
-        .into_iter()
-        .find(|update| update.finished)
-        .expect("validation spawn failure update");
-    assert!(update.finished);
-    assert_eq!(update.status, "failed");
-    assert_eq!(update.exit_code, None);
-    assert_eq!(
-        update.error.as_deref(),
-        Some(VALIDATION_STEP_SPAWN_FAILED_CODE)
-    );
-    assert_eq!(
-        update.validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 0,
-            current_step: None,
-            failed_step: None,
-        })
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn python_module_probe_reports_tool_unavailable_without_running_recipe() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().unwrap();
-    let python = temp.path().join("python");
-    let probe_output = temp.path().join("module");
-    std::fs::write(
-        &python,
-        "#!/bin/sh\nprintf '%s' \"$4\" > \"$PROBE_OUTPUT\"\nexit 42\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut shell = ShellConfig::default();
-    shell.env.insert(
-        "PATH".to_string(),
-        temp.path().to_string_lossy().into_owned(),
-    );
-    shell.env.insert(
-        "PROBE_OUTPUT".to_string(),
-        probe_output.to_string_lossy().into_owned(),
-    );
-    let step = ShellJobValidationStep {
-        name: "test".into(),
-        program: "python".into(),
-        args: ["-B", "-m", "unittest", "discover", "-v"]
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-        env: Vec::new(),
-    };
-    assert!(!validation_module_available(
-        &shell,
-        None,
-        temp.path(),
-        &step,
-        None,
-    ));
-    assert_eq!(std::fs::read_to_string(&probe_output).unwrap(), "unittest");
-    assert!(!temp.path().join("recipe-ran").exists());
-}
-
 /// Platform-native liveness probe for job descendants, so the tree tests never
 /// shell out to `tasklist`/`ps`/PowerShell.
 #[cfg(windows)]
@@ -5003,624 +3253,6 @@ fn wait_for_pid_marker(path: &Path, deadline: Instant, tag: &str) -> u32 {
     }
 }
 
-/// Poll `process_running(pid)` until the process is gone or `timeout` elapses.
-#[cfg(feature = "runner-real-process-tests")]
-fn wait_for_process_exit(pid: u32, timeout: Duration, tag: &str) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if !process_running(pid) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            eprintln!("wait_for_process_exit({tag}): pid {pid} still running");
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// JobManager process-tree fixtures and tests
-//
-// The job tree tests run the real `process_tree_helper` binary from
-// `webcodex-process` (compiled at test time with rustc, exactly like the LSP
-// and MCP fake servers), so the same scenarios run on Windows and Unix without
-// cmd, PowerShell, or bash. Liveness is probed with the platform-native
-// `process_running` above. Every test reaps the tree it starts before
-// returning, so no helper process is left behind.
-// ---------------------------------------------------------------------------
-
-/// Compiled copy of the `process_tree_helper` fixture, kept alive for the whole
-/// test process so its binary path never disappears under a running grandchild.
-#[cfg(feature = "runner-real-process-tests")]
-struct JobTreeHelper {
-    _temp: TempDir,
-    path: PathBuf,
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-static JOB_TREE_HELPER: OnceLock<Arc<JobTreeHelper>> = OnceLock::new();
-
-#[cfg(feature = "runner-real-process-tests")]
-fn job_tree_helper() -> Arc<JobTreeHelper> {
-    JOB_TREE_HELPER
-        .get_or_init(|| {
-            let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../webcodex-process/src/bin/process_tree_helper.rs");
-            let temp = crate::tests::executable_tempdir();
-            let output = temp.path().join(format!(
-                "process-tree-helper{}",
-                std::env::consts::EXE_SUFFIX
-            ));
-            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
-            let result = Command::new(rustc)
-                .arg("--edition=2021")
-                .arg("--crate-name=webcodex_job_tree_helper")
-                .arg(&source)
-                .arg("-o")
-                .arg(&output)
-                .output()
-                .expect("run rustc for job tree helper");
-            assert!(
-                result.status.success(),
-                "job tree helper compilation failed: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            Arc::new(JobTreeHelper {
-                _temp: temp,
-                path: output,
-            })
-        })
-        .clone()
-}
-
-/// A background line reader over a job's captured stdout. Each complete line is
-/// delivered as `Line`, and a final `Eof` marks the pipe closing (which a
-/// descendant holding the write end would otherwise delay indefinitely).
-#[cfg(feature = "runner-real-process-tests")]
-enum JobTreeOut {
-    Line(Vec<u8>),
-    Eof,
-}
-
-/// Spawn the helper in `mode`, capturing its stdout and piping it through a
-/// background line reader. The helper's descendants inherit the stdout write
-/// end, so `Eof` only arrives once the whole tree is gone.
-#[cfg(feature = "runner-real-process-tests")]
-fn spawn_helper_raw(mode: &str, args: &[&str]) -> (ManagedChild, mpsc::Receiver<JobTreeOut>) {
-    let helper = job_tree_helper();
-    let mut cmd = Command::new(&helper.path);
-    cmd.arg(mode).args(args);
-    cmd.stdout(Stdio::piped());
-    let mut managed = ManagedChild::spawn(&mut cmd).expect("spawn job tree helper");
-    let (tx, rx) = mpsc::sync_channel(64);
-    let stdout = managed
-        .child_mut()
-        .stdout
-        .take()
-        .expect("job tree helper piped stdout");
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        let mut byte = [0u8; 1];
-        loop {
-            match reader.read(&mut byte) {
-                Ok(0) => {
-                    if !line.is_empty() {
-                        let _ = tx.send(JobTreeOut::Line(std::mem::take(&mut line)));
-                    }
-                    let _ = tx.send(JobTreeOut::Eof);
-                    return;
-                }
-                Ok(1) => {
-                    line.push(byte[0]);
-                    if line.ends_with(b"\n") {
-                        let _ = tx.send(JobTreeOut::Line(std::mem::take(&mut line)));
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    let _ = tx.send(JobTreeOut::Eof);
-                    return;
-                }
-            }
-        }
-    });
-    (managed, rx)
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn read_grandchild_pid(rx: &mpsc::Receiver<JobTreeOut>) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            panic!("timed out reading GRANDCHILD_PID from job stdout");
-        }
-        match rx.recv_timeout(remaining.min(Duration::from_secs(1))) {
-            Ok(JobTreeOut::Line(line)) => {
-                let text = String::from_utf8_lossy(&line);
-                if let Some(value) = text.trim().strip_prefix("GRANDCHILD_PID=") {
-                    return value.trim().parse().expect("grandchild pid number");
-                }
-            }
-            Ok(JobTreeOut::Eof) => panic!("job stdout reached EOF before GRANDCHILD_PID"),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                panic!("job stdout reader disconnected before GRANDCHILD_PID")
-            }
-        }
-    }
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn wait_for_stdout_eof(rx: &mpsc::Receiver<JobTreeOut>, timeout: Duration, tag: &str) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            eprintln!("wait_for_stdout_eof({tag}): no EOF within {timeout:?}");
-            return false;
-        }
-        match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
-            Ok(JobTreeOut::Eof) => return true,
-            Ok(JobTreeOut::Line(_)) => {}
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {}
-        }
-    }
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn extract_grandchild_pid(text: &str) -> Option<u32> {
-    text.lines().find_map(|line| {
-        line.trim()
-            .strip_prefix("GRANDCHILD_PID=")?
-            .trim()
-            .parse::<u32>()
-            .ok()
-    })
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn insert_running_job(
-    manager: &JobManager,
-    job_id: &str,
-    child: Option<Arc<Mutex<ManagedChild>>>,
-) -> Arc<AtomicBool> {
-    let stop_requested = Arc::new(AtomicBool::new(false));
-    lock_unpoison(&manager.jobs).insert(
-        job_id.to_string(),
-        RunningJob {
-            client_id: "tree-agent".to_string(),
-            runner_instance_id: "tree-instance".to_string(),
-            snapshot: test_job_snapshot(job_id),
-            input: None,
-            child,
-            stop_requested: Arc::clone(&stop_requested),
-            slot_reserved: true,
-        },
-    );
-    stop_requested
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-struct RunningJobTreeFixture {
-    parent_pid: u32,
-    grandchild_pid: u32,
-    output: mpsc::Receiver<JobTreeOut>,
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-impl RunningJobTreeFixture {
-    fn assert_terminated(&self, timeout: Duration, tag: &str) {
-        assert!(
-            wait_for_process_exit(self.parent_pid, timeout, &format!("{tag}-parent")),
-            "{tag} parent survived tree termination"
-        );
-        assert!(
-            wait_for_process_exit(self.grandchild_pid, timeout, &format!("{tag}-grandchild")),
-            "{tag} descendant survived tree termination"
-        );
-        assert!(
-            wait_for_stdout_eof(&self.output, timeout, &format!("{tag}-eof")),
-            "{tag} stdout did not reach EOF after tree termination"
-        );
-    }
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn seed_running_job_tree(
-    manager: &JobManager,
-    job_id: &str,
-    marker: &Path,
-) -> (RunningJobTreeFixture, Arc<AtomicBool>) {
-    let (managed, output) = spawn_helper_raw(
-        "spawn-grandchild-keepalive",
-        &[marker.to_str().unwrap(), "3", "60", "60"],
-    );
-    let parent_pid = managed.id();
-    let grandchild_pid = read_grandchild_pid(&output);
-    let child = Arc::new(Mutex::new(managed));
-    let stop_requested = insert_running_job(manager, job_id, Some(child));
-    (
-        RunningJobTreeFixture {
-            parent_pid,
-            grandchild_pid,
-            output,
-        },
-        stop_requested,
-    )
-}
-
-/// An explicit stop terminates the whole job process tree, including a
-/// descendant that inherited the stdout pipe, and the stdout reader reaches
-/// EOF instead of blocking forever.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_job_stop_terminates_whole_tree_including_descendant() {
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("stop-grandchild.marker");
-    let manager = JobManager::new(1);
-    let (tree, stop_requested) = seed_running_job_tree(&manager, "stop-tree-job", &marker);
-    assert!(
-        process_running(tree.parent_pid),
-        "job parent should be running before stop"
-    );
-    assert!(
-        process_running(tree.grandchild_pid),
-        "job descendant should be running before stop"
-    );
-    manager.stop("stop-tree-job").expect("stop job");
-    assert!(stop_requested.load(Ordering::SeqCst));
-
-    tree.assert_terminated(Duration::from_secs(5), "explicit-stop");
-    assert!(
-        !marker.exists(),
-        "delayed grandchild marker must never appear after stop"
-    );
-}
-
-/// The job worker's cleanup sequence (bounded tree wait, force terminate, then
-/// reader join) must kill an orphaned descendant that keeps the stdout pipe
-/// open, and the output reader must reach EOF instead of being detached.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_job_cleanup_after_parent_exit_terminates_descendant_and_reaches_eof() {
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("orphan.marker");
-    let helper = job_tree_helper();
-    let mut cmd = Command::new(&helper.path);
-    cmd.arg("spawn-grandchild")
-        .arg(marker.to_str().unwrap())
-        .arg("3")
-        .arg("60");
-    cmd.stdout(Stdio::piped());
-    let mut managed = ManagedChild::spawn(&mut cmd).expect("spawn job tree helper");
-    let (tx, rx) = mpsc::sync_channel::<OutputChunk>(64);
-    let stdout = managed.child_mut().stdout.take().expect("piped stdout");
-    let readers = vec![spawn_reader(
-        stdout,
-        tx.clone(),
-        true,
-        OutputTextSource::LocalProcess,
-    )];
-    drop(tx);
-    let child = Arc::new(Mutex::new(managed));
-
-    // The direct child exits on its own right after spawning the grandchild;
-    // collect its pid line from the production reader's chunk stream.
-    let mut accumulated = String::new();
-    let read_deadline = Instant::now() + Duration::from_secs(5);
-    let grandchild_pid = loop {
-        let remaining = read_deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "timed out waiting for GRANDCHILD_PID in job stdout"
-        );
-        match rx.recv_timeout(remaining) {
-            Ok(OutputChunk::Stdout(text)) => {
-                accumulated.push_str(&text);
-                if let Some(pid) = extract_grandchild_pid(&accumulated) {
-                    break pid;
-                }
-            }
-            Ok(_) => {}
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                panic!("timed out waiting for GRANDCHILD_PID in job stdout");
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                panic!("job stdout disconnected before GRANDCHILD_PID was observed");
-            }
-        }
-    };
-    assert!(
-        wait_until(Duration::from_secs(30), || lock_unpoison(&child)
-            .try_wait()
-            .unwrap()
-            .is_some()),
-        "job parent should exit on its own"
-    );
-    assert!(
-        process_running(grandchild_pid),
-        "grandchild must still be alive after the parent exits"
-    );
-
-    // This is exactly what the job worker runs after the direct child's status
-    // is decided.
-    cleanup_managed_tree(&child);
-    let mut stderr = String::new();
-    let detached = drain_and_join_reader_threads_until(
-        readers,
-        &rx,
-        &mut accumulated,
-        &mut stderr,
-        Instant::now() + Duration::from_secs(1),
-    );
-    assert_eq!(
-        detached, 0,
-        "stdout reader must finish on EOF instead of being detached"
-    );
-    assert!(
-        wait_for_process_exit(grandchild_pid, Duration::from_secs(5), "orphan-grandchild"),
-        "orphaned grandchild survived tree cleanup"
-    );
-    assert!(
-        !marker.exists(),
-        "delayed grandchild marker must never appear after cleanup"
-    );
-}
-
-/// A shutdown drain terminates every running job's whole tree, leaves a
-/// completed job untouched, and is bounded.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_job_stop_all_terminates_all_trees_and_preserves_completed_jobs() {
-    let manager = JobManager::new(2);
-    let completed_stop = Arc::new(AtomicBool::new(false));
-    {
-        let mut snapshot = test_job_snapshot("completed-job");
-        snapshot.status = "completed".to_string();
-        lock_unpoison(&manager.jobs).insert(
-            "completed-job".to_string(),
-            RunningJob {
-                client_id: "tree-agent".to_string(),
-                runner_instance_id: "tree-instance".to_string(),
-                snapshot,
-                input: None,
-                child: None,
-                stop_requested: Arc::clone(&completed_stop),
-                slot_reserved: false,
-            },
-        );
-    }
-
-    let temp = tempfile::tempdir().unwrap();
-    let marker_a = temp.path().join("stop-all-a.marker");
-    let marker_b = temp.path().join("stop-all-b.marker");
-    let (tree_a, _) = seed_running_job_tree(&manager, "running-a", &marker_a);
-    let (tree_b, _) = seed_running_job_tree(&manager, "running-b", &marker_b);
-
-    manager.stop_all();
-
-    let completed = lock_unpoison(&manager.jobs)
-        .get("completed-job")
-        .cloned()
-        .unwrap();
-    assert_eq!(completed.snapshot.status, "completed");
-    assert!(
-        !completed_stop.load(Ordering::SeqCst),
-        "a terminal job must not be signalled during shutdown"
-    );
-    tree_a.assert_terminated(Duration::from_secs(5), "stop-all-a");
-    tree_b.assert_terminated(Duration::from_secs(5), "stop-all-b");
-}
-
-/// Repeated stops are idempotent: the second stop must not panic and must not
-/// leave the tree running.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_job_stop_twice_is_idempotent() {
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("twice.marker");
-    let manager = JobManager::new(1);
-    let (tree, _) = seed_running_job_tree(&manager, "twice-job", &marker);
-
-    manager.stop("twice-job").expect("first stop");
-    manager
-        .stop("twice-job")
-        .expect("second stop must be idempotent");
-
-    tree.assert_terminated(Duration::from_secs(5), "stop-twice");
-}
-
-/// Stopping a job whose tree already exited naturally must not panic and must
-/// report success.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_job_stop_after_natural_exit_does_not_panic() {
-    let (managed, _rx) = spawn_helper_raw("sleep", &["0", "0"]);
-    let parent_pid = managed.id();
-    let child = Arc::new(Mutex::new(managed));
-    assert!(
-        wait_until(Duration::from_secs(30), || lock_unpoison(&child)
-            .try_wait()
-            .unwrap()
-            .is_some()),
-        "job should exit on its own"
-    );
-    let manager = JobManager::new(1);
-    insert_running_job(&manager, "exited-job", Some(child));
-    manager.stop("exited-job").expect("stop after natural exit");
-    assert!(wait_for_process_exit(
-        parent_pid,
-        Duration::from_secs(5),
-        "exited-parent"
-    ));
-}
-
-/// Dropping the last real JobManager owner must terminate an active tree even
-/// while a worker clone still holds the jobs map and ManagedChild Arc.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_last_job_manager_owner_drop_terminates_running_tree_with_worker_clone_alive()
-{
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("drop.marker");
-    let manager = JobManager::new(1);
-    let second_owner = manager.clone();
-    let worker_manager = manager.clone_for_worker();
-    let (tree, stop_requested) = seed_running_job_tree(&manager, "drop-job", &marker);
-
-    drop(manager);
-    assert!(process_running(tree.parent_pid) && process_running(tree.grandchild_pid));
-    assert!(!stop_requested.load(Ordering::SeqCst));
-
-    drop(second_owner);
-    assert!(worker_manager.shutting_down.load(Ordering::SeqCst));
-    assert!(stop_requested.load(Ordering::SeqCst));
-    tree.assert_terminated(Duration::from_secs(5), "last-owner-drop");
-    drop(worker_manager);
-}
-
-/// Cleanup on an already-exited tree must be a no-op that never panics.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_cleanup_managed_tree_on_exited_tree_does_not_panic() {
-    let (managed, _rx) = spawn_helper_raw("sleep", &["0", "0"]);
-    let child = Arc::new(Mutex::new(managed));
-    assert!(wait_until(Duration::from_secs(30), || lock_unpoison(
-        &child
-    )
-    .try_wait()
-    .unwrap()
-    .is_some()));
-    cleanup_managed_tree(&child);
-    assert!(
-        lock_unpoison(&child).try_tree_exit().unwrap(),
-        "cleanup must leave an already-exited tree confirmed empty"
-    );
-}
-
-/// A user stop racing Runner shutdown must not deadlock or panic, and both
-/// paths must converge on a fully-terminated tree.
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_job_stop_racing_shutdown_does_not_panic() {
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("race.marker");
-    let manager = JobManager::new(1);
-    let (tree, _) = seed_running_job_tree(&manager, "race-job", &marker);
-
-    let stop_manager = manager.clone();
-    let stopper = std::thread::spawn(move || {
-        let _ = stop_manager.stop("race-job");
-    });
-    manager.stop_accepting_work();
-    let batch = manager.signal_all_for_shutdown();
-    let outcome = manager.drain_shutdown(batch, Instant::now() + Duration::from_secs(2));
-    stopper.join().expect("stop thread must not panic");
-    assert!(outcome.resources >= 1);
-
-    tree.assert_terminated(Duration::from_secs(5), "stop-shutdown-race");
-}
-
-/// A job timeout must terminate the whole tree (parent shell, helper, and the
-/// helper's descendant) and publish exactly one `timeout` completion. Requires
-/// a real `sh` for the full worker path, so it runs on Linux.
-#[cfg(all(target_os = "linux", feature = "runner-real-process-tests"))]
-#[test]
-#[ignore = "runner real-process lane: spawns the JobManager process-tree fixture"]
-fn runner_real_process_job_timeout_terminates_the_whole_tree() {
-    let temp = tempfile::tempdir().unwrap();
-    let marker = temp.path().join("timeout-grandchild.marker");
-    let helper = job_tree_helper();
-    // `sh -c '<helper> spawn-grandchild-keepalive <marker> 3 60 60'` so the
-    // job's direct child spawns a grandchild and keeps running until timeout.
-    let command = format!(
-        "{} spawn-grandchild-keepalive {} 3 60 60",
-        helper.path.display(),
-        marker.display()
-    );
-    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-    let sink = RunnerSink::WebSocket {
-        tx,
-        client_id: "timeout-agent".into(),
-        runner_instance_id: "timeout-instance".into(),
-    };
-    let manager = JobManager::new(1);
-    manager.enqueue(
-        sink,
-        PendingJobStart::from_wire(
-            1,
-            RunnerPolicy {
-                allow_cwd_anywhere: true,
-                ..RunnerPolicy::default()
-            },
-            ShellConfig::default(),
-            SshConfig::default(),
-            temp.path().join("project-registry"),
-            serde_json::from_value(json!({
-                "request_id": "timeout-request",
-                "client_id": "timeout-agent",
-                "kind": "start_job",
-                "job_id": "timeout-job",
-                "cwd": temp.path(),
-                "command": command,
-                "timeout_secs": 1,
-                "requested_by": "test",
-                "created_at": 1,
-                "job_context": test_job_context(temp.path(), Vec::new())
-            }))
-            .unwrap(),
-        ),
-    );
-
-    let updates = collect_job_updates(&mut rx, Duration::from_secs(20));
-    let final_update = updates.last().expect("timeout job should finish");
-    assert!(final_update.finished, "{}", describe_update(final_update));
-    assert_eq!(final_update.status, "timeout", "{final_update:?}");
-    assert_eq!(final_update.exit_code, Some(-1), "{final_update:?}");
-    assert!(
-        final_update
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("timed out")),
-        "{final_update:?}"
-    );
-    assert_eq!(
-        updates.iter().filter(|update| update.finished).count(),
-        1,
-        "timeout must produce exactly one finished update"
-    );
-
-    // The helper's captured stdout carries the grandchild pid, which must be
-    // gone after the timeout terminates the whole tree.
-    let stdout_tail = final_update
-        .log_snapshot
-        .as_ref()
-        .map(|log| log.stdout.tail.clone())
-        .unwrap_or_default();
-    let grandchild_pid =
-        extract_grandchild_pid(&stdout_tail).expect("GRANDCHILD_PID in job stdout");
-    assert!(
-        wait_for_process_exit(grandchild_pid, Duration::from_secs(5), "timeout-grandchild"),
-        "grandchild survived job timeout"
-    );
-    assert!(
-        !marker.exists(),
-        "delayed grandchild marker must never appear after timeout"
-    );
-}
-
 pub(crate) fn shell_job_request(cwd: &Path, command: &str) -> RunnerRequest {
     RunnerRequest {
         computer_control_epoch: None,
@@ -5654,91 +3286,6 @@ pub(crate) fn shell_job_request(cwd: &Path, command: &str) -> RunnerRequest {
         coding_agent: None,
         persistent_shell: None,
     }
-}
-
-#[test]
-fn runner_recovery_context_rejects_cross_product_go_test_metadata() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut request = shell_job_request(temp.path(), "");
-    request.kind = "start_validation_job".to_string();
-    let cargo_step = ShellJobValidationStep {
-        name: "test".to_string(),
-        program: "cargo".to_string(),
-        args: vec!["test".to_string(), "tool_runtime".to_string()],
-        env: Vec::new(),
-    };
-    request.command = serde_json::to_string(&vec![cargo_step.clone()]).unwrap();
-    let context = request.job_context.as_mut().unwrap();
-    context.purpose = Some("validation".to_string());
-    context.validation_steps = vec!["test".to_string()];
-    context.validation = Some(runner_protocol::ShellJobValidationMetadata {
-        project_validation: None,
-        source_fence: None,
-        tool: "go_test".to_string(),
-        kind: "test".to_string(),
-        steps: vec![cargo_step],
-        effective_timeout_secs: 1800,
-        sync_wait_secs: 10,
-        adapter: "go_test".to_string(),
-        validation_target_id: None,
-        minimum_tests: None,
-        require_tests: None,
-        no_run: None,
-    });
-    let context = context.clone();
-
-    let error = validate_runner_job_context(&context, &request, "ws-client").unwrap_err();
-    assert!(error.contains("validation metadata is invalid"), "{error}");
-}
-
-#[test]
-fn runner_recovery_context_accepts_server_validation_identity_metadata() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut request = shell_job_request(temp.path(), "");
-    request.kind = "start_process_job".to_string();
-    request.process = Some(runner_protocol::ShellProcessArgv {
-        executable: "cargo".to_string(),
-        args: vec!["test".to_string(), "focused".to_string()],
-    });
-    let context = request.job_context.as_mut().unwrap();
-    context.purpose = Some("test".to_string());
-    context.shell = Some("direct_argv".to_string());
-    context.command_preview = "cargo test focused".to_string();
-    context.structured_execution = Some(runner_protocol::ShellJobStructuredExecutionMetadata {
-        execution_source: "run_process".to_string(),
-        language: None,
-        script_bytes: None,
-        arg_count: 2,
-        stdin_present: false,
-        validation_identity: Some("assertion:0123456789abcdef01234567".to_string()),
-        validation_tool: Some("cargo_test".to_string()),
-        assertion_name: Some("runner restart assertion".to_string()),
-    });
-    let context = context.clone();
-
-    validate_runner_job_context(&context, &request, "ws-client").unwrap();
-
-    let mut invalid = context.clone();
-    invalid
-        .structured_execution
-        .as_mut()
-        .unwrap()
-        .validation_identity = Some("target:not-valid".to_string());
-    let error = validate_runner_job_context(&invalid, &request, "ws-client").unwrap_err();
-    assert!(
-        error.contains("structured execution metadata is invalid"),
-        "{error}"
-    );
-
-    let mut detached_assertion = context.clone();
-    let structured = detached_assertion.structured_execution.as_mut().unwrap();
-    structured.execution_source = "run_detached_process".to_string();
-    structured.validation_tool = None;
-    structured.assertion_name = None;
-    assert!(
-        !structured.is_valid(),
-        "assertion identities must remain closed to model-facing process/script Jobs"
-    );
 }
 
 #[test]
@@ -5943,7 +3490,6 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
         ..RunnerPolicy::default()
     };
     let shell = ShellConfig::default();
-    let ssh = SshConfig::default();
     let jobs = JobManager::new(1);
     let stop_requested = Arc::new(AtomicBool::new(false));
     let mut running_command =
@@ -5962,7 +3508,6 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
             client_id: "ws-client".to_string(),
             runner_instance_id: "ws-instance".to_string(),
             snapshot: test_job_snapshot("running-job"),
-            input: None,
             child: Some(Arc::clone(&running_child)),
             stop_requested: stop_requested.clone(),
             slot_reserved: true,
@@ -6011,7 +3556,6 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
             1,
             policy.clone(),
             shell.clone(),
-            ssh.clone(),
             project_registry_dir.clone(),
             request,
         ),
@@ -6043,7 +3587,6 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
             1,
             policy.clone(),
             shell.clone(),
-            ssh.clone(),
             project_registry_dir.clone(),
             rejected_request,
         ),
@@ -6113,233 +3656,4 @@ fn raw_shell_job_post_spawn_interruption_never_reuses_not_started_proof() {
         post_spawn_interruption_lifecycle(&shell),
         Some(ShellCommandExecutionState::OutcomeUnknown)
     );
-
-    let step = ShellJobValidationStep {
-        name: "check".to_string(),
-        program: "cargo".to_string(),
-        args: vec!["check".to_string(), "--all-targets".to_string()],
-        env: Vec::new(),
-    };
-    let mut validation = shell_job_request(temp.path(), "");
-    validation.kind = "start_validation_job".to_string();
-    validation.command = serde_json::to_string(&[step]).unwrap();
-    validation.job_context.as_mut().unwrap().validation_steps = vec!["check".to_string()];
-    let validation = decoded_job_operation(validation);
-    assert_eq!(post_spawn_interruption_lifecycle(&validation), None);
-}
-
-// Native SSH fixtures stay with SSH; private Job delta assertions stay here.
-#[cfg(windows)]
-pub(in crate::webcodex_runner) fn post_spawn_interruption_reason_for_test(
-    shutting_down: bool,
-    stop_requested: bool,
-    job_record_present: bool,
-) -> Option<&'static str> {
-    post_spawn_interruption_reason(shutting_down, stop_requested, job_record_present)
-}
-
-#[cfg(windows)]
-pub(in crate::webcodex_runner) fn assert_post_spawn_interruption_delta(
-    operation: &RunnerJobOperation,
-    duration_ms: u64,
-    error: &str,
-) {
-    let delta = post_spawn_interruption_delta(operation, duration_ms, error);
-    assert_eq!(delta.status, "failed");
-    assert_eq!(delta.exit_code, None);
-    assert_eq!(delta.duration_ms, Some(duration_ms));
-    assert_eq!(
-        delta.command_execution_state,
-        Some(ShellCommandExecutionState::OutcomeUnknown)
-    );
-    assert!(delta.finished);
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "real-process stdin isolation: runs an isolated JobManager with parent-only input"]
-fn runner_real_process_shell_job_stdin_isolated() {
-    assert_local_job_stdin_isolated("runner_real_process_shell_job_stdin_isolated", false);
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-#[ignore = "real-process stdin isolation: covers every step of a validation Job"]
-fn runner_real_process_validation_job_stdin_isolated() {
-    assert_local_job_stdin_isolated("runner_real_process_validation_job_stdin_isolated", true);
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn assert_local_job_stdin_isolated(test_name: &str, validation: bool) {
-    const FIXTURE_ENV: &str = "WEBCODEX_TEST_JOB_STDIN_FIXTURE";
-    const PARENT_INPUT: &str = "parent-liveness-input-must-not-reach-jobs\n";
-    if std::env::var(FIXTURE_ENV).as_deref() == Ok(test_name) {
-        let root = if validation {
-            crate::tests::executable_tempdir()
-        } else {
-            tempfile::tempdir().unwrap()
-        };
-        let mut shell = ShellConfig::default();
-        #[cfg(windows)]
-        let probe =
-            "if ([Console]::In.ReadToEnd().Length -ne 0) { exit 9 }; Write-Output 'JOB_STDIN_EOF'";
-        #[cfg(unix)]
-        let probe = "if IFS= read -r line; then exit 9; fi; printf 'JOB_STDIN_EOF\\n'";
-        let mut request = shell_job_request(root.path(), probe);
-        request.timeout_secs = 5;
-        if validation {
-            let bin = root.path().join("bin");
-            std::fs::create_dir(&bin).unwrap();
-            std::fs::copy(
-                &structured_process_helper().path,
-                bin.join(format!("cargo{}", std::env::consts::EXE_SUFFIX)),
-            )
-            .unwrap();
-            shell.path_prepend.push(bin);
-            let steps = vec![
-                ShellJobValidationStep {
-                    name: "format".into(),
-                    program: "cargo".into(),
-                    args: vec!["fmt".into(), "--".into(), "--check".into()],
-                    env: Vec::new(),
-                },
-                ShellJobValidationStep {
-                    name: "check".into(),
-                    program: "cargo".into(),
-                    args: vec!["check".into(), "--all-targets".into()],
-                    env: Vec::new(),
-                },
-            ];
-            request.kind = "start_validation_job".to_string();
-            request.command = serde_json::to_string(&steps).unwrap();
-            request.job_context = Some(test_job_context(
-                root.path(),
-                vec!["format".into(), "check".into()],
-            ));
-        }
-        let (sink, mut rx) = ws_sink("ws-client");
-        let manager = JobManager::new(1);
-        manager.enqueue(
-            sink,
-            PendingJobStart::from_wire(
-                1,
-                RunnerPolicy {
-                    allow_raw_shell: true,
-                    allow_cwd_anywhere: true,
-                    ..RunnerPolicy::default()
-                },
-                shell,
-                SshConfig::default(),
-                root.path().join("project-registry"),
-                request,
-            ),
-        );
-        let updates = collect_job_updates(&mut rx, Duration::from_secs(10));
-        let terminal = updates.last().expect("Job must emit an update");
-        assert!(
-            terminal.finished,
-            "Job did not reach terminal: {terminal:?}"
-        );
-        assert_eq!(
-            terminal.status, "completed",
-            "Job inherited parent stdin: {terminal:?}"
-        );
-        assert_eq!(
-            terminal.exit_code,
-            Some(0),
-            "Job must receive EOF: {terminal:?}"
-        );
-        if validation {
-            assert_eq!(terminal.validation_progress.as_ref().unwrap().completed, 2);
-        }
-        let stdout = terminal.log_snapshot.as_ref().unwrap().stdout.tail.as_str();
-        assert_eq!(
-            stdout.matches("JOB_STDIN_EOF").count(),
-            if validation { 2 } else { 1 }
-        );
-        let mut remaining = String::new();
-        std::io::stdin().read_to_string(&mut remaining).unwrap();
-        assert_eq!(
-            remaining, PARENT_INPUT,
-            "Jobs must not consume Runner input"
-        );
-        return;
-    }
-
-    // Isolate the inherited input in a subprocess; never replace process-global
-    // stdin in the test runner or depend on an interactive terminal / installed Git.
-    let root = tempfile::tempdir().unwrap();
-    let input = root.path().join("parent-input");
-    std::fs::write(&input, PARENT_INPUT).unwrap();
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .args([
-            "--exact",
-            &format!(
-                "{}::{test_name}",
-                module_path!().split_once("::").unwrap().1
-            ),
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(FIXTURE_ENV, test_name)
-        .stdin(std::fs::File::open(input).unwrap())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = ManagedChild::spawn(&mut command).unwrap();
-    let mut stdout = child.child_mut().stdout.take().unwrap();
-    let mut stderr = child.child_mut().stderr.take().unwrap();
-    let out = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).unwrap();
-        bytes
-    });
-    let err = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).unwrap();
-        bytes
-    });
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.terminate_tree().unwrap();
-            break child.wait().unwrap();
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    // Reclaim descendants even after a failed fixture before joining pipe readers.
-    child.terminate_tree().unwrap();
-    let stdout = out.join().unwrap();
-    let stderr = err.join().unwrap();
-    assert!(
-        status.success(),
-        "isolated {test_name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&stdout),
-        String::from_utf8_lossy(&stderr)
-    );
-    assert!(String::from_utf8_lossy(&stdout).contains("1 passed"));
-}
-
-#[test]
-fn project_all_packages_cargo_activity_retains_native_progress() {
-    let mut step = ShellJobValidationStep {
-        name: "check".into(),
-        program: "cargo".into(),
-        args: vec!["check".into(), "--all-targets".into(), "--workspace".into()],
-        env: Vec::new(),
-    };
-    assert_eq!(
-        cargo_activity_from_stderr(&step, "Checking member v0.1.0\n"),
-        Some(ShellJobActivity {
-            state: ShellJobActivityState::Working,
-            phase: ShellJobActivityPhase::CargoChecking,
-            source: ShellJobActivitySource::CargoOutput,
-        })
-    );
-    step.args.extend(["-p".into(), "member".into()]);
-    assert!(cargo_activity_from_stderr(&step, "Checking member v0.1.0\n").is_none());
 }

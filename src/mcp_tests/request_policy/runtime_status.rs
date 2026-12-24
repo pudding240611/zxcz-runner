@@ -28,15 +28,15 @@ async fn request_policy_runtime_status_reports_effective_profile_and_request_sou
                     &service,
                     "tools/call",
                     params.clone(),
-                    Some("host_code_mode"),
+                    Some("direct"),
                     None
                 ),
                 post(&service, "tools/call", params.clone(), None, None),
             );
             for (response, effective, source) in [
                 (direct, "direct", "request_header"),
-                (same_as_deployment, "host_code_mode", "request_header"),
-                (omitted, "host_code_mode", "deployment"),
+                (same_as_deployment, "direct", "request_header"),
+                (omitted, "direct", "deployment"),
             ] {
                 assert_eq!(response.0, StatusCode::OK, "{}", response.1);
                 let result = &response.1["result"]["structuredContent"];
@@ -46,14 +46,14 @@ async fn request_policy_runtime_status_reports_effective_profile_and_request_sou
                     output["mcp_host"],
                     json!({
                         "profile": effective,
-                        "deployment_profile": "host_code_mode",
+                        "deployment_profile": "direct",
                         "profile_source": source,
                     })
                 );
                 if !compact {
                     assert_eq!(
                         output["effective_config"]["mcp_host"]["profile"],
-                        "host_code_mode"
+                        "direct"
                     );
                     assert_eq!(
                         output["effective_config"]["mcp_host"]["host_budget_secs"],
@@ -61,7 +61,7 @@ async fn request_policy_runtime_status_reports_effective_profile_and_request_sou
                     );
                     assert_eq!(
                         output["effective_config"]["mcp_host"]["max_sync_wait_secs"],
-                        5
+                        50
                     );
                 }
                 let schema =
@@ -96,7 +96,7 @@ async fn request_policy_runtime_status_reports_effective_profile_and_request_sou
             assert_eq!(
                 later.1["result"]["structuredContent"]["output"]["mcp_host"],
                 json!({
-                    "profile": "host_code_mode", "deployment_profile": "host_code_mode",
+                    "profile": "direct", "deployment_profile": "direct",
                     "profile_source": "deployment",
                 }),
             );

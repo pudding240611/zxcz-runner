@@ -290,19 +290,37 @@ fn tool_specs_schema_spot_checks() {
         );
     }
 
+    for (name, expected_required, expected_optional) in [(
+        "apply_patch",
+        vec!["project", "patch"],
+        vec!["dry_run", "matching_mode", "session_id"],
+    )] {
+        let spec = spec_named(&specs, name);
+        let required = required_fields(spec);
+        assert_eq!(
+            required
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected_required
+                .into_iter()
+                .map(str::to_string)
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        let properties = spec.input_schema["properties"].as_object().unwrap();
+        for field in expected_optional {
+            assert!(
+                properties.contains_key(field),
+                "{name}: missing optional field {field}"
+            );
+        }
+    }
+
     let specialists = crate::tool_runtime::registry::exact_manifest_specialist_tool_specs();
-    for (name, expected_required, expected_optional) in [
-        (
-            "apply_patch",
-            vec!["project", "patch"],
-            vec!["dry_run", "matching_mode", "session_id"],
-        ),
-        (
-            "apply_unified_diff",
-            vec!["project", "diff"],
-            vec!["deny_sensitive_paths", "session_id"],
-        ),
-    ] {
+    for (name, expected_required, expected_optional) in [(
+        "apply_unified_diff",
+        vec!["project", "diff"],
+        vec!["deny_sensitive_paths", "session_id"],
+    )] {
         let spec = spec_named(&specialists, name);
         let required = required_fields(spec);
         assert_eq!(

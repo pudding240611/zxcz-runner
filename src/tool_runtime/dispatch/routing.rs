@@ -93,18 +93,6 @@ impl AuthorizedDispatch<'_, '_> {
                 runtime.dispatch_runner_config_tool(call, auth).await
             }
 
-            ToolCall::PluginTool(_) => {
-                unreachable!(
-                    "plugin_tool is dispatched before generic static ToolDefinition policy"
-                )
-            }
-
-            ToolCall::SshResource(_) => {
-                unreachable!(
-                    "manage_ssh_resource is dispatched before generic static ToolDefinition policy"
-                )
-            }
-
             ToolCall::PostPeerMessage {
                 peer_id,
                 kind,
@@ -143,10 +131,7 @@ impl AuthorizedDispatch<'_, '_> {
             | ToolCall::SessionDiscussionSummary { .. }
             | ToolCall::WorkOnProject { .. }
             | ToolCall::FinishCodingTask { .. }
-            | ToolCall::PresentDocx { .. }
             | ToolCall::PresentWorkResult { .. }
-            | ToolCall::PresentPdf { .. }
-            | ToolCall::ReadAppArtifactChunk { .. }
             | ToolCall::WorkResultState { .. }
             | ToolCall::WorkResultActivityDetail { .. }
             | ToolCall::WorkResultSendMessage { .. }
@@ -173,47 +158,9 @@ impl AuthorizedDispatch<'_, '_> {
                     .await
             }
 
-            #[cfg(feature = "workspace-checkpoints")]
-            call @ (ToolCall::WorkspaceCheckpointCreate { .. }
-            | ToolCall::WorkspaceCheckpointList { .. }
-            | ToolCall::WorkspaceCheckpointShow { .. }
-            | ToolCall::WorkspaceCheckpointRestore { .. }
-            | ToolCall::WorkspaceCheckpointDelete { .. }) => {
-                runtime.dispatch_workspace_checkpoint_tool(call).await
-            }
-            #[cfg(feature = "experimental-code-mode")]
-            call @ (ToolCall::CodeModeExec { .. }
-            | ToolCall::CodeModeExecEffectful { .. }
-            | ToolCall::CodeModeExecMutating { .. }) => {
-                runtime
-                    .dispatch_code_mode_authorized(
-                        call,
-                        auth,
-                        transport,
-                        project_resolution,
-                        _logical_invocation_id,
-                        correlation,
-                    )
-                    .await
-            }
-
-            call @ (ToolCall::CodingAgentStart { .. }
-            | ToolCall::CodingAgentObserve { .. }
-            | ToolCall::CodingAgentCancel { .. }
-            | ToolCall::CodingAgentDiagnose { .. }
-            | ToolCall::RunProcess { .. }
-            | ToolCall::JobWriteInput { .. }
-            | ToolCall::RunDetachedProcess { .. }
-            | ToolCall::RunScript { .. }
+            call @ (ToolCall::RunProcess { .. }
             | ToolCall::RunShell { .. }
-            | ToolCall::ProjectBuild { .. }
-            | ToolCall::ProjectFormat { .. }
-            | ToolCall::OpenSessionShell { .. }
-            | ToolCall::SessionShellExec { .. }
-            | ToolCall::SessionShellStatus { .. }
-            | ToolCall::CloseSessionShell { .. }
             | ToolCall::ApplyPatch { .. }
-            | ToolCall::ApplyUnifiedDiff { .. }
             | ToolCall::RunSkillResource { .. }) => {
                 runtime
                     .dispatch_execution_authorized(
@@ -227,15 +174,6 @@ impl AuthorizedDispatch<'_, '_> {
                     .await
             }
 
-            ToolCall::BrowserObserve(_) | ToolCall::BrowserAct(_) => ToolResult::err(
-                "Browser gateways must pass action-sensitive specialized governance".to_string(),
-            ),
-            ToolCall::ComputerObserve(_) | ToolCall::ComputerControl(_) => ToolResult::err(
-                "Computer gateways must pass action-sensitive specialized governance".to_string(),
-            ),
-            call @ ToolCall::ComputerSaveSnapshot { .. } => {
-                runtime.dispatch_computer_tool(call, auth).await
-            }
             call @ (ToolCall::SkillLoad { .. }
             | ToolCall::SkillList { .. }
             | ToolCall::SkillReadFile { .. }
@@ -334,15 +272,12 @@ impl AuthorizedDispatch<'_, '_> {
             call @ (ToolCall::DeleteProjectFiles { .. }
             | ToolCall::ReadFiles { .. }
             | ToolCall::ListProjectFiles { .. }
-            | ToolCall::ListProjectTrackedFiles { .. }
             | ToolCall::ProjectOverview { .. }
             | ToolCall::SearchProjectTexts { .. }
-            | ToolCall::SearchAndRead { .. }
             | ToolCall::WriteProjectFile { .. }
             | ToolCall::SaveProjectArtifact { .. }
             | ToolCall::TransferProjectArtifact { .. }
             | ToolCall::AcceptArtifactHandoff { .. }
-            | ToolCall::PresentSpreadsheet { .. }
             | ToolCall::ProjectArtifact { .. }
             | ToolCall::ReadProjectArtifactMetadata { .. }
             | ToolCall::ReadProjectArtifact { .. }
@@ -358,29 +293,17 @@ impl AuthorizedDispatch<'_, '_> {
 
             call @ (ToolCall::GitRestorePaths { .. }
             | ToolCall::DiscardUntracked { .. }
-            | ToolCall::GitCommitPaths { .. }
             | ToolCall::GitStatus { .. }
-            | ToolCall::GitDiffHunks { .. }
-            | ToolCall::GitReviewSummary { .. }
             | ToolCall::ReviewChanges { .. }
             | ToolCall::GitLog { .. }
+            | ToolCall::ReadGitBlob { .. }
             | ToolCall::ShowChanges { .. }) => runtime.dispatch_git_tool(call, auth).await,
 
-            call @ (ToolCall::CargoFmt { .. }
-            | ToolCall::CargoCheck { .. }
-            | ToolCall::CargoTest { .. }
-            | ToolCall::ProjectValidate { .. }
-            | ToolCall::GoTest { .. }) => {
-                runtime
-                    .dispatch_cargo_tool(call, ssh_resource, auth, structured_handoff_max_secs)
-                    .await
+            ToolCall::FenceExecutionRequests { project, items } => {
+                runtime.fence_execution_requests(project, items, auth).await
             }
-
-            call @ (ToolCall::RunJob { .. }
-            | ToolCall::StopJob { .. }
+            call @ (ToolCall::StopJob { .. }
             | ToolCall::ObserveJobs { .. }
-            | ToolCall::WaitForJobReadiness { .. }
-            | ToolCall::WaitForJobTerminal { .. }
             | ToolCall::ListJobs { .. }
             | ToolCall::JobTail { .. }) => {
                 runtime
@@ -391,15 +314,6 @@ impl AuthorizedDispatch<'_, '_> {
             call @ ToolCall::WorkspaceHygieneCheck { .. } => {
                 runtime.dispatch_hygiene_tool(call).await
             }
-
-            call @ (ToolCall::LspStatus { .. }
-            | ToolCall::DocumentSymbols { .. }
-            | ToolCall::DocumentDiagnostics { .. }
-            | ToolCall::Hover { .. }
-            | ToolCall::WorkspaceSymbols { .. }
-            | ToolCall::GotoDefinition { .. }
-            | ToolCall::FindReferences { .. }
-            | ToolCall::CallHierarchy { .. }) => runtime.dispatch_lsp_tool(call).await,
         }
     }
 }

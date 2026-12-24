@@ -1,5 +1,3 @@
-<p align="right"><a href="README.md">中文 / English</a> · <a href="README.zh-CN.md">简体中文（上游说明）</a></p>
-
 # zxcz-runner
 
 **面向 [zxcz Code](https://github.com/pudding240611/zxcz-code) A+ 远程工作区的独立 Runner 与 MCP 网关。**

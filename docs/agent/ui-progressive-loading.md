@@ -67,7 +67,7 @@ Transient failures back off automatic retry eligibility up to 120 seconds;
 explicit refresh remains available and coalesces behind an occupied slot.
 Queued focus/resume callbacks recheck failure or denial before starting a read.
 
-The [controlled request comparison](../ui/inventory-observation-performance.md)
+The historical controlled request comparison
 records actual baseline/patch runs for 1/5/10 independent hook trees, shared
 and independent clients, slow 503 responses, first Project readiness and hidden
 documents. These are fake-clock request-load measurements, not production

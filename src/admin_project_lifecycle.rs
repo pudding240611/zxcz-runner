@@ -1205,7 +1205,6 @@ mod tests {
                 },
                 "alice".to_string(),
                 Some(&alice_access),
-                None,
             )
             .await
             .unwrap();
@@ -1246,7 +1245,6 @@ mod tests {
                 },
                 "alice".to_string(),
                 Some(&alice_access),
-                None,
             )
             .await
             .expect("rejected cross-owner unregister must not leave an unregister fence behind");

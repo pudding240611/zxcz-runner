@@ -105,12 +105,7 @@ pub fn goal_plan_app_tool_descriptors() -> Vec<ToolDescriptor> {
 
 /// Presentation App artifact reads; canonical definitions stay ModelHidden.
 pub fn artifact_app_tool_descriptors() -> Vec<ToolDescriptor> {
-    vec![
-        tool_descriptor(
-            "read_app_artifact_chunk",
-            "App-only generic read of one 512 KiB Host-facing segment from an exact authorized Project/path/size/SHA-256 artifact version selected by a presentation App. Rechecks Project ownership, path policy and Runner capability on every read; binary bytes use private MCP metadata only. A changed version fails closed. The segment remains below the observed ChatGPT App delivery cliff while reusing the canonical internal artifact transport, and stays format-neutral so PDF, DOCX, PPTX and other renderers can share it.",
-        ),
-    ]
+    Vec::new()
 }
 
 /// Work Result App primitives. Canonical definitions stay ModelHidden; only the
@@ -561,37 +556,17 @@ mod tests {
             );
         }
 
-        for name in ["cargo_fmt", "cargo_check", "cargo_test", "go_test"] {
-            let description = &find(name).description;
-            assert!(
-                description.contains("same execution"),
-                "{name}: {description}"
-            );
-            assert!(!description.contains("run_job"), "{name}: {description}");
-        }
-        for name in ["run_process", "run_script"] {
-            let description = &find(name).description;
-            assert!(
-                description.contains("retain returned Job/continuation"),
-                "{name}: {description}"
-            );
-            assert!(
-                description.contains("Never redispatch pending or outcome_unknown"),
-                "{name}: {description}"
-            );
-            assert!(!description.contains("run_job"), "{name}: {description}");
-        }
+        let description = &find("run_process").description;
+        assert!(
+            description.contains("retain returned Job/continuation"),
+            "run_process: {description}"
+        );
+        assert!(
+            description.contains("Never redispatch pending or outcome_unknown"),
+            "run_process: {description}"
+        );
+        assert!(!description.contains("run_job"), "run_process: {description}");
         assert!(find("run_process").description.contains("run_shell"));
-        assert!(find("run_script").description.contains("run_shell"));
-        for name in ["cargo_fmt", "cargo_check", "cargo_test", "go_test"] {
-            let description = &find(name).description;
-            assert!(!description.contains("run_shell"), "{name}: {description}");
-        }
-
-        let run_job = &find("run_job").description;
-        assert!(run_job.contains("stable job_id"), "{run_job}");
-        assert!(run_job.contains("observe"), "{run_job}");
-        assert!(run_job.contains("never redispatch"), "{run_job}");
 
         let observe_jobs = find("observe_jobs");
         let description = &observe_jobs.description;
@@ -655,10 +630,7 @@ mod tests {
         }
 
         for spec in &specs {
-            if !matches!(
-                spec.name.as_str(),
-                "run_shell" | "run_process" | "run_script" | "execute_session_shell"
-            ) {
+            if !matches!(spec.name.as_str(), "run_shell" | "run_process") {
                 assert!(
                     !spec.description.contains("run_shell"),
                     "{} pollutes exact run_shell discovery: {}",
@@ -666,14 +638,12 @@ mod tests {
                     spec.description
                 );
             }
-            if spec.name != "run_job" {
-                assert!(
-                    !spec.description.contains("run_job"),
-                    "{} pollutes exact run_job discovery: {}",
-                    spec.name,
-                    spec.description
-                );
-            }
+            assert!(
+                !spec.description.contains("run_job"),
+                "{} pollutes exact run_job discovery: {}",
+                spec.name,
+                spec.description
+            );
             if spec.name != "work_on_project" {
                 assert!(
                     !spec.description.contains("work_on_project"),
@@ -696,13 +666,11 @@ mod tests {
                         spec.name
                     );
                 }
-                if spec.name != "run_job" {
-                    assert!(
-                        !description.contains("run_job"),
-                        "{} schema pollutes exact run_job discovery: {description}",
-                        spec.name
-                    );
-                }
+                assert!(
+                    !description.contains("run_job"),
+                    "{} schema pollutes exact run_job discovery: {description}",
+                    spec.name
+                );
                 if spec.name != "work_on_project" {
                     assert!(
                         !description.contains("work_on_project"),
@@ -712,24 +680,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn tool_specs_unified_diff_field_rejects_codex_wrapper() {
-        let specs = exact_manifest_specialist_tool_specs();
-        let spec = specs
-            .iter()
-            .find(|spec| spec.name == "apply_unified_diff")
-            .expect("missing apply_unified_diff spec");
-        let description = spec.input_schema["properties"]["diff"]["description"]
-            .as_str()
-            .expect("missing unified diff description");
-        let lower = description.to_lowercase();
-        assert!(lower.contains("raw standard unified diff"), "{description}");
-        assert!(
-            description.contains("Codex apply_patch wrapper"),
-            "{description}"
-        );
-        assert!(description.contains("*** Begin Patch"), "{description}");
     }
 }

@@ -7,22 +7,13 @@ use webcodex_core::runner_protocol::{
     normalize_cargo_packages, normalize_cargo_value, normalize_rust_test_filter,
 };
 use webcodex_core::workflow_session_contract::is_validation_like_execution_purpose;
-#[cfg(test)]
-use webcodex_tool_contracts::tool_call::ComputerSnapshotRegion;
-use webcodex_tool_contracts::tool_call::{
-    BrowserActToolCall, BrowserObserveToolCall, ComputerControlToolCall, ComputerObserveToolCall,
-    ToolCall,
-};
-#[cfg(feature = "workspace-checkpoints")]
-use webcodex_tool_contracts::tool_inputs::{is_checkpoint_kind, is_checkpoint_validation_status};
+use webcodex_tool_contracts::tool_call::ToolCall;
 use webcodex_workflow_session::SessionExecutionContext;
 
 mod execution_identity;
 mod request;
 mod result;
-use execution_identity::{
-    insert_structured_validation_target, normalized_exact_git_commit_for_audit,
-};
+use execution_identity::normalized_exact_git_commit_for_audit;
 pub use execution_identity::{
     run_process_validation_identity, run_script_validation_identity, GenericValidationIdentity,
 };
@@ -104,14 +95,6 @@ fn copy_keys(
 mod execution_purpose_classification_tests;
 
 #[cfg(test)]
-#[path = "tool_audit/tests/computer_privacy.rs"]
-mod computer_privacy_tests;
-
-#[cfg(test)]
-#[path = "tool_audit/tests/browser_privacy.rs"]
-mod browser_privacy_tests;
-
-#[cfg(test)]
 #[path = "tool_audit/tests/request_fields.rs"]
 mod request_fields_tests;
 
@@ -152,13 +135,9 @@ impl ToolCallAuditProjection for ToolCall {
         project_audit_arguments! { self;
             fields {
                 SearchWebcodexResources { kind, offset, limit },
-                CodingAgentCancel { run_id },
-                CodingAgentDiagnose { project, provider_id, include_live_acp },
-                OpenSessionShell { project, session_id, cwd, shell },
-                SessionShellStatus { project, session_id, shell_id },
-                CloseSessionShell { project, session_id, shell_id },
                 StopJob { project, job_id, confirm },
-                WaitForJobTerminal { job_id },
+                FenceExecutionRequests { project },
+                ReadGitBlob { project, commit, path, start_line, end_line, max_result_bytes },
                 PresentJobTerminalContinuation { wait_id },
                 JobTerminalContinuationBind { wait_id },
                 JobTerminalContinuationState { wait_id },
@@ -216,13 +195,6 @@ impl ToolCallAuditProjection for ToolCall {
                 },
                 ListProjectFiles { project, path, limit, offset },
                 ProjectOverview { project, path, max_depth, limit },
-                LspStatus { project },
-                DocumentSymbols { project, path, limit },
-                DocumentDiagnostics { project, path, limit },
-                Hover { project, path, line, column },
-                GotoDefinition { project, path, line, column, limit },
-                FindReferences { project, path, line, column, include_declaration, limit },
-                CallHierarchy { project, path, line, column, direction, depth, limit },
                 ShowChanges {
                     project,
                     include_diff,
@@ -237,18 +209,9 @@ impl ToolCallAuditProjection for ToolCall {
                     destination_path,
                     overwrite,
                 },
-                PresentSpreadsheet { project, path },
                 ReadProjectArtifactMetadata { project, path, allow_missing },
                 ArtifactUploadFinish { project, path, upload_id },
                 ArtifactUploadAbort { project, path, upload_id },
-                #[cfg(feature = "workspace-checkpoints")]
-                WorkspaceCheckpointList { project, limit },
-                #[cfg(feature = "workspace-checkpoints")]
-                WorkspaceCheckpointShow { project, checkpoint_id, include_diff_stat },
-                #[cfg(feature = "workspace-checkpoints")]
-                WorkspaceCheckpointRestore { project, checkpoint_id, confirm },
-                #[cfg(feature = "workspace-checkpoints")]
-                WorkspaceCheckpointDelete { project, checkpoint_id, confirm },
                 RecordExternalObservation { project, session_id },
                 ListExternalObservations { project, session_id },
                 ListSessionMessages { session_id, kind, status, message_id, reply_to, limit },
@@ -284,7 +247,6 @@ impl ToolCallAuditProjection for ToolCall {
                 CloseSession { session_id },
                 ValidationSummary { project, session_id, limit },
                 GetSessionAssignment { session_id, message_id },
-                ListProjectTrackedFiles { project, path, globs, depth, limit, offset },
                 UnregisterProject { project, expected_revision },
                 RunnerConfigCheck { client_id },
                 RunnerConfigReload { client_id, expected_generation },
@@ -295,41 +257,7 @@ impl ToolCallAuditProjection for ToolCall {
             Self::OpenWebcodexWorkbench { .. } => serde_json::json!({"workbench_open":true}),
             Self::ReadWebcodexResource { .. } => serde_json::json!({"resource_read":true}),
 
-            #[cfg(feature = "experimental-code-mode")]
-            Self::CodeModeExec {
-                project,
-                source,
-                timeout_ms,
-                ..
-            }
-            | Self::CodeModeExecEffectful {
-                project,
-                source,
-                timeout_ms,
-                ..
-            }
-            | Self::CodeModeExecMutating {
-                project,
-                source,
-                timeout_ms,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "source_bytes": source.len(),
-                "timeout_ms": timeout_ms,
-            }),
-            Self::JobWriteInput {
-                project,
-                job_id,
-                input_id,
-                data,
-                close,
-            } => serde_json::json!({
-                "project":project,"job_id":job_id,"input_id_present":!input_id.is_empty(),
-                "input_bytes":data.len(),"close":close,
-            }),
             Self::RunProcess {
-                interactive,
                 project,
                 executable,
                 args,
@@ -340,83 +268,8 @@ impl ToolCallAuditProjection for ToolCall {
                 purpose,
                 ..
             } => {
-                let identity = if *interactive {
-                    None
-                } else {
-                    run_process_validation_identity(
-                        executable,
-                        args,
-                        stdin.as_deref(),
-                        cwd.as_deref(),
-                        purpose.as_ref().map(|purpose| purpose.as_str()),
-                    )
-                };
-                let mut value = serde_json::json!({
-                    "project": project,
-                    "executable_present": true,
-                    "interactive": interactive,
-                    "arg_count": args.len(),
-                    "stdin_present": stdin.is_some(),
-                    "process_summary": process_preview(
-                        executable,
-                        args.iter().map(String::as_str),
-                    ),
-                    "timeout_secs": timeout_secs,
-                    "sync_wait_secs": sync_wait_secs,
-                    "cwd": cwd,
-                    "purpose": purpose,
-                });
-                if let Some(identity) = identity {
-                    value["execution_identity"] = serde_json::json!(identity.identity);
-                    if identity.validation_tool.is_some() {
-                        value["validation_target_id"] = value["execution_identity"].clone();
-                        value["validation_tool"] = serde_json::json!(identity.validation_tool);
-                    }
-                }
-                value
-            }
-            Self::CodingAgentStart {
-                project,
-                provider_id,
-                idempotency_key,
-                instruction,
-                context_session_id,
-                config,
-                timeout_secs,
-                recording_session_id: _,
-            } => serde_json::json!({
-                "project": project,
-                "provider_id": provider_id,
-                "idempotency_key_present": !idempotency_key.is_empty(),
-                "instruction_bytes": instruction.len(),
-                "context_session_present": context_session_id.is_some(),
-                "config_count": config.as_ref().map(std::collections::BTreeMap::len).unwrap_or_default(),
-                "timeout_secs": timeout_secs,
-            }),
-            Self::CodingAgentObserve {
-                run_id,
-                after_observation_token,
-                wait_secs,
-            } => serde_json::json!({
-                "run_id": run_id,
-                "token_present": after_observation_token.is_some(),
-                "wait_secs": wait_secs,
-            }),
-            Self::RunScript {
-                project,
-                language,
-                script,
-                args,
-                stdin,
-                timeout_secs,
-                sync_wait_secs,
-                cwd,
-                purpose,
-                ..
-            } => {
-                let identity = run_script_validation_identity(
-                    language.as_str(),
-                    script,
+                let identity = run_process_validation_identity(
+                    executable,
                     args,
                     stdin.as_deref(),
                     cwd.as_deref(),
@@ -424,10 +277,13 @@ impl ToolCallAuditProjection for ToolCall {
                 );
                 let mut value = serde_json::json!({
                     "project": project,
-                    "language": language,
-                    "script_bytes": script.len(),
+                    "executable_present": true,
                     "arg_count": args.len(),
                     "stdin_present": stdin.is_some(),
+                    "process_summary": process_preview(
+                        executable,
+                        args.iter().map(String::as_str),
+                    ),
                     "timeout_secs": timeout_secs,
                     "sync_wait_secs": sync_wait_secs,
                     "cwd": cwd,
@@ -459,61 +315,6 @@ impl ToolCallAuditProjection for ToolCall {
                 "purpose": purpose,
                 "shell": shell,
             }),
-            Self::RunJob {
-                project,
-                command,
-                timeout_secs,
-                cwd,
-                purpose,
-                shell,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "command_present": true,
-                "command_summary": command_preview(command),
-                "timeout_secs": timeout_secs,
-                "cwd": cwd,
-                "purpose": purpose,
-                "shell": shell,
-            }),
-            Self::SessionShellExec {
-                project,
-                session_id,
-                shell_id,
-                command,
-                timeout_secs,
-                purpose,
-            } => serde_json::json!({
-                "project": project,
-                "session_id": session_id,
-                "shell_id": shell_id,
-                "command_present": true,
-                "command_summary": command_preview(command),
-                "timeout_secs": timeout_secs,
-                "purpose": purpose,
-            }),
-            Self::BrowserObserve(call) => browser_observe_audit_projection(call),
-            Self::BrowserAct(call) => browser_act_audit_projection(call),
-            Self::ComputerObserve(call) => computer_observe_audit_projection(call),
-            Self::ComputerControl(call) => computer_control_audit_projection(call),
-            Self::ComputerSaveSnapshot {
-                project,
-                path,
-                client_id,
-                surface_id,
-                region,
-                max_width,
-                max_height,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "path": path,
-                "client_id": client_id,
-                "surface_id": surface_id,
-                "region_present": region.is_some(),
-                "max_width": max_width,
-                "max_height": max_height,
-            }),
             Self::ObserveJobs {
                 items,
                 tail_lines,
@@ -539,56 +340,6 @@ impl ToolCallAuditProjection for ToolCall {
                 "wait_secs": wait_secs,
                 "wake_on": wake_on,
             }),
-            Self::WaitForJobReadiness {
-                job_ids,
-                mode,
-                wait_secs,
-            } => serde_json::json!({
-                "mode": mode,
-                "requested_jobs": job_ids.len(),
-                "unique_jobs": job_ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                "wait_secs": wait_secs,
-            }),
-            Self::ApplyUnifiedDiff {
-                project,
-                deny_sensitive_paths,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "diff_present": true,
-                "deny_sensitive_paths": deny_sensitive_paths,
-            }),
-            Self::GitCommitPaths {
-                project,
-                expected_head,
-                paths,
-                ..
-            } => {
-                let expected_head = normalized_exact_git_commit_for_audit(expected_head);
-                serde_json::json!({
-                    "project": project,
-                    "paths": paths,
-                    "expected_head_valid": expected_head.is_some(),
-                    "expected_head": expected_head,
-                    "message_present": true,
-                })
-            }
-            Self::GitReviewSummary {
-                project,
-                base_commit,
-                head_commit,
-                ..
-            } => {
-                let base_commit = normalized_exact_git_commit_for_audit(base_commit);
-                let head_commit = normalized_exact_git_commit_for_audit(head_commit);
-                serde_json::json!({
-                    "project": project,
-                    "base_commit_valid": base_commit.is_some(),
-                    "base_commit": base_commit,
-                    "head_commit_valid": head_commit.is_some(),
-                    "head_commit": head_commit,
-                })
-            }
             Self::ReviewChanges {
                 project,
                 scope,
@@ -625,189 +376,6 @@ impl ToolCallAuditProjection for ToolCall {
                     "skip": skip,
                 })
             }
-            Self::GitDiffHunks {
-                project,
-                paths,
-                max_hunks,
-                max_hunk_lines,
-                max_page_bytes,
-                cached,
-                base_commit,
-                head_commit,
-                continuation,
-                ..
-            } => {
-                let base_commit = base_commit
-                    .as_deref()
-                    .and_then(normalized_exact_git_commit_for_audit);
-                let head_commit = head_commit
-                    .as_deref()
-                    .and_then(normalized_exact_git_commit_for_audit);
-                let mut out = serde_json::json!({
-                    "project": project,
-                    "paths": paths,
-                    "max_hunks": max_hunks,
-                    "max_hunk_lines": max_hunk_lines,
-                    "max_page_bytes": max_page_bytes,
-                    "cached": cached,
-                    "base_commit_valid": base_commit.is_some(),
-                    "head_commit_valid": head_commit.is_some(),
-                    "continuation_present": continuation.is_some(),
-                });
-                if let Some(base_commit) = base_commit {
-                    out["base_commit"] = Value::String(base_commit);
-                }
-                if let Some(head_commit) = head_commit {
-                    out["head_commit"] = Value::String(head_commit);
-                }
-                out
-            }
-            Self::ProjectFormat {
-                project,
-                cwd,
-                adapter,
-                files,
-                timeout_secs,
-                ..
-            } => serde_json::json!({
-                "project": project, "cwd": cwd, "adapter": adapter,
-                "file_count": files.len(), "timeout_secs": timeout_secs,
-            }),
-            Self::ProjectBuild {
-                project,
-                cwd,
-                adapter,
-                scope,
-                timeout_secs,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "cwd": cwd,
-                "adapter": adapter,
-                "packages_present": scope.as_ref().is_some_and(|scope| !scope.packages.is_empty()),
-                "package_count": scope.as_ref().map(|scope| scope.packages.len()).unwrap_or_default(),
-                "all_packages": scope.as_ref().is_some_and(|scope| scope.all_packages),
-                "timeout_secs": timeout_secs,
-            }),
-            Self::ProjectValidate {
-                project,
-                cwd,
-                action,
-                adapter,
-                scope,
-                test,
-                timeout_secs,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "cwd": cwd,
-                "action": action,
-                "adapter": adapter,
-                "packages_present": scope.as_ref().is_some_and(|scope| !scope.packages.is_empty()),
-                "package_count": scope.as_ref().map(|scope| scope.packages.len()).unwrap_or_default(),
-                "all_packages": scope.as_ref().is_some_and(|scope| scope.all_packages),
-                "test_options_present": test.is_some(),
-                "filter_present": test.as_ref().is_some_and(|options| options.filter.is_some()),
-                "require_tests": test.as_ref().and_then(|options| options.require_tests),
-                "min_tests": test.as_ref().and_then(|options| options.min_tests),
-                "timeout_secs": timeout_secs,
-            }),
-            Self::CargoFmt {
-                project,
-                cwd,
-                check,
-                timeout_secs,
-                sync_wait_secs,
-                ..
-            } => typed_structured_validation_request_audit(
-                StructuredValidationRequestAudit::CargoFmt,
-                &serde_json::json!({
-                    "project": project,
-                    "cwd": cwd,
-                    "check": check,
-                    "timeout_secs": timeout_secs,
-                    "sync_wait_secs": sync_wait_secs,
-                }),
-            ),
-            Self::CargoCheck {
-                project,
-                cwd,
-                all_targets,
-                all_features,
-                no_default_features,
-                features,
-                package,
-                packages,
-                timeout_secs,
-                sync_wait_secs,
-                ..
-            } => typed_structured_validation_request_audit(
-                StructuredValidationRequestAudit::CargoCheck,
-                &serde_json::json!({
-                    "project": project,
-                    "cwd": cwd,
-                    "all_targets": all_targets,
-                    "all_features": all_features,
-                    "no_default_features": no_default_features,
-                    "features": features,
-                    "package": package,
-                    "packages": packages,
-                    "timeout_secs": timeout_secs,
-                    "sync_wait_secs": sync_wait_secs,
-                }),
-            ),
-            Self::CargoTest {
-                project,
-                cwd,
-                filter,
-                lib,
-                all_targets,
-                all_features,
-                no_default_features,
-                features,
-                package,
-                no_run,
-                require_tests,
-                min_tests,
-                timeout_secs,
-                sync_wait_secs,
-                ..
-            } => typed_structured_validation_request_audit(
-                StructuredValidationRequestAudit::CargoTest,
-                &serde_json::json!({
-                    "project": project,
-                    "cwd": cwd,
-                    "filter": filter,
-                    "lib": lib,
-                    "all_targets": all_targets,
-                    "all_features": all_features,
-                    "no_default_features": no_default_features,
-                    "features": features,
-                    "package": package,
-                    "no_run": no_run,
-                    "require_tests": require_tests,
-                    "min_tests": min_tests,
-                    "timeout_secs": timeout_secs,
-                    "sync_wait_secs": sync_wait_secs,
-                }),
-            ),
-            Self::GoTest {
-                project,
-                cwd,
-                packages,
-                timeout_secs,
-                sync_wait_secs,
-                ..
-            } => typed_structured_validation_request_audit(
-                StructuredValidationRequestAudit::GoTest,
-                &serde_json::json!({
-                    "project": project,
-                    "cwd": cwd,
-                    "packages": packages,
-                    "timeout_secs": timeout_secs,
-                    "sync_wait_secs": sync_wait_secs,
-                }),
-            ),
             Self::PrepareGoalWorkflow {
                 session_id,
                 title,
@@ -1471,26 +1039,6 @@ impl ToolCallAuditProjection for ToolCall {
                 "query_count": queries.len(),
                 "patterns_present": !queries.is_empty(),
             }),
-            Self::SearchAndRead {
-                project,
-                read_before,
-                read_after,
-                max_reads,
-                with_line_numbers,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "query_present": true,
-                "read_before": read_before,
-                "read_after": read_after,
-                "max_reads": max_reads,
-                "with_line_numbers": with_line_numbers,
-            }),
-            Self::WorkspaceSymbols { project, limit, .. } => serde_json::json!({
-                "project": project,
-                "query_present": true,
-                "limit": limit,
-            }),
             Self::WriteProjectFile {
                 project,
                 path,
@@ -1642,50 +1190,6 @@ impl ToolCallAuditProjection for ToolCall {
                     "dry_run": dry_run,
                 })
             }
-            #[cfg(feature = "workspace-checkpoints")]
-            Self::WorkspaceCheckpointCreate {
-                project,
-                title,
-                note,
-                include_untracked,
-                kind,
-                labels,
-                validation,
-                ..
-            } => {
-                let kind = kind
-                    .as_deref()
-                    .filter(|value| is_checkpoint_kind(value))
-                    .unwrap_or(if kind.is_some() {
-                        "invalid"
-                    } else {
-                        "snapshot"
-                    });
-                let validation_status = validation
-                    .as_ref()
-                    .and_then(|value| value.status.as_deref())
-                    .filter(|value| is_checkpoint_validation_status(value))
-                    .unwrap_or(
-                        if validation
-                            .as_ref()
-                            .and_then(|value| value.status.as_deref())
-                            .is_some()
-                        {
-                            "invalid"
-                        } else {
-                            "unknown"
-                        },
-                    );
-                serde_json::json!({
-                    "project": project,
-                    "title": title,
-                    "note_present": note.as_ref().is_some_and(|v| !v.is_empty()),
-                    "include_untracked": include_untracked,
-                    "kind": kind,
-                    "label_count": labels.len(),
-                    "validation_status": validation_status,
-                })
-            }
             Self::PostSessionMessage {
                 session_id,
                 kind,
@@ -1808,16 +1312,6 @@ impl ToolCallAuditProjection for ToolCall {
                 "session_id": session_id,
                 "execution_context": execution_context.audit_summary(),
             }),
-            Self::PresentDocx { project, path } => {
-                serde_json::json!({"project": project, "path": path})
-            }
-            Self::PresentPdf { project, path }
-            | Self::ReadAppArtifactChunk { project, path, .. } => {
-                serde_json::json!({
-                    "project": project,
-                    "path": path,
-                })
-            }
             Self::WorkResultSendMessage {
                 project,
                 session_id,
@@ -1908,25 +1402,6 @@ impl ToolCallAuditProjection for ToolCall {
                 "include_recommended_flows": include_recommended_flows,
                 "include_risk_summary": include_risk_summary,
             }),
-            Self::RunDetachedProcess {
-                project,
-                executable: _,
-                args,
-                stdin,
-                timeout_secs,
-                cwd,
-                purpose,
-                ..
-            } => serde_json::json!({
-                "project": project,
-                "executable_present": true,
-                "stdin_present": stdin.is_some(),
-                "arg_count": args.len(),
-                "process_summary": format!("detached process ({} args)", args.len()),
-                "timeout_secs": timeout_secs,
-                "cwd": cwd,
-                "purpose": purpose,
-            }),
             Self::JobTail {
                 job_id,
                 tail_lines,
@@ -1979,23 +1454,6 @@ impl ToolCallAuditProjection for ToolCall {
                 "git_init": git_init,
                 "adopt_existing_empty": adopt_existing_empty,
                 "overwrite": overwrite,
-            }),
-            Self::PluginTool(plugin) => serde_json::json!({
-                "action": plugin.action,
-                "runner_present": plugin.runner.is_some(),
-                "plugin_present": plugin.plugin.is_some(),
-                "tool_present": plugin.tool.is_some(),
-                "binding_present": plugin.binding.is_some(),
-                "arguments_present": plugin.arguments.is_some(),
-                "argument_key_count": plugin.arguments.as_ref().and_then(Value::as_object).map(serde_json::Map::len).unwrap_or_default(),
-            }),
-            Self::SshResource(resource) => serde_json::json!({
-                "action": resource.action,
-                "runner_present": resource.runner.is_some(),
-                "binding_present": resource.binding.is_some(),
-                "name_present": resource.name.is_some(),
-                "target_present": resource.target.is_some(),
-                "default_cwd_present": resource.default_cwd.is_some(),
             }),
             Self::ReadToolTrace {
                 trace_ref,

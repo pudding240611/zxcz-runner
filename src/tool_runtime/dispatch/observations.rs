@@ -77,19 +77,6 @@ impl ToolRuntime {
                     "trusted skill resource {skill_id}:{path} ({} args)",
                     args.len()
                 )),
-                ToolCall::RunDetachedProcess { args, .. } => {
-                    Some(format!("detached process ({} args)", args.len()))
-                }
-                ToolCall::RunScript {
-                    language,
-                    script,
-                    args,
-                    ..
-                } => Some(crate::runner_http::script_preview(
-                    language.as_str(),
-                    script.len(),
-                    args.len(),
-                )),
                 _ => call.command_text().map(str::to_string),
             },
             paths: crate::tool_runtime::activity::paths_from_sanitized_arguments(&sanitized, 16),

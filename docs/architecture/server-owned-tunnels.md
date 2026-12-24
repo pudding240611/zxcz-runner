@@ -2,9 +2,7 @@
 
 This document describes the OpenAI adapter. Cloudflare Named/Quick reuse its
 Environment catalog and shared Server shutdown ordering, while using their own
-OAuth-only loopback ingress and process-tree owner. See
-[Cloudflare connections](../CLOUDFLARE_CONNECTIONS.md) for the entry/epoch,
-standalone-control, forwarding-proof and client-lifecycle contracts.
+OAuth-only loopback ingress and process-tree owner.
 
 A long-lived Server can own up to 16 explicitly embedded named profiles. This is
 an opt-in lifecycle adapter over `webcodex-openai-tunnel::TunnelClient`, not a

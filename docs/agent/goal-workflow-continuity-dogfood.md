@@ -112,7 +112,7 @@ own boundaries; faster browser polling must not change their authority rules:
 | Duplicate/unknown dispatch | Accepted/error/timeout/teardown App tests; `goal_workflow_same_durable_agent_is_worker_and_controller_and_stall_uses_existing_host_fences`; exact-consume and no-redispatch regressions |
 
 These are automated local fixtures, not real ChatGPT observations. The separate
-[Host comparison and capture procedure](../implementation/mcp-app-auto-resume-restoration.md#goal-hidden-cadence-baseline-and-candidate-comparison)
+Host comparison and capture procedure
 requires three 300s trials per build, actual modal/fresh-turn observation and
 exact Wake consume before the named real-Host gate can pass.
 
@@ -150,7 +150,7 @@ the boundary or during a Wake transition, and 30s while hidden/backgrounded,
 shortened by elapsed observation age when necessary to reserve the unchanged 10s RPC timeout within the 75s lease.
 An expired attempt backs off to 30s; it does not create a retry burst. Browser
 throttling can still exceed the lease. Agent hidden heartbeat remains 15s.
-The [baseline/candidate procedure](../implementation/mcp-app-auto-resume-restoration.md#goal-hidden-cadence-baseline-and-candidate-comparison)
+The baseline/candidate procedure
 requires actual Host observations before claiming improved background continuation.
 The Server still checks current Goal/controller/Session/Project authority, latest
 Window-to-Session relation, complete evidence and no active meaningful request.

@@ -34,14 +34,7 @@ async fn retired_shell_execution_routes_are_unmounted() {
 
     // Exercise the exact same production subtree: every retained transport
     // endpoint still reaches its handler and rejects malformed input.
-    for leaf in [
-        "register",
-        "offline",
-        "poll",
-        "result",
-        "persistent_shell_result",
-        "job_update",
-    ] {
+    for leaf in ["register", "offline", "poll", "result", "job_update"] {
         let mut response = TestClient::post(format!("http://localhost/api/shell/agent/{leaf}"))
             .json(&json!({}))
             .send(&service)

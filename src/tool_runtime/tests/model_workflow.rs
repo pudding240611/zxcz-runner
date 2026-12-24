@@ -30,13 +30,7 @@ fn model_workflow_policy_defaults_conservatively_and_rejects_invalid_declaration
             );
         }
     }
-    for invalid in [
-        "",
-        "true",
-        "auto",
-        "host_code_mode",
-        "unexpected-private-value",
-    ] {
+    for invalid in ["", "true", "auto", "unexpected-private-value"] {
         let goal = ModelWorkflowPolicy::from_values(Some(invalid), None).unwrap_err();
         let resume = ModelWorkflowPolicy::from_values(None, Some(invalid)).unwrap_err();
         assert!(goal.contains("must be on_demand or preferred"));
@@ -75,10 +69,7 @@ fn model_workflow_preferences_fit_workflow_schema_and_keep_goal_rules_optional()
                 goal: preference,
                 mcp_app_resume: mode,
             };
-            let profiles = [
-                CodingGuidanceProfile::Direct,
-                CodingGuidanceProfile::HostCodeMode,
-            ];
+            let profiles = [CodingGuidanceProfile::Direct];
             for profile in profiles {
                 let projection = builtin_coding_workflow_projection_with_policy(profile, policy);
                 eprintln!(

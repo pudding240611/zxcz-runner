@@ -206,27 +206,6 @@ impl Drop for MutationObservationGuard {
 /// that is deliberately OUTSIDE this dispatch fence, hence freshness is unproven.
 pub(crate) fn observes_potential_mutation(call: &super::ToolCall) -> bool {
     let name = call.tool_name();
-    if matches!(
-        name,
-        "execute_code_mode"
-            | "execute_effectful_code_mode"
-            | "execute_mutating_code_mode"
-            | "project_validate"
-            | "cargo_check"
-            | "cargo_test"
-            | "go_test"
-    ) {
-        return false;
-    }
-    if matches!(
-        call,
-        super::ToolCall::CargoFmt {
-            check: Some(true),
-            ..
-        }
-    ) {
-        return false;
-    }
     let metadata = webcodex_tool_contracts::runtime_tool_metadata(name);
     metadata.requires_project
         && metadata.effect != webcodex_tool_contracts::ToolEffect::Observe

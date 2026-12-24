@@ -40,7 +40,9 @@ impl RuntimeResponse {
         let lifecycle = &mut diagnostics.lifecycle;
         let model_ergonomics_out = &mut diagnostics.model_ergonomics_out;
         let correlation_out = &mut diagnostics.correlation_out;
+        let canonical_result_out = &mut diagnostics.canonical_result_out;
         let mut model_ergonomics_completion = outcome.model_ergonomics;
+        let mut canonical_result = outcome.canonical_result;
         if stateless_2026 {
             if let Some(completion) = model_ergonomics_completion.as_mut() {
                 completion.invocation = invocation_facts;
@@ -88,14 +90,32 @@ impl RuntimeResponse {
         if tool_name == "read_tool_manifest" {
             project_mcp_model_manifest_defaults(
                 &mut result,
-                stateless_2026 && context.surface != crate::mcp::request_policy::McpSurface::Cli,
+                stateless_2026 && !context.surface.is_cli_like(),
             );
             context
                 .exposure
                 .project_manifest(&mut result, context.surface, stateless_2026);
-            if context.surface == crate::mcp::request_policy::McpSurface::Cli {
+            if context.surface.is_cli_like() {
                 crate::mcp::cli::project_manifest(&mut result, context.default_project.is_some());
             }
+            if let Some(canonical) = canonical_result.as_mut() {
+                project_mcp_model_manifest_defaults(
+                    canonical,
+                    stateless_2026 && !context.surface.is_cli_like(),
+                );
+                context
+                    .exposure
+                    .project_manifest(canonical, context.surface, stateless_2026);
+                if context.surface.is_cli_like() {
+                    crate::mcp::cli::project_manifest(
+                        canonical,
+                        context.default_project.is_some(),
+                    );
+                }
+            }
+        }
+        if let Some(slot) = canonical_result_out.as_deref_mut() {
+            *slot = canonical_result;
         }
         project_job_terminal_resume_suggested_call(
             app_enabled
@@ -107,7 +127,7 @@ impl RuntimeResponse {
             let route = context
                 .exposure
                 .route(context.surface, target, stateless_2026);
-            if context.surface == crate::mcp::request_policy::McpSurface::Cli {
+            if context.surface.is_cli_like() {
                 crate::mcp::cli::default_project_route(
                     target,
                     route,

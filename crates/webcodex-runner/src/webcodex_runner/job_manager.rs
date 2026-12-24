@@ -3,29 +3,23 @@
 //! Transport supplies a replaceable sink; execution helpers still own process
 //! I/O and process-tree primitives. Neither owns the Job registry or its queues.
 use super::config::{
-    HotRunnerConfig, ReloadableRunnerConfig, RunnerPolicy, ShellConfig, SkillsConfig, SshConfig,
-};
-use super::detached_job::{
-    handoff_detached_job, snapshot_from_detached_record, DetachedHandoffOutcome, DetachedJobStore,
-    DetachedLaunchSpec, DetachedStartRequest,
+    HotRunnerConfig, ReloadableRunnerConfig, RunnerPolicy, ShellConfig, SkillsConfig,
 };
 use super::execution_io::{
-    cleanup_managed_tree, drain_and_join_reader_threads_until, finish_cargo_test_count_evidence,
-    managed_tree_running, observe_cargo_test_count_chunks, reap_managed_direct_child,
-    request_terminate_managed_tree, spawn_reader, terminate_managed_tree, validation_failed_step,
-    validation_module_available, wait_failure_error, wait_managed_tree_exit, OutputChunk,
+    cleanup_managed_tree, drain_and_join_reader_threads_until, managed_tree_running,
+    reap_managed_direct_child, request_terminate_managed_tree, spawn_reader,
+    terminate_managed_tree, wait_managed_tree_exit, OutputChunk,
 };
 use super::output_text::OutputTextSource;
 
 use super::shell::{
     configured_explicit_shell_command, configured_prepared_shell_job_command,
-    configured_shell_job_command, configured_validation_job_command, cwd_allowed,
-    resolve_prepared_shell_profile, PreparedShellProfileCache,
+    configured_shell_job_command, cwd_allowed, resolve_prepared_shell_profile,
+    PreparedShellProfileCache,
 };
 use super::shutdown::{lock_unpoison, ActivityTracker};
-use super::ssh::{is_transport_failure, SshConnectionPool};
 use super::transport::RunnerSink;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 #[cfg(all(test, unix))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,15 +35,11 @@ use webcodex_core::runner_protocol::{
     self, RunnerJobUpdateRequest, RunnerRequest, ShellCommandExecutionState, ShellJobActivity,
     ShellJobActivityPhase, ShellJobActivitySource, ShellJobActivityState, ShellJobContext,
     ShellJobInventory, ShellJobLogSnapshot, ShellJobSnapshot, ShellJobStreamSnapshot,
-    ShellJobTestCountEvidence, ShellJobValidationProgress, ShellJobValidationStep,
     JOB_INVENTORY_MAX_ACTIVE_JOBS, JOB_INVENTORY_MAX_SERIALIZED_BYTES,
     JOB_INVENTORY_MAX_TERMINAL_JOBS, JOB_SNAPSHOT_STREAM_MAX_BYTES, JOB_TERMINAL_RETENTION_SECS,
-    VALIDATION_STEP_SPAWN_FAILED_CODE, VALIDATION_TOOL_UNAVAILABLE_CODE,
 };
 use webcodex_core::workflow_session_contract::ExecutionShell;
 use webcodex_process::ManagedChild;
-
-const GO_PROJECT_SINGLE_MODULE_ENV: [(&str, &str); 2] = [("GO111MODULE", "on"), ("GOWORK", "off")];
 
 const JOB_UPDATE_INTERVAL_MS: u64 = 250;
 /// Runner-owned liveness cadence for active Jobs. The cadence is independent
@@ -65,18 +55,11 @@ const JOB_UPDATE_DELIVERY_RETRY: Duration = Duration::from_millis(JOB_UPDATE_INT
 
 /// A Job start accepted by `enqueue` and waiting for a slot: the immutable
 /// inputs the start pipeline consumes once capacity is available.
-///
-/// The sink is deliberately not part of this unit. `enqueue` installs it on
-/// the manager and reports admission failures through it, but the queued
-/// entry and every downstream start path communicate through the installed
-/// sink (`current_sink`); a sink carried here would be dead weight for every
-/// consumer of the queue.
 #[derive(Debug, Clone)]
 pub(super) struct PendingJobStart {
     generation: u64,
     policy: RunnerPolicy,
     shell: ShellConfig,
-    ssh: SshConfig,
     skills: SkillsConfig,
     client_id: String,
     server_url: String,
@@ -97,7 +80,6 @@ impl PendingJobStart {
             generation: config.generation,
             policy: config.policy.clone(),
             shell: config.shell.clone(),
-            ssh: config.ssh.clone(),
             skills: config.skills.clone(),
             client_id: runtime.client_id().to_string(),
             server_url: runtime.server_url().to_string(),
@@ -114,7 +96,6 @@ impl PendingJobStart {
         generation: u64,
         policy: RunnerPolicy,
         shell: ShellConfig,
-        ssh: SshConfig,
         project_registry_dir: PathBuf,
         request: RunnerRequest,
     ) -> Self {
@@ -133,7 +114,6 @@ impl PendingJobStart {
             generation,
             policy,
             shell,
-            ssh,
             skills: SkillsConfig::default(),
             client_id,
             server_url: "http://127.0.0.1:1".to_string(),
@@ -148,10 +128,8 @@ impl PendingJobStart {
 pub(crate) struct JobManager {
     max_concurrent: Arc<AtomicUsize>,
     jobs: Arc<Mutex<HashMap<String, RunningJob>>>,
-    detached_jobs: Arc<Mutex<HashMap<String, DetachedJobRef>>>,
     queued: Arc<Mutex<VecDeque<PendingJobStart>>>,
     prepared_profiles: PreparedShellProfileCache,
-    ssh_pool: SshConnectionPool,
     lifecycle: Arc<Mutex<()>>,
     shutting_down: Arc<AtomicBool>,
     workers: ActivityTracker,
@@ -163,16 +141,11 @@ pub(crate) struct JobManager {
     job_update_delivery_order: Arc<Mutex<()>>,
     delivery_signal: Arc<JobUpdateDeliverySignal>,
     owner_lifetime: Option<Arc<JobManagerOwnerLifetime>>,
-    detached_profile_server_url: String,
-    #[cfg(test)]
-    fail_detached_observer_spawn: Arc<AtomicBool>,
-    #[cfg(test)]
-    detached_store_root_override: Arc<Mutex<Option<PathBuf>>>,
 }
+
 impl JobManager {
     pub(crate) fn new(max_concurrent: usize) -> Self {
         let jobs = Arc::new(Mutex::new(HashMap::new()));
-        let detached_jobs = Arc::new(Mutex::new(HashMap::new()));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let current_sink = Arc::new(Mutex::new(None));
         let pending_job_updates = Arc::new(Mutex::new(HashMap::new()));
@@ -194,17 +167,14 @@ impl JobManager {
         );
         let owner_lifetime = Arc::new(JobManagerOwnerLifetime {
             jobs: Arc::downgrade(&jobs),
-            detached_jobs: Arc::downgrade(&detached_jobs),
             shutting_down: Arc::downgrade(&shutting_down),
             delivery_signal: Arc::clone(&delivery_signal),
         });
         Self {
             max_concurrent: Arc::new(AtomicUsize::new(max_concurrent.max(1))),
             jobs,
-            detached_jobs,
             queued: Arc::new(Mutex::new(VecDeque::new())),
             prepared_profiles: PreparedShellProfileCache::default(),
-            ssh_pool: SshConnectionPool::default(),
             lifecycle: Arc::new(Mutex::new(())),
             shutting_down,
             workers: ActivityTracker::default(),
@@ -213,17 +183,7 @@ impl JobManager {
             job_update_delivery_order,
             delivery_signal,
             owner_lifetime: Some(owner_lifetime),
-            detached_profile_server_url: String::new(),
-            #[cfg(test)]
-            fail_detached_observer_spawn: Arc::new(AtomicBool::new(false)),
-            #[cfg(test)]
-            detached_store_root_override: Arc::new(Mutex::new(None)),
         }
-    }
-
-    pub(super) fn with_detached_profile_identity(mut self, server_url: &str) -> Self {
-        self.detached_profile_server_url = server_url.to_string();
-        self
     }
 
     // All reservations and capacity changes serialize on lifecycle. The atomic
@@ -240,26 +200,12 @@ impl JobManager {
     pub(crate) fn prepared_profiles(&self) -> &PreparedShellProfileCache {
         &self.prepared_profiles
     }
-    pub(super) fn ssh_pool(&self) -> &SshConnectionPool {
-        &self.ssh_pool
-    }
-    #[cfg(test)]
-    pub(super) fn with_ssh_pool_for_test(mut self, pool: SshConnectionPool) -> Self {
-        self.ssh_pool = pool;
-        self
-    }
 
     fn clone_for_worker(&self) -> Self {
         let mut worker = self.clone();
         worker.owner_lifetime = None;
         worker
     }
-}
-
-#[derive(Debug, Clone)]
-struct DetachedJobRef {
-    store: DetachedJobStore,
-    execution_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -271,7 +217,6 @@ struct RunningJob {
     /// job's worker thread so it can poll the direct child and terminate the
     /// whole tree, but there is never more than one live `ManagedChild`.
     child: Option<Arc<Mutex<ManagedChild>>>,
-    input: Option<Arc<input::InputChannel>>,
     stop_requested: Arc<AtomicBool>,
     slot_reserved: bool,
 }
@@ -343,13 +288,10 @@ struct RunnerJobDelta {
     error: Option<String>,
     command_execution_state: Option<ShellCommandExecutionState>,
     stream_limit_bytes: Option<usize>,
-    validation_progress: Option<ShellJobValidationProgress>,
-    test_count_evidence: Option<ShellJobTestCountEvidence>,
-    format_mutation: Option<webcodex_core::project_format::ProjectFormatMutationReport>,
-    build_artifacts: Option<Vec<webcodex_core::project_build::ProjectBuildArtifact>>,
     activity: Option<ShellJobActivity>,
     finished: bool,
 }
+
 #[cfg(test)]
 use admission::{validate_runner_job_context, validate_runner_structured_common};
 use delivery::{
@@ -362,27 +304,21 @@ mod admission;
 #[cfg(test)]
 use delivery::{job_update_from_delivery, queue_job_heartbeat_batch, PendingJobUpdateDelivery};
 mod delivery;
-mod detached;
 #[cfg(test)]
 use lifecycle::{
-    cargo_activity_from_stderr, job_prestart_lifecycle, post_spawn_interruption_lifecycle,
-    process_running_activity, raw_shell_job_terminal_lifecycle, runner_job_is_active,
-    runner_job_is_terminal, validation_step_activity,
+    job_prestart_lifecycle, post_spawn_interruption_lifecycle, process_running_activity,
+    raw_shell_job_terminal_lifecycle, runner_job_is_active, runner_job_is_terminal,
 };
 #[cfg(all(test, windows))]
 use lifecycle::{post_spawn_interruption_delta, post_spawn_interruption_reason};
-mod input;
-mod interactive;
 mod lifecycle;
 mod local_shell;
-mod node_report;
 mod process;
 #[cfg(test)]
 use retained::{append_runner_stream, trim_runner_stream_to};
 mod retained;
 mod shell_worker;
 mod shutdown;
-mod ssh;
 
 #[cfg(test)]
 #[path = "job_manager_tests.rs"]

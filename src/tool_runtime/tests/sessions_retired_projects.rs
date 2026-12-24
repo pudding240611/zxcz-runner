@@ -415,6 +415,8 @@ async fn retired_project_same_root_reregistration_cannot_resume_old_session() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&auth),
         )
@@ -603,6 +605,8 @@ async fn local_dev_session_rejects_reused_project_registration_without_auth_cont
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             None,
         )

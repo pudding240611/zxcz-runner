@@ -3,10 +3,10 @@
 use super::delivery::JobUpdateDeliverySignal;
 use super::lifecycle::{job_prestart_lifecycle, runner_job_is_active, runner_job_is_terminal};
 use super::*;
+
 #[derive(Debug)]
 pub(super) struct JobManagerOwnerLifetime {
     pub(super) jobs: Weak<Mutex<HashMap<String, RunningJob>>>,
-    pub(super) detached_jobs: Weak<Mutex<HashMap<String, DetachedJobRef>>>,
     pub(super) shutting_down: Weak<AtomicBool>,
     pub(super) delivery_signal: Arc<JobUpdateDeliverySignal>,
 }
@@ -20,24 +20,11 @@ impl Drop for JobManagerOwnerLifetime {
         let Some(jobs) = self.jobs.upgrade() else {
             return;
         };
-        let detached_ids = self
-            .detached_jobs
-            .upgrade()
-            .map(|detached| {
-                lock_unpoison(&detached)
-                    .keys()
-                    .cloned()
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default();
         let targets = {
             let jobs = lock_unpoison(&jobs);
-            jobs.iter()
-                .filter(|(job_id, job)| {
-                    runner_job_is_active(&job.snapshot.status)
-                        && !detached_ids.contains(job_id.as_str())
-                })
-                .map(|(_, job)| (job.child.clone(), Arc::clone(&job.stop_requested)))
+            jobs.values()
+                .filter(|job| runner_job_is_active(&job.snapshot.status))
+                .map(|job| (job.child.clone(), Arc::clone(&job.stop_requested)))
                 .collect::<Vec<_>>()
         };
         for (child, stop_requested) in targets {
@@ -97,22 +84,15 @@ pub(super) fn shutdown_target_running(target: &mut JobShutdownTarget) -> bool {
     if managed_tree_running(&target.child) {
         return true;
     }
-    // Tree liveness and direct-child reaping are distinct on Unix. Darwin can
-    // prove a zombie-only process group non-executable just before waitpid makes
-    // the direct child's status observable. Keep the shutdown target pending
-    // within the existing global deadline until that direct child is reaped;
-    // do not re-signal the already-confirmed-empty process group.
     !reap_managed_direct_child(&target.child, Instant::now()).unwrap_or(false)
 }
+
 impl JobManager {
     pub(in crate::webcodex_runner) fn has_work(&self) -> bool {
-        let detached_ids = lock_unpoison(&self.detached_jobs)
-            .keys()
-            .cloned()
-            .collect::<HashSet<_>>();
-        lock_unpoison(&self.jobs).iter().any(|(job_id, job)| {
-            runner_job_is_active(&job.snapshot.status) && !detached_ids.contains(job_id.as_str())
-        }) || !lock_unpoison(&self.queued).is_empty()
+        lock_unpoison(&self.jobs)
+            .values()
+            .any(|job| runner_job_is_active(&job.snapshot.status))
+            || !lock_unpoison(&self.queued).is_empty()
     }
 
     pub(in crate::webcodex_runner) fn stop_accepting_work(&self) {
@@ -125,8 +105,6 @@ impl JobManager {
             self.shutting_down.store(true, Ordering::SeqCst);
             lock_unpoison(&self.queued).drain(..).collect::<Vec<_>>()
         };
-        // Preserve terminal evidence for every accepted queued identity. Delivery
-        // and cleanup happen outside admission locks, just as for an explicit stop.
         for start in &pending {
             self.shutdown_rejection(&start.operation);
         }
@@ -134,18 +112,11 @@ impl JobManager {
     }
 
     pub(in crate::webcodex_runner) fn signal_all_for_shutdown(&self) -> JobShutdownBatch {
-        let detached_ids = lock_unpoison(&self.detached_jobs)
-            .keys()
-            .cloned()
-            .collect::<HashSet<_>>();
         let running = {
             let jobs = lock_unpoison(&self.jobs);
-            jobs.iter()
-                .filter(|(job_id, job)| {
-                    runner_job_is_active(&job.snapshot.status)
-                        && !detached_ids.contains(job_id.as_str())
-                })
-                .map(|(_, job)| (job.child.clone(), Arc::clone(&job.stop_requested)))
+            jobs.values()
+                .filter(|job| runner_job_is_active(&job.snapshot.status))
+                .map(|job| (job.child.clone(), Arc::clone(&job.stop_requested)))
                 .collect::<Vec<_>>()
         };
         let running_count = running.len();
@@ -156,9 +127,6 @@ impl JobManager {
             let Some(child) = child else {
                 continue;
             };
-            // Graceful tree termination where supported (SIGTERM on Unix);
-            // Windows has no graceful Job Object signal and escalates to a
-            // force terminate immediately.
             if request_terminate_managed_tree(&child).is_err() {
                 failures += 1;
             }
@@ -179,8 +147,6 @@ impl JobManager {
         const TERM_GRACE: Duration = Duration::from_millis(500);
         let resources = batch.targets.len();
         let grace_deadline = deadline.min(Instant::now() + TERM_GRACE);
-        // Phase 1: after the graceful request, wait up to the grace window for
-        // each managed tree to empty on its own.
         while Instant::now() < grace_deadline {
             if batch
                 .targets
@@ -193,7 +159,6 @@ impl JobManager {
             std::thread::sleep(Duration::from_millis(10).min(remaining));
         }
 
-        // Phase 2: force-terminate every tree that is still alive.
         for target in &mut batch.targets {
             if managed_tree_running(&target.child) && terminate_managed_tree(&target.child).is_err()
             {
@@ -201,7 +166,6 @@ impl JobManager {
             }
         }
 
-        // Phase 3: wait out the remaining budget for all trees to empty.
         while Instant::now() < deadline {
             if batch
                 .targets
@@ -284,42 +248,8 @@ impl JobManager {
             };
             if runner_job_is_terminal(&job.snapshot.status) {
                 drop(jobs);
-                // A stop can race a terminal update that failed in transport.
-                // Replay the retained terminal snapshot with its original
-                // sequence so the server converges instead of remaining
-                // `stop_requested`.
                 self.resend_snapshot(job_id);
                 return Ok(());
-            }
-        }
-        let detached = {
-            let detached_jobs = lock_unpoison(&self.detached_jobs);
-            detached_jobs.get(job_id).cloned()
-        };
-        if let Some(detached) = detached {
-            let record = detached
-                .store
-                .request_stop(job_id, &detached.execution_id)?;
-            self.sync_detached_record(job_id, &record)?;
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                let record = detached.store.read(job_id)?;
-                let record = detached
-                    .store
-                    .reconcile_after_runner_restart(record)?
-                    .ok_or_else(|| {
-                        format!("detached Job {job_id} regressed before ownership acceptance")
-                    })?;
-                let terminal = self.sync_detached_record(job_id, &record)?;
-                if terminal {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err(format!(
-                        "detached Job {job_id} stop was durably requested but terminal state was not observed within the bounded deadline"
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(20));
             }
         }
         let (child, stop_requested) = {
@@ -355,9 +285,6 @@ impl JobManager {
                     return Err(format!("failed to wait for job {} tree: {}", job_id, e));
                 }
             }
-            // Best-effort reap of the direct child so a Unix parent killed by
-            // termination is not left as a zombie for the worker to discover
-            // late.
             let _ = reap_managed_direct_child(&child, deadline);
             Ok(())
         } else {

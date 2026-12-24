@@ -16,7 +16,7 @@ use crate::tool_runtime::closeout_projection::install_closeout_decision;
 use crate::tool_runtime::handoff::VALIDATION_IDENTITY_REUSE_ACTION;
 use crate::tool_runtime::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use crate::tool_runtime::sessions::SessionTransport;
-use crate::tool_runtime::validation_events::validation_summary_for_session;
+use crate::tool_runtime::closeout_evidence::validation_summary_for_session;
 use crate::tool_runtime::validation_parser::VALIDATION_OUTPUT_METADATA_ABSENT_REASON;
 use serde_json::{json, Value};
 
@@ -416,48 +416,6 @@ async fn failure_history_read_only_failure_is_non_actionable_in_handoff() {
     assert!(!actions.iter().any(|action| {
         action.as_str().unwrap_or("") == "review unexpected failed tool calls before proceeding"
     }));
-}
-
-#[tokio::test]
-#[cfg(feature = "workspace-checkpoints")]
-async fn failure_history_checkpoint_create_proven_no_change_is_non_actionable_in_handoff() {
-    let runtime = test_runtime();
-    let session = runtime
-        .sessions
-        .start_session(None, Some("checkpoint create failure".to_string()));
-    let sid = session.session_id.clone();
-
-    record_handoff_tool_event(
-        &runtime,
-        &sid,
-        "create_workspace_checkpoint",
-        json!({"project": "agent:test:checkpoint"}),
-        false,
-        json!({
-            "failure_kind": "checkpoint_create_failed",
-            "state_changed": false
-        }),
-    );
-
-    let summary = runtime.sessions.summary(&sid, Some(20)).unwrap();
-    let event = summary
-        .events
-        .iter()
-        .find(|event| event.kind == "tool_call_finished")
-        .expect("checkpoint failure event");
-    assert!(event.git_like);
-
-    let handoff = handoff_summary(&runtime, &sid).await;
-    assert!(handoff.success, "{:?}", handoff.error);
-    assert_eq!(handoff.output["tool_failures"]["unexpected_count"], 1);
-    assert_eq!(
-        handoff.output["tool_failures"]["non_actionable_unexpected_count"],
-        1
-    );
-    assert_eq!(
-        handoff.output["tool_failures"]["actionable_unexpected_count"],
-        0
-    );
 }
 
 #[tokio::test]
@@ -3206,111 +3164,6 @@ async fn session_handoff_summary_non_git_project_does_not_fail_whole_tool() {
 }
 
 // =========================================================================
-// 9. Checkpoint — latest last_known_good selection
-// =========================================================================
-
-#[tokio::test]
-#[cfg(feature = "workspace-checkpoints")]
-async fn session_handoff_summary_includes_latest_last_known_good_checkpoint() {
-    let tmp = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    init_git_repo(root);
-    commit_file(root, "a.txt", "base\n", "base commit");
-
-    let runtime = test_runtime().with_checkpoint_state_dir(state.path());
-    let project =
-        register_runner_project_at_path(&runtime, "ckpt-handoff", "agent-proj", root).await;
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("checkpoint handoff".to_string()),
-    );
-    let sid = session.session_id.clone();
-
-    // Create a snapshot checkpoint (not last_known_good).
-    let _snap = dispatch_checkpoint_with_local_agent(
-        &runtime,
-        "ckpt-handoff",
-        handoff_checkpoint_create_call(
-            project.clone(),
-            Some("snapshot"),
-            Some("snapshot"),
-            &[],
-            None,
-        ),
-    )
-    .await;
-
-    // Create a last_known_good with validation passed.
-    let lkg_passed = dispatch_checkpoint_with_local_agent(
-        &runtime,
-        "ckpt-handoff",
-        handoff_checkpoint_create_call(
-            project.clone(),
-            Some("lkg passed"),
-            Some("last_known_good"),
-            &["stable"],
-            Some(handoff_checkpoint_validation(
-                Some("passed"),
-                &["cargo test"],
-                Some("all green"),
-            )),
-        ),
-    )
-    .await;
-    assert!(lkg_passed.success, "{:?}", lkg_passed.error);
-
-    // Create another last_known_good with validation failed (older timestamp
-    // is not guaranteed, but the passed one should win regardless).
-    let _lkg_failed = dispatch_checkpoint_with_local_agent(
-        &runtime,
-        "ckpt-handoff",
-        handoff_checkpoint_create_call(
-            project.clone(),
-            Some("lkg failed"),
-            Some("last_known_good"),
-            &[],
-            Some(handoff_checkpoint_validation(
-                Some("failed"),
-                &["cargo test"],
-                Some("broken"),
-            )),
-        ),
-    )
-    .await;
-
-    // Call handoff with checkpoints but no workspace (to avoid git agent req).
-    let result =
-        dispatch_handoff_with_agent(&runtime, "ckpt-handoff", sid, Some(project), false, true)
-            .await;
-
-    assert!(result.success, "{:?}", result.error);
-    let checkpoints = &result.output["checkpoints"];
-    let lkg = &checkpoints["latest_last_known_good"];
-    assert_eq!(lkg["kind"], "last_known_good");
-    assert_eq!(lkg["validation_status"], "passed");
-    assert_eq!(lkg["title"], "lkg passed");
-
-    // Must not include validation.commands.
-    let lkg_serialized = serde_json::to_string(lkg).unwrap();
-    assert!(
-        !lkg_serialized.contains("commands"),
-        "must not include validation.commands: {lkg_serialized}"
-    );
-    assert!(
-        !lkg_serialized.contains("cargo test"),
-        "must not include validation command bodies: {lkg_serialized}"
-    );
-
-    // Recent list should be bounded.
-    let recent = checkpoints["recent"]
-        .as_array()
-        .expect("recent checkpoints array");
-    assert!(!recent.is_empty());
-    assert!(recent.len() <= 10);
-}
-
-// =========================================================================
 // 10. Output is bounded
 // =========================================================================
 
@@ -3510,39 +3363,6 @@ fn post_session_message(runtime: &ToolRuntime, session_id: &str, kind: &str, mes
             priority: SessionMessagePriority::Normal,
         })
         .unwrap();
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-fn handoff_checkpoint_create_call(
-    project: String,
-    title: Option<&str>,
-    kind: Option<&str>,
-    labels: &[&str],
-    validation: Option<CheckpointValidationInput>,
-) -> ToolCall {
-    ToolCall::WorkspaceCheckpointCreate {
-        project,
-        title: title.map(str::to_string),
-        note: None,
-        include_untracked: Some(false),
-        kind: kind.map(str::to_string),
-        labels: labels.iter().map(|label| (*label).to_string()).collect(),
-        validation,
-        session_id: None,
-    }
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-fn handoff_checkpoint_validation(
-    status: Option<&str>,
-    commands: &[&str],
-    summary: Option<&str>,
-) -> CheckpointValidationInput {
-    CheckpointValidationInput {
-        status: status.map(str::to_string),
-        commands: commands.iter().map(|c| (*c).to_string()).collect(),
-        summary: summary.map(str::to_string),
-    }
 }
 
 async fn call_recorded_tool(
@@ -4132,7 +3952,6 @@ fn session_event_omitted_optional_fields_still_deserialize() {
     );
 }
 
-#[cfg(not(feature = "workspace-checkpoints"))]
 #[tokio::test]
 async fn workspace_checkpoints_disabled_handoff_ignores_requested_projection() {
     let runtime = test_runtime();

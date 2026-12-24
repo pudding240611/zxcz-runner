@@ -12,7 +12,7 @@ Before the first successful setup, keep the user-facing vocabulary to: **WebCode
 
 ## First choose the experience
 
-1. The user wants normal/daily/long-lived WebCodex use, or did not explicitly ask for a temporary trial: use the [Full Setup guide](PERSONAL_SETUP.md) with a regular Server + Runner.
+1. The user wants normal/daily/long-lived WebCodex use, or did not explicitly ask for a temporary trial: use a regular Server + Runner (see [Deployment](DEPLOYMENT.md) and [CLI](CLI.md)).
 2. The user explicitly wants a few-minute, zero-commitment trial of one repository: use **`webcodex share`**. It is temporary and single-project, but still exposes the ordinary Adaptive Runtime under project-scoped authentication.
 3. The user already has a WebCodex Server URL: use the enrollment method that Server actually provides. Fresh managed self-hosting uses pairing + `webcodex login`; use `webcodex connect <server>` only when an operator explicitly supplied a shared-key credential.
 4. Move to [Deployment](DEPLOYMENT.md) only for production hosting, multiple users, OAuth, systemd/Docker, private CAs, and similar operator concerns.
@@ -21,7 +21,7 @@ Windows can run a foreground Server and Runner directly. Do not redirect Windows
 
 ## Default: full setup
 
-Use the [Full Setup guide](PERSONAL_SETUP.md) as the user-facing source of truth. Help the user complete these observable steps:
+Use [Deployment](DEPLOYMENT.md) and [CLI](CLI.md) as the user-facing source of truth. Help the user complete these observable steps:
 
 - install WebCodex;
 - start a regular Server;

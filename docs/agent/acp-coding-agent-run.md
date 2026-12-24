@@ -63,7 +63,7 @@ granting authority, or fetching current files/Git. The combined prompt retains
 the 64 KiB input bound. The frozen snapshot participates in the intent fingerprint;
 changed context under the same key conflicts. After an uncertain start, observe
 the original Run instead of regenerating context and dispatching replacement
-work. The [model API adapter](../../integrations/model_gateway/README.md) is an
+work. The model API adapter is an
 operator-configured text-only ACP provider using the same Run contract.
 
 The Runner durable record intentionally retains only recovery identity and

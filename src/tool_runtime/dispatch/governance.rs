@@ -38,8 +38,6 @@ impl ToolRuntime {
         let material_capabilities = context.material_capabilities();
         let return_timing = context.return_timing;
         let recorder_metadata = &mut context.recorder;
-        call = call
-            .with_coding_agent_recording_session_id(recorder_metadata.recording_session_id.clone());
         let effective_return_timing = return_timing.intersect(
             crate::tool_runtime::mcp_timing::return_timing_policy(transport, self.mcp_host_policy),
         );
@@ -48,26 +46,6 @@ impl ToolRuntime {
             transport,
             self.mcp_host_policy,
         );
-        if let ToolCall::PluginTool(plugin) = call {
-            return self
-                .dispatch_plugin_gateway(
-                    plugin,
-                    recorder_metadata.recording_session_id.as_deref(),
-                    auth,
-                    transport,
-                )
-                .await;
-        }
-        if let ToolCall::SshResource(ssh_resource) = call {
-            return self
-                .dispatch_ssh_resource_gateway(
-                    ssh_resource,
-                    recorder_metadata.recording_session_id.as_deref(),
-                    auth,
-                    transport,
-                )
-                .await;
-        }
         // Kernel requests arrive with the same trusted logical identity already
         // used by the outer recorder. Mark only this concrete ledger path as the
         // authoritative business role; direct/internal dispatch without a kernel
@@ -226,18 +204,7 @@ impl ToolRuntime {
                         &call,
                         ToolCall::RunProcess { .. }
                             | ToolCall::RunSkillResource { .. }
-                            | ToolCall::RunDetachedProcess { .. }
-                            | ToolCall::RunScript { .. }
                             | ToolCall::RunShell { .. }
-                            | ToolCall::RunJob { .. }
-                            | ToolCall::OpenSessionShell { .. }
-                            | ToolCall::CargoFmt { .. }
-                            | ToolCall::CargoCheck { .. }
-                            | ToolCall::CargoTest { .. }
-                            | ToolCall::ProjectBuild { .. }
-                            | ToolCall::ProjectFormat { .. }
-                            | ToolCall::ProjectValidate { .. }
-                            | ToolCall::GoTest { .. }
                     ) {
                         ssh_resource = execution_context.resource.clone();
                     }

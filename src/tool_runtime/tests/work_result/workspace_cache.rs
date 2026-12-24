@@ -140,7 +140,6 @@ async fn work_result_automatic_workspace_reuse_keeps_validation_and_jobs_live() 
             },
             "alice".into(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -278,6 +277,8 @@ async fn work_result_pending_job_completion_recovers_presentation_but_not_valida
                         shell: None,
                         session_id: Some(session),
                         login: false,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )

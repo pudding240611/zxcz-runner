@@ -1227,9 +1227,3 @@ mod sparse_read_projection_tests {
 #[cfg(test)]
 #[path = "tests/execution_projection.rs"]
 mod execution_projection_tests;
-
-#[path = "validation_success_projection.rs"]
-mod validation_success_projection;
-use validation_success_projection::{
-    sparsify_structured_validation_success_evidence, ValidationSuccessPolicy,
-};

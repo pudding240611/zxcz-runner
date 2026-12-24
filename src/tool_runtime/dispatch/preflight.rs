@@ -18,47 +18,23 @@ pub(super) fn canonical_execution_project_binding(
     call: &mut ToolCall,
 ) -> Option<(&mut String, CanonicalProjectOutput)> {
     match call {
-        ToolCall::GitDiffHunks { project, .. }
-        | ToolCall::GitReviewSummary { project, .. }
-        | ToolCall::ReviewChanges { project, .. }
+        ToolCall::ReviewChanges { project, .. }
         | ToolCall::ShowChanges { project, .. }
         | ToolCall::WorkspaceHygieneCheck { project, .. } => {
             Some((project, CanonicalProjectOutput::Requested))
         }
-        #[cfg(feature = "workspace-checkpoints")]
-        ToolCall::WorkspaceCheckpointCreate { project, .. }
-        | ToolCall::WorkspaceCheckpointList { project, .. }
-        | ToolCall::WorkspaceCheckpointShow { project, .. }
-        | ToolCall::WorkspaceCheckpointRestore { project, .. }
-        | ToolCall::WorkspaceCheckpointDelete { project, .. } => {
-            Some((project, CanonicalProjectOutput::Requested))
-        }
         ToolCall::StartAgentTaskCodingRun { project, .. }
-        | ToolCall::OpenSessionShell { project, .. }
-        | ToolCall::SessionShellExec { project, .. }
-        | ToolCall::SessionShellStatus { project, .. }
-        | ToolCall::CloseSessionShell { project, .. }
         | ToolCall::ApplyPatch { project, .. }
-        | ToolCall::ApplyUnifiedDiff { project, .. }
         | ToolCall::DeleteProjectFiles { project, .. }
         | ToolCall::GitRestorePaths { project, .. }
         | ToolCall::DiscardUntracked { project, .. }
-        | ToolCall::GitCommitPaths { project, .. }
         | ToolCall::GitStatus { project, .. }
         | ToolCall::GitLog { project, .. }
-        | ToolCall::CargoFmt { project, .. }
-        | ToolCall::CargoCheck { project, .. }
-        | ToolCall::CargoTest { project, .. }
-        | ToolCall::ProjectBuild { project, .. }
-        | ToolCall::ProjectFormat { project, .. }
-        | ToolCall::ProjectValidate { project, .. }
-        | ToolCall::GoTest { project, .. }
+        | ToolCall::ReadGitBlob { project, .. }
         | ToolCall::ListProjectFiles { project, .. }
-        | ToolCall::ListProjectTrackedFiles { project, .. }
         | ToolCall::ProjectOverview { project, .. }
         | ToolCall::WriteProjectFile { project, .. }
         | ToolCall::SaveProjectArtifact { project, .. }
-        | ToolCall::PresentSpreadsheet { project, .. }
         | ToolCall::ProjectArtifact { project, .. }
         | ToolCall::ReadProjectArtifactMetadata { project, .. }
         | ToolCall::ReadProjectArtifact { project, .. }
@@ -66,15 +42,7 @@ pub(super) fn canonical_execution_project_binding(
         | ToolCall::ArtifactUploadChunk { project, .. }
         | ToolCall::ArtifactUploadFinish { project, .. }
         | ToolCall::ArtifactUploadAbort { project, .. }
-        | ToolCall::ApplyTextEdits { project, .. }
-        | ToolCall::LspStatus { project, .. }
-        | ToolCall::DocumentSymbols { project, .. }
-        | ToolCall::DocumentDiagnostics { project, .. }
-        | ToolCall::Hover { project, .. }
-        | ToolCall::WorkspaceSymbols { project, .. }
-        | ToolCall::GotoDefinition { project, .. }
-        | ToolCall::FindReferences { project, .. }
-        | ToolCall::CallHierarchy { project, .. } => {
+        | ToolCall::ApplyTextEdits { project, .. } => {
             Some((project, CanonicalProjectOutput::Canonical))
         }
         _ => None,

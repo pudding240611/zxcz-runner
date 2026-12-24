@@ -6,22 +6,8 @@ pub(super) fn normalized_exact_git_commit_for_audit(value: &str) -> Option<Strin
         .then(|| value.to_ascii_lowercase())
 }
 
-pub(super) fn insert_structured_validation_target(
-    tool_name: &str,
-    arguments: &serde_json::Map<String, Value>,
-    out: &mut serde_json::Map<String, Value>,
-) {
-    let identity_kind = webcodex_tool_contracts::runtime_tool_session_evidence_policy(tool_name)
-        .validation_identity;
-    if let Some(identity) =
-        structured_validation_target_identity(identity_kind, &Value::Object(arguments.clone()))
-    {
-        out.insert("validation_target_id".to_string(), Value::String(identity));
-    }
-}
-
 use webcodex_core::validation_identity::{
-    GENERIC_VALIDATION_IDENTITY_PREFIX, VALIDATION_IDENTITY_HEX_LEN,
+    ToolValidationIdentityKind, GENERIC_VALIDATION_IDENTITY_PREFIX, VALIDATION_IDENTITY_HEX_LEN,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +55,7 @@ pub(super) fn canonical_cargo_validation_target(
         "cwd".to_string(),
         Value::String(cwd.unwrap_or(".").to_string()),
     );
-    let tool = match subcommand.as_str() {
+    let (tool, identity_kind) = match subcommand.as_str() {
         "fmt" => {
             let check = match rest {
                 [] => false,
@@ -77,7 +63,7 @@ pub(super) fn canonical_cargo_validation_target(
                 _ => return None,
             };
             input.insert("check".to_string(), Value::Bool(check));
-            "cargo_fmt"
+            ("cargo_fmt", ToolValidationIdentityKind::CargoFmt)
         }
         "check" | "test" => {
             let is_test = subcommand == "test";
@@ -160,15 +146,13 @@ pub(super) fn canonical_cargo_validation_target(
                     input.insert("lib".to_string(), Value::Bool(true));
                 }
                 input.insert("no_run".to_string(), Value::Bool(no_run));
-                "cargo_test"
+                ("cargo_test", ToolValidationIdentityKind::CargoTest)
             } else {
-                "cargo_check"
+                ("cargo_check", ToolValidationIdentityKind::CargoCheck)
             }
         }
         _ => return None,
     };
-    let identity_kind =
-        webcodex_tool_contracts::runtime_tool_session_evidence_policy(tool).validation_identity;
     let identity = structured_validation_target_identity(identity_kind, &Value::Object(input))?;
     Some((tool, identity))
 }

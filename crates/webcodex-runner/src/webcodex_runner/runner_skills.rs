@@ -259,8 +259,8 @@ pub(crate) fn run_skill_resource(
     for (index, (executable, args)) in candidates.into_iter().enumerate() {
         #[cfg(windows)]
         let executable = {
-            let resolved = match context.prepare_detached_process_launch(&executable, &args) {
-                Ok(launch) => launch.process.executable,
+            let resolved = match context.resolve_process_executable(&executable) {
+                Ok(executable) => executable,
                 Err(error)
                     if index != last
                         && error.contains("structured process executable is unavailable") =>

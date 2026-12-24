@@ -200,7 +200,6 @@ async fn registry_allows_quic_v1_start_job_queueing() {
             shell_job_start_request("quic-job", "sleep 1", Some(5)),
             "tester".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -230,7 +229,6 @@ async fn registry_allows_quic_v1_stop_job_delivery_queueing() {
         .start_job(
             shell_job_start_request("quic-stop", "sleep 10", Some(10)),
             "tester".to_string(),
-            None,
             None,
         )
         .await

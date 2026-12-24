@@ -31,10 +31,7 @@ async fn bootstrap_budget_keeps_requested_workflow_and_honest_instruction_contin
         }],
         true,
     );
-    for profile in [
-        CodingGuidanceProfile::Direct,
-        CodingGuidanceProfile::HostCodeMode,
-    ] {
+    for profile in [CodingGuidanceProfile::Direct] {
         for keys in [
             vec!["project.instructions", "webcodex.workflow"],
             vec!["webcodex.workflow", "project.instructions"],
@@ -108,7 +105,7 @@ async fn bootstrap_budget_keeps_requested_workflow_and_honest_instruction_contin
                 resolved_project: Some(&project),
                 auth: Some(&denied),
                 capabilities: ContextMaterialCapabilities::default(),
-                guidance_profile: CodingGuidanceProfile::HostCodeMode,
+                guidance_profile: CodingGuidanceProfile::Direct,
                 window: None,
                 instructions: Some(&snapshot),
             },

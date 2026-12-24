@@ -224,22 +224,15 @@ fn prepared_profile_run_shell_and_run_job_see_same_env() {
     assert_eq!(shell_result.stdout.as_deref(), Some("same"));
 
     let (sink, mut rx) = ws_sink("ws-client");
-    let lsp = webcodex_runner::LspSupervisor::default();
     let mut cfg = test_config(project_registry_dir.clone());
     cfg.shell = shell.clone();
     let hot = runtime_config(&cfg);
-    let persistent_shells = webcodex_runner::PersistentShellManager::new(
-        &cfg.shell,
-        webcodex_runner::SshConnectionPool::default(),
-    );
     dispatch_request(
         &sink,
         &hot.snapshot(),
         &hot,
         &jobs,
-        &persistent_shells,
         &project_registry_dir,
-        &lsp,
         shell_job_request(&project_dir, &shell_env_var("WEBCODEX_TEST_PROFILE")),
     )
     .unwrap();

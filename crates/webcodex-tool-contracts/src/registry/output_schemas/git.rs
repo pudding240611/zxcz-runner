@@ -24,129 +24,13 @@ fn git_log_suggested_call_schema() -> Value {
                 },
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
                 "skip": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "first_parent": {"type": "boolean"},
                 "session_id": {"type": "string", "pattern": "^wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})$"}
             },
             "required": ["project", "head_commit", "limit", "skip"]
         }),
         "Parser-ready advisory read_git_log call for the next page of the same exact commit snapshot. It grants no Project or Session authority.",
     )
-}
-
-fn git_diff_hunks_recovery_arguments_schema() -> Value {
-    json!({
-        "type": "object",
-        "description": "Parser-ready read_git_diff_hunks arguments for one bounded recovery step.",
-        "additionalProperties": false,
-        "properties": {
-            "project": {"type": "string"},
-            "paths": {"type": "array", "items": {"type": "string"}},
-            "max_hunks": {"type": "integer"},
-            "max_hunk_lines": {"type": "integer"},
-            "max_page_bytes": {
-                "type": "integer",
-                "minimum": webcodex_core::runtime_contract::MIN_GIT_DIFF_HUNKS_PAGE_BYTES,
-                "maximum": webcodex_core::runtime_contract::MAX_GIT_DIFF_HUNKS_PAGE_BYTES
-            },
-            "cached": {"type": "boolean"},
-            "base_commit": {"type": "string"},
-            "head_commit": {"type": "string"},
-            "continuation": {"type": "string"}
-        },
-        "required": ["project", "paths", "max_hunks", "max_hunk_lines", "max_page_bytes"]
-    })
-}
-
-fn git_diff_hunks_recovery_call_schema() -> Value {
-    suggested_tool_call_schema(
-        GeneratedFollowUpKind::MechanicallyFollowable,
-        "read_git_diff_hunks",
-        git_diff_hunks_recovery_arguments_schema(),
-        "Parser-ready advisory read_git_diff_hunks call for later-record continuation, proven bounded parameter refinement, or exact current-hunk fragment continuation. It grants no authority and is not the continuation identity itself.",
-    )
-}
-
-fn git_diff_hunks_recovery_schema() -> Value {
-    let mut page_call = git_diff_hunks_recovery_call_schema();
-    page_call["properties"]["arguments"]["required"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("continuation"));
-    let mut refine_call = git_diff_hunks_recovery_call_schema();
-    refine_call["properties"]["arguments"]["properties"]["continuation"] = json!({"not": {}});
-    json!({
-        "type": "object",
-        "description": "Independent recovery lanes: current_hunk explains omitted lines and offers a proven refinement or exact fragment call when available; later_hunks offers continuation to later logical records only. Absent lanes need no recovery. Fixed ceilings never receive a fake call.",
-        "additionalProperties": false,
-        "allOf": [{"anyOf": [{"required": ["current_hunk"]}, {"required": ["later_hunks"]}]}],
-        "properties": {
-            "current_hunk": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "reason_code": {
-                        "type": "string",
-                        "enum": [
-                            "larger_max_hunk_lines_available",
-                            "hunk_fragment_continuation_available",
-                            "page_byte_budget_prevents_proven_recovery",
-                            "max_hunk_lines_ceiling_reached",
-                            "max_hunk_lines_ceiling_insufficient",
-                            "bounded_recovery_unavailable"
-                        ],
-                        "description": "Whether omitted current-hunk content needs a fresh bounded refinement, exact fragment continuation, or cannot be safely recovered within the bounds."
-                    },
-                    "next_call": git_diff_hunks_recovery_call_schema()
-                },
-                "required": ["reason_code"],
-                "allOf": [
-                    {
-                        "if": {"properties": {"reason_code": {"const": "larger_max_hunk_lines_available"}}},
-                        "then": {"properties": {"next_call": refine_call}, "required": ["next_call"]}
-                    },
-                    {
-                        "if": {"properties": {"reason_code": {"const": "hunk_fragment_continuation_available"}}},
-                        "then": {"properties": {"next_call": page_call}, "required": ["next_call"]}
-                    },
-                    {
-                        "if": {"properties": {"reason_code": {"enum": [
-                            "page_byte_budget_prevents_proven_recovery",
-                            "max_hunk_lines_ceiling_reached",
-                            "max_hunk_lines_ceiling_insufficient",
-                            "bounded_recovery_unavailable"
-                        ]}}},
-                        "then": {"not": {"required": ["next_call"]}}
-                    }
-                ]
-            },
-            "later_hunks": {
-                "type": "object",
-                "description": "Later logical records only; this does not recover omitted current-hunk lines.",
-                "additionalProperties": false,
-                "properties": {"next_call": page_call},
-                "required": ["next_call"]
-            }
-        }
-    })
-}
-
-fn show_changes_handoff_arguments_schema() -> Value {
-    json!({
-        "type": "object",
-        "description": "Ready-to-call worktree read_git_diff_hunks arguments. paths stays empty when read_workspace_changes cannot prove a narrower omitted-line path.",
-        "additionalProperties": false,
-        "properties": {
-            "project": {"type": "string"},
-            "cached": {"type": "boolean", "const": false},
-            "paths": {"type": "array", "items": {"type": "string"}},
-            "max_hunks": {"type": "integer"},
-            "max_hunk_lines": {"type": "integer"},
-            "max_page_bytes": {
-                "type": "integer",
-                "const": webcodex_core::runtime_contract::DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES
-            }
-        },
-        "required": ["project", "cached", "paths", "max_hunks", "max_hunk_lines", "max_page_bytes"]
-    })
 }
 
 fn show_changes_diff_hunk_schema() -> Value {
@@ -181,24 +65,6 @@ fn show_changes_diff_file_schema() -> Value {
 
 pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
     match name {
-        "commit_git_paths" => Some(wrapped_output_schema(vec![
-            ("committed", nullable_schema("boolean", "True only when the exact-path commit is known to have completed; null when dispatch outcome is unknown.")),
-            ("expected_head", schema_type("string", "Exact caller-supplied HEAD fence.")),
-            ("previous_head", nullable_schema("string", "Known parent HEAD used by the successful commit, or null before it is proven.")),
-            ("actual_head", nullable_schema("string", "Observed HEAD when a deterministic precondition failure can report it.")),
-            ("new_head", nullable_schema("string", "New exact commit SHA when known.")),
-            (
-                "committed_paths",
-                array_schema(
-                    schema_type("string", "Exact project-relative path committed."),
-                    "Exact requested paths committed on known success; empty otherwise.",
-                ),
-            ),
-            ("state_changed", nullable_schema("boolean", "Whether repository HEAD is known to have changed.")),
-            ("outcome_unknown", schema_type("boolean", "True only when Runner dispatch may have executed but no trustworthy terminal result was received.")),
-            ("failure_kind", nullable_schema("string", "Stable bounded commit rejection/failure kind.")),
-            ("hook_policy", schema_type("string", "Always bypassed_exact_tree: commit-tree is used so hooks cannot add unrelated paths.")),
-        ])),
         "get_git_status" => Some(wrapped_output_schema(vec![
             (
                 "exit_code",
@@ -228,118 +94,6 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                 },
             ),
             ("reason_code", nullable_schema("string", "Stable failure/stale reason when review cannot proceed.")),
-        ])),
-        "read_git_review_summary" => Some(wrapped_output_schema(vec![
-            ("project", schema_type("string", "Runtime project input.")),
-            (
-                "scope",
-                open_object_schema("Exact requested commits, merge-base, ancestry, commit count, and effective diff range."),
-            ),
-            (
-                "stats",
-                open_object_schema("Exact aggregate committed-range file and line statistics."),
-            ),
-            (
-                "file_classes",
-                open_object_schema("Deterministic observed file-class counts plus partial metadata."),
-            ),
-            (
-                "subsystems",
-                array_schema(open_object_schema("Bounded deterministic subsystem bucket."), "Touched subsystem buckets."),
-            ),
-            (
-                "signals",
-                array_schema(open_object_schema("Bounded reviewer-attention signal; never a correctness claim."), "Deterministic review signals."),
-            ),
-            (
-                "files",
-                array_schema(open_object_schema("Bounded changed-file review metadata and symbol hints."), "Changed files returned within fixed bounds."),
-            ),
-            (
-                "coverage",
-                open_object_schema("Production/test/docs change observation; false becomes null when classification is partial."),
-            ),
-            ("bounds", open_object_schema("Fixed producer and model-result bounds used by this invocation.")),
-            (
-                "truncation",
-                open_object_schema("Explicit file, symbol, subsystem, and signal partiality metadata."),
-            ),
-            ("deterministic", schema_type("boolean", "Always true for this built-in deterministic classifier.")),
-            ("llm_summary", schema_type("boolean", "Always false; no LLM is used for this review map.")),
-            ("truncated", schema_type("boolean", "Whether any review-map observation is partial or bounded.")),
-            (
-                "warnings",
-                array_schema(schema_type("string", "Stable bounded review warning."), "Bounded non-fatal warnings."),
-            ),
-            ("reason_code", nullable_schema("string", "Stable structured failure reason when review observation cannot proceed.")),
-        ])),
-        "read_git_diff_hunks" => Some(wrapped_output_schema(vec![
-            ("project", schema_type("string", "Runtime project input.")),
-            (
-                "paths",
-                array_schema(
-                    schema_type("string", "Normalized project-relative diff path."),
-                    "Normalized diff scope paths.",
-                ),
-            ),
-            ("cached", schema_type("boolean", "Whether the staged diff is inspected.")),
-            (
-                "max_page_bytes",
-                schema_type("integer", "Effective raw producer-page byte budget. This is not the final serialized model-facing result budget."),
-            ),
-            (
-                "scope",
-                json!({
-                    "type": "object",
-                    "description": "Committed-range identity when base_commit/head_commit mode is used; omitted for worktree/cached mode.",
-                    "additionalProperties": false,
-                    "properties": {
-                        "mode": {
-                            "type": "string",
-                            "enum": ["committed"]
-                        },
-                        "requested_base": nullable_schema("string", "Normalized exact requested base commit id, or null when input is invalid."),
-                        "requested_head": nullable_schema("string", "Normalized exact requested head commit id, or null when input is invalid."),
-                        "merge_base": nullable_schema("string", "Single exact best merge-base used for the review diff, or null before range resolution succeeds."),
-                        "base_is_ancestor": nullable_schema("boolean", "Whether requested_base is an ancestor of requested_head, or null before range resolution succeeds."),
-                        "diff_range": nullable_schema("string", "Effective merge_base..requested_head committed diff range, or null before range resolution succeeds.")
-                    },
-                    "required": [
-                        "mode",
-                        "requested_base",
-                        "requested_head",
-                        "merge_base",
-                        "base_is_ancestor",
-                        "diff_range"
-                    ]
-                }),
-            ),
-            (
-                "files",
-                array_schema(open_object_schema("File diff hunks."), "Changed files."),
-            ),
-            ("hunk_count", schema_type("integer", "Returned hunk count.")),
-            (
-                "truncated",
-                schema_type("boolean", "Whether any page or per-hunk preview bound fired."),
-            ),
-            (
-                "truncation_reasons",
-                array_schema(
-                    schema_type("string", "Stable git diff hunk truncation reason."),
-                    "Stable reasons for page/hunk truncation.",
-                ),
-            ),
-            (
-                "has_more",
-                schema_type("boolean", "Whether another logical diff page exists."),
-            ),
-            ("recovery", git_diff_hunks_recovery_schema()),
-            (
-                "exit_code",
-                nullable_schema("integer", "Git diff exit code."),
-            ),
-            ("stderr", schema_type("string", "Bounded Git diff stderr.")),
         ])),
         "read_git_log" => Some(wrapped_output_schema(vec![
             ("project", schema_type("string", "Runtime project id.")),
@@ -374,9 +128,40 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
             ),
             (
                 "commits",
-                array_schema(open_object_schema("Git commit summary."), "Recent commits."),
+                array_schema(
+                    json!({
+                        "type": "object",
+                        "description": "Git commit summary.",
+                        "additionalProperties": true,
+                        "properties": {
+                            "hash": schema_type("string", "Full commit SHA."),
+                            "short_hash": schema_type("string", "Abbreviated commit SHA."),
+                            "parents": array_schema(
+                                schema_type("string", "Parent commit SHA."),
+                                "Ordered parent commit SHAs (empty for root commits)."
+                            ),
+                            "subject": schema_type("string", "Commit subject line."),
+                            "author_name": schema_type("string", "Author name."),
+                            "author_email": schema_type("string", "Author email."),
+                            "author_date": schema_type("string", "Author ISO-8601 date."),
+                            "refs": array_schema(schema_type("string", "Ref name."), "Short ref decorations.")
+                        }
+                    }),
+                    "Recent commits.",
+                ),
             ),
             ("suggested_call", git_log_suggested_call_schema()),
+        ])),
+        "read_git_blob" => Some(wrapped_output_schema(vec![
+            ("project", schema_type("string", "Runtime project id.")),
+            ("commit", schema_type("string", "Resolved exact commit SHA.")),
+            ("path", schema_type("string", "Normalized project-relative file path.")),
+            ("text", schema_type("string", "Bounded UTF-8 file text for the requested line slice.")),
+            ("start_line", schema_type("integer", "1-based first returned line number (0 when empty).")),
+            ("end_line", schema_type("integer", "1-based last returned line number (0 when empty).")),
+            ("total_lines", schema_type("integer", "Total line count of the committed file.")),
+            ("byte_length", schema_type("integer", "Total byte length of the committed file.")),
+            ("truncated", schema_type("boolean", "Whether returned text was bounded by start_line/end_line or max_result_bytes.")),
         ])),
         "read_workspace_changes" => Some(wrapped_output_schema(vec![
             ("project", schema_type("string", "Runtime project id.")),
@@ -649,23 +434,6 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                     "type": "integer",
                     "minimum": 1,
                     "description": "File diffs omitted because either path is protected, invalid, or cannot be verified for a no-hunk diff. Present only when positive. Ordinary patches remain available; omitted content is not authorized for recovery."
-                }),
-            ),
-            (
-                "diff_review_handoff",
-                json!({
-                    "type": "object",
-                    "description": "Present only when bounded read_workspace_changes diff hunks are incomplete. next_call is the sole model-facing handoff action; top-level truncation_reasons retain the diagnostic cause.",
-                    "additionalProperties": false,
-                    "properties": {
-                        "next_call": suggested_tool_call_schema(
-                            GeneratedFollowUpKind::MechanicallyFollowable,
-                            "read_git_diff_hunks",
-                            show_changes_handoff_arguments_schema(),
-                            "Parser-ready first focused diff-review call. It starts a fresh read_git_diff_hunks observation and carries no invented continuation identity.",
-                        )
-                    },
-                    "required": ["next_call"]
                 }),
             ),
             (

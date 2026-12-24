@@ -4,8 +4,6 @@ use crate::webcodex_runner::skill_store::SkillStore;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Cursor, Write};
-#[cfg(feature = "runner-real-process-tests")]
-use std::process::{Command, Stdio};
 use tempfile::TempDir;
 use webcodex_core::runner_skill::{
     RunnerSkillDescriptor, RunnerSkillExecutionRequest, RunnerSkillSource,
@@ -87,131 +85,6 @@ fn execution_request(
         expected_resource_sha256: sha256_hex(script.as_bytes()),
         args: vec!["literal argument".to_string()],
     }
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn run_python_candidate(
-    request: &RunnerSkillExecutionRequest,
-    target: &std::path::Path,
-    script: &str,
-    cwd: &std::path::Path,
-) -> std::process::Output {
-    let target = target.to_str().expect("test Skill path must be UTF-8");
-    for (executable, args) in skill_execution_candidates(request, target).unwrap() {
-        #[cfg(windows)]
-        let executable = {
-            let path = std::env::var_os("PATH").unwrap_or_default();
-            let Some(resolved) =
-                crate::webcodex_runner::util::resolve_program_in_path(&executable, &path)
-            else {
-                continue;
-            };
-            if !windows_skill_interpreter_path_available(resolved.path()) {
-                continue;
-            }
-            resolved.path().to_string_lossy().into_owned()
-        };
-        let child = Command::new(&executable)
-            .args(&args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match child {
-            Ok(child) => child,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("could not spawn {executable}: {error}"),
-        };
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(script.as_bytes())
-            .unwrap();
-        return child.wait_with_output().unwrap();
-    }
-    panic!("no supported Python interpreter is available for the real-process regression test")
-}
-
-#[cfg(all(feature = "runner-real-process-tests", windows))]
-#[test]
-fn python_interpreter_admission_skips_windows_app_execution_aliases() {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    if let Some(python3) = crate::webcodex_runner::util::resolve_program_in_path("python3", &path) {
-        if std::fs::symlink_metadata(python3.path())
-            .ok()
-            .is_some_and(|metadata| configured_skills::metadata_is_link_like(&metadata))
-        {
-            assert!(
-                !windows_skill_interpreter_path_available(python3.path()),
-                "App Execution Alias must not be admitted as a Skill interpreter: {}",
-                python3.path().display()
-            );
-        }
-    }
-    if let Some(python) = crate::webcodex_runner::util::resolve_program_in_path("python", &path) {
-        if std::fs::symlink_metadata(python.path())
-            .ok()
-            .is_some_and(|metadata| !configured_skills::metadata_is_link_like(&metadata))
-        {
-            assert!(windows_skill_interpreter_path_available(python.path()));
-        }
-    }
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn output_field<'a>(stdout: &'a str, name: &str) -> &'a str {
-    let prefix = format!("{name}=");
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix(&prefix))
-        .unwrap_or_else(|| panic!("missing {name} field in Skill Python output: {stdout}"))
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn canonical_output_path(stdout: &str, name: &str) -> std::path::PathBuf {
-    let raw = output_field(stdout, name);
-    fs::canonicalize(raw)
-        .unwrap_or_else(|error| panic!("could not canonicalize {name} path {raw:?}: {error}"))
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-fn assert_python_package_context(
-    config: &SkillsConfig,
-    store: &SkillStore,
-    request: &RunnerSkillExecutionRequest,
-    expected_value: &str,
-) {
-    let prepared = prepare_skill_resource_execution_with_store(config, store, request).unwrap();
-    let business = tempfile::tempdir().unwrap();
-    let output = run_python_candidate(
-        request,
-        &prepared.target_path,
-        &prepared.script,
-        business.path(),
-    );
-    assert!(
-        output.status.success(),
-        "Skill Python wrapper failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(output_field(&stdout, "VALUE"), expected_value, "{stdout}");
-
-    let actual_file = canonical_output_path(&stdout, "FILE");
-    let expected_file = fs::canonicalize(&prepared.target_path).unwrap();
-    assert_eq!(
-        actual_file, expected_file,
-        "Skill __file__ must identify the prepared Runner-owned target: {stdout}"
-    );
-
-    let actual_cwd = canonical_output_path(&stdout, "CWD");
-    let expected_cwd = business.path().canonicalize().unwrap();
-    assert_eq!(
-        actual_cwd, expected_cwd,
-        "Skill cwd must identify the business working directory: {stdout}"
-    );
 }
 
 fn managed_fixture() -> (TempDir, SkillStore, RunnerSkillDescriptor) {
@@ -518,25 +391,4 @@ fn execution_metadata_and_native_preparation_enforce_full_resource_byte_bound() 
             assert_eq!(prepare(&request).err().unwrap(), expected_error);
         }
     }
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-fn configured_python_skill_supports_sibling_import_file_identity_and_project_cwd() {
-    let (root, config, configured) = configured_fixture();
-    let script = "#".repeat(MAX_RUNNER_SKILL_READ_TEXT_BYTES + 1) + "\n" + PYTHON_PROBE;
-    fs::write(root.path().join("configured/scripts/probe.py"), &script).unwrap();
-    let empty_store_root = tempfile::tempdir().unwrap();
-    let store = SkillStore::for_test(empty_store_root.path().join("store"), "runner-empty");
-    let request = execution_request(&configured, "scripts/probe.py", &script);
-    assert_python_package_context(&config, &store, &request, "configured-helper");
-}
-
-#[cfg(feature = "runner-real-process-tests")]
-#[test]
-fn managed_python_skill_supports_sibling_import_file_identity_and_project_cwd() {
-    let script = "# padding\n".repeat(415 - PYTHON_PROBE.lines().count()) + PYTHON_PROBE;
-    let (_root, store, managed) = managed_fixture_with_script("scripts/probe.py", &script);
-    let request = execution_request(&managed, "scripts/probe.py", &script);
-    assert_python_package_context(&SkillsConfig::default(), &store, &request, "managed-helper");
 }

@@ -15,20 +15,17 @@ bound to any new tool descriptor. No retired URI alias is accepted.
 Business state machines remain owned by each App: folding, frozen-diff paging,
 activity detail loading, draft retention, message sequencing, observation
 deadlines and disposal ordering. Agent Continuation, Job Continuation, Goal Plan
-and Work Result share [host-bridge.mjs](../../frontend/src/mcp-apps/host-bridge.mjs)
+and Work Result share `host-bridge.mjs`
 for per-View request ids, exact parent-window checks, timeouts, response matching
 and pending-request cleanup. The bridge never retries; callers retain admission,
 error classification, identity fences, unbind ordering and effect decisions.
-The [builder](../../frontend/scripts/build-host-bridge.mjs) embeds the same
-first-party bundle in each template; `npm --prefix frontend run build:host-bridge`
-regenerates it and `check:dist` rejects stale copies. No runtime script fetch is needed.
+The host-bridge builder embeds the same
+first-party bundle in each template; no runtime script fetch is needed.
 
 The original registry extraction needed no App URI bump; template or incompatible
 App-tool changes must advance the affected URI. Sharing the host bridge advances
 Agent Continuation to v25, Job Continuation to v4, Goal Plan to v11 and Work Result
-to v39; the preceding resource identities are rejected. The Workbench/Work Result
-display changes and identity advances are documented in
-[workspace presentation](../implementation/mcp-workspace-experience.md).
+to v39; the preceding resource identities are rejected.
 
 The registry preserves three distinct projections rather than merging metadata:
 
@@ -97,7 +94,7 @@ stable listing, unlisted cached Changes behavior, isolated metadata/cache rules,
 metadata merge safety and capability/model-visibility preservation. Existing MCP
 App integration tests own real descriptor/resource handling and scope checks.
 Node DOM/message-order tests exercise the bundled templates, and
-[bridge tests](../../frontend/test/host-bridge.test.mjs) cover exact response
+bridge tests cover exact response
 matching, source checks, timeout without replay, teardown and transport failure.
 The original registry extraction also compared URI constants, public descriptions
 and template bytes against its parent main; later template changes advance their

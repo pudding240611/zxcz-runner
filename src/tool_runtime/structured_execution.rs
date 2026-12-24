@@ -262,6 +262,11 @@ pub(crate) async fn await_structured_job_result(
                 &observation.job.job_id,
                 observation.job.observation_token.as_deref(),
             );
+            let (lifecycle, _, server_recovery_state) =
+                super::jobs::orthogonal_job_lifecycle_fields(
+                    &observation.job.status,
+                    observation.job.underlying_lifecycle.as_deref(),
+                );
             Ok(ToolResult::ok(json!({
                 "execution_state": execution_state,
                 "command_started": command_started,
@@ -274,6 +279,8 @@ pub(crate) async fn await_structured_job_result(
                 "terminal": false,
                 "job_id": observation.job.job_id,
                 "job_status": observation.job.status,
+                "lifecycle": lifecycle,
+                "server_recovery_state": server_recovery_state,
                 "observation_token": observation.job.observation_token,
                 "continuation_semantics": super::jobs::job_observation_continuation_semantics(),
                 "activity": observation.job.activity,
@@ -551,9 +558,17 @@ impl StructuredJobHandoffFailure {
             true,
         );
         if let Some(job) = self.public_job {
+            let (lifecycle, terminal, server_recovery_state) =
+                super::jobs::orthogonal_job_lifecycle_fields(
+                    &job.status,
+                    job.underlying_lifecycle.as_deref(),
+                );
             result.output["promoted_to_job"] = json!(true);
             result.output["job_id"] = json!(job.job_id);
             result.output["job_status"] = json!(job.status);
+            result.output["lifecycle"] = json!(lifecycle);
+            result.output["terminal"] = json!(terminal);
+            result.output["server_recovery_state"] = json!(server_recovery_state);
             result.output["activity"] = serde_json::Value::Null;
             result.output["continuation"] = super::jobs::observe_job_continuation(
                 &job.job_id,
@@ -611,9 +626,19 @@ pub(crate) async fn finalize_hidden_terminal_projection(
         budget.sync_wait_secs,
         true,
     );
+    let (lifecycle, terminal, server_recovery_state) =
+        super::jobs::orthogonal_job_lifecycle_fields(
+            &public_job.status,
+            public_job.underlying_lifecycle.as_deref(),
+        );
     result.output["promoted_to_job"] = serde_json::json!(true);
     result.output["job_id"] = serde_json::json!(public_job.job_id);
     result.output["job_status"] = serde_json::json!(public_job.status);
+    if let Some(lc) = lifecycle {
+        result.output["lifecycle"] = serde_json::json!(lc);
+    }
+    result.output["terminal"] = serde_json::json!(terminal);
+    result.output["server_recovery_state"] = serde_json::json!(server_recovery_state);
     result.output["activity"] =
         serde_json::to_value(&public_job.activity).unwrap_or(serde_json::Value::Null);
     if let Some(token) = public_job.observation_token.as_deref() {

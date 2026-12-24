@@ -4,8 +4,7 @@ Status: historical research and staged design record. The E1/E2a/E2b discussion
 below preserves why the experimental Server-hosted composition boundary was built;
 it is not the current callable allowlist or a pending-work queue. E2c subsequently
 extended the same mutation entry to guarded edit followed by structured validation.
-Use [the current experimental contract](../experiments/code-mode.md), backed by
-[`code_mode.rs`](../../src/tool_runtime/code_mode.rs), for admission, scopes and
+Use `src/tool_runtime/code_mode.rs` (removed in Phase 3) for admission, scopes and
 recovery. [MCP](../MCP.md#optional-workflow-tools-per-client) owns current Host
 exposure of optional Job/Agent continuation.
 
@@ -391,8 +390,7 @@ must remain separate because only the former are wholly service-owned.
 
 ## Historical staged implementation plan
 
-The concrete Direct-vs-Code-Mode capture/report protocol is documented in
-[`../experiments/agent-loop-baseline.md`](../experiments/agent-loop-baseline.md).
+The concrete Direct-vs-Code-Mode capture/report protocol is documented in historical agent-loop baseline notes.
 
 The original sequence used these stage names; E2c's subsequent implementation is
 summarized below and specified in the current experimental contract:
@@ -480,8 +478,7 @@ at most one guarded `edit_project_files` attempt, then `project_validate`,
 The outer envelope requires both `project:write` and `job:run`; source observation
 does not fabricate a current-source validation proof. The earlier E2b validator
 exclusion above is historical. See
-[E2c ordering and limitations](../experiments/code-mode.md#e2c-public-entry-and-ordering)
-and its [regressions](../../src/tool_runtime/tests/code_mode_e2c.rs).
+its regressions (`src/tool_runtime/tests/code_mode_e2c.rs`, removed in Phase 3).
 
 Generic process/shell composition, finer mutation locking and product/stability
 commitment remain separate evidence-driven directions. E3 is independent of E2c

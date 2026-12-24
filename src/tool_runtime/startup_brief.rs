@@ -97,15 +97,11 @@ pub(crate) fn builtin_coding_workflow_projection_with_policy(
     })
 }
 
-fn tool_strategy_projection(profile: CodingGuidanceProfile) -> Value {
-    let mut strategy = json!({
-        "profile": profile,
-        "guidance": tool_strategy_guidance(profile),
-    });
-    if profile == CodingGuidanceProfile::HostCodeMode {
-        strategy["host_orchestration"] = host_orchestration_catalog();
-    }
-    strategy
+fn tool_strategy_projection(_profile: CodingGuidanceProfile) -> Value {
+    json!({
+        "profile": CodingGuidanceProfile::Direct,
+        "guidance": tool_strategy_guidance(CodingGuidanceProfile::Direct),
+    })
 }
 
 fn host_orchestration_catalog() -> Value {
@@ -1082,18 +1078,9 @@ fn push_unique(values: &mut Vec<String>, value: &str) {
 }
 
 fn enforce_hard_size_limit(brief: &mut Value) {
-    // Reserve the same workflow allowance for either strategy. Otherwise a
-    // larger guidance projection could trim unrelated instructions/evidence.
     let workflow_budget = serialized_len(&builtin_coding_workflow_projection(
         CodingGuidanceProfile::Direct,
-    ))
-    .max(serialized_len(&builtin_coding_workflow_projection(
-        CodingGuidanceProfile::HostCodeMode,
-    )));
-    #[cfg(feature = "experimental-code-mode")]
-    let workflow_budget = workflow_budget.max(serialized_len(&builtin_coding_workflow_projection(
-        CodingGuidanceProfile::CodeMode,
-    )));
+    ));
     let max_bytes = STANDARD_STARTUP_HARD_MAX_BYTES
         .saturating_sub(workflow_budget.saturating_sub(serialized_len(&brief["workflow"])));
     if serialized_len(brief) <= max_bytes {
@@ -1334,7 +1321,7 @@ fn enforce_hard_size_limit(brief: &mut Value) {
     // not a tighter wire limit for smaller profiles. Synthetic or future
     // untrimmed fields may make that target unreachable after every canonical
     // degradable field is exhausted; in that case the real 30 KiB startup hard
-    // bound remains authoritative. HostCodeMode itself has max_bytes equal to
+    // bound remains authoritative. Direct guidance itself has max_bytes equal to
     // the hard bound because its workflow envelope establishes the allowance.
     debug_assert!(
         serialized_len(brief) <= STANDARD_STARTUP_HARD_MAX_BYTES,
@@ -2003,31 +1990,6 @@ mod tests {
         };
         let first = build(CodingGuidanceProfile::Direct);
         let second = build(CodingGuidanceProfile::Direct);
-        let host = build(CodingGuidanceProfile::HostCodeMode);
-        assert!(startup_brief_size(&host) <= STANDARD_STARTUP_HARD_MAX_BYTES);
-        let mut direct_facts = first.clone();
-        let mut host_facts = host.clone();
-        direct_facts.as_object_mut().unwrap().remove("workflow");
-        host_facts.as_object_mut().unwrap().remove("workflow");
-        assert_eq!(
-            direct_facts, host_facts,
-            "HostCodeMode guidance must not change which startup facts fit the byte budget"
-        );
-        #[cfg(feature = "experimental-code-mode")]
-        {
-            let composed = build(CodingGuidanceProfile::CodeMode);
-            assert_eq!(composed, build(CodingGuidanceProfile::CodeMode));
-            assert!(startup_brief_size(&composed) <= STANDARD_STARTUP_HARD_MAX_BYTES);
-            let mut direct_facts = first.clone();
-            let mut composed_facts = composed.clone();
-            direct_facts.as_object_mut().unwrap().remove("workflow");
-            composed_facts.as_object_mut().unwrap().remove("workflow");
-            assert_eq!(
-                direct_facts, composed_facts,
-                "profile must not change which startup facts fit the byte budget"
-            );
-            assert!(serde_json::to_vec(&json!({"success": true, "output": {"compact": true, "startup_brief": composed}, "error": Value::Null})).unwrap().len() < 32 * 1024);
-        }
         assert_eq!(first, second);
         let bytes = startup_brief_size(&first);
         eprintln!("worst_case_standard_startup_bytes={bytes}");

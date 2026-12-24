@@ -824,11 +824,7 @@ mod tests {
                 computer_session_availability: None,
                 computer_control_epoch: None,
                 tool_providers: provider_status(),
-                mcp_gateway_providers: Some(vec![crate::mcp_gateway::McpGatewayProvider {
-                    provider_id: "blender".to_string(),
-                    provider_instance_id: "blender-instance".to_string(),
-                    name: "Blender".to_string(),
-                }]),
+                mcp_gateway_providers: None,
             }
             .to_json()
             .unwrap()
@@ -870,11 +866,6 @@ mod tests {
             .unwrap();
         assert_eq!(call.selected_provider, "claude_code");
         assert_eq!(call.write_state.as_deref(), Some("confirmed"));
-        let view = registry.get_runner_view("ws-roundtrip").await.unwrap();
-        assert_eq!(
-            view.policy.unwrap().mcp_gateway_providers.unwrap()[0].provider_instance_id,
-            "blender-instance"
-        );
     }
 
     #[tokio::test]
@@ -1217,7 +1208,6 @@ mod tests {
                 },
                 "tester".to_string(),
                 None,
-                None,
             )
             .await
             .unwrap();
@@ -1440,7 +1430,6 @@ mod tests {
                     ..JobStartRequest::shell("ws-stale-disc".to_string(), "sleep 30".to_string())
                 },
                 "tester".to_string(),
-                None,
                 None,
             )
             .await

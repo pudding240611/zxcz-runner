@@ -15,23 +15,3 @@ pub struct RunnerAccess {
 }
 
 pub use webcodex_core::runner_job_receipt::RunnerAccessGroup;
-
-/// Opaque, stable, non-secret identity used only to partition detached Job
-/// idempotency. Root authentication policy decides how credentials map to this
-/// value; the registry never interprets credential kinds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DetachedInitiatorIdentity(String);
-
-impl DetachedInitiatorIdentity {
-    pub fn from_stable_principal(principal: String) -> Self {
-        Self(principal)
-    }
-
-    pub fn internal() -> Self {
-        Self("internal".to_string())
-    }
-
-    pub fn as_stable_principal(&self) -> &str {
-        &self.0
-    }
-}

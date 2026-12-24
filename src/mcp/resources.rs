@@ -1,4 +1,3 @@
-use super::app_registry::{self, MCP_UI_EXTENSION, MCP_UI_RESOURCE_MIME_TYPE};
 use super::protocol::request_client_capabilities;
 use super::response::{
     mcp_runtime_tool_result_fallback, mcp_stateless_result, rpc_error, rpc_error_with_data,
@@ -20,6 +19,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
+pub(super) const MCP_UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
+pub(super) const MCP_UI_RESOURCE_MIME_TYPE: &str = "text/html;profile=mcp-app";
 pub(super) const MCP_ARTIFACT_EXPORT_URI_PREFIX: &str = "webcodex-artifact://export/";
 pub(super) const MCP_ARTIFACT_EXPORT_ID_PREFIX: &str = "wc_export_";
 pub(super) const MCP_SNAPSHOT_RESOURCE_URI_PREFIX: &str = "webcodex-snapshot://view/";
@@ -1314,15 +1315,11 @@ pub(super) fn resource_read_bypasses_runtime_read(params: &Value) -> bool {
 }
 
 pub(super) fn handle_list(
-    runtime: &ToolRuntime,
+    _runtime: &ToolRuntime,
     id: Option<Value>,
-    app_enabled: bool,
+    _app_enabled: bool,
 ) -> McpOutcome {
-    let result = if app_enabled {
-        app_registry::resources_list(super::app_public_origin(runtime).as_deref())
-    } else {
-        json!({ "resources": [] })
-    };
+    let result = json!({ "resources": [] });
     McpOutcome::Ok(rpc_result(id, mcp_stateless_result(result, true)))
 }
 
@@ -1340,7 +1337,7 @@ pub(super) async fn handle_read(
     params: Value,
     id: Option<Value>,
     auth: Option<&AuthContext>,
-    apps_enabled: bool,
+    _apps_enabled: bool,
 ) -> McpOutcome {
     let Some(uri) = params.get("uri").and_then(Value::as_str) else {
         return McpOutcome::BadRequest(rpc_error(id, -32602, "Invalid params: uri is required"));
@@ -1411,27 +1408,9 @@ pub(super) async fn handle_read(
         return McpOutcome::Ok(rpc_result(id, mcp_stateless_result(result, true)));
     }
 
-    // Artifact/snapshot resources above remain available independently. The
-    // global switch controls only optional static MCP App presentation.
-    if !apps_enabled {
-        return McpOutcome::BadRequest(rpc_error(
-            id,
-            -32602,
-            "MCP App resources are disabled by Server configuration",
-        ));
-    }
-
-    // Tool descriptors advertise the App resource independently of whether a
-    // later resource fetch repeats UI client-capability metadata.
-    let Some(app) = app_registry::for_uri(uri) else {
-        return resource_not_found(id, uri);
-    };
-    let mut result =
-        mcp_stateless_result(app.read(super::app_public_origin(runtime).as_deref()), true);
-    if let Some(ttl_ms) = app.cache_ttl_ms {
-        result["ttlMs"] = Value::from(ttl_ms);
-    }
-    McpOutcome::Ok(rpc_result(id, result))
+    // Bundled MCP HTML Apps have been removed; any non-artifact/snapshot/reference
+    // URI (including ui://webcodex/*) returns standard resource-not-found.
+    resource_not_found(id, uri)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

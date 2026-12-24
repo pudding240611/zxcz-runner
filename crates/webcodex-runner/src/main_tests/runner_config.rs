@@ -169,8 +169,6 @@ client_id = "oe"
         auto_transport_plan(&cfg),
         vec![TRANSPORT_WEBSOCKET, TRANSPORT_POLLING]
     );
-    assert_eq!(cfg.mcp_gateway.request_timeout_secs, 30);
-    assert!(cfg.mcp_gateway.providers.is_empty());
 }
 
 #[test]
@@ -549,43 +547,7 @@ fn runner_cli_explicit_config_path_remains_exact() {
             config_path: PathBuf::from("/tmp/agent.toml"),
             once: true,
             stop_on_stdin_eof: false,
-            computer_session_dir: None,
         }
-    );
-}
-
-#[test]
-fn computer_session_cli_modes_are_explicit_and_do_not_need_runner_config() {
-    let _guard = test_env_lock();
-    assert_eq!(
-        parse_runner_args([
-            "--computer-session-helper",
-            "--session-state-dir",
-            "/tmp/computer-session"
-        ])
-        .unwrap(),
-        RunnerCliAction::ComputerSessionHelper {
-            session_state_dir: PathBuf::from("/tmp/computer-session")
-        }
-    );
-    assert_eq!(
-        parse_runner_args([
-            "--config",
-            "/tmp/runner.toml",
-            "--computer-session-dir",
-            "/tmp/computer-session"
-        ])
-        .unwrap(),
-        RunnerCliAction::Run {
-            server_url: None,
-            config_path: PathBuf::from("/tmp/runner.toml"),
-            once: false,
-            stop_on_stdin_eof: false,
-            computer_session_dir: Some(PathBuf::from("/tmp/computer-session")),
-        }
-    );
-    assert!(
-        parse_runner_args(["--computer-session-helper", "--config", "/tmp/runner.toml"]).is_err()
     );
 }
 
@@ -601,7 +563,6 @@ fn runner_parent_liveness_is_explicit_opt_in() {
             config_path: PathBuf::from("/tmp/runner.toml"),
             once: false,
             stop_on_stdin_eof: true,
-            computer_session_dir: None,
         }
     );
 }
@@ -619,7 +580,6 @@ fn runner_cli_config_env_uses_only_canonical_name() {
                     config_path: PathBuf::from("/tmp/runner.toml"),
                     once: false,
                     stop_on_stdin_eof: false,
-                    computer_session_dir: None,
                 }
             );
         });
@@ -663,7 +623,6 @@ fn runner_cli_profile_derives_default_config_path() {
             config_path: client_profile_runner_config("special").unwrap(),
             once: false,
             stop_on_stdin_eof: false,
-            computer_session_dir: None,
         }
     );
 }
@@ -680,7 +639,6 @@ fn runner_cli_explicit_config_overrides_profile() {
             config_path: PathBuf::from("/tmp/agent.toml"),
             once: false,
             stop_on_stdin_eof: false,
-            computer_session_dir: None,
         }
     );
 }
@@ -784,73 +742,6 @@ allowed_roots = ["."]
 
     let cfg = load_config(&path).unwrap();
     assert_eq!(cfg.shell, ShellConfig::default());
-    assert_eq!(cfg.shell.max_persistent_shells, 8);
-    assert_eq!(cfg.shell.persistent_shell_idle_timeout_secs, 30 * 60);
-}
-
-#[test]
-fn runner_config_persistent_shell_limits_are_validated() {
-    let mut shell = ShellConfig {
-        max_persistent_shells: 0,
-        ..Default::default()
-    };
-    assert!(validate_shell_config(&shell)
-        .unwrap_err()
-        .contains("max_persistent_shells"));
-
-    shell.max_persistent_shells = 65;
-    assert!(validate_shell_config(&shell)
-        .unwrap_err()
-        .contains("max_persistent_shells"));
-
-    shell.max_persistent_shells = 8;
-    shell.persistent_shell_idle_timeout_secs = 0;
-    assert!(validate_shell_config(&shell)
-        .unwrap_err()
-        .contains("persistent_shell_idle_timeout_secs"));
-
-    shell.persistent_shell_idle_timeout_secs = 86_401;
-    assert!(validate_shell_config(&shell)
-        .unwrap_err()
-        .contains("persistent_shell_idle_timeout_secs"));
-}
-
-#[test]
-fn runner_config_loads_named_ssh_resources_without_authentication_material() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("agent.toml");
-    std::fs::write(
-        &path,
-        r#"
-server_url = "http://127.0.0.1:8000"
-token = "test-token"
-client_id = "agent-1"
-project_registry_dir = "project-registry"
-
-[policy]
-allowed_roots = ["."]
-
-[ssh.resources.tmp]
-host = "tmp"
-default_cwd = "/opt/webcodex-edge"
-
-[ssh.resources.no_default]
-host = "ops-alias"
-"#,
-    )
-    .unwrap();
-
-    let cfg = load_config(&path).unwrap();
-    let tmp = cfg.ssh.resources.get("tmp").unwrap();
-    assert_eq!(tmp.host, "tmp");
-    assert_eq!(tmp.default_cwd.as_deref(), Some("/opt/webcodex-edge"));
-    assert_eq!(
-        cfg.ssh
-            .resources
-            .get("no_default")
-            .and_then(|resource| resource.default_cwd.as_deref()),
-        None
-    );
 }
 
 #[test]
@@ -1208,167 +1099,4 @@ fn polling_dispatch_and_job_execution_concurrency_have_independent_contracts() {
     // Polling capacity remains independent of the Job default: it bounds
     // ordinary request admission while max_concurrent_jobs is a configured,
     // queue-aware JobManager limit advertised by Runner registration.
-}
-
-fn mcp_test_toml_path(path: &std::path::Path) -> String {
-    serde_json::to_string(path.to_string_lossy().as_ref()).unwrap()
-}
-
-#[test]
-fn runner_config_accepts_static_literal_mcp_gateway_provider() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("agent.toml");
-    let executable = mcp_test_toml_path(&std::env::current_exe().unwrap());
-    let cwd_value = tmp.path().to_string_lossy().into_owned();
-    let cwd = serde_json::to_string(&cwd_value).unwrap();
-    std::fs::write(
-        &path,
-        format!(
-            r#"
-server_url = "http://127.0.0.1:8000"
-token = "t"
-client_id = "oe"
-project_registry_dir = "project-registry"
-
-[policy]
-allowed_roots = ["."]
-
-[mcp]
-request_timeout_secs = 7
-
-[[mcp.providers]]
-id = "local-tools"
-name = "Local tools"
-executable = {executable}
-args = ["--stdio", "$HOME", "$(id)"]
-cwd = {cwd}
-env_from_env = {{ GITHUB_TOKEN = "GITHUB_TOKEN", HOME = "HOME" }}
-timeout_secs = 5
-"#
-        ),
-    )
-    .unwrap();
-
-    let config = load_config(&path).unwrap();
-    assert_eq!(config.mcp_gateway.request_timeout_secs, 7);
-    assert_eq!(config.mcp_gateway.providers.len(), 1);
-    assert_eq!(config.mcp_gateway.providers[0].timeout_secs, Some(5));
-    assert_eq!(
-        config.mcp_gateway.providers[0].args,
-        ["--stdio", "$HOME", "$(id)"]
-    );
-    assert_eq!(
-        config.mcp_gateway.providers[0].cwd.as_deref(),
-        Some(cwd_value.as_str())
-    );
-    assert_eq!(
-        config.mcp_gateway.providers[0]
-            .env_from_env
-            .get("GITHUB_TOKEN")
-            .map(String::as_str),
-        Some("GITHUB_TOKEN")
-    );
-}
-
-#[test]
-fn runner_config_mcp_gateway_provider_timeout_defaults_to_gateway_timeout() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("agent.toml");
-    let executable = mcp_test_toml_path(&std::env::current_exe().unwrap());
-    std::fs::write(
-        &path,
-        format!(
-            r#"
-server_url = "http://127.0.0.1:8000"
-token = "t"
-client_id = "oe"
-project_registry_dir = "project-registry"
-
-[policy]
-allowed_roots = ["."]
-
-[mcp]
-request_timeout_secs = 11
-
-[[mcp.providers]]
-id = "inherits"
-name = "Inherits"
-executable = {executable}
-"#
-        ),
-    )
-    .unwrap();
-
-    let config = load_config(&path).unwrap();
-    assert_eq!(config.mcp_gateway.request_timeout_secs, 11);
-    assert_eq!(config.mcp_gateway.providers[0].timeout_secs, None);
-}
-
-#[test]
-fn runner_config_rejects_unsafe_or_ambiguous_mcp_gateway_identity() {
-    let executable = mcp_test_toml_path(&std::env::current_exe().unwrap());
-    for (providers, expected) in [
-        (
-            r#"
-[[mcp.providers]]
-id = "local"
-name = "Local"
-executable = "relative-mcp"
-"#
-            .to_string(),
-            "executable must be an absolute path",
-        ),
-        (
-            format!(
-                r#"
-[[mcp.providers]]
-id = "bad-timeout"
-name = "Bad timeout"
-executable = {executable}
-timeout_secs = 121
-"#
-            ),
-            "timeout_secs must be between 1 and 120",
-        ),
-        (
-            format!(
-                r#"
-[[mcp.providers]]
-id = "duplicate"
-name = "First"
-executable = {executable}
-
-[[mcp.providers]]
-id = "duplicate"
-name = "Second"
-executable = {executable}
-"#
-            ),
-            "provider ids must be unique",
-        ),
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("agent.toml");
-        std::fs::write(
-            &path,
-            format!(
-                r#"
-server_url = "http://127.0.0.1:8000"
-token = "t"
-client_id = "oe"
-project_registry_dir = "project-registry"
-
-[policy]
-allowed_roots = ["."]
-
-[mcp]
-request_timeout_secs = 30
-{providers}
-"#
-            ),
-        )
-        .unwrap();
-        let error = load_config(&path).unwrap_err();
-        assert!(error.contains(expected), "{error}");
-    }
 }

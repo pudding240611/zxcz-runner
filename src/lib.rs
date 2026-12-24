@@ -21,9 +21,7 @@ mod audit_http;
 mod auth;
 mod client_window;
 mod config;
-mod project_quality_policy;
 
-mod console_web;
 mod db;
 pub(crate) use webcodex_core::job_observation;
 mod job_receipts;
@@ -32,7 +30,6 @@ mod json_digest;
 mod json_measurement;
 mod management_http;
 mod mcp;
-mod mcp_gateway;
 mod mcp_host;
 mod model_surface;
 mod model_workflow;
@@ -45,7 +42,6 @@ pub use cloudflare_host::run_cloudflare_tunnel_with_stop;
 pub use project_entry::cloudflare_transport::prepare_user_cloudflare_component;
 
 mod pairing_http;
-mod plugin_gateway;
 mod project_entry;
 mod projects;
 mod route_metadata;
@@ -54,7 +50,6 @@ mod runner_quic;
 mod runner_session;
 mod runner_tokens_http;
 mod runner_ws;
-mod runtime_console_http;
 mod runtime_http;
 mod upgrade_http;
 mod upgrade_maintenance_store;
@@ -62,7 +57,6 @@ pub(crate) use webcodex_store::ServerInstanceGuard;
 mod server_listener;
 mod server_shutdown;
 mod server_tunnels;
-mod ssh_resource_gateway;
 mod startup;
 #[cfg(test)]
 mod test_support;
@@ -80,8 +74,6 @@ pub(crate) use webcodex_core::{
 };
 pub(crate) use webcodex_runner_config as runner_config;
 pub(crate) use webcodex_workspace::project_overview;
-#[cfg(all(test, feature = "workspace-checkpoints"))]
-pub(crate) use webcodex_workspace::workspace_checkpoint;
 
 pub(crate) use auth::{get_db, json_error, AuthMiddleware};
 pub(crate) use config::load_startup_env_files;
@@ -294,16 +286,11 @@ pub async fn run_server_with_shutdown(
         .with_timing_overrides(mcp_host_timing);
     let model_workflow_policy =
         model_workflow::ModelWorkflowPolicy::from_env().map_err(std::io::Error::other)?;
-    let project_quality_policies = project_quality_policy::ProjectQualityPolicies::from_env()
-        .map_err(std::io::Error::other)?;
 
     let (acceptor, listener_mode, listener_addr) = server_listener::server_acceptor(&config.addr)
         .await
         .map_err(std::io::Error::other)?;
     let mut tunnels = server_tunnels::TunnelSupervisor::from_env(listener_addr)?;
-    let console_asset_source = Arc::new(
-        console_web::ConsoleAssetSource::from_env(&config.addr).map_err(std::io::Error::other)?,
-    );
     if auth::shared_key_enabled() && auth::shared_key_requires_remote_opt_in(&config) {
         if auth::shared_key_remote_enabled() {
             tracing::warn!(
@@ -334,10 +321,6 @@ explicitly allow remote shared-key auth."
         listener_addr,
         listener_mode
     );
-    tracing::info!("Console assets: {}", console_asset_source.mode_label());
-    if let Some(directory) = console_asset_source.directory() {
-        tracing::info!("Console assets directory: {}", directory.display());
-    }
     std::fs::create_dir_all(&config.data_dir)?;
     let db = Database::open(&config.db_path())?;
     let server_instance_guard = ServerInstanceGuard::acquire(&db)?;
@@ -389,25 +372,16 @@ explicitly allow remote shared-key auth."
     runtime_info.tunnels = tunnels.status();
     runtime_info.mcp_tool_exposure = mcp_tool_exposure;
     let runtime_info = Arc::new(runtime_info);
-    let runtime_state_dir = config.runtime_state_dir();
     let mut tool_runtime_builder =
         tool_runtime::ToolRuntime::new(runner_registry.clone(), runtime_info.clone())
             .with_mcp_host_policy(mcp_host_policy)
             .with_model_workflow_policy(model_workflow_policy)
-            .with_project_quality_policies(project_quality_policies)
             .with_window_activity_database(db.clone())
             .with_memory_database(db.clone())
             .with_project_reference_database(db.clone())
             .with_communication_database(db.clone())
             .with_job_terminal_attention(db.clone(), job_terminal_continuations)
-            .with_session_database(config.db_path(), &config.session_ledger_path())?
-            .with_persistent_coding_agent_observation_state(&runtime_state_dir)
-            .map_err(std::io::Error::other)?;
-    #[cfg(feature = "workspace-checkpoints")]
-    {
-        tool_runtime_builder =
-            tool_runtime_builder.with_checkpoint_state_dir(runtime_state_dir.clone());
-    }
+            .with_session_database(config.db_path(), &config.session_ledger_path())?;
     if let Some(activity_store) = db::WorkspaceActivityStore::from_env(db.clone()) {
         tool_runtime_builder =
             tool_runtime_builder.with_activity_recorder(Arc::new(activity_store));
@@ -483,7 +457,6 @@ explicitly allow remote shared-key auth."
             Router::with_path(route_metadata::api_path(RouteId::CloudflareControl))
                 .post(cloudflare_ingress::cloudflare_control_handler),
         )
-        .push(runtime_console_http::routes())
         .push(admin_http::routes())
         .push(
             Router::with_path(route_metadata::api_path(RouteId::ToolsList))
@@ -630,42 +603,6 @@ explicitly allow remote shared-key auth."
 
     let health_router = Router::with_path(route_metadata::root_path(RouteId::Healthz)).get(healthz);
 
-    let runtime_root = RouteId::RuntimeWebRoot;
-    let runtime_console_router = Router::with_path(route_metadata::root_path(runtime_root))
-        .get(console_web::runtime_html)
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                runtime_root,
-                RouteId::RuntimeWebAppJs,
-            ))
-            .get(console_web::runtime_app_js),
-        )
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                runtime_root,
-                RouteId::RuntimeWebStylesCss,
-            ))
-            .get(console_web::runtime_styles_css),
-        );
-
-    let admin_root = RouteId::AdminWebRoot;
-    let admin_router = Router::with_path(route_metadata::root_path(admin_root))
-        .get(console_web::admin_html)
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                admin_root,
-                RouteId::AdminWebAppJs,
-            ))
-            .get(console_web::admin_app_js),
-        )
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                admin_root,
-                RouteId::AdminWebStylesCss,
-            ))
-            .get(console_web::admin_styles_css),
-        );
-
     let mut router = Router::new()
         .hoop(server_shutdown::DrainAdmission::new(
             shutdown_coordinator.clone(),
@@ -687,12 +624,9 @@ explicitly allow remote shared-key auth."
         .hoop(affix_state::inject(tool_runtime.clone()))
         .hoop(affix_state::inject(cloudflare_control))
         .hoop(affix_state::inject(project_auth.clone()))
-        .hoop(affix_state::inject(console_asset_source))
         .hoop(cors.into_handler())
         .push(api_router)
         .push(health_router)
-        .push(runtime_console_router)
-        .push(admin_router)
         // Public OAuth endpoints enforce their own registration and client authentication policies.
         .push(
             Router::with_path(route_metadata::root_path(RouteId::OAuthRegister))
@@ -795,7 +729,6 @@ explicitly allow remote shared-key auth."
     );
     tracing::info!("Health: {}/healthz", base);
 
-    tracing::info!("Runtime console: {}/runtime", base);
     tracing::info!("Runtime status: {}/api/runtime/status", base);
     tracing::info!("Runner WebSocket: {}/api/agents/ws", base);
     tracing::info!("Runner polling (fallback): {}/api/shell/agent/poll", base);

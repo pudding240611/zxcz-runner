@@ -67,10 +67,6 @@ use webcodex_runner_config::{
     TRANSPORT_AUTO, TRANSPORT_POLLING, TRANSPORT_QUIC, TRANSPORT_WEBSOCKET,
 };
 
-#[cfg(test)]
-use webcodex_runner::SshConfig;
-use webcodex_runner::SshConnectionPool;
-
 use crate::webcodex_runner::file_dispatch::*;
 use crate::webcodex_runner::transport::http_client::*;
 use crate::webcodex_runner::transport::poll_dispatch::*;
@@ -143,63 +139,31 @@ fn test_config(project_registry_dir: PathBuf) -> RunnerConfig {
         shell: ShellConfig::default(),
         skills: crate::webcodex_runner::config::SkillsConfig::default(),
         instructions: crate::webcodex_runner::config::InstructionsConfig::default(),
-        ssh: SshConfig::default(),
         transport: None,
         websocket_connect_timeout_secs: default_websocket_connect_timeout_secs(),
         quic: None,
-        tool_providers: Default::default(),
-        mcp_gateway: Default::default(),
-        plugins: Default::default(),
-        acp: Default::default(),
     }
 }
 
 #[test]
-fn detached_process_capability_matches_supported_native_backends() {
+fn retired_phase3_capabilities_are_advertised_false() {
     let capabilities = runner_register_capabilities(&test_config(PathBuf::new()));
-    assert_eq!(
-        capabilities.detached_process_jobs,
-        cfg!(any(target_os = "linux", target_os = "macos", windows))
-    );
-}
-
-#[test]
-fn project_format_capability_matches_supported_native_backends() {
-    let capabilities = runner_register_capabilities(&test_config(PathBuf::new()));
-    assert_eq!(
-        capabilities.project_format_v1,
-        cfg!(any(target_os = "linux", target_os = "macos", windows))
-    );
-    assert_eq!(
-        capabilities.project_format_go_v1,
-        capabilities.project_format_v1
-    );
+    assert!(!capabilities.detached_process_jobs);
+    assert!(!capabilities.project_format_v1);
+    assert!(!capabilities.project_format_go_v1);
+    assert!(!capabilities.browser_user_handoff);
+    assert!(!capabilities.computer_pointer_control);
+    assert!(!capabilities.lsp_read_only_navigation);
+    assert!(!capabilities.persistent_shell);
+    assert!(!capabilities.ssh_shell);
+    assert!(!capabilities.native_tool_plugins);
+    assert!(!capabilities.coding_agent_runs);
 }
 
 #[test]
 fn runner_config_control_capability_is_platform_neutral() {
     let capabilities = runner_register_capabilities(&test_config(PathBuf::new()));
     assert!(capabilities.runner_config_control);
-}
-
-#[test]
-fn browser_user_handoff_capability_requires_owned_browser_and_exact_native_surface() {
-    let capabilities = runner_register_capabilities(&test_config(PathBuf::new()));
-    if !cfg!(any(target_os = "macos", windows))
-        || !capabilities.browser_managed_profile
-        || !capabilities.browser_surface_handoff
-    {
-        assert!(!capabilities.browser_user_handoff);
-    }
-}
-
-#[test]
-fn pointer_capability_matches_supported_native_backends() {
-    let capabilities = runner_register_capabilities(&test_config(PathBuf::new()));
-    assert_eq!(
-        capabilities.computer_pointer_control,
-        cfg!(any(target_os = "macos", windows))
-    );
 }
 
 fn runtime_config(cfg: &RunnerConfig) -> Arc<ReloadableRunnerConfig> {
@@ -254,8 +218,6 @@ mod runner_sink;
 mod shell_config;
 #[path = "main_tests/shell_job_execution.rs"]
 mod shell_job_execution;
-#[path = "main_tests/shell_job_tree.rs"]
-mod shell_job_tree;
 #[path = "main_tests/shell_profiles.rs"]
 mod shell_profiles;
 #[path = "main_tests/structured_delete.rs"]
@@ -263,8 +225,6 @@ mod structured_delete;
 #[cfg(unix)]
 #[path = "main_tests/structured_write_paths.rs"]
 mod structured_write_paths;
-#[path = "main_tests/workspace_checkpoints.rs"]
-mod workspace_checkpoints;
 #[path = "main_tests/write_project_file.rs"]
 mod write_project_file;
 
@@ -678,64 +638,6 @@ fn assert_descendant_reaped(pid_file: &Path) {
     cleanup.disarm();
 }
 
-// ---------------------------------------------------------------------------
-// Stage 2F: shell.rs ManagedChild lifecycle coverage.
-//
-// The shell execution path owns its process tree through ManagedChild (a
-// private process group on Unix, a kill-on-close Job Object on Windows). These
-// tests drive the cross-platform `validation_tree_helper` fixture through the
-// real configured shell (`sh -c` on Unix, PowerShell on Windows) and probe
-// descendant pids with a platform-native liveness probe — never with
-// taskkill / Stop-Process / wmic / `ps` and never through shell quoting of
-// process listings.
-// ---------------------------------------------------------------------------
-
-/// Compiled copy of the `validation_tree_helper` fixture, kept alive for the
-/// whole test process so its binary path never disappears under a running
-/// descendant (same pattern as the validation lifecycle tests).
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-struct ShellTreeHelper {
-    _temp: tempfile::TempDir,
-    path: PathBuf,
-}
-
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-static SHELL_TREE_HELPER: std::sync::OnceLock<std::sync::Arc<ShellTreeHelper>> =
-    std::sync::OnceLock::new();
-
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-fn shell_tree_helper() -> PathBuf {
-    SHELL_TREE_HELPER
-        .get_or_init(|| {
-            let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("src/webcodex_runner/validation/validation_tree_helper.rs");
-            let temp = executable_tempdir();
-            let output = temp
-                .path()
-                .join(format!("shell-tree-helper{}", std::env::consts::EXE_SUFFIX));
-            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-            let result = std::process::Command::new(rustc)
-                .arg("--edition=2021")
-                .arg("--crate-name=webcodex_shell_tree_helper")
-                .arg(&source)
-                .arg("-o")
-                .arg(&output)
-                .output()
-                .expect("run rustc for shell tree helper");
-            assert!(
-                result.status.success(),
-                "shell tree helper compilation failed: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            std::sync::Arc::new(ShellTreeHelper {
-                _temp: temp,
-                path: output,
-            })
-        })
-        .path
-        .clone()
-}
-
 /// Single-quote `value` for the platform test shell. Windows uses PowerShell
 /// ('' escapes an embedded quote); Unix uses POSIX sh ('\'' escapes one).
 #[cfg(windows)]
@@ -748,54 +650,12 @@ fn shell_tree_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Build the shell command line that runs the fixture helper with `args`.
-///
-/// Windows drives the helper through PowerShell with single-quoted paths (no
-/// cmd.exe quote-parsing pitfalls) and appends `exit $LASTEXITCODE` so the
-/// helper's exit status becomes the shell's exit status. Unix uses the POSIX
-/// shell directly.
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-fn shell_tree_command(helper: &Path, args: &[String]) -> String {
-    let mut parts: Vec<String> = vec![shell_tree_quote(&helper.to_string_lossy())];
-    parts.extend(args.iter().map(|arg| shell_tree_quote(arg)));
-    let joined = parts.join(" ");
-    #[cfg(windows)]
-    {
-        format!("& {joined}; exit $LASTEXITCODE")
-    }
-    #[cfg(not(windows))]
-    {
-        joined
-    }
-}
-
-/// Test shell that can actually run on this platform: PowerShell on Windows
-/// (cmd.exe quote parsing and missing `sleep` make POSIX-style commands
-/// unusable), the default `sh -c` on Unix.
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
 #[cfg(windows)]
 fn shell_tree_test_shell() -> ShellConfig {
     ShellConfig {
         program: "powershell.exe".to_string(),
         args: vec!["-NoProfile".to_string(), "-Command".to_string()],
         ..ShellConfig::default()
-    }
-}
-
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-#[cfg(not(windows))]
-fn shell_tree_test_shell() -> ShellConfig {
-    ShellConfig::default()
-}
-
-/// Shell timeout used by the tree tests: Windows needs headroom for
-/// PowerShell startup, Unix shells start instantly.
-#[cfg(feature = "runner-real-process-tests")]
-fn shell_tree_test_timeout_secs() -> u64 {
-    if cfg!(windows) {
-        5
-    } else {
-        1
     }
 }
 
@@ -862,69 +722,6 @@ fn wait_until_process_dead(pid: u32, timeout: Duration, tag: &str) -> bool {
             return false;
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Parse `KEY=<pid>` from a marker file written by the fixture helper.
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-fn read_marker_pid(marker: &Path, key: &str) -> u32 {
-    let text = std::fs::read_to_string(marker).expect("read pid marker");
-    text.lines()
-        .find_map(|line| {
-            line.strip_prefix(key)
-                .and_then(|rest| rest.strip_prefix('='))
-                .and_then(|value| value.trim().parse().ok())
-        })
-        .unwrap_or_else(|| panic!("marker {marker:?} missing {key}: {text}"))
-}
-
-/// Marker paths and the keepalive command for the two-argument
-/// `spawn-descendant-keepalive` / `spawn-descendant` fixtures.
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-struct ShellTreeMarkers {
-    parent: PathBuf,
-    alive: PathBuf,
-}
-
-#[cfg(any(windows, feature = "runner-real-process-tests"))]
-impl ShellTreeMarkers {
-    fn in_dir(tmp: &std::path::Path, tag: &str) -> Self {
-        Self {
-            parent: tmp.join(format!("{tag}-parent.txt")),
-            alive: tmp.join(format!("{tag}-alive.txt")),
-        }
-    }
-
-    fn keepalive_command(&self, helper: &Path) -> String {
-        shell_tree_command(
-            helper,
-            &[
-                "spawn-descendant-keepalive".to_string(),
-                self.parent.to_string_lossy().into_owned(),
-                self.alive.to_string_lossy().into_owned(),
-                "120".to_string(),
-            ],
-        )
-    }
-
-    /// Both pids must be dead after cancellation; `PARENT_PID` and
-    /// `DESCENDANT_PID` are both written to the parent marker.
-    #[cfg(any(windows, feature = "runner-real-process-tests"))]
-    fn assert_tree_dead(&self, tag: &str) {
-        let parent = read_marker_pid(&self.parent, "PARENT_PID");
-        let descendant = read_marker_pid(&self.parent, "DESCENDANT_PID");
-        assert!(
-            wait_until_process_dead(parent, Duration::from_secs(10), &format!("{tag}-parent")),
-            "tree parent {parent} survived {tag}"
-        );
-        assert!(
-            wait_until_process_dead(
-                descendant,
-                Duration::from_secs(10),
-                &format!("{tag}-descendant")
-            ),
-            "tree descendant {descendant} survived {tag}"
-        );
     }
 }
 

@@ -35,7 +35,6 @@ fn from_tool_name_parses_unit_tools_with_empty_object() {
     assert!(matches!(call, ToolCall::ListTools { .. }));
 }
 
-#[cfg(not(feature = "experimental-code-mode"))]
 #[test]
 fn code_mode_exec_is_not_a_tool_call_without_feature() {
     let error = ToolCall::from_tool_name(
@@ -58,7 +57,6 @@ fn code_mode_exec_is_not_a_tool_call_without_feature() {
         .any(|spec| spec.name == "execute_code_mode"));
 }
 
-#[cfg(not(feature = "experimental-code-mode"))]
 #[test]
 fn code_mode_exec_effectful_is_not_a_tool_call_without_feature() {
     let error = ToolCall::from_tool_name(
@@ -81,7 +79,6 @@ fn code_mode_exec_effectful_is_not_a_tool_call_without_feature() {
         .any(|spec| spec.name == "execute_effectful_code_mode"));
 }
 
-#[cfg(not(feature = "experimental-code-mode"))]
 #[test]
 fn code_mode_exec_mutating_is_not_a_tool_call_without_feature() {
     let error = ToolCall::from_tool_name(
@@ -502,51 +499,6 @@ fn runner_config_tools_parse_closed_contracts_and_keep_governance_split() {
 }
 
 #[test]
-fn ssh_resource_parses_as_canonical_gateway_with_closed_action_vocabulary() {
-    let list = ToolCall::from_tool_name(
-        "manage_ssh_resource",
-        json!({"action": "list", "runner": "special"}),
-    )
-    .unwrap();
-    assert!(matches!(
-        list,
-        ToolCall::SshResource(SshResourceToolCall {
-            ref action,
-            runner: Some(ref runner),
-            ..
-        }) if action == "list" && runner == "special"
-    ));
-
-    let register = ToolCall::from_tool_name(
-        "manage_ssh_resource",
-        json!({
-            "action": "register",
-            "binding": "wc_sbind_ASNFZ4mrze8BI0VniavN7w",
-            "name": "spe",
-            "target": "root@spe",
-            "default_cwd": "/root/git"
-        }),
-    )
-    .unwrap();
-    assert!(matches!(
-        register,
-        ToolCall::SshResource(SshResourceToolCall {
-            ref action,
-            name: Some(ref name),
-            target: Some(ref target),
-            ..
-        }) if action == "register" && name == "spe" && target == "root@spe"
-    ));
-
-    for invalid in [
-        json!({"action": "probe", "runner": "special"}),
-        json!({"action": "list", "runner": "special", "unknown": true}),
-    ] {
-        assert!(ToolCall::from_tool_name("manage_ssh_resource", invalid).is_err());
-    }
-}
-
-#[test]
 fn list_agents_live_ingress_is_rejected_without_second_definition() {
     let error = ToolCall::from_tool_name(
         "list_agents",
@@ -601,122 +553,10 @@ fn from_tool_name_parses_bounded_list_tools_options() {
 }
 
 #[test]
-fn call_hierarchy_parser_preserves_default_and_oversized_positive_limit_for_runtime_normalization()
-{
-    let omitted = ToolCall::from_tool_name(
-        "read_call_hierarchy",
-        json!({
-            "project": "agent:test:demo",
-            "path": "src/main.rs",
-            "line": 1,
-            "column": 1
-        }),
-    )
-    .unwrap();
-    assert!(matches!(
-        omitted,
-        ToolCall::CallHierarchy {
-            direction: webcodex_core::lsp_bridge::CallHierarchyDirection::Both,
-            depth: 1,
-            limit: 50,
-            ..
-        }
-    ));
-
-    let oversized = ToolCall::from_tool_name(
-        "read_call_hierarchy",
-        json!({
-            "project": "agent:test:demo",
-            "path": "src/main.rs",
-            "line": 1,
-            "column": 1,
-            "limit": 500
-        }),
-    )
-    .unwrap();
-    assert!(matches!(
-        oversized,
-        ToolCall::CallHierarchy { limit: 500, .. }
-    ));
-}
-
-#[test]
-fn cargo_test_lib_false_canonicalizes_to_omission_and_true_is_preserved() {
-    for arguments in [
-        json!({"project": "demo"}),
-        json!({"project": "demo", "lib": false}),
-    ] {
-        let call = ToolCall::from_tool_name("cargo_test", arguments).unwrap();
-        assert!(matches!(call, ToolCall::CargoTest { lib: None, .. }));
-    }
-
-    let call =
-        ToolCall::from_tool_name("cargo_test", json!({"project": "demo", "lib": true})).unwrap();
-    assert!(matches!(
-        call,
-        ToolCall::CargoTest {
-            lib: Some(true),
-            ..
-        }
-    ));
-}
-
-#[test]
-fn cargo_check_package_selectors_canonicalize_to_one_internal_shape() {
-    let single = ToolCall::from_tool_name(
-        "cargo_check",
-        json!({"project": "demo", "package": " package-b "}),
-    )
-    .unwrap();
-    assert!(matches!(
-        single,
-        ToolCall::CargoCheck {
-            package: None,
-            packages: Some(ref packages),
-            ..
-        } if packages == &["package-b"]
-    ));
-
-    let multiple = ToolCall::from_tool_name(
-        "cargo_check",
-        json!({
-            "project": "demo",
-            "packages": ["package-c", " package-a ", "package-c", "package-b"]
-        }),
-    )
-    .unwrap();
-    assert!(matches!(
-        multiple,
-        ToolCall::CargoCheck {
-            package: None,
-            packages: Some(ref packages),
-            ..
-        } if packages == &["package-a", "package-b", "package-c"]
-    ));
-
-    for invalid in [
-        json!({"project": "demo", "package": "package-a", "packages": ["package-b"]}),
-        json!({"project": "demo", "packages": []}),
-        json!({"project": "demo", "packages": ["   "]}),
-    ] {
-        let error = ToolCall::from_tool_name("cargo_check", invalid)
-            .expect_err("invalid package selector must fail closed");
-        assert!(error.contains("package"), "{error}");
-    }
-
-    let error = ToolCall::from_tool_name("cargo_check", json!({"project": "demo", "packages": []}))
-        .expect_err("empty package selection must fail closed");
-    assert_eq!(
-        error,
-        "invalid arguments for tool 'cargo_check': packages must contain between 1 and 32 items"
-    );
-}
-
-#[test]
 fn tool_manifest_default_flows_follow_discovery_shape() {
     for arguments in [
-        json!({"tool_name": "cargo_test"}),
-        json!({"tool_name": "cargo_test", "include_recommended_flows": false}),
+        json!({"tool_name": "read_files"}),
+        json!({"tool_name": "read_files", "include_recommended_flows": false}),
     ] {
         let call = ToolCall::from_tool_name("read_tool_manifest", arguments).unwrap();
         assert!(matches!(
@@ -730,7 +570,7 @@ fn tool_manifest_default_flows_follow_discovery_shape() {
 
     let exact_opt_in = ToolCall::from_tool_name(
         "read_tool_manifest",
-        json!({"tool_name": "cargo_test", "include_recommended_flows": true}),
+        json!({"tool_name": "read_files", "include_recommended_flows": true}),
     )
     .unwrap();
     assert!(matches!(
@@ -743,7 +583,7 @@ fn tool_manifest_default_flows_follow_discovery_shape() {
 
     for arguments in [
         json!({}),
-        json!({"category": "validation"}),
+        json!({"category": "files"}),
         json!({"intent": "coding"}),
     ] {
         let call = ToolCall::from_tool_name("read_tool_manifest", arguments).unwrap();
@@ -853,93 +693,6 @@ fn from_tool_name_parses_run_shell_with_optional_fields() {
 }
 
 #[test]
-fn structured_validation_sync_wait_parser_enforces_lifecycle_bounds() {
-    for (name, arguments) in [
-        (
-            "cargo_check",
-            json!({"project": "demo", "timeout_secs": 600, "sync_wait_secs": 1}),
-        ),
-        (
-            "cargo_test",
-            json!({"project": "demo", "timeout_secs": 600, "sync_wait_secs": 60}),
-        ),
-        (
-            "go_test",
-            json!({"project": "demo", "timeout_secs": 60, "sync_wait_secs": 60}),
-        ),
-        (
-            "cargo_fmt",
-            json!({"project": "demo", "check": true, "timeout_secs": 60, "sync_wait_secs": 60}),
-        ),
-        (
-            "cargo_fmt",
-            json!({"project": "demo", "check": false, "timeout_secs": 60, "sync_wait_secs": 1}),
-        ),
-        (
-            "cargo_fmt",
-            json!({"project": "demo", "timeout_secs": 60, "sync_wait_secs": 60}),
-        ),
-        (
-            "cargo_test",
-            json!({"project": "demo", "timeout_secs": 600, "sync_wait_secs": 61}),
-        ),
-        (
-            "go_test",
-            json!({"project": "demo", "timeout_secs": 30, "sync_wait_secs": 31}),
-        ),
-    ] {
-        ToolCall::from_tool_name(name, arguments)
-            .unwrap_or_else(|error| panic!("{name} valid sync wait should parse: {error}"));
-    }
-
-    let check = ToolCall::from_tool_name(
-        "cargo_fmt",
-        json!({"project": "demo", "check": true, "timeout_secs": 60, "sync_wait_secs": 60}),
-    )
-    .unwrap();
-    assert!(matches!(
-        check,
-        ToolCall::CargoFmt {
-            check: Some(true),
-            sync_wait_secs: Some(60),
-            ..
-        }
-    ));
-    for arguments in [
-        json!({"project": "demo", "check": false, "timeout_secs": 60, "sync_wait_secs": 1}),
-        json!({"project": "demo", "timeout_secs": 60, "sync_wait_secs": 60}),
-    ] {
-        let ensure = ToolCall::from_tool_name("cargo_fmt", arguments).unwrap();
-        assert!(matches!(
-            ensure,
-            ToolCall::CargoFmt {
-                sync_wait_secs: None,
-                ..
-            }
-        ));
-    }
-
-    for (name, arguments) in [
-        (
-            "cargo_check",
-            json!({"project": "demo", "timeout_secs": 600, "sync_wait_secs": 0}),
-        ),
-        (
-            "cargo_fmt",
-            json!({"project": "demo", "check": false, "timeout_secs": 60, "sync_wait_secs": 0}),
-        ),
-        (
-            "cargo_fmt",
-            json!({"project": "demo", "timeout_secs": 60, "sync_wait_secs": 0}),
-        ),
-    ] {
-        let error =
-            ToolCall::from_tool_name(name, arguments).expect_err("zero sync wait must fail closed");
-        assert!(error.contains("sync_wait_secs"), "{name}: {error}");
-    }
-}
-
-#[test]
 fn from_tool_name_parses_structured_run_process_boundaries() {
     let call = ToolCall::from_tool_name(
         "run_process",
@@ -959,7 +712,6 @@ fn from_tool_name_parses_structured_run_process_boundaries() {
     match call {
         ToolCall::RunProcess {
             project,
-            interactive,
             executable,
             args,
             cwd,
@@ -968,10 +720,11 @@ fn from_tool_name_parses_structured_run_process_boundaries() {
             sync_wait_secs,
             purpose,
             session_id,
+            client_request_id,
+            sent_after_seq,
         } => {
             assert_eq!(project, "demo");
             assert_eq!(executable, "git");
-            assert!(!interactive);
             assert_eq!(
                 args,
                 ["status", "--porcelain", "two words", "$(literal)"].map(str::to_string)
@@ -982,6 +735,8 @@ fn from_tool_name_parses_structured_run_process_boundaries() {
             assert_eq!(sync_wait_secs, Some(45));
             assert_eq!(purpose, Some(ExecutionPurpose::Diagnostic));
             assert_eq!(session_id.as_deref(), Some("wc_sess_process"));
+            assert_eq!(client_request_id, None);
+            assert_eq!(sent_after_seq, None);
         }
         other => panic!("expected RunProcess, got {other:?}"),
     }
@@ -1005,163 +760,72 @@ fn from_tool_name_parses_structured_run_process_boundaries() {
 }
 
 #[test]
-fn interactive_pipe_schema_is_opt_in_and_input_is_adaptive_direct() {
-    let ordinary =
-        ToolCall::from_tool_name("run_process", json!({"project":"p","executable":"python"}))
-            .unwrap();
-    assert!(matches!(
-        ordinary,
-        ToolCall::RunProcess {
-            interactive: false,
-            ..
-        }
-    ));
-    let interactive = ToolCall::from_tool_name(
-        "run_process",
-        json!({"project":"p","executable":"python","interactive":true}),
-    )
-    .unwrap();
-    assert!(matches!(
-        interactive,
-        ToolCall::RunProcess {
-            interactive: true,
-            ..
-        }
-    ));
-    let definition = crate::lookup_tool_definition("write_job_input").unwrap();
-    assert!(!definition.effect_annotations().read_only_hint);
-    assert!(definition.effect_annotations().idempotent_hint);
-    assert_eq!(definition.adaptive_runtime_direct_rank(), Some(71));
-    for field in [
-        "command",
-        "executable",
-        "runner_instance_id",
-        "pid",
-        "session_id",
-        "tty",
-    ] {
-        let mut value = json!({"project":"~p1","job_id":"exact","input_id":"same","data":"bytes"});
-        value[field] = json!("forbidden");
-        assert!(
-            ToolCall::from_tool_name("write_job_input", value).is_err(),
-            "{field}"
-        );
-    }
-}
-
-#[test]
 fn process_argv_alias_is_exact_and_canonical() {
-    for name in ["run_process", "run_detached_process"] {
-        let mut base = json!({"project":"demo", "executable":"git"});
-        if name == "run_detached_process" {
-            base["idempotency_key"] = json!("exact-key");
-        }
-        let mut alias = base.clone();
-        alias["argv"] = json!(["status"]);
-        let (call, code) =
-            ToolCall::from_tool_name_with_normalization(name, alias.clone()).unwrap();
-        assert_eq!(code, Some(ToolInputNormalizationCode::ArgvToArgs));
-        assert_eq!(
-            serde_json::to_value(&call).unwrap()["params"]["args"],
-            json!(["status"])
-        );
-        assert!(serde_json::to_string(&call).unwrap().find("argv").is_none());
+    let name = "run_process";
+    let base = json!({"project":"demo", "executable":"git"});
+    let mut alias = base.clone();
+    alias["argv"] = json!(["status"]);
+    let (call, code) = ToolCall::from_tool_name_with_normalization(name, alias.clone()).unwrap();
+    assert_eq!(code, Some(ToolInputNormalizationCode::ArgvToArgs));
+    assert_eq!(
+        serde_json::to_value(&call).unwrap()["params"]["args"],
+        json!(["status"])
+    );
+    assert!(serde_json::to_string(&call).unwrap().find("argv").is_none());
 
-        let mut canonical = base.clone();
-        canonical["args"] = json!(["status"]);
-        assert_eq!(
-            ToolCall::from_tool_name_with_normalization(name, canonical.clone())
-                .unwrap()
-                .1,
-            None
-        );
-        let canonical_value =
-            serde_json::to_value(ToolCall::from_tool_name(name, canonical).unwrap()).unwrap();
-        assert_eq!(serde_json::to_value(&call).unwrap(), canonical_value);
-        assert_eq!(call.tool_name(), name);
-        alias["args"] = json!(["status"]);
-        assert_eq!(
-            serde_json::to_value(ToolCall::from_tool_name(name, alias.clone()).unwrap()).unwrap(),
-            canonical_value
-        );
-        assert_eq!(
-            ToolCall::from_tool_name_with_normalization(name, alias.clone())
-                .unwrap()
-                .1,
-            Some(ToolInputNormalizationCode::ArgvToArgs)
-        );
-        alias["args"] = json!(["different"]);
-        assert_eq!(
-            ToolCall::from_tool_name(name, alias).unwrap_err(),
-            "ambiguous input alias: args and argv differ"
-        );
-        for (field, value) in [("argv", json!("status")), ("arguments", json!(["status"]))] {
-            let mut invalid = base.clone();
-            invalid[field] = value;
-            assert!(
-                ToolCall::from_tool_name(name, invalid).is_err(),
-                "{name}: {field}"
-            );
-        }
-        for invalid_value in [json!(null), json!(7), json!([7]), json!({})] {
-            let mut invalid = base.clone();
-            invalid["argv"] = invalid_value.clone();
-            invalid["args"] = invalid_value;
-            assert!(
-                ToolCall::from_tool_name(name, invalid).is_err(),
-                "identical aliases do not bypass typing"
-            );
-        }
-        for field in ["timeout", "workdir", "arg", "command_args", "params"] {
-            let mut invalid = base.clone();
-            invalid[field] = json!("value");
-            assert!(
-                ToolCall::from_tool_name(name, invalid).is_err(),
-                "{name}: {field}"
-            );
-        }
-    }
-}
-
-#[test]
-fn python_is_semantic_script_language_without_interpreter_alias() {
-    let (call, code) = ToolCall::from_tool_name_with_normalization(
-        "run_script",
-        json!({
-            "project":"demo", "language":"python", "script":"print('雪')"
-        }),
-    )
-    .unwrap();
-    assert_eq!(code, None);
-    assert!(matches!(
-        call,
-        ToolCall::RunScript {
-            language: webcodex_core::runner_protocol::ShellScriptLanguage::Python,
-            ..
-        }
-    ));
-    assert!(ToolCall::from_tool_name(
-        "run_script",
-        json!({
-            "project":"demo", "language":"python3", "script":"print('x')"
-        })
-    )
-    .is_err());
-    for field in ["python_path", "interpreter", "runtime_flags"] {
-        let mut request = json!({"project":"demo", "language":"python", "script":"print('x')"});
-        request[field] = json!("--unsafe");
+    let mut canonical = base.clone();
+    canonical["args"] = json!(["status"]);
+    assert_eq!(
+        ToolCall::from_tool_name_with_normalization(name, canonical.clone())
+            .unwrap()
+            .1,
+        None
+    );
+    let canonical_value =
+        serde_json::to_value(ToolCall::from_tool_name(name, canonical).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&call).unwrap(), canonical_value);
+    assert_eq!(call.tool_name(), name);
+    alias["args"] = json!(["status"]);
+    assert_eq!(
+        serde_json::to_value(ToolCall::from_tool_name(name, alias.clone()).unwrap()).unwrap(),
+        canonical_value
+    );
+    assert_eq!(
+        ToolCall::from_tool_name_with_normalization(name, alias.clone())
+            .unwrap()
+            .1,
+        Some(ToolInputNormalizationCode::ArgvToArgs)
+    );
+    alias["args"] = json!(["different"]);
+    assert_eq!(
+        ToolCall::from_tool_name(name, alias).unwrap_err(),
+        "ambiguous input alias: args and argv differ"
+    );
+    for (field, value) in [("argv", json!("status")), ("arguments", json!(["status"]))] {
+        let mut invalid = base.clone();
+        invalid[field] = value;
         assert!(
-            ToolCall::from_tool_name("run_script", request).is_err(),
-            "{field}"
+            ToolCall::from_tool_name(name, invalid).is_err(),
+            "{name}: {field}"
         );
     }
-    assert!(ToolCall::from_tool_name(
-        "run_script",
-        json!({
-            "project":"demo", "language":"python", "script":"print('x')", "command":"print('x')"
-        })
-    )
-    .is_err());
+    for invalid_value in [json!(null), json!(7), json!([7]), json!({})] {
+        let mut invalid = base.clone();
+        invalid["argv"] = invalid_value.clone();
+        invalid["args"] = invalid_value;
+        assert!(
+            ToolCall::from_tool_name(name, invalid).is_err(),
+            "identical aliases do not bypass typing"
+        );
+    }
+    for field in ["timeout", "workdir", "arg", "command_args", "params"] {
+        let mut invalid = base.clone();
+        invalid[field] = json!("value");
+        assert!(
+            ToolCall::from_tool_name(name, invalid).is_err(),
+            "{name}: {field}"
+        );
+    }
 }
 
 #[test]
@@ -1254,17 +918,6 @@ fn from_tool_name_rejects_retired_inspection_tools_and_parses_retained_git_tools
         let error = ToolCall::from_tool_name(name, json!({"project": "demo"})).unwrap_err();
         assert!(error.contains("unknown tool"), "{name}: {error}");
     }
-
-    let call = ToolCall::from_tool_name(
-        "apply_unified_diff",
-        json!({"project": "demo", "diff": "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n"}),
-    )
-    .unwrap();
-    assert!(matches!(call, ToolCall::ApplyUnifiedDiff { .. }));
-
-    let call =
-        ToolCall::from_tool_name("run_job", json!({"project": "demo", "command": "make"})).unwrap();
-    assert!(matches!(call, ToolCall::RunJob { .. }));
 }
 
 #[test]
@@ -1412,12 +1065,6 @@ fn tool_call_session_id_accessor_covers_session_tool_specs() {
         let call = ToolCall::from_tool_name(&spec.name, sample_tool_args_with_session(&spec.name))
             .unwrap_or_else(|e| panic!("{} should deserialize: {}", spec.name, e));
         let expected = match spec.name.as_str() {
-            "control_browser" => {
-                // Handoff independently authorizes its exact owner Session as
-                // a Runner-local resource association, not a generic recorder
-                // or execution Session target.
-                None
-            }
             "list_jobs" => {
                 // list_jobs.session_id is an exact metadata filter over the
                 // already-authorized Job set. It deliberately does not opt into
@@ -1883,18 +1530,7 @@ fn from_tool_name_list_jobs_with_null_arguments_parses() {
 }
 
 #[test]
-fn from_tool_name_parses_unified_diff_and_cleanup_tools() {
-    let unified = ToolCall::from_tool_name(
-        "apply_unified_diff",
-        json!({"project":"agent:c:p","diff":"diff","deny_sensitive_paths":true}),
-    )
-    .unwrap();
-    assert!(matches!(
-        unified,
-        ToolCall::ApplyUnifiedDiff { project, diff, deny_sensitive_paths, .. }
-            if project == "agent:c:p" && diff == "diff" && deny_sensitive_paths == Some(true)
-    ));
-
+fn from_tool_name_parses_cleanup_tools() {
     let delete = ToolCall::from_tool_name(
         "delete_project_files",
         json!({"project":"agent:c:p","paths":["tmp.txt"]}),
@@ -2200,47 +1836,6 @@ fn observe_jobs_compact_ref_selector_is_additive_and_unambiguous() {
     assert_eq!(branches[1]["additionalProperties"], false);
 }
 
-#[cfg(feature = "experimental-code-mode")]
-#[test]
-fn code_mode_exec_parses_outer_authority() {
-    const PRIVATE_SOURCE: &str = "const secret = 'NEVER_PERSIST_CODE_MODE_SOURCE'; text(secret);";
-    let session_id = format!("wc_sess_{}", "1".repeat(32));
-    let call = ToolCall::from_tool_name(
-        "execute_code_mode",
-        json!({
-            "project": "agent:special:demo",
-            "session_id": session_id,
-            "source": PRIVATE_SOURCE,
-            "timeout_ms": 7_500,
-        }),
-    )
-    .unwrap();
-    assert_eq!(call.tool_name(), "execute_code_mode");
-    assert_eq!(call.project(), Some("agent:special:demo"));
-    assert_eq!(call.session_id(), Some(session_id.as_str()));
-}
-
-#[cfg(feature = "experimental-code-mode")]
-#[test]
-fn code_mode_exec_effectful_parses_outer_authority() {
-    const PRIVATE_SOURCE: &str =
-        "const secret = 'NEVER_PERSIST_EFFECTFUL_CODE_MODE_SOURCE'; text(secret);";
-    let session_id = format!("wc_sess_{}", "2".repeat(32));
-    let call = ToolCall::from_tool_name(
-        "execute_effectful_code_mode",
-        json!({
-            "project": "agent:special:demo",
-            "session_id": session_id,
-            "source": PRIVATE_SOURCE,
-            "timeout_ms": 4_000,
-        }),
-    )
-    .unwrap();
-    assert_eq!(call.tool_name(), "execute_effectful_code_mode");
-    assert_eq!(call.project(), Some("agent:special:demo"));
-    assert_eq!(call.session_id(), Some(session_id.as_str()));
-}
-
 #[test]
 fn observe_session_messages_tool_call_is_bounded() {
     let raw_token = "wsm2_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -2409,10 +2004,7 @@ fn guidance_profile_defaults_and_schema_follow_compiled_availability() {
         .as_array()
         .unwrap()
         .contains(&json!("guidance_profile")));
-    let mut profiles = vec!["direct", "host_code_mode"];
-    if cfg!(feature = "experimental-code-mode") {
-        profiles.push("code_mode");
-    }
+    let profiles = vec!["direct", "host_code_mode"];
     assert_eq!(property["enum"], json!(profiles), "{property}");
     let output_schema = output_schema_for_tool("work_on_project");
     let output_properties = output_schema["properties"]["output"]["properties"]
@@ -2480,7 +2072,6 @@ fn current_window_activity_description_keeps_timing_factual_and_overlap_explicit
     }
 }
 
-#[cfg(not(feature = "experimental-code-mode"))]
 #[test]
 fn guidance_profile_code_mode_fails_closed_when_feature_is_unavailable() {
     let error = ToolCall::from_tool_name("work_on_project", json!({

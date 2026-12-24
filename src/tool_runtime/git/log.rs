@@ -76,11 +76,6 @@ pub(crate) fn git_log_command_with_options(
     )
 }
 
-#[cfg(test)]
-pub(crate) fn git_log_command_at_head(head_commit: &str, limit: usize, skip: usize) -> String {
-    git_log_command_at_head_with_options(head_commit, limit, skip, false)
-}
-
 pub(crate) fn git_log_command_at_head_with_options(
     head_commit: &str,
     limit: usize,

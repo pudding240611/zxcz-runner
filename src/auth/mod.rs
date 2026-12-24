@@ -57,13 +57,6 @@ pub(crate) mod tokens;
 
 pub use context::{AuthContext, AuthError, AuthKind};
 pub(crate) use project_credential::ProjectAuthState;
-#[cfg(test)]
-pub(crate) use project_credential::{
-    read_protected_secret, validate_agent_token as validate_project_agent_token,
-    validate_credential as validate_project_credential, ProjectAgentTokenVerifier,
-    PROJECT_AGENT_TOKEN_FILE_ENV, PROJECT_CREDENTIAL_FILE_ENV, PROJECT_GRANT_ID_ENV,
-    PROJECT_RUNNER_CLIENT_ID_ENV,
-};
 
 pub use scopes::{
     AGENT_SCOPES, SCOPE_ADMIN, SCOPE_AGENT_JOB_UPDATE, SCOPE_AGENT_POLL, SCOPE_AGENT_REGISTER,
@@ -71,15 +64,15 @@ pub use scopes::{
 };
 #[cfg(test)]
 pub use scopes::{
-    SCOPE_ACCOUNT_MANAGE, SCOPE_CODING_AGENT_RUN, SCOPE_JOB_DETACH, SCOPE_JOB_RUN,
-    SCOPE_PROJECT_READ, SCOPE_PROJECT_WRITE, SCOPE_SESSION_COLLABORATE, SCOPE_SSH_LOCAL,
+    SCOPE_ACCOUNT_MANAGE, SCOPE_JOB_RUN, SCOPE_PROJECT_READ, SCOPE_PROJECT_WRITE,
+    SCOPE_SESSION_COLLABORATE,
 };
 
 pub(crate) use scopes::{is_agent_scope, scopes_to_string, validate_agent_scopes, validate_scopes};
 
 #[cfg(test)]
 pub(crate) use middleware::{
-    bearer_token, enforce_token_surface, is_account_control_path, is_runner_transport_path,
+    enforce_token_surface, is_account_control_path, is_runner_transport_path,
 };
 pub(crate) use middleware::{
     get_config, get_db, json_error, render_scope_forbidden, require_json_same_origin,
@@ -98,8 +91,6 @@ pub(crate) use shared_key::{
     is_managed_token_prefix, open_anonymous_context, shared_key_context, shared_key_enabled,
     shared_key_remote_enabled, shared_key_requires_remote_opt_in,
 };
-#[cfg(test)]
-pub(crate) use shared_key::{shared_key_hash_of, DIRECT_SHARED_KEY_MODEL_SCOPES};
 
 pub(crate) use tokens::authenticate;
 #[cfg(test)]

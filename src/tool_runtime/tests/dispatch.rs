@@ -3,7 +3,7 @@
 use super::super::helpers::*;
 use super::super::*;
 use super::support::*;
-use crate::runner_protocol::{RunnerCapabilities, RunnerResultRequest};
+use crate::runner_protocol::RunnerCapabilities;
 use crate::tool_runtime::kernel::{
     ToolCallContext, ToolCallRequest, ToolInvocationMetadata, ToolProtocolCapabilities,
     ToolTransport,

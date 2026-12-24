@@ -3,15 +3,11 @@
 //! and mixed-version diagnostics.
 
 use super::support::*;
-use crate::auth::AuthContext;
-use crate::client_window::ClientWindow;
 use crate::runner_http::RunnerTransport;
 use crate::runner_protocol::{
     RunnerBuildInfo, RunnerCapabilities, RunnerHostContext, RunnerProtocolGenerationNumber,
     RunnerRegisterRequest, RUNNER_PROTOCOL_GENERATION_V2,
 };
-use crate::tool_runtime::dispatch::DispatchContext;
-use crate::tool_runtime::observations::ToolCallObservation;
 use crate::tool_runtime::{ToolCall, ToolRuntime};
 use serde_json::Value;
 use std::sync::Arc;

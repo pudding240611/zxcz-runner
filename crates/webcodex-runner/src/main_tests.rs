@@ -26,9 +26,8 @@ use webcodex_runner::job_manager::JobManager;
 #[cfg(test)]
 use webcodex_runner::{cwd_allowed, PreparedShellProfileCache};
 
-use runner_operation::RunnerFileOperation;
 #[cfg(test)]
-use webcodex_core::{runner_operation, runner_protocol};
+use webcodex_core::runner_protocol;
 
 use runner_protocol::{
     RunnerCapabilities, RunnerCapabilityId, RunnerPollResponse, RunnerRequest,
@@ -72,7 +71,6 @@ use crate::webcodex_runner::transport::http_client::*;
 use crate::webcodex_runner::transport::poll_dispatch::*;
 use crate::webcodex_runner::transport::registration::*;
 
-use crate::webcodex_runner::config::validate_shell_config;
 use crate::webcodex_runner::job_manager::job_manager_tests::{shell_job_request, ws_sink};
 use crate::webcodex_runner::projects::{project_root_fingerprint, RunnerProjectFile};
 

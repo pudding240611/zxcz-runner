@@ -111,15 +111,6 @@ impl ToolExposureConfig {
         // Diagnostics report defaults and the bounded override count, never client ids.
         json!({"adaptive": self.adaptive, "cli": self.cli, "oauth_client_overrides": self.oauth_clients.len()})
     }
-
-    #[cfg(test)]
-    pub(crate) fn all_enabled() -> Self {
-        Self {
-            adaptive: ToolExposure::ALL,
-            cli: ToolExposure::ALL,
-            ..Self::default()
-        }
-    }
 }
 
 impl ToolExposure {

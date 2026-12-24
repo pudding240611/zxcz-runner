@@ -237,14 +237,6 @@ pub(super) fn mcp_tools_list_payload_with_compact(compact: bool) -> Value {
 }
 
 #[cfg(test)]
-pub(super) fn mcp_tools_list_payload_with_compact_and_app(
-    compact: bool,
-    app_enabled: bool,
-) -> Value {
-    mcp_tools_list_payload_with_features_for_auth(compact, app_enabled, false, None)
-}
-
-#[cfg(test)]
 pub(super) fn mcp_tools_list_payload_with_features_for_auth(
     compact: bool,
     _app_enabled: bool,
@@ -489,15 +481,6 @@ fn mcp_tool_parts_json(
         super::discovery::compact_tool(&mut value);
     }
     value
-}
-
-#[cfg(test)]
-pub(super) fn mcp_runtime_tool_result(
-    _tool_name: &str,
-    _as_image_requested: bool,
-    result: ToolResult,
-) -> Value {
-    mcp_runtime_tool_result_fallback(result, false, McpToolResultPresentation::Standard)
 }
 
 pub(super) async fn handle_list_with_runtime(

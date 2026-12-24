@@ -1,7 +1,6 @@
 //! Jobs tests for tool_runtime.
 
 use super::super::helpers::*;
-use super::super::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use super::super::ToolRuntime;
 use super::super::*;
 use super::support::*;
@@ -9,7 +8,6 @@ use crate::runner_protocol::{
     RunnerCapabilities, RunnerJobUpdateRequest, RunnerRegisterRequest, RunnerResultPayload,
     RunnerResultRequest, ShellCommandExecutionState,
 };
-use crate::tool_runtime::dispatch::DispatchContext;
 use serde_json::json;
 
 fn run_jobs_test_in_large_stack_thread<F, Fut>(test: F)

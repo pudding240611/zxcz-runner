@@ -343,6 +343,18 @@ pub(super) fn run_git_bounded(
     run_git_bounded_with_program("git", path, args, timeout, shutdown)
 }
 
+fn sanitized_project_git_command(program: &str, path: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut command);
+    command
+        .args(args)
+        .current_dir(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
 /// Test seam over `run_git_bounded`: the program name is passed in instead of
 /// being hardcoded to `"git"`, so lifecycle tests can drive a cross-platform
 /// fixture binary through the same bounded tree lifecycle. Production always
@@ -357,13 +369,7 @@ pub(super) fn run_git_bounded_with_program(
     if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         return Err("git stopped during runner shutdown".to_string());
     }
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = sanitized_project_git_command(program, path, args);
     // ManagedChild owns the whole Git process tree: a private process group on
     // Unix, a kill-on-close Job Object on Windows. Spawn remains direct process
     // spawning with the standard Command spawn failure semantics.
@@ -840,5 +846,18 @@ mod git_lifecycle_tests {
             String::from_utf8_lossy(&output.stdout).contains("git version"),
             "unexpected git --version output"
         );
+    }
+
+    #[test]
+    fn sanitized_project_git_command_removes_sensitive_env_keys() {
+        let cwd = tempfile::tempdir().unwrap();
+        let command = sanitized_project_git_command("git", cwd.path(), &["status"]);
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.map(|val| val.to_os_string()))))
+            .collect();
+        for key in webcodex_core::server_environment::SENSITIVE_CHILD_ENV_KEYS {
+            assert_eq!(envs.get(key), Some(&None), "expected {key} removed");
+        }
     }
 }

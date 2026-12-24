@@ -9,7 +9,6 @@ struct ScopeFixture {
     runtime: Arc<ToolRuntime>,
     service: Service,
     pat: String,
-    runtime_only_pat: String,
     project_only_pat: String,
 }
 
@@ -96,7 +95,6 @@ async fn fixed_scope_fixture() -> ScopeFixture {
     let (temp, db) = test_db();
     let user = seed_user(&db, "scope-alice-owner");
     let pat = mint_fixed_scope_pat(&db, &user, "runtime:read project:read");
-    let runtime_only_pat = mint_fixed_scope_pat(&db, &user, "runtime:read");
     let project_only_pat = mint_fixed_scope_pat(&db, &user, "project:read");
     let runtime = Arc::new(
         test_runtime_with_mcp_snapshot(true, true, false)
@@ -134,7 +132,6 @@ async fn fixed_scope_fixture() -> ScopeFixture {
         runtime,
         service: Service::new(router),
         pat,
-        runtime_only_pat,
         project_only_pat,
     }
 }

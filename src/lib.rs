@@ -57,8 +57,6 @@ pub(crate) use webcodex_build_info as build_info;
 pub(crate) use webcodex_core::{
     apply_edits_shared, apply_patch_shared, lsp_bridge, runner_protocol, sensitive_paths,
 };
-#[cfg(test)]
-pub(crate) use webcodex_runner_config as runner_config;
 pub(crate) use webcodex_workspace::project_overview;
 
 pub(crate) use auth::{get_db, json_error, AuthMiddleware};
@@ -185,18 +183,26 @@ static PREPARED_SERVER_ENV_LOADS: std::sync::OnceLock<Vec<config::EnvFileLoad>> 
 /// single-threaded. In particular this consumes systemd `LISTEN_*` metadata
 /// before the Tokio runtime exists, so neither the metadata nor the activation
 /// listener can leak into later child processes.
-#[doc(hidden)]
-pub fn prepare_server_process_environment() -> Result<(), String> {
-    if PREPARED_SERVER_ENV_LOADS.get().is_some() {
+pub(crate) fn prepare_server_process_environment_with_slot(
+    slot: &std::sync::OnceLock<Vec<config::EnvFileLoad>>,
+    init: impl FnOnce() -> Result<Vec<config::EnvFileLoad>, String>,
+) -> Result<(), String> {
+    config::scrub_retired_tunnel_env();
+    if slot.get().is_some() {
         return Ok(());
     }
-    std::env::remove_var("CONTROL_PLANE_TUNNEL_ID");
-    std::env::remove_var("CONTROL_PLANE_API_KEY");
-    let env_loads = load_startup_env_files()?;
-    server_listener::prepare_activation_from_env()?;
-    PREPARED_SERVER_ENV_LOADS
-        .set(env_loads)
+    let env_loads = init()?;
+    slot.set(env_loads)
         .map_err(|_| "Server process environment was prepared concurrently".to_string())
+}
+
+#[doc(hidden)]
+pub fn prepare_server_process_environment() -> Result<(), String> {
+    prepare_server_process_environment_with_slot(&PREPARED_SERVER_ENV_LOADS, || {
+        let env_loads = load_startup_env_files()?;
+        server_listener::prepare_activation_from_env()?;
+        Ok(env_loads)
+    })
 }
 
 /// Loads one validated service-owned environment at process startup. Tunnel
@@ -227,6 +233,7 @@ pub async fn run_server_with_shutdown(
         webcodex_environment::service::Component::Server,
     )
     .map_err(std::io::Error::other)?;
+    config::scrub_retired_tunnel_env();
     let env_loads = match PREPARED_SERVER_ENV_LOADS.get() {
         Some(prepared) => prepared.clone(),
         None => load_startup_env_files().map_err(std::io::Error::other)?,

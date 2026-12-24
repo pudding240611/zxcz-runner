@@ -19,7 +19,7 @@ pub mod paths;
 
 /// Desktop injects provider credentials under these private source names. Only
 /// explicit MCP env_from_env mappings may inherit them, not ordinary job children.
-pub const DESKTOP_MCP_ENV_PREFIX: &str = "WEBCODEX_DESKTOP_MCP_";
+pub use webcodex_core::server_environment::DESKTOP_MCP_ENV_PREFIX;
 
 /// Default Runner project registry selected for a new system-level install.
 pub const DEFAULT_INIT_PROJECT_REGISTRY_DIR: &str = "/etc/webcodex/project-registry";

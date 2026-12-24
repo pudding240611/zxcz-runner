@@ -2,10 +2,7 @@
 
 use super::super::*;
 use super::support::*;
-use crate::runner_protocol::{
-    RunnerCapabilities, RunnerJobUpdateRequest, RunnerPollRequest, RunnerResultRequest,
-};
-use crate::tool_runtime::dispatch::DispatchContext;
+use crate::runner_protocol::{RunnerCapabilities, RunnerPollRequest, RunnerResultRequest};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;

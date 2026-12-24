@@ -7,14 +7,12 @@ use super::shell::{dispatch_uncertainty_lifecycle, runner_command_lifecycle};
 use super::{ExecutionPurpose, ToolResult};
 use crate::auth::AuthContext;
 use crate::runner_http::RunnerRegistry;
+#[cfg(test)]
+use crate::runner_protocol::SCRIPT_TIMEOUT_MAX_SECS;
 use crate::runner_protocol::{
     ShellCommandExecutionState, ShellJobInfo, ShellRunResponse, PROCESS_TIMEOUT_MAX_SECS,
     STRUCTURED_EXECUTION_TIMEOUT_DEFAULT_SECS, STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
     STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS,
-};
-#[cfg(test)]
-use crate::runner_protocol::{
-    RAW_SHELL_JOB_TIMEOUT_DEFAULT_SECS, RAW_SHELL_JOB_TIMEOUT_MAX_SECS, SCRIPT_TIMEOUT_MAX_SECS,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -118,14 +116,6 @@ pub(crate) fn add_timeout_cap_notice(result: &mut ToolResult, evidence: Executio
 }
 
 impl StructuredExecutionBudget {
-    #[cfg(test)]
-    pub(crate) fn resolve_raw_shell_job(timeout_secs: Option<i64>) -> Result<Self, String> {
-        let requested = timeout_secs.unwrap_or(RAW_SHELL_JOB_TIMEOUT_DEFAULT_SECS as i64);
-        let timeout_secs =
-            u64::try_from(requested).map_err(|_| "timeout_secs must be at least 1".to_string())?;
-        Self::resolve_with_timeout_max(Some(timeout_secs), None, RAW_SHELL_JOB_TIMEOUT_MAX_SECS)
-    }
-
     #[cfg(test)]
     pub(crate) fn resolve_process(timeout_secs: Option<u64>) -> Result<Self, String> {
         Self::resolve_with_timeout_max(timeout_secs, None, PROCESS_TIMEOUT_MAX_SECS)

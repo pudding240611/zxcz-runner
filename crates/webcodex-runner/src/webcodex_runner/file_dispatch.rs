@@ -46,16 +46,39 @@ pub(crate) fn handle_file_operation_with_artifact_store(
         return handle_apply_text_edits_file_request(policy, request, start);
     }
     if matches!(operation, RunnerFileOperation::Read(_)) {
+        if path.trim().is_empty() {
+            return CommandResult {
+                exit_code: None,
+                stdout: None,
+                stderr: None,
+                duration_ms: Some(0),
+                error: Some("path cannot be empty".to_string()),
+            };
+        }
         let target = Path::new(request.cwd.as_deref().unwrap_or("")).join(path);
-        if let Err(reason) = super::files::ensure_file_read_target_in_project(request, &target) {
+        let (file, canonical_target) =
+            match super::files::open_file_read_target_in_project(request, &target) {
+                Ok(opened) => opened,
+                Err(reason) => {
+                    return CommandResult {
+                        exit_code: None,
+                        stdout: None,
+                        stderr: None,
+                        duration_ms: Some(start.elapsed().as_millis() as u64),
+                        error: Some(format!("read_file failed: {}", reason.as_str())),
+                    };
+                }
+            };
+        if let Err(e) = super::shell::cwd_allowed(policy, &canonical_target) {
             return CommandResult {
                 exit_code: None,
                 stdout: None,
                 stderr: None,
                 duration_ms: Some(start.elapsed().as_millis() as u64),
-                error: Some(format!("read_file failed: {}", reason.as_str())),
+                error: Some(e),
             };
         }
+        return super::files::handle_opened_file_read_request(policy, request, file, start);
     }
     if matches!(
         operation,

@@ -1150,13 +1150,6 @@ fn poisoned_job_mutex_does_not_panic_shutdown() {
     assert_eq!(outcome.timed_out, 0);
 }
 
-/// One run of the fail-fast plan, plus the side effect the plan must not have.
-#[cfg(unix)]
-struct FailFastAttempt {
-    updates: Vec<RunnerJobUpdateRequest>,
-    test_step_ran: bool,
-}
-
 fn recv_envelope_until(
     runtime: &tokio::runtime::Runtime,
     rx: &mut tokio::sync::mpsc::Receiver<RunnerEnvelope>,

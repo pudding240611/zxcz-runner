@@ -18,8 +18,6 @@ use super::shell::{
 use super::shutdown::{lock_unpoison, ActivityTracker};
 use super::transport::RunnerSink;
 use std::collections::{HashMap, VecDeque};
-#[cfg(all(test, unix))]
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

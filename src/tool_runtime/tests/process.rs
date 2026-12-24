@@ -9,7 +9,6 @@ use crate::runner_protocol::{
 use crate::tool_runtime::dispatch::DispatchContext;
 use crate::tool_runtime::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
 fn process_call(project: String, session_id: Option<String>) -> ToolCall {
@@ -408,33 +407,6 @@ async fn register_process_job_agent(
         structured_process_argv: true,
         structured_script_payload: true,
         structured_execution_jobs: true,
-        ..Default::default()
-    };
-    register_agent_with_projects(
-        runtime,
-        client_id,
-        None,
-        capabilities,
-        vec![registered_project("demo", &root.to_string_lossy())],
-    )
-    .await;
-    crate::tool_runtime::runner_project_runtime_id(client_id, "demo")
-}
-
-async fn register_detached_process_job_agent(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    root: &std::path::Path,
-    detached_process_jobs: bool,
-) -> String {
-    let capabilities = RunnerCapabilities {
-        shell: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        structured_validation_argv: true,
-        structured_process_argv: true,
-        structured_execution_jobs: true,
-        detached_process_jobs,
         ..Default::default()
     };
     register_agent_with_projects(

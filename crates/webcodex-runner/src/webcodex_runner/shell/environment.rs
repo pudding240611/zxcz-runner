@@ -12,13 +12,8 @@ pub(super) fn resolve_dialect(program: &str, explicit: Option<ShellDialect>) -> 
         .unwrap_or_else(platform_default_dialect)
 }
 
-pub(super) const SENSITIVE_ENV_KEYS: [&str; 5] = [
-    "WEBCODEX_TOKEN",
-    "WEBCODEX_PAT",
-    "WEBCODEX_AGENT_TOKEN",
-    "WEBCODEX_USER_TOKEN",
-    "AUTHORIZATION",
-];
+pub(super) const SENSITIVE_ENV_KEYS: [&str; 7] =
+    webcodex_core::server_environment::SENSITIVE_CHILD_ENV_KEYS;
 
 /// Compare environment variable names (case-sensitive on Unix).
 pub(crate) fn env_keys_equal(left: &str, right: &str) -> bool {
@@ -71,12 +66,7 @@ pub(super) fn apply_shell_environment(
         apply_env_snapshot(cmd, &env);
         return Ok(());
     }
-    // Rust's Windows env handling is case-insensitive (like the OS itself), so
-    // removing the canonical spellings also removes mixed-case variants such
-    // as `WebCodex_Token`.
-    for key in SENSITIVE_ENV_KEYS {
-        cmd.env_remove(key);
-    }
+    webcodex_core::server_environment::scrub_sensitive_child_command_env(cmd);
     if !shell.path_prepend.is_empty() {
         let mut paths = shell.path_prepend.clone();
         if let Some(current) = std::env::var_os("PATH") {

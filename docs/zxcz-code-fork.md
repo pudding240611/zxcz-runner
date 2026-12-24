@@ -182,18 +182,23 @@ Both branches select native builders using
 [`.github/fork-runtime-platform`](../.github/fork-runtime-platform). The default
 is `linux-x64`. The other values are `linux-arm64`, `darwin-arm64`, and `all`.
 A push to `build/runtime` must include `linux-x64`. The
-[workflow](../.github/workflows/fork-runtime.yml) also accepts a platform and
-version on manual dispatch. Leaving the version blank yields
-`<Cargo workspace version>-fork.<run number>`. Manual runs upload Actions
-artifacts by default. Set `publish` explicitly to create a prerelease. GitHub
+[workflow](../.github/workflows/fork-runtime.yml) also accepts `platform`
+(`linux-x64`, `linux-arm64`, `linux`, `darwin-arm64`, `all`), `version`,
+`publish`, and `run_tests` on manual dispatch. Leaving `version` blank yields
+`<Cargo workspace version>-stage.<run number>`. Prerelease versions containing
+`-` build with the fast `dogfood` profile; formal versions build with `release`.
+`linux-x64` builds on `ubuntu-22.04` (glibc 2.35 for Debian 12 compatibility)
+and `linux-arm64` builds on `ubuntu-24.04-arm`. Manual runs upload Actions
+artifacts by default; set `publish` explicitly to create a release. Set
+`run_tests=false` only for fast mid-loop stage iterations after local checks
+pass; keep `run_tests=true` on initial and final acceptance packages. GitHub
 requires the workflow file on the fork's default branch for manual dispatch.
 
 Each `webcodex-<version>-<platform>.tar.gz` contains `webcodex`,
 `webcodex-server`, and `webcodex-runner` at its root. The job extracts and runs
 `--version` on all three before uploading. The release includes a single
-`SHA256SUMS` for all selected archives. Linux archives use the Ubuntu 24.04
-build environment. Check the binaries on the destination host before replacing
-an installed copy.
+`SHA256SUMS` for all selected archives. Check the binaries on the destination
+host before replacing an installed copy.
 
 ### Upgrade steps
 
@@ -212,24 +217,29 @@ an installed copy.
 
 ## 5. Next-Iteration Optimization Backlog
 
-Tracked follow-up work intentionally deferred out of the initial `zxcz-v1` slim
-milestone:
+Wave 2 already landed progressive `1ms..50ms` Runner subprocess exit polling
+(`execution.rs`, `shell_worker.rs`, `preparation.rs`), single-hop single-commit
+scope resolution plus concurrent `tokio::join!` `review_changes` execution,
+lazy `read_git_blob` temp-file allocation with fail-closed encoder exit checks,
+the exact 19-tool `zxcz-v1` `tools/list` surface (18 with default project), and
+top-level `registration_incarnation` generation on `webcodex project register`.
 
+Remaining follow-up work deferred past `v0.5.1-stage.5`:
+
+- **Single-hop framed `review_changes(workspace)` observation**: evaluate
+  collapsing the initial workspace metadata + diff-page exchange without
+  contending with `policy.max_output_bytes` or entangling `WCDH1` byte-offset
+  framing.
 - **64-character SHA-256 Git repository object ID support**: extend
   [`src/tool_runtime/git_committed.rs`](../src/tool_runtime/git_committed.rs)
   (`normalize_exact_commit_id` and empty-tree constant selection) to support
   repositories initialized with `--object-format=sha256` alongside 40-char
   SHA-1 repos without relaxing strict hex-length validation.
-- **Wave 2 cross-WAN performance tuning**:
-  - Benchmark and tune QUIC / WebSocket transport framing, keepalive intervals,
-    and stream multiplexing under high-RTT / packet-loss WAN links between
-    `webcodex-server` and remote `webcodex-runner` hosts.
-  - Evaluate bounded batching / compression thresholds for large `read_files`
-    and `review_changes` diffs over WAN links while preserving strict byte
-    budgets and zero-trust validation.
-  - Profile `webcodex_store::connection` lock hold times under concurrent
-    `wc_execution_admissions` + Action Audit + Job receipt workloads before
-    considering any SQLite connection-split optimization.
-- **CLI surface retirement timeline**: once all supported `zxcz-code` clients
-  run exclusively on `X-WebCodex-MCP-Surface: zxcz-v1`, evaluate retiring
-  remaining legacy text-only formatting branches in `src/mcp/cli/text.rs`.
+- **Phase 6 CLI surface retirement**: once all production `zxcz-code`
+  deployments run exclusively on `X-WebCodex-MCP-Surface: zxcz-v1`, retire
+  `call_runtime_tool` and legacy text-only formatting branches in
+  `src/mcp/cli/text.rs`.
+- **Multi-runner SQLite writer contention profiling**: measure
+  `webcodex_store::connection` lock hold times under concurrent
+  `wc_execution_admissions` + Action Audit + Job receipt workloads before
+  considering any connection-split optimization.

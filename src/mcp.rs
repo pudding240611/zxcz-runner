@@ -51,11 +51,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 #[cfg(test)]
-use tools::{
-    add_stateless_workflow_recorder_metadata, mcp_tools_list_payload_with_compact,
-    mcp_tools_list_payload_with_compact_and_app, mcp_tools_list_payload_with_features_for_auth,
-    parse_mcp_invocation_envelope, McpToolCallParams,
-};
+use tools::{mcp_tools_list_payload_with_compact, mcp_tools_list_payload_with_features_for_auth};
 
 /// Hard upper bound on a single MCP JSON-RPC dispatch, applied in `mcp_post`.
 ///
@@ -120,15 +116,6 @@ fn finalize_mcp_tool_observability(
         finalize_started,
         "completed",
     );
-}
-
-#[cfg(test)]
-pub(crate) fn mcp_runtime_tool_result(
-    tool_name: &str,
-    as_image_requested: bool,
-    result: ToolResult,
-) -> Value {
-    tools::mcp_runtime_tool_result(tool_name, as_image_requested, result)
 }
 
 /// Outcome of handling a single MCP JSON-RPC request.

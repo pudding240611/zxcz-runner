@@ -6,7 +6,7 @@ use crate::runner_protocol::{
     RunnerResultRequest, ShellCommandExecutionState, ShellProfileSummaryEntry,
     EXTERNAL_SEARCH_REQUEST_PREFIX,
 };
-use crate::tool_runtime::{RuntimeInfo, ToolCall, ToolRuntime};
+use crate::tool_runtime::{RuntimeInfo, ToolRuntime};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -143,49 +143,6 @@ pub(in crate::tool_runtime::tests) async fn register_runner_project_at_path_with
             "inst",
             capabilities,
         ))
-        .await
-        .unwrap();
-    crate::test_support::apply_project_inventory_snapshot(
-        &runtime.runner_registry,
-        client_id,
-        "inst",
-        vec![named_registered_project(
-            client_id,
-            project_id,
-            project_id,
-            &project_path,
-            1,
-        )],
-    )
-    .await;
-    crate::tool_runtime::runner_project_runtime_id(client_id, project_id)
-}
-
-pub(in crate::tool_runtime::tests) async fn register_runner_project_at_path_with_auth(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    project_id: &str,
-    root: &Path,
-    auth: &crate::auth::AuthContext,
-) -> String {
-    let project_path = root.to_string_lossy().to_string();
-    runtime
-        .runner_registry
-        .register_with_auth(
-            crate::test_support::runner_registration(
-                client_id,
-                "inst",
-                RunnerCapabilities {
-                    shell: true,
-                    git: true,
-                    file_read: true,
-                    file_write: true,
-                    internal_posix_script: true,
-                    ..Default::default()
-                },
-            ),
-            Some(&crate::test_support::runner_access(auth)),
-        )
         .await
         .unwrap();
     crate::test_support::apply_project_inventory_snapshot(
@@ -589,25 +546,6 @@ pub(in crate::tool_runtime::tests) async fn register_agent(
     register_agent_with_instance(runtime, client_id, "inst", owner, caps).await;
 }
 
-/// Register the ordinary async structured-validation fixture without enabling
-/// optional validation languages or package-selection capabilities.
-pub(in crate::tool_runtime::tests) async fn register_async_validation_agent(
-    runtime: &ToolRuntime,
-    client_id: &str,
-) {
-    register_agent(
-        runtime,
-        client_id,
-        None,
-        RunnerCapabilities {
-            async_shell_jobs: true,
-            structured_validation_argv: true,
-            ..Default::default()
-        },
-    )
-    .await;
-}
-
 pub(in crate::tool_runtime::tests) fn agent_test_project_id(client_id: &str) -> String {
     crate::tool_runtime::runner_project_runtime_id(client_id, "agent-proj")
 }
@@ -637,20 +575,6 @@ pub(in crate::tool_runtime::tests) async fn register_agent_with_instance(
         vec![registered_project("agent-proj", "/tmp/agent-proj")],
     )
     .await;
-}
-
-/// Build a ToolRuntime backed by a single server-configured (local) project
-/// rooted at `root`. Used to assert the runtime surface rejects
-/// server-configured projects in favor of agent-registered ones.
-pub(in crate::tool_runtime::tests) fn runtime_with_local_project(
-    root: &Path,
-    project_id: &str,
-) -> ToolRuntime {
-    let _ = (root, project_id);
-    ToolRuntime::new(
-        Arc::new(RunnerRegistry::default()),
-        Arc::new(RuntimeInfo::default()),
-    )
 }
 
 pub(in crate::tool_runtime::tests) fn registered_project(
@@ -841,99 +765,6 @@ pub(in crate::tool_runtime::tests) async fn wait_for_runner_request_for_client(
 }
 
 /// Start one real Runner-owned session Job and drive it to the requested
-/// nonterminal projection state. This keeps handoff/finish projection tests on
-/// the current Runner Job topology instead of seeding the retired Server-local
-/// Job registry.
-pub(in crate::tool_runtime::tests) async fn seed_session_projection_job(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    project: &str,
-    session_id: &str,
-    status: &str,
-    stdout: &str,
-    auth: &crate::auth::AuthContext,
-) -> String {
-    assert!(matches!(status, "running" | "stop_requested"));
-    let access = crate::test_support::runner_access(auth);
-    let started = runtime
-        .runner_registry
-        .start_job(
-            webcodex_runner_registry::JobStartRequest {
-                timeout_secs: 60,
-                context: webcodex_runner_registry::JobStartContext {
-                    project_id: Some(project.to_string()),
-                    session_id: Some(session_id.to_string()),
-                    purpose: Some("test".to_string()),
-                    ..Default::default()
-                },
-                ..webcodex_runner_registry::JobStartRequest::shell(client_id, "echo projection-job")
-            },
-            "projection-test".to_string(),
-            Some(&access),
-        )
-        .await
-        .unwrap();
-    let job_id = started.job_id;
-    let request = wait_for_runner_request_for_instance(runtime, client_id, "inst").await;
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-    runtime
-        .runner_registry
-        .update_job(RunnerJobUpdateRequest {
-            request_id: Some(request.request_id),
-            stdout_chunk: (!stdout.is_empty()).then(|| stdout.to_string()),
-            ..runner_job_update(
-                client_id.to_string(),
-                "inst".to_string(),
-                job_id.clone(),
-                "running".to_string(),
-                false,
-            )
-        })
-        .await
-        .unwrap();
-    if status == "stop_requested" {
-        let stopped = runtime
-            .runner_registry
-            .stop_job(&job_id, "projection-test".to_string())
-            .await
-            .unwrap();
-        assert_eq!(stopped.status, "stop_requested");
-        let stop_request = wait_for_runner_request_for_instance(runtime, client_id, "inst").await;
-        assert_eq!(stop_request.kind, "stop_job");
-        assert_eq!(stop_request.job_id.as_deref(), Some(job_id.as_str()));
-    }
-    job_id
-}
-
-pub(in crate::tool_runtime::tests) async fn finish_session_projection_job(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    job_id: &str,
-    status: &str,
-) {
-    assert!(matches!(
-        status,
-        "completed" | "failed" | "stopped" | "timeout" | "cancelled"
-    ));
-    let current = runtime.runner_registry.get_job(job_id).await.unwrap();
-    runtime
-        .runner_registry
-        .update_job(RunnerJobUpdateRequest {
-            request_id: current.request_id,
-            exit_code: (status == "completed").then_some(0),
-            duration_ms: Some(1),
-            ..runner_job_update(
-                client_id.to_string(),
-                "inst".to_string(),
-                job_id.to_string(),
-                status.to_string(),
-                true,
-            )
-        })
-        .await
-        .unwrap();
-}
-
 pub(in crate::tool_runtime::tests) async fn runtime_with_resolver_projects() -> ToolRuntime {
     let runtime = test_runtime();
     let file_caps = RunnerCapabilities {
@@ -1007,29 +838,6 @@ pub(in crate::tool_runtime::tests) async fn wait_for_patch_agent_request(
     client_id: &str,
 ) -> RunnerRequest {
     wait_for_runner_request_for_instance(runtime, client_id, "inst").await
-}
-
-pub(in crate::tool_runtime::tests) fn assert_internal_posix_script_contains(
-    request: &RunnerRequest,
-    needle: &str,
-) {
-    assert_eq!(request.kind, "run_internal_posix_script");
-    assert!(request.command.is_empty());
-    assert!(request.stdin.is_none());
-    let payload = request
-        .script
-        .as_ref()
-        .expect("internal POSIX request must carry a typed script payload");
-    assert_eq!(
-        payload.language,
-        crate::runner_protocol::ShellScriptLanguage::Sh
-    );
-    assert!(payload.args.is_empty());
-    assert!(
-        payload.script.contains(needle),
-        "internal POSIX script did not contain {needle:?}: {}",
-        payload.script
-    );
 }
 
 pub(in crate::tool_runtime::tests) async fn complete_patch_agent_request(

@@ -39,7 +39,6 @@ mod presentation;
 mod process;
 mod project_resolution;
 mod project_tools;
-mod projection_text;
 mod projects;
 mod read_cache;
 mod read_files;
@@ -65,12 +64,8 @@ use crate::auth::AuthContext;
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
-pub(crate) use git::{framed_clean_show_changes_test_stdout, framed_show_changes_test_block};
-#[cfg(test)]
 pub(crate) use helpers::bounded_head_tail;
 pub(crate) use helpers::{bounded_tail, COMMAND_OUTPUT_MAX_LINES, COMMAND_STDIO_TAIL_CHARS};
-#[cfg(test)]
-pub(crate) use project_resolution::ProjectResolverErrorKind;
 pub(crate) use project_resolution::{
     runner_local_project_id, runner_project_runtime_id, ProjectResolverError, ResolvedProject,
 };
@@ -80,8 +75,6 @@ pub(crate) use tool_audit::session_log_result_for_tool as audit_safe_result_for_
 #[cfg(test)]
 pub(crate) use webcodex_core::project_listing as file_listing;
 #[cfg(test)]
-pub(crate) use webcodex_tool_contracts::tool_call;
-#[cfg(test)]
 pub(crate) use webcodex_tool_contracts::tool_catalog;
 pub(crate) use webcodex_tool_contracts::{metadata, registry, tool_definition, tool_inputs};
 pub(crate) use webcodex_tool_runtime_contracts::{tool_audit, tool_result};
@@ -90,26 +83,15 @@ pub(crate) use webcodex_tool_runtime_contracts::{tool_audit, tool_result};
 pub(crate) use webcodex_tool_contracts::MODEL_TOOL_DESCRIPTION_MAX_CHARS;
 
 #[cfg(test)]
-pub use crate::apply_edits_shared::ApplyTextLineScope;
-#[cfg(test)]
-pub(crate) use permissions::{AuthorityMode, PermissionEvaluator};
-#[cfg(test)]
-pub(crate) use projects::{ConsoleProjectInventoryPage, ConsoleProjectInventoryRow};
-#[cfg(test)]
 pub(crate) use runner_authorization::required_runner_capability;
 pub use runtime::ToolRuntime;
-#[cfg(test)]
-pub(crate) use runtime_compatibility::build_alignment_name;
 pub(crate) use runtime_info::ListRunnersOptions;
 pub use runtime_info::RuntimeInfo;
-#[cfg(test)]
-pub(crate) use runtime_info::{RunnerInventoryPage, RunnerInventoryRow};
 #[cfg(test)]
 pub use tool_definition::is_known_tool_name;
 #[cfg(test)]
 pub(crate) use tool_definition::{
-    known_tool_names, model_hidden_tool_names, runtime_tool_category as tool_manifest_category,
-    RunnerCapabilityRequirement,
+    known_tool_names, runtime_tool_category as tool_manifest_category,
 };
 pub use webcodex_tool_contracts::tool_call::{
     ObserveJobsItem, ObserveJobsWakeOn, ReadFilesItem, SearchPatternMode, SearchProjectTextsQuery,

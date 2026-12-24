@@ -256,12 +256,6 @@ impl ActionAuditRecord {
         self
     }
 
-    #[cfg(test)]
-    pub fn recorder_gap(mut self, session_id: Option<String>) -> Self {
-        self.recorder_gap_session_id = session_id;
-        self
-    }
-
     pub fn error(mut self, error: Option<String>) -> Self {
         self.error_summary = error;
         self

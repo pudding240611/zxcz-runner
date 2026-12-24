@@ -19,9 +19,8 @@ pub(crate) use self::diff_hunks::{
 };
 #[cfg(test)]
 pub(crate) use self::log::{
-    git_log_command, git_log_command_at_head, git_log_command_at_head_with_options,
-    git_log_command_with_options, git_log_next_skip, normalize_git_log_limit,
-    normalize_git_log_skip, parse_git_log_commits,
+    git_log_command, git_log_command_at_head_with_options, git_log_command_with_options,
+    normalize_git_log_limit, normalize_git_log_skip, parse_git_log_commits,
 };
 #[cfg(all(test, unix))]
 pub(crate) use self::show_changes::SHOW_CHANGES_DIFF_BYTES;

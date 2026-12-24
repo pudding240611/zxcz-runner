@@ -5,13 +5,10 @@
 //! bounded by the Runner HTTP 120-second wait contract.
 
 use super::support::*;
-use crate::runner_protocol::{
-    RunnerCapabilities, RunnerPollRequest, RunnerResultRequest, ShellCommandExecutionState,
-};
+use crate::runner_protocol::{RunnerCapabilities, RunnerPollRequest, ShellCommandExecutionState};
 use crate::tool_runtime::helpers::{resolve_sync_timeout_secs, MIN_SYNC_TIMEOUT_SECS};
 use crate::tool_runtime::structured_execution::STRUCTURED_EXECUTION_SYNC_WAIT_SECS;
-use crate::tool_runtime::{ToolCall, ToolResult};
-use serde_json::json;
+use crate::tool_runtime::ToolResult;
 
 fn assert_timeout_rejected(result: &ToolResult, tool_name: &str) {
     assert!(
@@ -76,17 +73,6 @@ fn resolve_sync_timeout_secs_clamps_true_sync_paths_and_rejects_zero() {
 #[test]
 fn structured_validation_uses_structured_execution_early_handoff_default() {
     assert_eq!(STRUCTURED_EXECUTION_SYNC_WAIT_SECS, 10);
-}
-
-fn assert_sync_wait_rejected(result: &ToolResult, tool_name: &str) {
-    assert!(!result.success, "{tool_name} sync wait should reject");
-    assert_eq!(result.output["execution_state"], "not_started");
-    assert_eq!(result.output["command_started"], false);
-    assert_eq!(result.output["failure_kind"], "invalid_arguments");
-    assert_eq!(result.output["tool_failure"], true);
-    let error = result.error.as_deref().unwrap_or_default();
-    assert!(error.contains(tool_name), "{error}");
-    assert!(error.contains("sync_wait_secs"), "{error}");
 }
 
 #[tokio::test]

@@ -46,7 +46,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use registry::clamp_grace;
 #[cfg(test)]
-pub(crate) use webcodex_core::{artifact_policy, job_observation, runner_protocol};
+pub(crate) use webcodex_core::{job_observation, runner_protocol};
 
 #[cfg(test)]
 pub(crate) mod test_support {

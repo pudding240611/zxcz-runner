@@ -1,7 +1,5 @@
-use crate::projects::ProjectConfig;
 use crate::runner_http::RunnerRegistry;
 use crate::tool_runtime::{RuntimeInfo, ToolRuntime, ToolSpec};
-use std::path::Path;
 use std::sync::Arc;
 
 pub(in crate::tool_runtime::tests) const SAMPLE_PROJECT: &str = "agent:oe:private-drop";
@@ -42,25 +40,6 @@ pub(in crate::tool_runtime::tests) fn required_fields(spec: &ToolSpec) -> Vec<St
                 .collect()
         })
         .unwrap_or_default()
-}
-
-pub(in crate::tool_runtime::tests) fn local_project_config(path: &str) -> ProjectConfig {
-    ProjectConfig {
-        path: path.to_string(),
-        client_id: "local-unit-test".to_string(),
-        allow_patch: true,
-    }
-}
-
-pub(in crate::tool_runtime::tests) fn runtime_with_project(
-    root: &Path,
-    project_id: &str,
-) -> ToolRuntime {
-    let _ = (root, project_id);
-    ToolRuntime::new(
-        Arc::new(RunnerRegistry::default()),
-        Arc::new(RuntimeInfo::default()),
-    )
 }
 
 pub(in crate::tool_runtime::tests) fn runtime_with_info(info: RuntimeInfo) -> ToolRuntime {

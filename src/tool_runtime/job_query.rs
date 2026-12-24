@@ -6,8 +6,6 @@
 //! Registry visibility is applied before filters, ordering and limits.
 use crate::auth::AuthContext;
 use webcodex_core::runner_protocol::ShellJobInfo;
-#[cfg(test)]
-use webcodex_core::workflow_session_contract::is_validation_like_execution_purpose;
 
 use super::{ToolResult, ToolRuntime};
 
@@ -68,56 +66,6 @@ impl ToolRuntime {
             )
             .await?;
         Ok(JobStatusObservation { job })
-    }
-
-    /// Keep the complete authorized candidate set: absence drives retention
-    /// marker eviction, so model inventory pagination must never apply here.
-    pub(crate) async fn validation_job_candidates_for_sessions(
-        &self,
-        project: &str,
-        session_ids: &[String],
-        auth: Option<&AuthContext>,
-    ) -> std::collections::HashMap<String, Vec<ShellJobInfo>> {
-        let requested = session_ids
-            .iter()
-            .map(String::as_str)
-            .collect::<std::collections::HashSet<_>>();
-        let mut grouped = std::collections::HashMap::<String, Vec<ShellJobInfo>>::new();
-        if requested.is_empty() {
-            return grouped;
-        }
-        for job in self
-            .runner_registry
-            .list_all_jobs_for_auth(crate::runner_http::runner_access_from_auth(auth).as_ref())
-            .await
-        {
-            let Some(session_id) = job.session_id.as_deref() else {
-                continue;
-            };
-            let generic_validation = job
-                .structured_execution
-                .as_ref()
-                .and_then(|metadata| metadata.validation_identity.as_deref())
-                .is_some()
-                && job
-                    .purpose
-                    .as_deref()
-                    .is_some_and(is_validation_like_execution_purpose);
-            if job.project_id.as_deref() == Some(project)
-                && requested.contains(session_id)
-                && (job.validation.is_some() || generic_validation)
-            {
-                grouped.entry(session_id.to_string()).or_default().push(job);
-            }
-        }
-        for jobs in grouped.values_mut() {
-            jobs.sort_by(|a, b| {
-                b.created_at
-                    .cmp(&a.created_at)
-                    .then_with(|| a.job_id.cmp(&b.job_id))
-            });
-        }
-        grouped
     }
 }
 

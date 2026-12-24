@@ -1,13 +1,5 @@
 use super::*;
 
-fn supports_model_facing_validation_assertion(tool_name: &str) -> bool {
-    matches!(tool_name, "run_process" | "run_shell")
-}
-
-fn supports_model_facing_result_expectation(tool_name: &str) -> bool {
-    matches!(tool_name, "run_process" | "run_shell")
-}
-
 #[test]
 fn tool_specs_input_schema_fields_are_declared_and_safe() {
     for spec in registered_tool_specs() {

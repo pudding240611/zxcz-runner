@@ -293,6 +293,13 @@ fn handle_project_overview_request(request: &RunnerFilePayload, start: Instant) 
 }
 
 fn read_file_reason_from_io(error: &std::io::Error) -> ReadFileReason {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EISDIR) {
+        return ReadFileReason::NotFile;
+    }
+    if error.to_string().contains("not an ordinary file") {
+        return ReadFileReason::NotFile;
+    }
     match error.kind() {
         std::io::ErrorKind::NotFound => ReadFileReason::NotFound,
         std::io::ErrorKind::PermissionDenied => ReadFileReason::PermissionDenied,
@@ -305,10 +312,11 @@ fn read_file_reason_message(reason: ReadFileReason) -> String {
     format!("read_file failed: {}", reason.as_str())
 }
 
-pub(super) fn ensure_file_read_target_in_project(
+pub(crate) fn open_file_read_target_in_project_with_hook(
     request: &RunnerFilePayload,
     resolved: &Path,
-) -> Result<(), ReadFileReason> {
+    before_leaf: impl FnOnce(),
+) -> Result<(std::fs::File, PathBuf), ReadFileReason> {
     let project_root = request.cwd.as_deref().ok_or(ReadFileReason::InvalidPath)?;
     let project_root = Path::new(project_root)
         .canonicalize()
@@ -330,7 +338,23 @@ pub(super) fn ensure_file_read_target_in_project(
     if !target.is_file() {
         return Err(ReadFileReason::NotFile);
     }
-    Ok(())
+    #[cfg(unix)]
+    let file = super::file_access::open_regular_file_unix(&target, before_leaf)
+        .map_err(|error| read_file_reason_from_io(&error))?;
+    #[cfg(not(unix))]
+    let file = {
+        let _ = before_leaf;
+        super::file_access::open_regular_file(&target)
+            .map_err(|error| read_file_reason_from_io(&error))?
+    };
+    Ok((file, target))
+}
+
+pub(super) fn open_file_read_target_in_project(
+    request: &RunnerFilePayload,
+    resolved: &Path,
+) -> Result<(std::fs::File, PathBuf), ReadFileReason> {
+    open_file_read_target_in_project_with_hook(request, resolved, || {})
 }
 
 fn handle_file_read_request(
@@ -339,15 +363,27 @@ fn handle_file_read_request(
     resolved: &Path,
     start: Instant,
 ) -> CommandResult {
-    if let Err(reason) = ensure_file_read_target_in_project(request, resolved) {
-        return CommandResult {
-            exit_code: None,
-            stdout: None,
-            stderr: None,
-            duration_ms: Some(start.elapsed().as_millis() as u64),
-            error: Some(read_file_reason_message(reason)),
-        };
-    }
+    let (file, _) = match open_file_read_target_in_project(request, resolved) {
+        Ok(opened) => opened,
+        Err(reason) => {
+            return CommandResult {
+                exit_code: None,
+                stdout: None,
+                stderr: None,
+                duration_ms: Some(start.elapsed().as_millis() as u64),
+                error: Some(read_file_reason_message(reason)),
+            };
+        }
+    };
+    handle_opened_file_read_request(policy, request, file, start)
+}
+
+pub(super) fn handle_opened_file_read_request(
+    policy: &RunnerPolicy,
+    request: &RunnerFilePayload,
+    file: std::fs::File,
+    start: Instant,
+) -> CommandResult {
     // The transport cap (`max_bytes`) is clamped to the shared content budget so
     // the runner never emits a range the server's model output limit cannot
     // hold. The server always sends an explicit `start_line`/`end_line` for
@@ -365,7 +401,7 @@ fn handle_file_read_request(
             error: Some("invalid line range for file_read".to_string()),
         };
     };
-    handle_file_read_range_request(resolved, start_line, end_line, max, start)
+    handle_file_read_range_request(file, start_line, end_line, max, start)
 }
 
 #[derive(Serialize)]
@@ -379,7 +415,7 @@ struct FileReadRangeEnvelope<'a> {
 }
 
 fn handle_file_read_range_request(
-    resolved: &Path,
+    file: std::fs::File,
     start_line: usize,
     end_line: usize,
     max: usize,
@@ -402,7 +438,7 @@ fn handle_file_read_range_request(
     let limit = end_line.saturating_sub(start_line).saturating_add(1);
     let range =
         webcodex_workspace::file_read_range::EffectiveRange::new(Some(start_line), Some(limit));
-    match file_read_range::read_range_with_budget(resolved, range, max) {
+    match file_read_range::read_range_from_with_budget(file, range, max) {
         Ok(result) => {
             let envelope = FileReadRangeEnvelope {
                 format: "webcodex.file_read_range.v1",

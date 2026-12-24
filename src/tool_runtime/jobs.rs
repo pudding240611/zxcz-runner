@@ -394,11 +394,6 @@ impl ToolRuntime {
     fn model_job_summary_value(&self, job: &ShellJobInfo) -> Value {
         agent_job_summary_value(job)
     }
-
-    #[cfg(test)]
-    pub(crate) fn model_job_summary_value_for_test(&self, job: &ShellJobInfo) -> Value {
-        self.model_job_summary_value(job)
-    }
 }
 
 pub(crate) fn job_observation_continuation_semantics() -> Value {
@@ -966,17 +961,6 @@ impl ToolRuntime {
             }
             Err(error) => agent_job_log_error_result(&job_id, error),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn list_jobs_for_auth(
-        &self,
-        limit: Option<usize>,
-        status: Option<String>,
-        auth: Option<&AuthContext>,
-    ) -> ToolResult {
-        self.list_jobs_for_auth_with_filters(limit, status, None, None, auth)
-            .await
     }
 
     pub(crate) async fn list_jobs_for_auth_with_filters(

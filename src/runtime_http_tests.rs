@@ -1,6 +1,6 @@
 use super::*;
 use crate::runner_http::RunnerRegistry;
-use crate::test_support::{seed_user, test_config, test_db};
+use crate::test_support::{test_config, test_db};
 use salvo::test::{ResponseExt, TestClient};
 use salvo::Service;
 use std::time::Duration;

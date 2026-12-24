@@ -3,7 +3,6 @@
 use super::super::*;
 use super::support::*;
 use crate::runner_protocol::{RunnerCapabilities, RunnerPollRequest, RunnerResultRequest};
-use crate::tool_runtime::dispatch::DispatchContext;
 use serde_json::Value;
 
 fn scoped_text_edit(
@@ -11,7 +10,7 @@ fn scoped_text_edit(
     start_line: usize,
     end_line: usize,
 ) -> ApplyTextEditInput {
-    edit.line_scope = Some(ApplyTextLineScope {
+    edit.line_scope = Some(crate::apply_edits_shared::ApplyTextLineScope {
         start_line,
         end_line,
     });

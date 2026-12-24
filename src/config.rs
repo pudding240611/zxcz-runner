@@ -225,9 +225,16 @@ pub(crate) struct EnvFileLoad {
 
 pub(crate) use webcodex_core::server_environment::parse_env_file_line;
 
-const RETIRED_TUNNEL_ENV_KEYS: &[&str] = &["CONTROL_PLANE_TUNNEL_ID", "CONTROL_PLANE_API_KEY"];
+use webcodex_core::server_environment::RETIRED_TUNNEL_ENV_KEYS;
+
+pub(crate) fn scrub_retired_tunnel_env() {
+    for key in RETIRED_TUNNEL_ENV_KEYS {
+        std::env::remove_var(key);
+    }
+}
 
 pub(crate) fn load_env_file(path: &Path) -> Result<EnvFileLoad, String> {
+    scrub_retired_tunnel_env();
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read env file {}: {}", path.display(), e))?;
     let mut values = Vec::new();
@@ -380,6 +387,7 @@ pub(crate) fn mcp_apps_enabled() -> bool {
 }
 
 pub(crate) fn load_startup_env_files() -> Result<Vec<EnvFileLoad>, String> {
+    scrub_retired_tunnel_env();
     if let Ok(path) = std::env::var("WEBCODEX_ENV_FILE") {
         return Ok(vec![load_env_file(Path::new(&path))?]);
     }
@@ -659,11 +667,52 @@ mod tests {
         )
         .unwrap();
         env.remove("WEBCODEX_PORT");
-        env.remove("CONTROL_PLANE_TUNNEL_ID");
-        env.remove("CONTROL_PLANE_API_KEY");
+        env.set("CONTROL_PLANE_TUNNEL_ID", "inherited_tunnel");
+        env.set("CONTROL_PLANE_API_KEY", "inherited_secret");
         let loaded = load_env_file(&file).unwrap();
         assert_eq!(loaded.loaded_count, 1);
         assert_eq!(std::env::var("WEBCODEX_PORT").unwrap(), "19090");
+        assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
+        assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
+    }
+
+    #[test]
+    fn load_startup_env_files_scrubs_inherited_retired_tunnel_credentials() {
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("webcodex.env");
+        std::fs::write(&file, "WEBCODEX_PORT=19091\n").unwrap();
+
+        env.set("WEBCODEX_ENV_FILE", &file);
+        env.remove("WEBCODEX_PORT");
+        env.set("CONTROL_PLANE_TUNNEL_ID", "inherited_tunnel");
+        env.set("CONTROL_PLANE_API_KEY", "inherited_secret");
+        let loaded = load_startup_env_files().unwrap();
+        assert_eq!(loaded[0].loaded_count, 1);
+        assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
+        assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
+
+        env.remove("WEBCODEX_ENV_FILE");
+        env.remove("WEBCODEX_PORT");
+        env.set("CONTROL_PLANE_TUNNEL_ID", "inherited_tunnel_no_file");
+        env.set("CONTROL_PLANE_API_KEY", "inherited_secret_no_file");
+        let _ = load_startup_env_files().unwrap();
+        assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
+        assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
+    }
+
+    #[test]
+    fn prepare_server_process_environment_scrubs_on_repeated_call() {
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let local_slot = std::sync::OnceLock::new();
+        crate::prepare_server_process_environment_with_slot(&local_slot, || Ok(Vec::new()))
+            .unwrap();
+        env.set("CONTROL_PLANE_TUNNEL_ID", "reintroduced_tunnel");
+        env.set("CONTROL_PLANE_API_KEY", "reintroduced_secret");
+        crate::prepare_server_process_environment_with_slot(&local_slot, || {
+            panic!("init must not run twice on an initialized OnceLock")
+        })
+        .unwrap();
         assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
         assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
     }

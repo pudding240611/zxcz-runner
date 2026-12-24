@@ -20,8 +20,6 @@ mod tests;
 
 pub(crate) use evaluator::PermissionEvaluator;
 pub(crate) use model::PermissionDecision;
-#[cfg(test)]
-pub(crate) use model::DEFAULT_PERMISSION_RECENT_LIMIT;
 pub(crate) use policy::EffectiveAuthorityConfig;
 
 #[cfg(test)]

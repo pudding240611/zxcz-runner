@@ -303,35 +303,6 @@ impl PreparedExecutionEnvironment {
         };
         Ok(Self { env_snapshot })
     }
-
-    pub(crate) fn native_command(
-        &self,
-        program: &str,
-        args: &[String],
-        cwd: &Path,
-    ) -> Result<Command, String> {
-        let requested = {
-            let path = Path::new(program);
-            if !path.is_absolute() && path.components().count() > 1 {
-                cwd.join(path).to_string_lossy().into_owned()
-            } else {
-                program.to_string()
-            }
-        };
-        let path = env_lookup(&self.env_snapshot, "PATH")
-            .map(OsString::from)
-            .unwrap_or_default();
-        let resolved = crate::webcodex_runner::util::resolve_program_in_path(&requested, &path)
-            .ok_or_else(|| {
-                format!("plugin executable is unavailable in prepared PATH: {program}")
-            })?;
-        let crate::webcodex_runner::util::ResolvedProgram::Native(native) = resolved;
-        let mut command = Command::new(native);
-        command.args(args);
-        command.current_dir(cwd);
-        apply_env_snapshot(&mut command, &self.env_snapshot);
-        Ok(command)
-    }
 }
 
 pub(super) fn shell_profile_project_key(project_id: Option<&str>, path: &Path) -> String {

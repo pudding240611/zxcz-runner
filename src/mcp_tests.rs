@@ -244,27 +244,3 @@ fn build_test_router(
 fn effective_status(resp: &Response) -> StatusCode {
     resp.status_code.unwrap_or(StatusCode::OK)
 }
-
-async fn handle_with_app_policy(
-    runtime: &ToolRuntime,
-    request: JsonRpcRequest,
-    auth: Option<&crate::auth::AuthContext>,
-    enabled: bool,
-) -> McpOutcome {
-    let protocol_era = super::inferred_protocol_era(&request);
-    super::handle_mcp_request_with_lifecycle(
-        runtime,
-        request,
-        auth,
-        protocol_era,
-        None,
-        None,
-        None,
-        crate::model_surface::effective_mcp_compact_schemas(
-            crate::config::mcp_compact_schemas_override(),
-        ),
-        enabled,
-        None,
-    )
-    .await
-}

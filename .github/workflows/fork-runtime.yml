@@ -283,7 +283,13 @@ jobs:
             release=$(cat "$scratch/response.json")
           else
             # The tag endpoint may omit a draft left by an interrupted upload.
-            release=$(release_json)
+            for _ in 1 2 3 4 5; do
+              release=$(release_json)
+              if [[ "$release" != null && -n "$release" ]]; then
+                break
+              fi
+              sleep 2
+            done
           fi
           if fetch "git/ref/tags/$tag"; then
             jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' "$scratch/response.json" >/dev/null
@@ -300,7 +306,13 @@ jobs:
               gh release create "$tag" --verify-tag --draft --latest=true \
                 --title "$tag" --notes "zxcz-runner runtime archives from $GITHUB_SHA."
             fi
-            release=$(release_json)
+            for _ in 1 2 3 4 5; do
+              release=$(release_json)
+              if [[ "$release" != null && -n "$release" ]]; then
+                break
+              fi
+              sleep 2
+            done
           fi
           if jq -e '.draft == false' <<< "$release" >/dev/null; then
             verify_assets <<< "$release"

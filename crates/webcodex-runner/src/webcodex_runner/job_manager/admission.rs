@@ -297,8 +297,14 @@ impl JobManager {
                             .then(|| job_prestart_lifecycle(&start.operation))
                             .flatten(),
                         context,
-                        stdout: ShellJobStreamSnapshot::default(),
-                        stderr: ShellJobStreamSnapshot::default(),
+                        stdout: ShellJobStreamSnapshot {
+                            total_bytes: Some(0),
+                            ..Default::default()
+                        },
+                        stderr: ShellJobStreamSnapshot {
+                            total_bytes: Some(0),
+                            ..Default::default()
+                        },
                         validation_progress: None,
                         test_count_evidence: None,
                         format_mutation: None,

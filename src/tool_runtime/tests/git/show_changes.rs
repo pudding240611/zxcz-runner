@@ -1825,7 +1825,7 @@ async fn get_git_status_rejects_invalid_sub_repo_and_fails_closed_on_legacy_runn
         .error
         .as_deref()
         .unwrap_or_default()
-        .contains("runner_capability_missing"));
+        .contains("capability_unavailable"));
 }
 
 #[test]

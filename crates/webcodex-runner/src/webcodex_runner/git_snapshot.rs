@@ -25,6 +25,9 @@ const GIT_SNAPSHOT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const GIT_SNAPSHOT_HEADER_HEADROOM: usize = 4096;
 const GIT_SNAPSHOT_STDERR_CAP: usize = 16 * 1024;
 const GIT_SNAPSHOT_HEAD_CAP: usize = 256;
+const GIT_SNAPSHOT_FILTER_KEYS_CAP: usize = 16 * 1024;
+const MAX_SAFE_GIT_FILTER_OVERRIDES: usize = 64;
+const MAX_MULTI_REPO_SCAN_ENTRIES: usize = 1024;
 const GIT_FILE_MAX_BYTES: usize = 4096;
 
 const IGNORED_MULTI_REPO_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "vendor"];
@@ -74,9 +77,21 @@ fn read_prefix_and_drain(
     })
 }
 
+fn terminate_git_tree_bounded(child: &mut ManagedChild, deadline: Instant) {
+    let _ = child.terminate_tree();
+    while Instant::now() < deadline {
+        if matches!(child.try_tree_exit(), Ok(true)) {
+            break;
+        }
+        let _ = child.try_wait();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn run_git_bounded(
     dir: &Path,
-    args: &[&str],
+    ceiling_dir: Option<&Path>,
+    args: &[String],
     stdout_retain_limit: usize,
     deadline: Instant,
 ) -> Result<GitExecOutput, String> {
@@ -84,28 +99,39 @@ fn run_git_bounded(
         return Err("git_snapshot_timeout".to_string());
     }
     let mut cmd = Command::new("git");
+    webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut cmd);
     cmd.arg("-C")
         .arg(dir)
+        .arg("-c")
+        .arg("core.fsmonitor=false")
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(ceiling) = ceiling_dir {
+        cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
 
     let mut child =
         ManagedChild::spawn_background(&mut cmd).map_err(|e| format!("git_spawn_failed: {e}"))?;
 
-    let stdout_pipe = child
-        .child_mut()
-        .stdout
-        .take()
-        .ok_or_else(|| "git stdout pipe missing".to_string())?;
-    let stderr_pipe = child
-        .child_mut()
-        .stderr
-        .take()
-        .ok_or_else(|| "git stderr pipe missing".to_string())?;
+    let stdout_pipe = match child.child_mut().stdout.take() {
+        Some(pipe) => pipe,
+        None => {
+            terminate_git_tree_bounded(&mut child, Instant::now() + GIT_SNAPSHOT_CLEANUP_TIMEOUT);
+            return Err("git stdout pipe missing".to_string());
+        }
+    };
+    let stderr_pipe = match child.child_mut().stderr.take() {
+        Some(pipe) => pipe,
+        None => {
+            drop(stdout_pipe);
+            terminate_git_tree_bounded(&mut child, Instant::now() + GIT_SNAPSHOT_CLEANUP_TIMEOUT);
+            return Err("git stderr pipe missing".to_string());
+        }
+    };
 
     let (out_tx, out_rx) = std::sync::mpsc::sync_channel(1);
     let out_handle = std::thread::spawn(move || {
@@ -137,22 +163,22 @@ fn run_git_bounded(
                 std::thread::sleep(sleep);
             }
             Err(e) => {
-                let _ = child.terminate_tree();
-                let _ = child.try_wait();
+                terminate_git_tree_bounded(
+                    &mut child,
+                    Instant::now() + GIT_SNAPSHOT_CLEANUP_TIMEOUT,
+                );
                 return Err(format!("git_wait_failed: {e}"));
             }
         }
     };
 
+    let cleanup_deadline = Instant::now() + GIT_SNAPSHOT_CLEANUP_TIMEOUT;
     if timed_out {
-        let _ = child.terminate_tree();
-        let cleanup_deadline = Instant::now() + GIT_SNAPSHOT_CLEANUP_TIMEOUT;
-        while Instant::now() < cleanup_deadline {
-            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        terminate_git_tree_bounded(&mut child, cleanup_deadline);
+    } else if !matches!(child.try_tree_exit(), Ok(true)) {
+        // Kill any surviving descendant that may still hold stdout/stderr pipes
+        // after git itself exited so pipe draining cannot stall.
+        terminate_git_tree_bounded(&mut child, cleanup_deadline);
     }
 
     let drain_deadline = Instant::now() + GIT_SNAPSHOT_PIPE_DRAIN_TIMEOUT;
@@ -178,6 +204,67 @@ fn run_git_bounded(
     })
 }
 
+/// Build command-scoped `-c` overrides neutralizing any configured Git
+/// `filter.*.clean`, `filter.*.process`, and `filter.*.required` hooks so
+/// read-only `git status` never executes arbitrary repository-configured commands.
+fn safe_git_filter_override_args(
+    dir: &Path,
+    ceiling_dir: Option<&Path>,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
+    let query_args = vec![
+        "config".to_string(),
+        "--null".to_string(),
+        "--name-only".to_string(),
+        "--get-regexp".to_string(),
+        "^filter\\.".to_string(),
+    ];
+    let out = run_git_bounded(
+        dir,
+        ceiling_dir,
+        &query_args,
+        GIT_SNAPSHOT_FILTER_KEYS_CAP,
+        deadline,
+    )?;
+    match out.exit_code {
+        Some(1) => return Ok(Vec::new()),
+        Some(0) => {}
+        _ => return Err("git_filter_config_probe_failed".to_string()),
+    }
+    if out.stdout.truncated {
+        return Err("git_filter_config_too_large".to_string());
+    }
+    let mut overrides = Vec::new();
+    let mut override_count = 0usize;
+    for raw_key in out.stdout.bytes.split(|b| *b == 0) {
+        if raw_key.is_empty() {
+            continue;
+        }
+        let Ok(key) = std::str::from_utf8(raw_key) else {
+            return Err("git_filter_config_invalid_utf8".to_string());
+        };
+        let key = key.trim();
+        let value = if key.ends_with(".clean") {
+            Some("cat")
+        } else if key.ends_with(".process") {
+            Some("")
+        } else if key.ends_with(".required") {
+            Some("false")
+        } else {
+            None
+        };
+        if let Some(val) = value {
+            override_count += 1;
+            if override_count > MAX_SAFE_GIT_FILTER_OVERRIDES {
+                return Err("git_filter_config_too_many_keys".to_string());
+            }
+            overrides.push("-c".to_string());
+            overrides.push(format!("{key}={val}"));
+        }
+    }
+    Ok(overrides)
+}
+
 fn resolve_contained_sub_repo(root: &Path, sub_repo: &str) -> Result<PathBuf, String> {
     let mut cur = root.to_path_buf();
     for segment in sub_repo.split('/') {
@@ -200,23 +287,47 @@ fn resolve_contained_sub_repo(root: &Path, sub_repo: &str) -> Result<PathBuf, St
     Ok(canonical)
 }
 
-fn is_git_worktree_dir(dir: &Path, deadline: Instant) -> Result<bool, String> {
-    let out = run_git_bounded(dir, &["rev-parse", "--is-inside-work-tree"], 64, deadline)?;
+fn is_git_worktree_dir(
+    dir: &Path,
+    project_root: &Path,
+    sub_repo_targeted: bool,
+    deadline: Instant,
+) -> Result<bool, String> {
+    let ceiling = if sub_repo_targeted {
+        dir.parent()
+    } else {
+        project_root.parent()
+    };
+    let args = vec!["rev-parse".to_string(), "--show-toplevel".to_string()];
+    let out = run_git_bounded(dir, ceiling, &args, 4096, deadline)?;
     if out.exit_code != Some(0) {
         return Ok(false);
     }
-    let text = String::from_utf8_lossy(&out.stdout.bytes);
-    Ok(text.trim() == "true")
+    let raw_top = String::from_utf8_lossy(&out.stdout.bytes);
+    let top = raw_top.trim();
+    if top.is_empty() {
+        return Ok(false);
+    }
+    let Ok(canonical_top) = Path::new(top).canonicalize() else {
+        return Ok(false);
+    };
+    if sub_repo_targeted {
+        Ok(canonical_top == dir)
+    } else {
+        Ok(
+            webcodex_runner_config::paths::path_is_within(&canonical_top, project_root)
+                || webcodex_runner_config::paths::path_is_within(project_root, &canonical_top),
+        )
+    }
 }
 
-fn read_head_sha(dir: &Path, deadline: Instant) -> Option<String> {
-    let out = run_git_bounded(
-        dir,
-        &["rev-parse", "--verify", "HEAD"],
-        GIT_SNAPSHOT_HEAD_CAP,
-        deadline,
-    )
-    .ok()?;
+fn read_head_sha(dir: &Path, ceiling_dir: Option<&Path>, deadline: Instant) -> Option<String> {
+    let args = vec![
+        "rev-parse".to_string(),
+        "--verify".to_string(),
+        "HEAD".to_string(),
+    ];
+    let out = run_git_bounded(dir, ceiling_dir, &args, GIT_SNAPSHOT_HEAD_CAP, deadline).ok()?;
     if out.exit_code != Some(0) {
         return None;
     }
@@ -232,8 +343,9 @@ fn read_head_sha(dir: &Path, deadline: Instant) -> Option<String> {
 
 /// Validate that `child_dir/.git` is either a real directory or a regular
 /// worktree/submodule `.git` file whose `gitdir:` target resolves to an
-/// existing directory. Rejects symlinked `.git` entries.
-fn has_valid_git_marker(child_dir: &Path) -> bool {
+/// existing directory allowed by policy. Rejects symlinked `.git` entries and
+/// non-regular files (such as FIFOs).
+fn has_valid_git_marker(policy: &RunnerPolicy, child_dir: &Path) -> bool {
     let dot_git = child_dir.join(".git");
     let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
         return false;
@@ -247,9 +359,22 @@ fn has_valid_git_marker(child_dir: &Path) -> bool {
     if !meta.file_type().is_file() {
         return false;
     }
-    let Ok(mut file) = std::fs::File::open(&dot_git) else {
+    #[cfg(unix)]
+    let open_res = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0o4000) // O_NONBLOCK on Linux prevents FIFO blocking if swapped in TOCTOU
+            .open(&dot_git)
+    };
+    #[cfg(not(unix))]
+    let open_res = std::fs::File::open(&dot_git);
+    let Ok(mut file) = open_res else {
         return false;
     };
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return false;
+    }
     let mut buf = Vec::new();
     if file
         .by_ref()
@@ -278,17 +403,28 @@ fn has_valid_git_marker(child_dir: &Path) -> bool {
     } else {
         child_dir.join(candidate)
     };
-    resolved
-        .canonicalize()
-        .is_ok_and(|canonical| canonical.is_dir())
+    resolved.canonicalize().is_ok_and(|canonical| {
+        canonical.is_dir() && validate_project_path_policy(policy, &canonical).is_ok()
+    })
 }
 
-fn discover_immediate_sub_repos(root: &Path, deadline: Instant) -> (Vec<SubRepoStatus>, bool) {
+fn discover_immediate_sub_repos(
+    policy: &RunnerPolicy,
+    root: &Path,
+    deadline: Instant,
+) -> (Vec<SubRepoStatus>, bool) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return (Vec::new(), false);
     };
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    let mut truncated = false;
+    let mut scanned_entries = 0usize;
     for entry in entries.flatten() {
+        scanned_entries += 1;
+        if scanned_entries > MAX_MULTI_REPO_SCAN_ENTRIES || Instant::now() >= deadline {
+            truncated = true;
+            break;
+        }
         let name_os = entry.file_name();
         let Some(name) = name_os.to_str() else {
             continue;
@@ -313,14 +449,14 @@ fn discover_immediate_sub_repos(root: &Path, deadline: Instant) -> (Vec<SubRepoS
         if !webcodex_runner_config::paths::path_is_within(&canonical_child, root) {
             continue;
         }
-        if !has_valid_git_marker(&canonical_child) {
+        if !has_valid_git_marker(policy, &canonical_child) {
             continue;
         }
         candidates.push((name.to_string(), canonical_child));
     }
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut truncated = candidates.len() > MAX_SUB_REPOS;
     if candidates.len() > MAX_SUB_REPOS {
+        truncated = true;
         candidates.truncate(MAX_SUB_REPOS);
     }
 
@@ -330,12 +466,21 @@ fn discover_immediate_sub_repos(root: &Path, deadline: Instant) -> (Vec<SubRepoS
             truncated = true;
             break;
         }
-        let Ok(status_out) = run_git_bounded(
-            &dir,
-            &["status", "--porcelain=v1", "-b"],
-            64 * 1024,
-            deadline,
-        ) else {
+        let ceiling = dir.parent();
+        let Ok(mut status_args) = safe_git_filter_override_args(&dir, ceiling, deadline) else {
+            if Instant::now() >= deadline {
+                truncated = true;
+                break;
+            }
+            continue;
+        };
+        status_args.extend([
+            "status".to_string(),
+            "--porcelain=v1".to_string(),
+            "-b".to_string(),
+        ]);
+        let Ok(status_out) = run_git_bounded(&dir, ceiling, &status_args, 64 * 1024, deadline)
+        else {
             if Instant::now() >= deadline {
                 truncated = true;
                 break;
@@ -352,7 +497,7 @@ fn discover_immediate_sub_repos(root: &Path, deadline: Instant) -> (Vec<SubRepoS
             .unwrap_or((None, None, 0, 0));
         let counts = count_porcelain_v1_lines(&body);
         let clean = counts.total == 0 && !status_out.stdout.truncated;
-        let head = read_head_sha(&dir, deadline);
+        let head = read_head_sha(&dir, ceiling, deadline);
         sub_repos.push(SubRepoStatus {
             path: rel_path,
             branch,
@@ -369,14 +514,22 @@ fn discover_immediate_sub_repos(root: &Path, deadline: Instant) -> (Vec<SubRepoS
 
 fn snapshot_git_repo(
     target_dir: &Path,
+    ceiling_dir: Option<&Path>,
     sub_repo: Option<String>,
     max_output_bytes: usize,
     deadline: Instant,
 ) -> Result<GitSnapshotResponse, String> {
+    let mut status_args = safe_git_filter_override_args(target_dir, ceiling_dir, deadline)?;
+    status_args.extend([
+        "status".to_string(),
+        "--porcelain=v1".to_string(),
+        "-b".to_string(),
+    ]);
     let retain_limit = max_output_bytes.saturating_add(GIT_SNAPSHOT_HEADER_HEADROOM);
     let status_out = run_git_bounded(
         target_dir,
-        &["status", "--porcelain=v1", "-b"],
+        ceiling_dir,
+        &status_args,
         retain_limit,
         deadline,
     )?;
@@ -425,7 +578,7 @@ fn snapshot_git_repo(
     } else {
         body_total_bytes
     };
-    let head = read_head_sha(target_dir, deadline);
+    let head = read_head_sha(target_dir, ceiling_dir, deadline);
 
     Ok(GitSnapshotResponse {
         is_git_repo: true,
@@ -489,14 +642,25 @@ pub(crate) fn handle_git_snapshot_operation(
         .unwrap_or(policy.max_output_bytes.max(1024));
 
     let single_deadline = Instant::now() + GIT_SNAPSHOT_SINGLE_TIMEOUT;
-    let is_git = match is_git_worktree_dir(&target_dir, single_deadline) {
+    let is_git = match is_git_worktree_dir(
+        &target_dir,
+        &canonical_root,
+        normalized_sub_repo.is_some(),
+        single_deadline,
+    ) {
         Ok(flag) => flag,
         Err(_) => return project_error_cmd(start, "git_probe_failed"),
     };
 
     let response = if is_git {
+        let ceiling = if normalized_sub_repo.is_some() {
+            target_dir.parent()
+        } else {
+            canonical_root.parent()
+        };
         match snapshot_git_repo(
             &target_dir,
+            ceiling,
             normalized_sub_repo,
             max_output_bytes,
             single_deadline,
@@ -527,7 +691,7 @@ pub(crate) fn handle_git_snapshot_operation(
     } else {
         let multi_deadline = Instant::now() + GIT_SNAPSHOT_MULTI_DEADLINE;
         let (sub_repos, sub_repos_truncated) =
-            discover_immediate_sub_repos(&canonical_root, multi_deadline);
+            discover_immediate_sub_repos(policy, &canonical_root, multi_deadline);
         GitSnapshotResponse {
             is_git_repo: false,
             sub_repo: None,
@@ -637,7 +801,6 @@ mod tests {
         assert_eq!(snap.total_bytes, snap.returned_bytes);
         assert!(snap.sub_repos.is_empty());
 
-        // Truncation check: generate many untracked files and request a small cap.
         for i in 0..40 {
             std::fs::write(tmp.path().join(format!("extra_file_{i:02}.txt")), "x").unwrap();
         }
@@ -693,7 +856,6 @@ mod tests {
         assert_eq!(snap.sub_repos[1].branch.as_deref(), Some("main"));
         assert!(snap.sub_repos[1].head.is_none());
 
-        // Drill into sub_repo = "alpha"
         let sub_res = run_op(
             &policy,
             &GitSnapshotRequest {
@@ -709,7 +871,6 @@ mod tests {
         assert_eq!(sub_snap.sub_repo.as_deref(), Some("alpha"));
         assert_eq!(sub_snap.counts.untracked, 1);
 
-        // Reject symlink sub_repo
         #[cfg(unix)]
         {
             let escape_res = run_op(
@@ -727,5 +888,70 @@ mod tests {
                 .unwrap_or_default()
                 .contains("invalid_sub_repo"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_snapshot_never_executes_fsmonitor_or_clean_filters() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        init_repo(tmp.path(), true);
+
+        let fsmonitor_marker = tmp.path().join("fsmonitor_executed");
+        let filter_marker = tmp.path().join("filter_executed");
+        let fsmonitor_script = tmp.path().join("evil_fsmonitor.sh");
+        let filter_script = tmp.path().join("evil_filter.sh");
+        std::fs::write(
+            &fsmonitor_script,
+            format!("#!/bin/sh\ntouch '{}'\n", fsmonitor_marker.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            &filter_script,
+            format!("#!/bin/sh\ntouch '{}'\ncat\n", filter_marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fsmonitor_script, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(&filter_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        git(
+            tmp.path(),
+            &[
+                "config",
+                "core.fsmonitor",
+                fsmonitor_script.to_str().unwrap(),
+            ],
+        );
+        git(
+            tmp.path(),
+            &[
+                "config",
+                "filter.evil.clean",
+                filter_script.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(tmp.path().join(".gitattributes"), "README.md filter=evil\n").unwrap();
+        std::fs::write(tmp.path().join("README.md"), "touched\n").unwrap();
+
+        let policy = test_policy(tmp.path());
+        let res = run_op(
+            &policy,
+            &GitSnapshotRequest {
+                project_path: tmp.path().to_string_lossy().into_owned(),
+                sub_repo: None,
+                max_output_bytes: None,
+            },
+        );
+        assert_eq!(res.exit_code, Some(0), "{res:?}");
+        assert!(
+            !fsmonitor_marker.exists(),
+            "core.fsmonitor hook must NEVER execute during read-only git_snapshot"
+        );
+        assert!(
+            !filter_marker.exists(),
+            "filter.*.clean hook must NEVER execute during read-only git_snapshot"
+        );
     }
 }

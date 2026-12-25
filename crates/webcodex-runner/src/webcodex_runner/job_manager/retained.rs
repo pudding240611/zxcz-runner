@@ -41,12 +41,9 @@ pub(super) fn append_runner_stream(stream: &mut ShellJobStreamSnapshot, chunk: O
     let Some(chunk) = chunk else {
         return;
     };
-    stream.total_bytes = Some(
-        stream
-            .total_bytes
-            .unwrap_or(0)
-            .saturating_add(chunk.len() as u64),
-    );
+    if let Some(total) = stream.total_bytes.as_mut() {
+        *total = total.saturating_add(chunk.len() as u64);
+    }
     stream.tail.push_str(chunk);
     if stream.tail.len() > JOB_SNAPSHOT_STREAM_MAX_BYTES {
         let observed_next = stream
@@ -152,17 +149,21 @@ impl JobManager {
                 .max(job.snapshot.started_at.unwrap_or(job.snapshot.created_at));
             append_runner_stream(&mut job.snapshot.stdout, delta.stdout_chunk.as_deref());
             append_runner_stream(&mut job.snapshot.stderr, delta.stderr_chunk.as_deref());
+            if delta.stdout_truncated {
+                job.snapshot.stdout.truncated = true;
+            }
+            if delta.stderr_truncated {
+                job.snapshot.stderr.truncated = true;
+            }
             if delta.stdout_total_bytes.is_some() {
                 job.snapshot.stdout.total_bytes = delta.stdout_total_bytes;
+            } else if delta.stdout_truncated {
+                job.snapshot.stdout.total_bytes = None;
             }
             if delta.stderr_total_bytes.is_some() {
                 job.snapshot.stderr.total_bytes = delta.stderr_total_bytes;
-            }
-            if job.snapshot.stdout.total_bytes.is_none() && !job.snapshot.stdout.truncated {
-                job.snapshot.stdout.total_bytes = Some(job.snapshot.stdout.tail.len() as u64);
-            }
-            if job.snapshot.stderr.total_bytes.is_none() && !job.snapshot.stderr.truncated {
-                job.snapshot.stderr.total_bytes = Some(job.snapshot.stderr.tail.len() as u64);
+            } else if delta.stderr_truncated {
+                job.snapshot.stderr.total_bytes = None;
             }
             if let Some(max_bytes) = delta.stream_limit_bytes {
                 let max_bytes = max_bytes.min(JOB_SNAPSHOT_STREAM_MAX_BYTES);

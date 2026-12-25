@@ -36,6 +36,15 @@ const MAX_TOOL_BYTES_TUPLES: usize = 47;
 const MAX_TOOL_OUTCOME_TUPLES: usize = 255;
 const MAX_MCP_DURATION_TUPLES: usize = 31;
 
+const _: () = assert!(
+    (MAX_TOOL_DURATION_TUPLES + 1) * (DURATION_BUCKETS.len() + 3)
+        + (MAX_TOOL_BYTES_TUPLES + 1) * (BYTES_BUCKETS.len() + 3)
+        + (MAX_TOOL_OUTCOME_TUPLES + 1)
+        + (MAX_MCP_DURATION_TUPLES + 1) * (DURATION_BUCKETS.len() + 3)
+        + 1
+        <= MAX_EXPORTED_SERIES
+);
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ToolCallMetricContext<'a> {
     pub(crate) surface: &'static str,

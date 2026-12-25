@@ -44,14 +44,26 @@ retains **34 canonical tools** (`read_files`, `list_project_files`,
 - `X-WebCodex-MCP-Project: <project-id>` optionally supplies a default project
   target for omitted required `project` arguments (explicit tool arguments
   always win; this header is a target preference, never authorization).
-- `initialize` on `zxcz-v1` returns experimental capability metadata under
+- `initialize` (and `server/discover`) on `zxcz-v1` returns capability metadata under
   `result.capabilities.experimental.zxcz`:
   ```json
   {
     "surface": "zxcz-v1",
-    "current_admission_seq": 0
+    "protocol_version": "1.1",
+    "current_admission_seq": 0,
+    "metadata_source": "server",
+    "os": "linux",
+    "arch": "aarch64",
+    "max_output_bytes": 262144,
+    "supported_tools": ["apply_patch", "..."],
+    "git_snapshot": false,
+    "multi_repo": false
   }
   ```
+  When `X-WebCodex-MCP-Project` names an authorized, online Runner project whose
+  identity can be verified without probing, `metadata_source` becomes `"runner"`
+  and `os`, `arch`, and `max_output_bytes` reflect that target Runner's build
+  and policy metadata; otherwise the handshake fails closed to server metadata.
   `cli` and `adaptive` surfaces do not emit `capabilities.experimental.zxcz`.
 - `GET /metrics` exposes bounded Prometheus text exposition (`v0.0.4`) for
   `tool_runtime_duration_seconds`, `tool_outcomes_total`, `tool_result_bytes`,

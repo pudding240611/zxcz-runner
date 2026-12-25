@@ -119,14 +119,19 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{init}");
-    assert_eq!(
-        init["result"]["capabilities"]["experimental"]["zxcz"]["surface"],
-        "zxcz-v1"
-    );
-    assert_eq!(
-        init["result"]["capabilities"]["experimental"]["zxcz"]["current_admission_seq"],
-        json!(expected_seq)
-    );
+    let zxcz = &init["result"]["capabilities"]["experimental"]["zxcz"];
+    assert_eq!(zxcz["surface"], "zxcz-v1");
+    assert_eq!(zxcz["protocol_version"], "1.1");
+    assert_eq!(zxcz["current_admission_seq"], json!(expected_seq));
+    assert_eq!(zxcz["metadata_source"], "server");
+    assert_eq!(zxcz["os"], std::env::consts::OS);
+    assert_eq!(zxcz["arch"], std::env::consts::ARCH);
+    assert_eq!(zxcz["max_output_bytes"], 256 * 1024);
+    assert_eq!(zxcz["git_snapshot"], false);
+    assert_eq!(zxcz["multi_repo"], false);
+    let supported = zxcz["supported_tools"].as_array().expect("supported_tools");
+    assert_eq!(supported.len(), 19, "{zxcz}");
+    assert!(supported.iter().any(|tool| tool == "list_projects"));
     assert!(init["result"]["instructions"].is_string(), "{init}");
 
     // Ensure cli and adaptive do not advertise experimental.zxcz.
@@ -147,6 +152,168 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
             "surface={surface:?} must not emit experimental.zxcz: {other}"
         );
     }
+}
+
+#[tokio::test]
+async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_probing_or_leaking() {
+    use crate::runner_protocol::{RunnerBuildInfo, RunnerPolicySummary};
+    use crate::test_support::{
+        apply_project_inventory_snapshot, runner_registration, seed_user,
+        seed_user_token_with_scopes,
+    };
+
+    let (_tmp, db) = test_db();
+    let alice = seed_user(&db, "alice-caps");
+    let bob = seed_user(&db, "bob-caps");
+    let alice_pat = seed_user_token_with_scopes(&db, &alice, crate::auth::SCOPE_RUNTIME_READ);
+    let bob_pat = seed_user_token_with_scopes(&db, &bob, crate::auth::SCOPE_RUNTIME_READ);
+
+    let runtime = Arc::new(test_runtime());
+    let mut reg = runner_registration(
+        "seattle-x64",
+        "inst-x64-1",
+        RunnerCapabilities {
+            shell: true,
+            ..Default::default()
+        },
+    );
+    reg.owner = Some(alice.username.clone());
+    reg.build = Some(RunnerBuildInfo {
+        version: Some("0.5.1".to_string()),
+        git_commit: Some("deadbeef".to_string()),
+        git_dirty: Some(false),
+        built_at: None,
+        target: Some("x86_64-unknown-linux-gnu".to_string()),
+        architecture: Some("x86_64".to_string()),
+    });
+    reg.policy = Some(RunnerPolicySummary {
+        max_output_bytes: 512 * 1024,
+        ..Default::default()
+    });
+    runtime.runner_registry.register(reg).await.unwrap();
+    apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        "seattle-x64",
+        "inst-x64-1",
+        vec![
+            RunnerProjectSummary {
+                id: "repo".to_string(),
+                name: Some("Repo".to_string()),
+                path: "/srv/repo".to_string(),
+                allow_patch: true,
+                kind: Some("repo".to_string()),
+                registration_source: None,
+                description: None,
+                hooks: vec![],
+                disabled: false,
+                revision: None,
+                registration_incarnation: None,
+                root_fingerprint: None,
+                deferred_root_path: None,
+                lineage: None,
+                git_branch: None,
+                git_head: None,
+                git_dirty: None,
+                updated_at: 1,
+                shell_profile: None,
+            },
+            RunnerProjectSummary {
+                id: "deferred".to_string(),
+                name: Some("Deferred".to_string()),
+                path: "/srv/deferred".to_string(),
+                allow_patch: true,
+                kind: Some("repo".to_string()),
+                registration_source: None,
+                description: None,
+                hooks: vec![],
+                disabled: false,
+                revision: Some(format!("sha256:{}", "a".repeat(64))),
+                registration_incarnation: Some("00000000-0000-4000-8000-000000000001".to_string()),
+                root_fingerprint: None,
+                deferred_root_path: Some("/srv/deferred".to_string()),
+                lineage: None,
+                git_branch: None,
+                git_head: None,
+                git_dirty: None,
+                updated_at: 1,
+                shell_profile: None,
+            },
+        ],
+    )
+    .await;
+
+    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
+
+    // Authorized owner (alice) with default project sees target runner's os/arch/max_output_bytes.
+    let mut alice_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&alice_pat)
+        .add_header(SURFACE_HEADER, "zxcz-v1", true)
+        .add_header(PROJECT_HEADER, "agent:seattle-x64:repo", true)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"}
+        }))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&alice_resp), StatusCode::OK);
+    let alice_init = alice_resp.take_json::<Value>().await.unwrap();
+    let alice_zxcz = &alice_init["result"]["capabilities"]["experimental"]["zxcz"];
+    assert_eq!(alice_zxcz["metadata_source"], "runner", "{alice_zxcz}");
+    assert_eq!(alice_zxcz["os"], "linux");
+    assert_eq!(alice_zxcz["arch"], "x86_64");
+    assert_eq!(alice_zxcz["max_output_bytes"], 512 * 1024);
+    assert!(
+        !alice_zxcz["supported_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "list_projects"),
+        "default project must omit list_projects from supported_tools: {alice_zxcz}"
+    );
+
+    // Unauthorized caller (bob) pointing at alice's project MUST fail closed to server metadata.
+    let mut bob_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&bob_pat)
+        .add_header(SURFACE_HEADER, "zxcz-v1", true)
+        .add_header(PROJECT_HEADER, "agent:seattle-x64:repo", true)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"}
+        }))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&bob_resp), StatusCode::OK);
+    let bob_init = bob_resp.take_json::<Value>().await.unwrap();
+    let bob_zxcz = &bob_init["result"]["capabilities"]["experimental"]["zxcz"];
+    assert_eq!(bob_zxcz["metadata_source"], "server", "{bob_zxcz}");
+    assert_eq!(bob_zxcz["max_output_bytes"], 256 * 1024);
+
+    // Authorized owner (alice) pointing at a deferred-unverified project MUST
+    // fail closed to server metadata without probing the Runner.
+    let mut deferred_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&alice_pat)
+        .add_header(SURFACE_HEADER, "zxcz-v1", true)
+        .add_header(PROJECT_HEADER, "agent:seattle-x64:deferred", true)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"}
+        }))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&deferred_resp), StatusCode::OK);
+    let deferred_init = deferred_resp.take_json::<Value>().await.unwrap();
+    let deferred_zxcz = &deferred_init["result"]["capabilities"]["experimental"]["zxcz"];
+    assert_eq!(
+        deferred_zxcz["metadata_source"], "server",
+        "deferred unverified root must fall back to server metadata: {deferred_zxcz}"
+    );
+    assert_eq!(deferred_zxcz["max_output_bytes"], 256 * 1024);
 }
 
 #[tokio::test]

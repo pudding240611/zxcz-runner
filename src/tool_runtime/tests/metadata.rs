@@ -530,6 +530,7 @@ async fn shared_key_list_projects_and_dispatch_are_filtered_by_auth_group() {
                 .dispatch_with_auth(
                     ToolCall::GitStatus {
                         project: "agent:client-open:proj-open".to_string(),
+                        sub_repo: None,
                         session_id: None,
                     },
                     Some(&open),
@@ -1441,6 +1442,7 @@ async fn runner_capability_rejection_matrix_names_required_capability() {
             },
             CapabilityCase::GitStatus => ToolCall::GitStatus {
                 project,
+                sub_repo: None,
                 session_id: None,
             },
         };

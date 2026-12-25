@@ -933,6 +933,8 @@ pub(in crate::tool_runtime::tests) async fn complete_patch_agent_execution(
                 error: error.map(str::to_string),
                 ..runner_result_request(client_id.to_string(), "inst".to_string(), request_id)
             },
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             command_execution_state: Some(state),
             mcp_gateway: None,
             plugin_gateway: None,

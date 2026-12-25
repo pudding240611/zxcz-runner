@@ -425,6 +425,7 @@ pub(super) struct ShellJobLogState {
     pub(super) first_retained_line: usize,
     pub(super) next_line: usize,
     pub(super) truncated: bool,
+    pub(super) total_bytes: Option<u64>,
 }
 
 impl Default for ShellJobLogState {
@@ -434,6 +435,7 @@ impl Default for ShellJobLogState {
             first_retained_line: 1,
             next_line: 1,
             truncated: false,
+            total_bytes: Some(0),
         }
     }
 }

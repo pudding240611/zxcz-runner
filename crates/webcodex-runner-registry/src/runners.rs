@@ -30,6 +30,7 @@ pub struct RunnerHandshakeProjectMetadata {
     pub runner_instance_id: String,
     pub build: Option<webcodex_core::runner_protocol::RunnerBuildInfo>,
     pub max_output_bytes: Option<usize>,
+    pub git_snapshot_v1: bool,
 }
 use tokio::sync::{watch, Notify};
 use webcodex_core::runner_protocol::{
@@ -1295,6 +1296,9 @@ impl RunnerRegistry {
             runner_instance_id: runner.runner_instance_id.clone(),
             build: runner.build.clone(),
             max_output_bytes: runner.policy.as_ref().map(|policy| policy.max_output_bytes),
+            git_snapshot_v1: runner
+                .runner_features
+                .supports(RunnerFeature::GitSnapshotV1),
         })
     }
 

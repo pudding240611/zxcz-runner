@@ -305,6 +305,7 @@ fn capture(job: &ShellJobRecord) -> Option<RetainedJobReceipt> {
         first_retained_line: log.first_retained_line,
         next_line: log.next_line,
         truncated: log.truncated,
+        total_bytes: log.total_bytes,
     };
     let receipt = RetainedJobReceipt {
         client_id: job.client_id.clone(),

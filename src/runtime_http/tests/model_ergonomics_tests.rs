@@ -349,6 +349,8 @@ async fn api_execution_compaction_preserves_canonical_action_audit_and_telemetry
                         duration_ms: Some(1),
                         error: None,
                     },
+                    stdout_total_bytes: None,
+                    stderr_total_bytes: None,
                     command_execution_state: Some(ShellCommandExecutionState::Completed),
                     mcp_gateway: None,
                     plugin_gateway: None,

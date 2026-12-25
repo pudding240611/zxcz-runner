@@ -129,6 +129,8 @@ impl RunnerRegistry {
                         stderr: None,
                         stdout_truncated: false,
                         stderr_truncated: false,
+                        stdout_total_bytes: None,
+                        stderr_total_bytes: None,
                         duration_ms: None,
                         error: Some(error),
                         request_dispatched: Some(false),
@@ -262,6 +264,8 @@ impl RunnerRegistry {
         let trace_request_id = body.request_id.clone();
         let RunnerResultPayload {
             result: body,
+            stdout_total_bytes,
+            stderr_total_bytes,
             command_execution_state,
             mcp_gateway: _,
             plugin_gateway: _,
@@ -339,6 +343,8 @@ impl RunnerRegistry {
             stderr,
             stdout_truncated,
             stderr_truncated,
+            stdout_total_bytes,
+            stderr_total_bytes,
             duration_ms: body.duration_ms,
             error,
             request_dispatched: Some(pending.dispatched),

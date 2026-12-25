@@ -1450,6 +1450,8 @@ mod recovery_projection_tests {
             stderr_retained_from_line: Some(1),
             stdout_log_truncated: false,
             stderr_log_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         };
         let value = super::agent_job_summary_value(&job);
         let structured = &value["structured_execution"];
@@ -1505,6 +1507,8 @@ mod recovery_projection_tests {
             stderr_retained_from_line: Some(1),
             stdout_log_truncated: false,
             stderr_log_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         };
 
         // 1. Recovering without underlying_lifecycle must omit lifecycle (never "recovering").
@@ -1589,6 +1593,8 @@ mod recovery_projection_tests {
             stderr_retained_from_line: Some(1),
             stdout_log_truncated: false,
             stderr_log_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         };
         let value = super::agent_job_summary_value(&job);
         assert_eq!(

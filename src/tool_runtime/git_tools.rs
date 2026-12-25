@@ -22,8 +22,9 @@ impl ToolRuntime {
             } => self.discard_untracked(project, paths).await,
             ToolCall::GitStatus {
                 project,
+                sub_repo,
                 session_id: _,
-            } => self.git_status(project).await,
+            } => self.git_status(project, sub_repo).await,
             ToolCall::GitLog {
                 project,
                 head_commit,
@@ -78,6 +79,7 @@ impl ToolRuntime {
             }
             ToolCall::ShowChanges {
                 project,
+                sub_repo,
                 session_id,
                 include_diff,
                 max_hunks,
@@ -86,6 +88,7 @@ impl ToolRuntime {
             } => {
                 self.show_changes(
                     project,
+                    sub_repo,
                     session_id,
                     include_diff,
                     max_hunks,

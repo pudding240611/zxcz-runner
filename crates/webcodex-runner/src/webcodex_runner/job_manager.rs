@@ -268,6 +268,8 @@ struct RunnerJobDelta {
     status: String,
     stdout_chunk: Option<String>,
     stderr_chunk: Option<String>,
+    stdout_total_bytes: Option<u64>,
+    stderr_total_bytes: Option<u64>,
     exit_code: Option<i32>,
     duration_ms: Option<u64>,
     error: Option<String>,

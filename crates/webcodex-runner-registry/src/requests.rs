@@ -229,6 +229,8 @@ pub(super) fn resolve_disconnected_sync_requests_locked(
                 stderr: None,
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stdout_total_bytes: None,
+                stderr_total_bytes: None,
                 duration_ms: None,
                 error: Some(error.to_string()),
                 request_dispatched: Some(pending.dispatched),
@@ -1474,6 +1476,56 @@ impl RunnerRegistry {
                     required_feature.as_wire_name()
                 ));
             }
+        }
+        enqueue_pending_request_locked(
+            self.telemetry.as_ref(),
+            &mut inner,
+            &client_id,
+            request_id.clone(),
+            request,
+            Some(tx),
+            None,
+        )?;
+        notify_runner_locked(&inner, &client_id);
+        Ok((request_id, rx))
+    }
+
+    /// Enqueue a read-only single-RTT Git snapshot request (`project_git_snapshot`).
+    /// Gated by `RunnerFeature::GitSnapshotV1` so older Runners fail closed.
+    pub async fn enqueue_project_git_snapshot(
+        &self,
+        client_id: String,
+        payload: String,
+        requested_by: String,
+    ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
+        validate_id(&client_id, "client_id")?;
+        if payload.contains('\0') {
+            return Err("project op payload must not contain NUL".to_string());
+        }
+        let request_id = next_request_id();
+        let (tx, rx) = oneshot::channel();
+        let request = encode_runner_operation(
+            &request_id,
+            &client_id,
+            requested_by,
+            RunnerOperation::Project(RunnerProjectOperation {
+                kind: RunnerProjectOperationKind::GitSnapshot,
+                payload,
+            }),
+        )?;
+        let mut inner = self.inner.lock().await;
+        let runner = inner
+            .runners
+            .get(&client_id)
+            .ok_or_else(|| format!("unknown shell client: {client_id}"))?;
+        if !runner
+            .runner_features
+            .supports(RunnerFeature::GitSnapshotV1)
+        {
+            return Err(format!(
+                "capability_unavailable: runner {client_id} does not support {}",
+                RunnerFeature::GitSnapshotV1.as_wire_name()
+            ));
         }
         enqueue_pending_request_locked(
             self.telemetry.as_ref(),

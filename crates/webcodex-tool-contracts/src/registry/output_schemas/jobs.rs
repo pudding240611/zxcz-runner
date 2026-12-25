@@ -353,6 +353,14 @@ fn structured_execution_output_properties() -> Vec<(&'static str, Value)> {
             "stderr_truncated",
             schema_type("boolean", "Whether stderr_tail was truncated; false is omitted on ordinary synchronous terminal success."),
         ),
+        (
+            "truncated",
+            schema_type("boolean", "Whether either stdout or stderr was truncated; false is omitted on ordinary synchronous terminal success."),
+        ),
+        (
+            "total_bytes",
+            nullable_schema("integer", "Exact combined raw stdout+stderr byte count reported by the Runner before truncation, when known."),
+        ),
         ("purpose", schema_type("string", "Declared execution purpose. Audit metadata: omitted on ordinary synchronous terminal success and from the default model-facing failure projection.")),
         (
             "cwd",
@@ -1074,6 +1082,14 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                 (
                     "stderr_truncated",
                     schema_type("boolean", "Whether stderr_tail was truncated."),
+                ),
+                (
+                    "truncated",
+                    schema_type("boolean", "Whether either stdout or stderr was truncated."),
+                ),
+                (
+                    "total_bytes",
+                    nullable_schema("integer", "Exact combined raw stdout+stderr byte count reported by the Runner before truncation, when known."),
                 ),
                 (
                     "command_started",

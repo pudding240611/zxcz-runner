@@ -246,6 +246,7 @@ async fn trusted_agent_smoke_full_chain_has_zero_approval_interruptions() {
         &runtime,
         ToolCall::ShowChanges {
             project: project.clone(),
+            sub_repo: None,
             session_id: None,
             include_diff: Some(false),
             max_hunks: None,

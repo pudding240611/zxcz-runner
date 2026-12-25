@@ -421,6 +421,7 @@ pub enum RunnerProjectOperationKind {
     Create,
     ResolveOrRegister,
     ProbeIdentity,
+    GitSnapshot,
     PrepareManagedWorktree,
     LifecycleEnable,
     LifecycleDisable,
@@ -429,12 +430,17 @@ pub enum RunnerProjectOperationKind {
 }
 
 impl RunnerProjectOperationKind {
+    pub fn is_mutating(self) -> bool {
+        !matches!(self, Self::ProbeIdentity | Self::GitSnapshot)
+    }
+
     pub fn wire_kind(self) -> &'static str {
         match self {
             Self::Register => "register_project",
             Self::Create => "create_project",
             Self::ResolveOrRegister => "resolve_or_register_project",
             Self::ProbeIdentity => "project_probe_identity",
+            Self::GitSnapshot => "project_git_snapshot",
             Self::PrepareManagedWorktree => "prepare_managed_worktree",
             Self::LifecycleEnable => "project_lifecycle_enable",
             Self::LifecycleDisable => "project_lifecycle_disable",
@@ -449,6 +455,7 @@ impl RunnerProjectOperationKind {
             "create_project" => Self::Create,
             "resolve_or_register_project" => Self::ResolveOrRegister,
             "project_probe_identity" => Self::ProbeIdentity,
+            "project_git_snapshot" => Self::GitSnapshot,
             "prepare_managed_worktree" => Self::PrepareManagedWorktree,
             "project_lifecycle_enable" => Self::LifecycleEnable,
             "project_lifecycle_disable" => Self::LifecycleDisable,

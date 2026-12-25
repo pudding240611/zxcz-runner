@@ -177,6 +177,8 @@ async fn run_shell_via_agent_lifecycle_error(
                     request.request_id,
                 )
             },
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             command_execution_state: Some(execution_state),
             mcp_gateway: None,
             plugin_gateway: None,
@@ -834,6 +836,8 @@ async fn run_shell_runner_timeout_preserves_known_timeout_state() {
                     request.request_id,
                 )
             },
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             command_execution_state: Some(ShellCommandExecutionState::TimedOut),
             mcp_gateway: None,
             plugin_gateway: None,

@@ -1600,3 +1600,76 @@ fn git_log_preserves_control_separators_in_commit_subject() {
     assert_eq!(commits[0]["hash"], head_commit);
     assert_eq!(commits[0]["subject"], tricky_subject);
 }
+
+#[tokio::test]
+async fn concurrent_same_client_request_id_run_shell_returns_duplicate_immediately() {
+    use crate::tool_runtime::{RuntimeInfo, ToolRuntime};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let (_tmp, db) = crate::test_support::test_db();
+    let registry = Arc::new(crate::runner_http::RunnerRegistry::default());
+    let runtime = Arc::new(
+        ToolRuntime::new(registry, Arc::new(RuntimeInfo::default()))
+            .with_project_reference_database(db)
+            .with_structured_execution_sync_wait(Duration::from_secs(5)),
+    );
+    let client_id = "concurrent-dup-runner";
+    let auth = shared_key_auth_context("alice");
+    register_job_agent_for_auth(&runtime, client_id, "demo", &auth).await;
+    let project = format!("agent:{client_id}:demo");
+
+    let make_call = || ToolCall::RunShell {
+        project: project.clone(),
+        command: "sleep 30".to_string(),
+        session_id: None,
+        timeout_secs: Some(30),
+        sync_wait_secs: Some(5),
+        cwd: None,
+        purpose: None,
+        shell: None,
+        login: false,
+        client_request_id: Some("req-concurrent-dup-1".to_string()),
+        sent_after_seq: Some(0),
+    };
+
+    let rt1 = Arc::clone(&runtime);
+    let auth1 = auth.clone();
+    let call1 = make_call();
+    let first = tokio::spawn(async move { rt1.dispatch_with_auth(call1, Some(&auth1)).await });
+
+    let principal =
+        crate::tool_runtime::execution_admissions::execution_admission_principal_partition(Some(
+            &auth,
+        ))
+        .unwrap();
+    let mut job_id = None;
+    for _ in 0..50 {
+        if let Ok(Some(existing)) =
+            runtime.lookup_execution_admission_durable(&principal, &project, "req-concurrent-dup-1")
+        {
+            if existing.job_id.is_some() {
+                job_id = existing.job_id;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let expected_job_id = job_id.expect("first call recorded durable job_id");
+
+    // Second concurrent call with the SAME client_request_id must return
+    // duplicate_client_request_id + job_id immediately without waiting behind
+    // the first call's sync_wait_secs or hitting lock timeout.
+    let second = tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.dispatch_with_auth(make_call(), Some(&auth)),
+    )
+    .await
+    .expect("second call must not block behind first call's sync_wait");
+    assert!(!second.success, "{second:?}");
+    assert_eq!(second.output["failure_kind"], "duplicate_client_request_id");
+    assert_eq!(second.output["job_id"], expected_job_id);
+    assert_eq!(second.output["admission_state"], "job_assigned");
+
+    first.abort();
+}

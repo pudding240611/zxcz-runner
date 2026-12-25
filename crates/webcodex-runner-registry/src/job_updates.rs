@@ -1932,7 +1932,12 @@ impl RunnerRegistry {
                     None,
                     Some(job_id.to_string()),
                 )
-                .map_err(|err| StopJobError::RunnerUnavailable(err.to_string()))?;
+                .map_err(|err| match err {
+                    crate::jobs::PendingRequestEnqueueError::InvalidOperation { message } => {
+                        StopJobError::Invalid(message)
+                    }
+                    other => StopJobError::RunnerUnavailable(other.to_string()),
+                })?;
                 let job = inner.jobs_by_id.get_mut(job_id).expect("job exists");
                 job.lifecycle = JobLifecycleState::StopRequested;
                 job.error = Some("stop requested".to_string());

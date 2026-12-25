@@ -408,21 +408,28 @@ fn has_leading_result_retention_truncation_marker(value: &str) -> bool {
     !byte_count.is_empty() && byte_count.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+#[cfg(test)]
 pub(super) fn replace_log_limited(target: &mut ShellJobLogState, value: Option<String>) {
+    replace_log_limited_with_total(target, value, None);
+}
+
+pub(super) fn replace_log_limited_with_total(
+    target: &mut ShellJobLogState,
+    value: Option<String>,
+    reported_total_bytes: Option<u64>,
+) {
     let Some(value) = value else {
+        if reported_total_bytes.is_some() {
+            target.total_bytes = reported_total_bytes;
+        }
         return;
     };
-    let raw_len = value.len() as u64;
     let value = retain_live_job_stream(Some(value)).unwrap_or_default();
     target.tail = value;
     target.first_retained_line = 1;
     target.next_line = 1usize.saturating_add(retained_line_count(&target.tail));
     target.truncated = has_leading_result_retention_truncation_marker(&target.tail);
-    target.total_bytes = if target.truncated {
-        None
-    } else {
-        Some(raw_len)
-    };
+    target.total_bytes = reported_total_bytes;
 }
 
 #[cfg(test)]
@@ -460,9 +467,7 @@ pub(super) fn replace_log_from_snapshot(
     target.first_retained_line = snapshot.first_retained_line;
     target.next_line = snapshot.next_line;
     target.truncated = snapshot.truncated;
-    target.total_bytes = snapshot
-        .total_bytes
-        .or_else(|| (!snapshot.truncated).then_some(snapshot.tail.len() as u64));
+    target.total_bytes = snapshot.total_bytes;
 }
 
 pub(super) fn select_log_lines(

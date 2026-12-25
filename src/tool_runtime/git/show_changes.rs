@@ -2512,7 +2512,7 @@ impl ToolRuntime {
         }
         if normalized_sub_repo.is_some() {
             return ToolResult::err(
-                "runner_capability_missing: Runner does not support git_snapshot_v1 for sub_repo targeting",
+                "capability_unavailable: Runner does not support git_snapshot_v1 for sub_repo targeting",
             );
         }
         let client_id = proj.client_id.clone();
@@ -2648,7 +2648,7 @@ impl ToolRuntime {
                 });
             if !supports_snapshot {
                 return ToolResult::err(
-                    "runner_capability_missing: Runner does not support git_snapshot_v1 for sub_repo targeting",
+                    "capability_unavailable: Runner does not support git_snapshot_v1 for sub_repo targeting",
                 );
             }
             // Validate pure-Rust symlink containment on the Runner before running

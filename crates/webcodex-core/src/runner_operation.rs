@@ -431,7 +431,7 @@ pub enum RunnerProjectOperationKind {
 
 impl RunnerProjectOperationKind {
     pub fn is_mutating(self) -> bool {
-        !matches!(self, Self::ProbeIdentity | Self::GitSnapshot)
+        !matches!(self, Self::GitSnapshot)
     }
 
     pub fn wire_kind(self) -> &'static str {

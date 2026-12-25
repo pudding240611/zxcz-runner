@@ -2,7 +2,7 @@ use super::RouteAuth::AuthMiddleware;
 use super::{
     route, AuditClass::*, RouteAuth, RouteId::*, RouteMethod::*, RouteSpec, RouteSurface::*,
 };
-use webcodex_core::authority::{OAuthRouteScopePolicy::*, SCOPE_ACCOUNT_MANAGE};
+use webcodex_core::authority::{OAuthRouteScopePolicy::*, SCOPE_ACCOUNT_MANAGE, SCOPE_ADMIN};
 
 pub(super) const PUBLIC_WEB_ROUTES: &[RouteSpec] = &[route(
     Healthz,
@@ -106,6 +106,15 @@ pub(super) const AUDIT_ROUTES: &[RouteSpec] = &[
         Post,
         "/api/audit/stats",
         Require(SCOPE_ACCOUNT_MANAGE),
+        Audit,
+        Other,
+        AuthMiddleware,
+    ),
+    route(
+        Metrics,
+        Get,
+        "/metrics",
+        Require(SCOPE_ADMIN),
         Audit,
         Other,
         AuthMiddleware,

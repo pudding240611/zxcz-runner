@@ -66,6 +66,15 @@ fn runtime(depot: &Depot) -> Option<Arc<ToolRuntime>> {
     depot.obtain::<Arc<ToolRuntime>>().ok().cloned()
 }
 
+fn surface_label(surface: request_policy::McpSurface) -> &'static str {
+    match surface {
+        request_policy::McpSurface::Adaptive => "adaptive",
+        request_policy::McpSurface::Cli => "cli",
+        request_policy::McpSurface::ZxczV1 => "zxcz-v1",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn finalize_mcp_tool_observability(
     trace: &ToolRequestLifecycle,
     runtime: &ToolRuntime,
@@ -79,20 +88,32 @@ fn finalize_mcp_tool_observability(
     streaming: bool,
     continuity_eligible: bool,
     outcome_class: &'static str,
+    surface: request_policy::McpSurface,
+    metric_client_id: Option<&str>,
 ) {
     let finalize_started = std::time::Instant::now();
+    let surface_name = surface_label(surface);
     let meaningful = audit_event
         .as_ref()
         .is_some_and(|(event, _)| event.window_meaningful);
 
     if let Some(record) = model_ergonomics {
-        crate::tool_runtime::runtime_metrics::observe_tool_call(runtime.metrics.as_ref(), record);
+        crate::tool_runtime::runtime_metrics::observe_tool_call(
+            runtime.metrics.as_ref(),
+            record,
+            crate::tool_runtime::runtime_metrics::ToolCallMetricContext {
+                surface: surface_name,
+                client_id: metric_client_id,
+            },
+        );
     }
     if audit_event.is_some() {
         crate::tool_runtime::runtime_metrics::observe_mcp_call(
             runtime.metrics.as_ref(),
             crate::tool_runtime::runtime_metrics::McpCallMetricObservation {
                 elapsed_ms: timing.elapsed_ms,
+                surface: surface_name,
+                client_id: metric_client_id.map(str::to_string),
                 outcome_class,
                 meaningful,
                 streaming,
@@ -167,11 +188,7 @@ fn mcp_tool_response_audit_summary(
         .ok()?;
     Some(json!({
         "schema_version": 1,
-        "surface": match surface {
-            request_policy::McpSurface::Adaptive => "adaptive",
-            request_policy::McpSurface::Cli => "cli",
-            request_policy::McpSurface::ZxczV1 => "zxcz-v1",
-        },
+        "surface": surface_label(surface),
         "result_json_bytes": serialized_json_len(result).ok()?,
         "text_utf8_bytes": text_utf8_bytes,
         "structured_json_bytes": structured_json_bytes,
@@ -676,6 +693,8 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 false,
                 "unknown",
+                surface,
+                tool_correlation.metric_client_id.as_deref(),
             );
             return;
         }
@@ -803,6 +822,8 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 true,
                 if audit_success { "success" } else { "failure" },
+                surface,
+                tool_correlation.metric_client_id.as_deref(),
             );
         }
         McpOutcome::BadRequest(body) => {
@@ -830,6 +851,8 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 true,
                 "failure",
+                surface,
+                tool_correlation.metric_client_id.as_deref(),
             );
         }
         McpOutcome::NotFound(body) => {
@@ -857,6 +880,8 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 true,
                 "failure",
+                surface,
+                tool_correlation.metric_client_id.as_deref(),
             );
         }
         McpOutcome::Forbidden {
@@ -890,6 +915,8 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 true,
                 "failure",
+                surface,
+                tool_correlation.metric_client_id.as_deref(),
             );
         }
         McpOutcome::Notification => {

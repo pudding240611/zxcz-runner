@@ -963,6 +963,7 @@ impl ToolRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn list_jobs_for_auth_with_filters(
         &self,
         limit: Option<usize>,
@@ -970,6 +971,27 @@ impl ToolRuntime {
         project: Option<String>,
         session_id: Option<String>,
         auth: Option<&AuthContext>,
+    ) -> ToolResult {
+        let mut correlation = super::ToolCallCorrelation::default();
+        self.list_jobs_for_auth_with_filters_with_correlation(
+            limit,
+            status,
+            project,
+            session_id,
+            auth,
+            &mut correlation,
+        )
+        .await
+    }
+
+    pub(crate) async fn list_jobs_for_auth_with_filters_with_correlation(
+        &self,
+        limit: Option<usize>,
+        status: Option<String>,
+        project: Option<String>,
+        session_id: Option<String>,
+        auth: Option<&AuthContext>,
+        correlation: &mut super::ToolCallCorrelation,
     ) -> ToolResult {
         let page = match self
             .query_job_inventory_for_auth(
@@ -985,6 +1007,24 @@ impl ToolRuntime {
             Ok(page) => page,
             Err(result) => return result,
         };
+        if correlation.metric_client_id.is_none() && !page.jobs.is_empty() {
+            let distinct = page
+                .jobs
+                .iter()
+                .map(|job| job.client_id.as_str())
+                .filter(|cid| !cid.is_empty())
+                .collect::<std::collections::BTreeSet<_>>();
+            if distinct.len() > 1 {
+                correlation.metric_client_id =
+                    Some(super::runtime_metrics::METRIC_CLIENT_ID_MULTIPLE.to_string());
+            } else if distinct.len() == 1
+                && !page.truncated()
+                && page.jobs.len() == page.matched_count
+                && page.jobs.iter().all(|job| !job.client_id.is_empty())
+            {
+                correlation.metric_client_id = distinct.into_iter().next().map(str::to_string);
+            }
+        }
         let summaries = page
             .jobs
             .iter()

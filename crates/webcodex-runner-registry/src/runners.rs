@@ -1237,6 +1237,19 @@ impl RunnerRegistry {
         Self::runner_view_locked(&inner, client_id)
     }
 
+    pub async fn connected_runner_count(&self) -> usize {
+        let now = now_ts();
+        let inner = self.inner.read().await;
+        inner
+            .runners
+            .values()
+            .filter(|runner| {
+                self.runner_visible_for_snapshot(None, &inner, runner, now)
+                    && now.saturating_sub(runner.last_seen) <= RUNNER_ONLINE_WINDOW_SECS
+            })
+            .count()
+    }
+
     pub async fn get_runner_view_for_auth(
         &self,
         client_id: &str,

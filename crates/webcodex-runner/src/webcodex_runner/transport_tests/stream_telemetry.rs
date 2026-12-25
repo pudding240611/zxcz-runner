@@ -5,6 +5,103 @@ fn runner_stream_telemetry_is_fail_open() {
 }
 
 #[test]
+fn runner_stream_default_info_filter_silences_routine_ping_envelopes_while_preserving_disconnects_and_backpressure(
+) {
+    #[derive(Clone, Default)]
+    struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct Writer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuf {
+        type Writer = Writer;
+        fn make_writer(&'a self) -> Self::Writer {
+            Writer(self.0.clone())
+        }
+    }
+    let capture = |filter: &str, f: fn()| -> String {
+        let buf = SharedBuf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buf.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    };
+    fn emit() {
+        observe_runner_stream_incoming_envelope(StreamTransport::WebSocket, "ping");
+        observe_runner_stream_request_dispatch_wait(
+            StreamTransport::WebSocket,
+            Duration::from_millis(2),
+        );
+        observe_runner_stream_outgoing_channel(
+            StreamTransport::WebSocket,
+            "pong",
+            Some(Duration::from_millis(1)),
+            false,
+            RunnerStreamMetricOutcome::Success,
+        );
+        observe_runner_stream_writer_send(
+            StreamTransport::WebSocket,
+            "pong",
+            Some(Duration::from_millis(1)),
+            RunnerStreamMetricOutcome::Success,
+        );
+        observe_runner_stream_outgoing_channel(
+            StreamTransport::WebSocket,
+            "result",
+            Some(Duration::from_millis(5)),
+            true,
+            RunnerStreamMetricOutcome::Success,
+        );
+        observe_runner_stream_writer_send(
+            StreamTransport::WebSocket,
+            "result",
+            None,
+            RunnerStreamMetricOutcome::TransportError,
+        );
+        observe_runner_stream_disconnect(StreamTransport::WebSocket);
+    }
+
+    let info_logs = capture("info", emit);
+    assert!(
+        !info_logs.contains("runner_stream_incoming_envelopes_total"),
+        "routine incoming envelopes must be silenced at INFO: {info_logs}"
+    );
+    assert!(
+        !info_logs.contains("runner_stream_request_dispatch_wait_seconds"),
+        "routine dispatch wait must be silenced at INFO: {info_logs}"
+    );
+    assert!(
+        !info_logs.contains("envelope_kind=\"ping\"")
+            && !info_logs.contains("envelope_kind=\"pong\""),
+        "routine ping/pong envelopes must be silenced at INFO: {info_logs}"
+    );
+    assert!(
+        info_logs.contains("runner_stream_outgoing_backpressure_total")
+            && info_logs.contains("outcome=\"transport_error\"")
+            && info_logs.contains("runner_stream_session_disconnects_total"),
+        "backpressure, errors, and disconnects must stay visible at INFO: {info_logs}"
+    );
+
+    let debug_logs = capture("debug", emit);
+    assert!(
+        debug_logs.contains("runner_stream_incoming_envelopes_total")
+            && debug_logs.contains("envelope_kind=\"ping\"")
+            && debug_logs.contains("envelope_kind=\"pong\""),
+        "opt-in DEBUG filter must restore routine ping/pong metrics: {debug_logs}"
+    );
+}
+
+#[test]
 fn runner_stream_telemetry_dimensions_are_closed_and_payload_safe() {
     assert_eq!(
         [

@@ -53,6 +53,13 @@ retains **34 canonical tools** (`read_files`, `list_project_files`,
   }
   ```
   `cli` and `adaptive` surfaces do not emit `capabilities.experimental.zxcz`.
+- `GET /metrics` exposes bounded Prometheus text exposition (`v0.0.4`) for
+  `tool_runtime_duration_seconds`, `tool_outcomes_total`, `tool_result_bytes`,
+  `mcp_call_duration_seconds` (with `client_id` and `surface` labels), and
+  `runner_connected_count`. Access requires `SCOPE_ADMIN` (bootstrap or admin
+  PAT). Routine WebSocket/QUIC `ping`/`pong` and successful per-envelope stream
+  metrics log at `DEBUG` by default while disconnects, backpressure, and errors
+  remain at `INFO`/`WARN`.
 
 ### 2.2 Pre-sparsification `structuredContent`
 

@@ -33,6 +33,12 @@ macro_rules! runtime_metric_info {
     };
 }
 
+macro_rules! runtime_metric_debug {
+    ($($fields:tt)*) => {
+        observe_runtime_metric_fail_open(|| tracing::debug!($($fields)*))
+    };
+}
+
 pub(super) fn bounded_stream_envelope_kind(kind: &str) -> &'static str {
     match kind {
         "request" => "request",
@@ -62,7 +68,7 @@ pub(super) fn observe_runner_stream_incoming_envelope(
     envelope_kind: &'static str,
 ) {
     let envelope_kind = bounded_stream_envelope_kind(envelope_kind);
-    runtime_metric_info!(
+    runtime_metric_debug!(
         metric = "runner_stream_incoming_envelopes_total",
         value = 1_u64,
         transport = transport.name(),
@@ -75,7 +81,7 @@ pub(super) fn observe_runner_stream_request_dispatch_wait(
     transport: StreamTransport,
     duration: Duration,
 ) {
-    runtime_metric_info!(
+    runtime_metric_debug!(
         metric = "runner_stream_request_dispatch_wait_seconds",
         value = duration.as_secs_f64(),
         transport = transport.name(),
@@ -101,14 +107,26 @@ pub(super) fn observe_runner_stream_outgoing_channel(
 ) {
     let envelope_kind = bounded_stream_envelope_kind(envelope_kind);
     let successful_wait = successful_stream_duration(outcome, wait);
-    runtime_metric_info!(
-        metric = "runner_stream_outgoing_channel_events_total",
-        value = 1_u64,
-        transport = transport.name(),
-        envelope_kind,
-        outcome = outcome.as_str(),
-        "runtime_metric"
-    );
+    let routine_success = outcome == RunnerStreamMetricOutcome::Success && !backpressured;
+    if routine_success {
+        runtime_metric_debug!(
+            metric = "runner_stream_outgoing_channel_events_total",
+            value = 1_u64,
+            transport = transport.name(),
+            envelope_kind,
+            outcome = outcome.as_str(),
+            "runtime_metric"
+        );
+    } else {
+        runtime_metric_info!(
+            metric = "runner_stream_outgoing_channel_events_total",
+            value = 1_u64,
+            transport = transport.name(),
+            envelope_kind,
+            outcome = outcome.as_str(),
+            "runtime_metric"
+        );
+    }
     if backpressured {
         runtime_metric_info!(
             metric = "runner_stream_outgoing_backpressure_total",
@@ -119,13 +137,23 @@ pub(super) fn observe_runner_stream_outgoing_channel(
         );
     }
     if let Some(wait) = successful_wait {
-        runtime_metric_info!(
-            metric = "runner_stream_outgoing_channel_wait_seconds",
-            value = wait.as_secs_f64(),
-            transport = transport.name(),
-            envelope_kind,
-            "runtime_metric"
-        );
+        if backpressured {
+            runtime_metric_info!(
+                metric = "runner_stream_outgoing_channel_wait_seconds",
+                value = wait.as_secs_f64(),
+                transport = transport.name(),
+                envelope_kind,
+                "runtime_metric"
+            );
+        } else {
+            runtime_metric_debug!(
+                metric = "runner_stream_outgoing_channel_wait_seconds",
+                value = wait.as_secs_f64(),
+                transport = transport.name(),
+                envelope_kind,
+                "runtime_metric"
+            );
+        }
     }
 }
 pub(super) fn try_send_runner_stream_control(
@@ -176,16 +204,27 @@ pub(super) fn observe_runner_stream_writer_send(
 ) {
     let envelope_kind = bounded_stream_envelope_kind(envelope_kind);
     let successful_duration = successful_stream_duration(outcome, duration);
-    runtime_metric_info!(
-        metric = "runner_stream_outgoing_envelopes_total",
-        value = 1_u64,
-        transport = transport.name(),
-        envelope_kind,
-        outcome = outcome.as_str(),
-        "runtime_metric"
-    );
-    if let Some(duration) = successful_duration {
+    if outcome == RunnerStreamMetricOutcome::Success {
+        runtime_metric_debug!(
+            metric = "runner_stream_outgoing_envelopes_total",
+            value = 1_u64,
+            transport = transport.name(),
+            envelope_kind,
+            outcome = outcome.as_str(),
+            "runtime_metric"
+        );
+    } else {
         runtime_metric_info!(
+            metric = "runner_stream_outgoing_envelopes_total",
+            value = 1_u64,
+            transport = transport.name(),
+            envelope_kind,
+            outcome = outcome.as_str(),
+            "runtime_metric"
+        );
+    }
+    if let Some(duration) = successful_duration {
+        runtime_metric_debug!(
             metric = "runner_stream_writer_send_seconds",
             value = duration.as_secs_f64(),
             transport = transport.name(),

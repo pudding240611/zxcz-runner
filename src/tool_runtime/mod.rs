@@ -121,6 +121,9 @@ pub(crate) use surface::registered_tool_categories;
 pub(crate) struct ToolCallCorrelation {
     pub(crate) resolved_project: Option<String>,
     pub(crate) status_runner: Option<String>,
+    /// Server-validated runner attribution for low-cardinality runtime metrics.
+    /// Independent of `status_runner` (which is filtered for OpenAI session audit).
+    pub(crate) metric_client_id: Option<String>,
     /// Bounded content-free Job trace captured from Server-held canonical state.
     /// ActionAudit-only; never projected to the model or used as execution authority.
     pub(crate) job_audit: Option<job_audit::JobAuditTrace>,

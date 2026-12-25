@@ -110,11 +110,11 @@ consent or a process ID as general Browser authority.
 
 | Owner | Responsibility and source |
 |---|---|
-| Tool contracts | Closed action enums in [input_types.rs](../../crates/webcodex-tool-contracts/src/tool_call/input_types.rs), with scopes/effect metadata in [tool_definition/browser.rs](../../crates/webcodex-tool-contracts/src/tool_definition/browser.rs) |
-| Server | [browser_tools.rs](../../src/tool_runtime/browser_tools.rs) resolves the exact action's authority, Runner capabilities and authorized upload Projects before dispatch |
-| Runner adapter | [browser.rs](../../crates/webcodex-runner/src/webcodex_runner/browser.rs) validates wire payloads and upload paths; translates to native Browser operations |
-| Supervisor | [supervisor.rs](../../crates/webcodex-browser/src/supervisor.rs) owns Browser/page/element registries, operation serialization, snapshot generations, handoff and cleanup |
-| Backend | [cdp.rs](../../crates/webcodex-browser/src/cdp.rs), [profiles.rs](../../crates/webcodex-browser/src/profiles.rs) and [bridge.rs](../../crates/webcodex-browser/src/bridge.rs) separate protocol transport, managed profile leases and external consent |
+| Tool contracts | Closed action enums in [input_types.rs](../../crates/webcodex-tool-contracts/src/tool_call/input_types.rs), with scopes/effect metadata in `crates/webcodex-tool-contracts/src/tool_definition/browser.rs` (removed in Phase 3) |
+| Server | `src/tool_runtime/browser_tools.rs` (removed in Phase 3) resolves the exact action's authority, Runner capabilities and authorized upload Projects before dispatch |
+| Runner adapter | `crates/webcodex-runner/src/webcodex_runner/browser.rs` (removed in Phase 3) validates wire payloads and upload paths; translates to native Browser operations |
+| Supervisor | `crates/webcodex-browser/src/supervisor.rs` (removed in Phase 3) owns Browser/page/element registries, operation serialization, snapshot generations, handoff and cleanup |
+| Backend | `crates/webcodex-browser/src/cdp.rs`, `crates/webcodex-browser/src/profiles.rs`, and `crates/webcodex-browser/src/bridge.rs` (removed in Phase 3) separate protocol transport, managed profile leases and external consent |
 
 For a field action, the Server admits the closed action and dispatches it to the
 exact Runner. Under the Supervisor operation lock, `ElementIdentity` must still
@@ -509,7 +509,7 @@ Browser does not introduce a second image pipeline or its own MCP App.
 Managed persistent profiles and explicit extension attachment are implemented;
 their ownership, consent and cleanup contracts live in
 [Browser session continuity](browser-session-continuity.md).
-[User handoff](../implementation/browser-user-handoff.md) is also implemented for
+User handoff is also implemented for
 an exact visible managed Browser on a supported native host. These capabilities
 do not expose personal profile paths or arbitrary CDP. Process ownership and
 consent fences do not create an operating-system sandbox.
@@ -521,11 +521,11 @@ Browser scheduling, Browser MCP Apps or Agent-specific Browser ownership.
 The built-in custom-widget engine uses bounded internal JavaScript; that is not
 a caller-authored evaluate API.
 
-Deterministic backend fixtures cover [batch progress and fail-stop behavior](../../crates/webcodex-browser/src/supervisor/tests/batch.rs),
-[semantic query bounds](../../crates/webcodex-browser/src/supervisor/tests/query.rs),
-[frame fences](../../crates/webcodex-browser/src/supervisor/tests/frames.rs) and
-[handoff recovery](../../crates/webcodex-browser/src/supervisor/tests/user_handoff.rs).
-[Registry tests](../../crates/webcodex-runner-registry/src/tests/browser.rs) cover
+Deterministic backend fixtures cover batch progress and fail-stop behavior (`crates/webcodex-browser/src/supervisor/tests/batch.rs`),
+semantic query bounds (`crates/webcodex-browser/src/supervisor/tests/query.rs`),
+frame fences (`crates/webcodex-browser/src/supervisor/tests/frames.rs`), and
+handoff recovery (`crates/webcodex-browser/src/supervisor/tests/user_handoff.rs`) (removed in Phase 3).
+Registry tests (`crates/webcodex-runner-registry/src/tests/browser.rs`, removed in Phase 3) cover
 capability and Runner admission. Ordinary fixtures need no installed browser;
 ignored Chromium fixtures exercise the native backend on an explicitly selected host.
 Source/test coverage does not establish that a particular current machine has

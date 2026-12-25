@@ -1,7 +1,6 @@
 //! Jobs tests for tool_runtime.
 
 use super::super::helpers::*;
-use super::super::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use super::super::ToolRuntime;
 use super::super::*;
 use super::support::*;
@@ -9,209 +8,7 @@ use crate::runner_protocol::{
     RunnerCapabilities, RunnerJobUpdateRequest, RunnerRegisterRequest, RunnerResultPayload,
     RunnerResultRequest, ShellCommandExecutionState,
 };
-use crate::tool_runtime::dispatch::DispatchContext;
 use serde_json::json;
-
-#[test]
-fn node_script_check_does_not_infer_lint_or_test_counts_from_arbitrary_output() {
-    use crate::tool_runtime::jobs::structured_validation_evidence;
-    let fake = "test result: ok. 500 passed; 0 failed;\n\
-                warning: suspicious\nerror[E0308]: fake rustc\n\
-                {\"code\":\"E001\",\"message\":\"fake lint\"}";
-    for truncated in [false, true] {
-        let evidence =
-            structured_validation_evidence("node:script:check", "check", fake, fake, truncated);
-        let diagnostics = evidence.diagnostics.unwrap();
-        assert!(!diagnostics.available);
-        assert!(diagnostics.diagnostic_count.is_none());
-        assert!(diagnostics.diagnostics.is_empty());
-        assert_eq!(diagnostics.truncated, Some(truncated));
-        assert_eq!(evidence.tests_run_count, None);
-        assert_eq!(evidence.tests_detected, None);
-        assert_eq!(evidence.tests_failed, None);
-        assert_eq!(evidence.warnings_count, None);
-        assert_eq!(evidence.errors_count, None);
-    }
-}
-
-#[test]
-fn validation_evidence_unknown_profiles_preserve_only_process_success() {
-    assert_unproven_validation_profiles(
-        &[("unknown_test", "test"), ("unknown_check", "check")],
-        true,
-    );
-}
-
-#[test]
-fn validation_evidence_known_mismatched_profiles_fail_even_without_minimum() {
-    assert_unproven_validation_profiles(
-        &[
-            ("cargo_check", "test"),
-            ("cargo_fmt", "test"),
-            ("cargo_test", "check"),
-            ("go_vet", "test"),
-            ("go_test", "check"),
-            ("python:pytest:test", "check"),
-            ("cargo_test", "format"),
-        ],
-        false,
-    );
-}
-
-fn assert_unproven_validation_profiles(profiles: &[(&str, &str)], generic_success: bool) {
-    use crate::tool_runtime::jobs::{structured_validation_evidence, validation_job_projection};
-
-    let stdout = "test result: ok. 20 passed; 0 failed; 0 ignored\n";
-    let stderr = "warning: unused import\nerror[E0308]: mismatched types\n";
-    for &(tool, kind) in profiles {
-        for truncated in [false, true] {
-            let evidence = structured_validation_evidence(tool, kind, stdout, stderr, truncated);
-            assert!(evidence.diagnostics.is_none(), "{tool}/{kind}");
-            assert!(evidence.tests_detected.is_none());
-            assert!(evidence.tests_run_count.is_none());
-            assert!(evidence.tests_passed.is_none());
-            assert!(evidence.tests_failed.is_none());
-            assert!(evidence.zero_tests_run.is_none());
-            assert!(evidence.warnings_count.is_none());
-            assert!(evidence.errors_count.is_none());
-            for minimum in [None, Some(0), Some(1)] {
-                let value = validation_job_projection(
-                    Some(tool),
-                    Some(kind),
-                    "completed",
-                    Some(0),
-                    stdout,
-                    stderr,
-                    truncated,
-                    minimum,
-                )
-                .unwrap();
-                assert_eq!(
-                    value["passed"],
-                    generic_success && minimum.is_none(),
-                    "{tool}/{kind}: {value}"
-                );
-                if let Some(minimum) = minimum {
-                    assert_eq!(value["test_count_assertion"]["status"], "unproven");
-                    assert_eq!(value["test_count_assertion"]["minimum_tests"], minimum);
-                    assert_eq!(
-                        value["test_count_assertion"]["reason_code"],
-                        "test_count_unproven"
-                    );
-                    assert!(value["test_count_assertion"]["actual_tests_run"].is_null());
-                } else {
-                    assert!(value.get("test_count_assertion").is_none());
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn validation_evidence_go_vet_preserves_historic_counters() {
-    use crate::tool_runtime::jobs::structured_validation_evidence;
-    let stderr = "warning: unused import\nerror[E0308]: mismatched types\n";
-    // Preserve known Go check counter compatibility while unknown tools
-    // cannot borrow the old generic Rustc counter fallback.
-    let go = structured_validation_evidence("go_vet", "check", "", stderr, false);
-    assert!(go.diagnostics.is_some());
-    assert_eq!(go.warnings_count, Some(1));
-    assert_eq!(go.errors_count, Some(1));
-}
-
-#[test]
-fn validation_evidence_authoritative_cargo_count_requires_matching_kind_and_tool() {
-    use crate::runner_protocol::ShellJobTestCountEvidence;
-    use webcodex_core::validation_evidence::CargoTestCountEvidenceStatus;
-
-    let count = ShellJobTestCountEvidence {
-        tests_passed: None,
-        tests_failed: None,
-        tests_detected: true,
-        tests_run_count: Some(20),
-        status: CargoTestCountEvidenceStatus::CompleteSummary,
-    };
-    for (tool, kind) in [
-        ("cargo_test", "check"),
-        ("unknown_test", "test"),
-        ("go_test", "test"),
-    ] {
-        let value = crate::tool_runtime::jobs::validation_job_projection_with_policy(
-            Some(tool),
-            Some(kind),
-            "completed",
-            Some(0),
-            "",
-            "",
-            true,
-            Some(&count),
-            Some(1),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(value["passed"], false, "{value}");
-        assert_eq!(value["test_count_assertion"]["status"], "unproven");
-        assert!(value["test_count_assertion"]["actual_tests_run"].is_null());
-    }
-}
-
-#[test]
-fn validation_evidence_known_profiles_preserve_counts_failures_zero_and_truncation() {
-    use crate::tool_runtime::jobs::validation_job_projection;
-
-    for (tool, stdout, passed, failed, status, exit) in [
-        ("cargo_test", "test result: ok. 2 passed; 0 failed; 0 ignored\n", 2, 0, "completed", 0),
-        ("cargo_test", "test result: FAILED. 1 passed; 1 failed; 0 ignored\n", 1, 1, "failed", 101),
-        ("cargo_test", "test result: ok. 0 passed; 0 failed; 0 ignored\n", 0, 0, "completed", 0),
-        ("go_test", "{\"Action\":\"pass\",\"Package\":\"example\",\"Test\":\"TestOne\"}\n{\"Action\":\"pass\",\"Package\":\"example\"}\n", 1, 0, "completed", 0),
-        ("go_test", "{\"Action\":\"fail\",\"Package\":\"example\",\"Test\":\"TestOne\"}\n{\"Action\":\"fail\",\"Package\":\"example\"}\n", 0, 1, "failed", 1),
-        ("python:pytest:test", "2 passed in 0.01s\n", 2, 0, "completed", 0),
-        ("python:pytest:test", "1 failed, 1 passed in 0.01s\n", 1, 1, "failed", 1),
-        ("python:pytest:test", "no tests ran in 0.01s\n", 0, 0, "failed", 5),
-    ] {
-        for truncated in [false, true] {
-            let value = validation_job_projection(
-                Some(tool), Some("test"), status, Some(exit), stdout, "", truncated, Some(1),
-            ).unwrap();
-            if truncated {
-                assert!(value["tests_run_count"].is_null(), "{value}");
-                assert!(value["tests_passed"].is_null());
-                assert!(value["tests_failed"].is_null());
-                assert!(value["zero_tests_run"].is_null());
-            } else {
-                assert_eq!(value["tests_run_count"], passed + failed, "{value}");
-                assert_eq!(value["tests_passed"], passed, "{value}");
-                assert_eq!(value["tests_failed"], failed, "{value}");
-                assert_eq!(value["zero_tests_run"], passed + failed == 0);
-                assert_eq!(value["diagnostics"]["available"], true);
-            }
-            assert_eq!(value["passed"], exit == 0 && passed > 0 && !truncated, "{value}");
-            if exit != 0 {
-                assert!(value.get("test_count_assertion").is_none());
-            } else {
-                assert_eq!(value["test_count_assertion"]["status"],
-                    if truncated { "unproven" } else if passed > 0 { "passed" } else { "failed" });
-            }
-        }
-    }
-    // Package-only Go output cannot prove zero; preserve that existing contract.
-    let go_no_tests = validation_job_projection(
-        Some("go_test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        "{\"Action\":\"pass\",\"Package\":\"example\"}\n",
-        "",
-        false,
-        Some(1),
-    )
-    .unwrap();
-    assert!(go_no_tests["tests_run_count"].is_null());
-    assert!(go_no_tests["zero_tests_run"].is_null());
-    assert_eq!(go_no_tests["passed"], false);
-    assert_eq!(go_no_tests["test_count_assertion"]["status"], "unproven");
-}
 
 fn run_jobs_test_in_large_stack_thread<F, Fut>(test: F)
 where
@@ -277,294 +74,6 @@ pub(super) fn compact_validation_job(
         "stderr_log_truncated": false
     }))
     .unwrap()
-}
-
-#[test]
-fn compact_validation_job_summary_reobserves_missing_crossed_and_restart_fences() {
-    let runtime = ToolRuntime::new_for_tests();
-    let project = "agent:compact-validation:demo";
-    let start = runtime.validation_sources.capture(project).unwrap();
-
-    let same = runtime
-        .model_job_summary_value_for_test(&compact_validation_job(project, Some(start.clone())));
-    assert_eq!(same["validation"]["source_state"]["freshness"], "unproven");
-    assert_eq!(
-        same["validation"]["source_state"]["observed_mutation_fence"],
-        "uncrossed"
-    );
-
-    let missing = runtime.model_job_summary_value_for_test(&compact_validation_job(project, None));
-    assert_eq!(
-        missing["validation"]["source_state"]["freshness"],
-        "unproven"
-    );
-    assert_eq!(
-        missing["validation"]["source_state"]["observed_mutation_fence"],
-        "unknown"
-    );
-
-    runtime
-        .validation_sources
-        .begin(project)
-        .unwrap()
-        .finish(&ToolResult::ok(json!({"state_changed": true})));
-    let crossed = runtime
-        .model_job_summary_value_for_test(&compact_validation_job(project, Some(start.clone())));
-    assert_eq!(crossed["validation"]["source_state"]["freshness"], "stale");
-    assert_eq!(
-        crossed["validation"]["source_state"]["observed_mutation_fence"],
-        "crossed"
-    );
-
-    let other_epoch = runtime
-        .validation_sources
-        .capture("agent:other:demo")
-        .unwrap();
-    let mismatch = runtime
-        .model_job_summary_value_for_test(&compact_validation_job(project, Some(other_epoch)));
-    assert_eq!(
-        mismatch["validation"]["source_state"]["freshness"],
-        "unproven"
-    );
-    assert_eq!(
-        mismatch["validation"]["source_state"]["observed_mutation_fence"],
-        "unknown"
-    );
-
-    let restarted = ToolRuntime::new_for_tests();
-    let after_restart =
-        restarted.model_job_summary_value_for_test(&compact_validation_job(project, Some(start)));
-    assert_eq!(
-        after_restart["validation"]["source_state"]["freshness"],
-        "unproven"
-    );
-    assert_eq!(
-        after_restart["validation"]["source_state"]["observed_mutation_fence"],
-        "unknown"
-    );
-
-    for summary in [&same, &missing, &crossed, &mismatch, &after_restart] {
-        let source_state = &summary["validation"]["source_state"];
-        assert!(source_state.get("start_fence").is_none());
-        assert!(source_state.get("epoch").is_none());
-        assert!(source_state.get("generation").is_none());
-        let encoded = serde_json::to_string(summary).unwrap();
-        assert!(!encoded.contains("secret validation command"));
-        assert!(!encoded.contains("secret assertion label"));
-        assert!(!encoded.contains("0123456789abcdef01234567"));
-    }
-}
-
-#[test]
-fn passive_validation_projection_separates_execution_result_from_source_freshness() {
-    let runtime = ToolRuntime::new_for_tests();
-    let project = "agent:passive-validation:demo";
-    let start = runtime.validation_sources.capture(project).unwrap();
-    let mut job = compact_validation_job(project, Some(start.clone()));
-    job.exit_code = Some(0);
-
-    let passed = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("structured validation projection");
-    assert_eq!(passed["tool"], "cargo_check");
-    assert_eq!(passed["passed"], true);
-    assert_eq!(passed["source_state"]["freshness"], "unproven");
-    assert_eq!(
-        passed["source_state"]["observed_mutation_fence"],
-        "uncrossed"
-    );
-    assert!(passed.get("diagnostics").is_none());
-
-    runtime
-        .validation_sources
-        .begin(project)
-        .unwrap()
-        .finish(&ToolResult::ok(json!({"state_changed": true})));
-    let stale = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("stale structured validation projection");
-    assert_eq!(
-        stale["passed"], true,
-        "execution success remains historical fact"
-    );
-    assert_eq!(stale["source_state"]["freshness"], "stale");
-    assert_eq!(stale["source_state"]["observed_mutation_fence"], "crossed");
-
-    job.exit_code = Some(1);
-    let failed = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("failed structured validation projection");
-    assert_eq!(failed["passed"], false);
-
-    let metadata = job.validation.as_mut().unwrap();
-    metadata.tool = "cargo_test".to_string();
-    metadata.kind = "test".to_string();
-    job.exit_code = Some(0);
-    job.test_count_evidence = None;
-    let mismatched = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("mismatched validation profile");
-    assert_eq!(mismatched["passed"], false);
-
-    // A consistent Cargo test identity without count evidence remains
-    // inconclusive, independently of source freshness.
-    let metadata = job.validation.as_mut().unwrap();
-    metadata.adapter = "cargo_test".to_string();
-    metadata.steps[0].name = "test".to_string();
-    metadata.steps[0].args = vec!["test".to_string()];
-    let inconclusive = runtime
-        .passive_job_validation_projection(&job, None)
-        .expect("test validation projection");
-    assert!(
-        inconclusive["passed"].is_null(),
-        "successful cargo_test without authoritative executed-test evidence must remain inconclusive"
-    );
-    assert_eq!(inconclusive["source_state"]["freshness"], "stale");
-}
-
-#[tokio::test]
-async fn run_shell_session_events_record_exit_without_stdio_bodies() {
-    let runtime = runtime_with_agent_project("telemetry-shell");
-    let caps = RunnerCapabilities {
-        shell: true,
-        ..Default::default()
-    };
-    register_agent(&runtime, "telemetry-shell", None, caps).await;
-    let project = agent_test_project_id("telemetry-shell");
-    let session = runtime.sessions.start_session(Some(project.clone()), None);
-
-    let ok_task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::RunShell {
-                        login: false,
-                        project,
-                        command: "printf success-output".to_string(),
-                        session_id: Some(session_id),
-                        timeout_secs: Some(30),
-                        sync_wait_secs: Some(30),
-                        cwd: None,
-                        purpose: None,
-                        shell: None,
-                    },
-                    Some(&bootstrap),
-                )
-                .await
-        }
-    });
-    let req = wait_for_patch_agent_request(&runtime, "telemetry-shell").await;
-    complete_patch_agent_request(
-        &runtime,
-        "telemetry-shell",
-        &req.request_id,
-        0,
-        "shell-secret-out",
-        "shell-secret-err",
-    )
-    .await;
-    let ok = ok_task.await.unwrap();
-    assert!(ok.success, "{:?}", ok.error);
-    assert!(ok.output.get("session_recorded").is_none());
-    assert!(ok.output.get("session_event_id").is_none());
-    assert!(ok.output.get("session_id").is_none());
-    assert_eq!(ok.output["permission"]["required"], true);
-    assert_eq!(ok.output["permission"]["policy"], "trusted_agent");
-    assert_eq!(ok.output["permission"]["status"], "auto_approved");
-    assert_eq!(ok.output["permission"]["risk"], "shell");
-
-    let fail_task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::RunShell {
-                        login: false,
-                        project,
-                        command: "printf failure-output; exit 7".to_string(),
-                        session_id: Some(session_id),
-                        timeout_secs: Some(30),
-                        sync_wait_secs: Some(30),
-                        cwd: None,
-                        purpose: None,
-                        shell: None,
-                    },
-                    Some(&bootstrap),
-                )
-                .await
-        }
-    });
-    let req = wait_for_patch_agent_request(&runtime, "telemetry-shell").await;
-    complete_patch_agent_request(
-        &runtime,
-        "telemetry-shell",
-        &req.request_id,
-        7,
-        "fail-secret-out",
-        "fail-secret-err",
-    )
-    .await;
-    let fail = fail_task.await.unwrap();
-    assert!(!fail.success);
-    assert_eq!(fail.output["failure_kind"], "command_exit_nonzero");
-    assert!(fail.output.get("session_recorded").is_none());
-    assert!(fail.output.get("session_event_id").is_none());
-    assert!(fail.output.get("session_id").is_none());
-    assert_eq!(fail.output["permission"]["status"], "auto_approved");
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    assert_eq!(summary.counts.tool_calls, 2);
-    assert_eq!(summary.counts.succeeded, 1);
-    assert_eq!(summary.counts.failed, 1);
-    assert_eq!(summary.counts.shell_like, 2);
-    let permission_summary = crate::tool_runtime::permissions::permission_summary_from_events(
-        &summary.events,
-        crate::tool_runtime::permissions::DEFAULT_PERMISSION_RECENT_LIMIT,
-    );
-    assert_eq!(permission_summary["required_count"], 2);
-    assert_eq!(permission_summary["auto_approved_count"], 2);
-    assert_eq!(permission_summary["manual_approved_count"], 0);
-    assert!(permission_summary.get("approved_count").is_none());
-    assert_eq!(permission_summary["total_approved_count"], 2);
-    let failed = summary
-        .events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.kind == "tool_call_finished"
-                && event.tool_name == "run_shell"
-                && event.status.as_deref() == Some("failed")
-        })
-        .unwrap();
-    assert_eq!(failed.exit_code, Some(7));
-    assert_eq!(failed.failure_kind.as_deref(), Some("command_exit_nonzero"));
-    assert_eq!(failed.error_kind.as_deref(), Some("command_exit_nonzero"));
-    let permission = failed.permission.as_ref().expect("permission metadata");
-    assert_eq!(permission.status, "auto_approved");
-    assert_eq!(permission.risk, "shell");
-    let serialized = serde_json::to_string(&summary.events).unwrap();
-    for leaked in [
-        "shell-secret-out",
-        "shell-secret-err",
-        "fail-secret-out",
-        "fail-secret-err",
-    ] {
-        assert!(
-            !serialized.contains(leaked),
-            "session event leaked shell output {leaked}: {serialized}"
-        );
-    }
-    assert!(serialized.contains("\"command_present\":true"));
 }
 
 #[test]
@@ -716,10 +225,9 @@ async fn update_agent_shell_job(
 fn assert_run_shell_result_matches_schema(result: &ToolResult) {
     let schema = super::super::registry::output_schema_for_tool("run_shell");
     let instance = serde_json::to_value(result).unwrap();
-    super::super::startup_brief::validate_schema_instance_for_test(&instance, &schema)
-        .unwrap_or_else(|error| {
-            panic!("run_shell result did not match output schema: {error}; {instance}")
-        });
+    crate::test_support::validate_schema_instance_for_test(&instance, &schema).unwrap_or_else(
+        |error| panic!("run_shell result did not match output schema: {error}; {instance}"),
+    );
 }
 
 #[test]
@@ -736,19 +244,7 @@ fn project_execution_output_schemas_do_not_advertise_server_local_executor() {
         "agent"
     );
 
-    let persistent = super::super::registry::output_schema_for_tool("open_session_shell");
-    assert_eq!(
-        persistent["properties"]["output"]["properties"]["executor"]["enum"],
-        json!(["agent", "ssh"])
-    );
-
-    for name in [
-        "run_process",
-        "run_script",
-        "run_shell",
-        "run_job",
-        "read_job_tail",
-    ] {
+    for name in ["run_process", "run_shell"] {
         let schema = super::super::registry::output_schema_for_tool(name);
         let executor = &schema["properties"]["output"]["properties"]["executor"];
         assert_eq!(
@@ -766,323 +262,6 @@ fn project_execution_output_schemas_do_not_advertise_server_local_executor() {
             "{name} tool identity already determines the Runner-backed executor"
         );
     }
-}
-
-#[tokio::test]
-async fn long_run_shell_hands_off_same_job_once_and_status_log_stop_observe_it() {
-    let client_id = "shell-long-handoff";
-    let project_id = "proj-long-handoff";
-    let runtime =
-        test_runtime().with_structured_execution_sync_wait(std::time::Duration::from_millis(20));
-    let auth = open_auth_context();
-    register_job_agent_for_auth(&runtime, client_id, project_id, &auth).await;
-    let project = format!("agent:{client_id}:{project_id}");
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("long run_shell durable handoff".to_string()),
-    );
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        let auth = auth.clone();
-        async move {
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::RunShell {
-                        login: false,
-                        project,
-                        command: "printf durable-shell; sleep 30".to_string(),
-                        session_id: Some(session_id),
-                        timeout_secs: Some(600),
-                        sync_wait_secs: Some(1),
-                        cwd: Some(".".to_string()),
-                        purpose: Some(ExecutionPurpose::Diagnostic),
-                        shell: Some(ExecutionShell::Bash),
-                    },
-                    Some(&auth),
-                )
-                .await
-        }
-    });
-
-    let start = wait_for_patch_agent_request(&runtime, client_id).await;
-    assert_eq!(start.kind, "start_job");
-    assert_eq!(start.timeout_secs, 600);
-    assert_eq!(start.command, "printf durable-shell; sleep 30");
-    assert_eq!(start.shell, Some(ExecutionShell::Bash));
-    let job_id = start.job_id.clone().expect("durable Job id");
-    update_agent_shell_job(
-        &runtime,
-        client_id,
-        &start.request_id,
-        &job_id,
-        "running",
-        None,
-        None,
-        Some("durable-shell\n"),
-        None,
-        None,
-        false,
-    )
-    .await;
-
-    let result = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(
-        assert_sparse_pending_job_handoff_with_unreported_policy(&result.output, 600),
-        job_id
-    );
-    assert_run_shell_result_matches_schema(&result);
-    assert!(
-        probe_patch_agent_request(&runtime, client_id)
-            .await
-            .is_none(),
-        "handoff must not redispatch the shell command"
-    );
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .expect("session summary");
-    let finished = summary
-        .events
-        .iter()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "run_shell")
-        .expect("run_shell finish event");
-    assert_eq!(finished.status.as_deref(), Some("succeeded"));
-    assert!(finished.failure_kind.is_none());
-
-    let status = runtime
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(status.job.job_id, job_id);
-    assert_eq!(status.job.status, "running");
-    assert!(status.job.activity.is_none());
-
-    let log = runtime
-        .job_log_for_auth(job_id.clone(), None, Some(40), Some(&auth), None, None)
-        .await;
-    assert!(log.success, "{:?}", log.error);
-    assert_eq!(log.output["job_id"], job_id);
-    assert!(log.output.as_object().unwrap().contains_key("activity"));
-    assert!(log.output["activity"].is_null());
-    assert!(log.output["stdout_tail"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("durable-shell"));
-
-    let listed = runtime
-        .list_jobs_for_auth_with_filters(None, None, None, None, Some(&auth))
-        .await;
-    assert!(listed.success, "{:?}", listed.error);
-    let listed_job = listed.output["jobs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|job| job["job_id"] == job_id)
-        .expect("durable shell Job in list_jobs");
-    assert!(listed_job.get("activity").is_none());
-    assert!(listed_job["command_summary"].is_string());
-
-    let observed = runtime
-        .observe_jobs_for_auth(
-            vec![ObserveJobsItem {
-                page: false,
-                job_id: job_id.clone(),
-                after_observation_token: None,
-                observation_ref: None,
-            }],
-            40,
-            None,
-            ObserveJobsWakeOn::Change,
-            Some(&auth),
-        )
-        .await;
-    assert!(observed.success, "{:?}", observed.error);
-    let observed_job = &observed.output["items"][0]["output"];
-    assert!(observed_job.as_object().unwrap().contains_key("activity"));
-    assert!(observed_job["activity"].is_null());
-
-    let stopped = runtime
-        .dispatch_with_auth(
-            ToolCall::StopJob {
-                project: project.clone(),
-                job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
-                confirm: true,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(stopped.success, "{:?}", stopped.error);
-    let stop_request = wait_for_patch_agent_request(&runtime, client_id).await;
-    assert_eq!(stop_request.kind, "stop_job");
-    assert_eq!(stop_request.job_id.as_deref(), Some(job_id.as_str()));
-    update_agent_shell_job(
-        &runtime,
-        client_id,
-        &start.request_id,
-        &job_id,
-        "stopped",
-        Some(ShellCommandExecutionState::Completed),
-        None,
-        None,
-        None,
-        None,
-        true,
-    )
-    .await;
-    let terminal = runtime
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(terminal.job.status, "stopped");
-    assert!(runtime.runner_registry.remove_job_record(&job_id).await);
-}
-
-#[tokio::test]
-async fn long_run_shell_fast_terminal_returns_ordinary_result_without_visible_job() {
-    let client_id = "shell-long-fast";
-    let runtime = runtime_with_agent_project(client_id)
-        .with_structured_execution_sync_wait(std::time::Duration::from_millis(200));
-    register_agent(
-        &runtime,
-        client_id,
-        None,
-        RunnerCapabilities {
-            shell: true,
-            async_shell_jobs: true,
-            ..Default::default()
-        },
-    )
-    .await;
-    let project = agent_test_project_id(client_id);
-    let session = runtime.sessions.start_session(Some(project.clone()), None);
-    let session_id = session.session_id.clone();
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let session_id = session_id.clone();
-        async move {
-            let auth = auth_context(None, true);
-            runtime
-                .dispatch_canonical(
-                    ToolCall::RunShell {
-                        project,
-                        command: "printf fast".to_string(),
-                        timeout_secs: Some(600),
-                        sync_wait_secs: None,
-                        cwd: None,
-                        purpose: None,
-                        shell: None,
-                        session_id: Some(session_id),
-                        login: false,
-                    },
-                    DispatchContext::internal(Some(&auth), sessions::SessionTransport::Api, None),
-                )
-                .await
-        }
-    });
-    let start = wait_for_patch_agent_request(&runtime, client_id).await;
-    assert_eq!(start.kind, "start_job");
-    let job_id = start.job_id.clone().unwrap();
-    update_agent_shell_job(
-        &runtime,
-        client_id,
-        &start.request_id,
-        &job_id,
-        "completed",
-        Some(ShellCommandExecutionState::Completed),
-        Some(0),
-        Some("fast\n"),
-        Some("warning\n"),
-        None,
-        true,
-    )
-    .await;
-    let (mut result, projection, _) = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["execution_state"], "completed");
-    assert_eq!(result.output["promoted_to_job"], false);
-    assert_eq!(result.output["terminal"], true);
-    assert_eq!(result.output["job_id"], serde_json::Value::Null);
-    assert_eq!(result.output["effective_timeout_secs"], 600);
-    assert_eq!(result.output["sync_wait_secs"], 10);
-    assert_run_shell_result_matches_schema(&result);
-    let before = serde_json::to_vec(&result).unwrap().len();
-    let audit = super::super::tool_audit::canonical_execution_audit_result_for_tool(
-        "run_shell",
-        &result.output,
-    );
-    for key in [
-        "command_started",
-        "command_completed",
-        "command_ok",
-        "terminal",
-    ] {
-        assert_eq!(audit[key], true);
-    }
-    assert_eq!(audit["execution_state"], "completed");
-    assert!(audit.get("stdout_tail").is_none());
-    assert!(audit.get("stderr_tail").is_none());
-    let mut timer =
-        super::super::model_ergonomics_telemetry::ModelErgonomicsTimer::start_with_arguments(
-            "run_shell",
-            &serde_json::json!({}),
-        )
-        .unwrap();
-    timer.capture_canonical_result(&result);
-    projection.project(&mut result);
-    let after = serde_json::to_vec(&result).unwrap().len();
-    eprintln!("run_shell terminal success: {before} -> {after} bytes");
-    assert!(
-        after + 300 < before,
-        "lifecycle bookkeeping should be compacted"
-    );
-    for key in [
-        "execution_state",
-        "command_started",
-        "command_completed",
-        "command_ok",
-        "exit_code",
-        "promoted_to_job",
-        "terminal",
-        "job_id",
-        "job_status",
-        "duration_ms",
-        "effective_timeout_secs",
-        "sync_wait_secs",
-        "failure_kind",
-        "tool_failure",
-        "executor",
-    ] {
-        assert!(result.output.get(key).is_none(), "{key}");
-    }
-    assert_eq!(result.output["stdout_tail"], "fast\n");
-    assert_eq!(result.output["stderr_tail"], "warning\n");
-    for key in ["command_summary", "purpose"] {
-        assert!(result.output.get(key).is_none(), "{key}");
-    }
-    assert!(result.output["cwd"].is_string());
-    assert!(result.output["shell"].is_string());
-    assert_run_shell_result_matches_schema(&result);
-    let completion = timer.finish();
-    let metrics = completion.record_for_tool_result(&result).unwrap();
-    assert_eq!(metrics.execution_state.as_deref(), Some("completed"));
-    assert_eq!(metrics.serialized_result_bytes, Some(after as u64));
-    let summary = runtime.sessions.summary(&session_id, Some(20)).unwrap();
-    let finished = summary
-        .events
-        .iter()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "run_shell")
-        .unwrap();
-    assert_eq!(finished.exit_code, Some(0));
-    let evidence = finished.effect_evidence.as_ref().unwrap();
-    assert_eq!(evidence.execution_state.as_deref(), Some("completed"));
-    assert_eq!(evidence.command_started, Some(true));
-    assert_eq!(evidence.command_completed, Some(true));
-    assert!(runtime.runner_registry.list_jobs(Some(10)).await.is_empty());
 }
 
 #[tokio::test]
@@ -1134,7 +313,9 @@ async fn long_run_shell_fast_outcome_unknown_preserves_visible_recovery_job() {
     assert_eq!(result.output["command_started"], true);
     assert_eq!(result.output["command_completed"], false);
     assert_eq!(result.output["promoted_to_job"], true);
-    assert_eq!(result.output["terminal"], false);
+    assert_eq!(result.output["terminal"], true);
+    assert_eq!(result.output["lifecycle"], "lost");
+    assert_eq!(result.output["server_recovery_state"], "none");
     assert_eq!(result.output["job_id"], job_id);
     assert_eq!(result.output["job_status"], "lost");
     assert_eq!(
@@ -1260,6 +441,8 @@ async fn long_run_shell_async_job_capability_does_not_bypass_shell_authority() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&auth),
         )
@@ -1416,27 +599,6 @@ async fn raw_shell_tools_reject_authored_command_above_shared_bound_before_proje
         )));
     assert_eq!(run_shell.output["execution_state"], "not_started");
     assert_eq!(run_shell.output["failure_kind"], "runtime_error");
-
-    let run_job = test_runtime()
-        .run_job_for_auth(
-            "agent:missing:missing".to_string(),
-            command,
-            None,
-            Some(30),
-            None,
-            Vec::new(),
-            Some(&auth_context(None, true)),
-        )
-        .await;
-    assert!(!run_job.success);
-    assert!(run_job
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains(&format!(
-            "raw shell command exceeds the {}-byte UTF-8 limit",
-            crate::runner_protocol::RAW_SHELL_COMMAND_MAX_BYTES
-        )));
 }
 
 #[tokio::test]
@@ -1731,57 +893,27 @@ async fn run_shell_transport_disconnect_after_dispatch_reports_unknown_outcome()
 }
 
 #[tokio::test]
-async fn run_job_rejects_server_configured_project_without_local_spawn() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let runtime = runtime_with_project(root, "demo");
-    let result = runtime
-        .run_job_for_auth(
-            "demo".to_string(),
-            "true".to_string(),
-            None,
-            Some(10),
-            None,
-            Vec::new(),
-            None,
-        )
-        .await;
-    assert!(!result.success);
-    assert!(result.error.unwrap().contains("unknown_project"));
-}
-
-#[tokio::test]
 async fn model_facing_stop_job_requires_confirm_without_stopping_or_approving() {
     let runtime = test_runtime();
     let auth = open_auth_context();
     register_job_agent_for_auth(&runtime, "client-confirm", "proj-confirm", &auth).await;
     let project = "agent:client-confirm:proj-confirm".to_string();
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("stop confirm".to_string()));
+    let session_id = "session-stop-confirm".to_string();
     let job_id = start_agent_runtime_job_in_session(
         &runtime,
         "client-confirm",
         "proj-confirm",
-        Some(&session.session_id),
+        Some(&session_id),
         &auth,
     )
     .await;
-    let before_stop_summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    let before_stop_permissions = crate::tool_runtime::permissions::permission_summary_from_events(
-        &before_stop_summary.events,
-        crate::tool_runtime::permissions::DEFAULT_PERMISSION_RECENT_LIMIT,
-    );
 
     let result = runtime
         .dispatch_with_auth(
             ToolCall::StopJob {
                 project,
                 job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
+                session_id: Some(session_id.clone()),
                 confirm: false,
             },
             Some(&auth),
@@ -1803,18 +935,6 @@ async fn model_facing_stop_job_requires_confirm_without_stopping_or_approving() 
         status.job.status.as_str(),
         "queued" | "agent_queued"
     ));
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    let permissions = crate::tool_runtime::permissions::permission_summary_from_events(
-        &summary.events,
-        crate::tool_runtime::permissions::DEFAULT_PERMISSION_RECENT_LIMIT,
-    );
-    assert_eq!(
-        permissions["auto_approved_count"], before_stop_permissions["auto_approved_count"],
-        "confirm=false must not record an additional permission approval"
-    );
 }
 
 #[tokio::test]
@@ -1851,17 +971,13 @@ async fn model_facing_stop_job_rejects_different_session_before_stop() {
     let auth = open_auth_context();
     register_job_agent_for_auth(&runtime, "client-session", "proj-session", &auth).await;
     let project = "agent:client-session:proj-session".to_string();
-    let owner_session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("owner".to_string()));
-    let other_session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("other".to_string()));
+    let owner_session_id = "session-owner".to_string();
+    let other_session_id = "session-other".to_string();
     let job_id = start_agent_runtime_job_in_session(
         &runtime,
         "client-session",
         "proj-session",
-        Some(&owner_session.session_id),
+        Some(&owner_session_id),
         &auth,
     )
     .await;
@@ -1871,7 +987,7 @@ async fn model_facing_stop_job_rejects_different_session_before_stop() {
             ToolCall::StopJob {
                 project,
                 job_id,
-                session_id: Some(other_session.session_id.clone()),
+                session_id: Some(other_session_id),
                 confirm: true,
             },
             Some(&auth),
@@ -1918,33 +1034,22 @@ async fn model_facing_stop_job_stops_agent_job_with_same_session() {
     let auth = open_auth_context();
     register_job_agent_for_auth(&runtime, "client-stop", "proj-stop", &auth).await;
     let project = "agent:client-stop:proj-stop".to_string();
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("agent stop".to_string()));
-    let run = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.clone(),
-                command: "echo queued".to_string(),
-                session_id: Some(session.session_id.clone()),
-                timeout_secs: None,
-                cwd: None,
-                purpose: None,
-                shell: None,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(run.success, "{:?}", run.error);
-    let job_id = run.output["job_id"].as_str().unwrap().to_string();
-    assert_observe_job_continuation(&run.output);
+    let session_id = "session-agent-stop".to_string();
+    let job_id = start_agent_runtime_job_in_session(
+        &runtime,
+        "client-stop",
+        "proj-stop",
+        Some(&session_id),
+        &auth,
+    )
+    .await;
 
     let result = runtime
         .dispatch_with_auth(
             ToolCall::StopJob {
                 project,
                 job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
+                session_id: Some(session_id),
                 confirm: true,
             },
             Some(&auth),
@@ -1962,146 +1067,6 @@ async fn model_facing_stop_job_stops_agent_job_with_same_session() {
         .await
         .unwrap();
     assert_eq!(status.job.status, "stopped");
-}
-
-#[tokio::test]
-async fn model_facing_stop_job_reports_requested_and_already_stop_requested() {
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    register_job_agent_for_auth(&runtime, "client-stop-pending", "proj-stop-pending", &auth).await;
-    let project = "agent:client-stop-pending:proj-stop-pending".to_string();
-    let session = runtime.sessions.start_session(
-        Some(project.clone()),
-        Some("agent stop pending".to_string()),
-    );
-    let run = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.clone(),
-                command: "echo stop-pending".to_string(),
-                session_id: Some(session.session_id.clone()),
-                timeout_secs: None,
-                cwd: None,
-                purpose: None,
-                shell: None,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(run.success, "{:?}", run.error);
-    let job_id = run.output["job_id"].as_str().unwrap().to_string();
-    let start_req =
-        wait_for_runner_request_for_instance(&runtime, "client-stop-pending", "inst").await;
-    assert_eq!(start_req.kind, "start_job");
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::StopJob {
-                project: project.clone(),
-                job_id: job_id.clone(),
-                session_id: Some(session.session_id.clone()),
-                confirm: true,
-            },
-            Some(&auth),
-        )
-        .await;
-
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["already_finished"], false);
-    assert_eq!(result.output["already_stop_requested"], false);
-    assert_eq!(result.output["status_before"], "agent_queued");
-    assert_eq!(result.output["status_after"], "stop_requested");
-    assert_eq!(result.output["stop_request_accepted"], true);
-    assert_eq!(result.output["target_was_active_at_request"], true);
-    assert_eq!(result.output["terminal"], false);
-    assert_eq!(result.output["terminal_pending"], true);
-    assert!(result.output["final_status"].is_null());
-    assert_eq!(result.output["stop_effect"], "requested");
-
-    let status = runtime
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(status.job.status, "stop_requested");
-
-    let second = runtime
-        .dispatch_with_auth(
-            ToolCall::StopJob {
-                project,
-                job_id,
-                session_id: Some(session.session_id),
-                confirm: true,
-            },
-            Some(&auth),
-        )
-        .await;
-    assert!(second.success, "{:?}", second.error);
-    assert_eq!(second.output["already_finished"], false);
-    assert_eq!(second.output["already_stop_requested"], true);
-    assert_eq!(second.output["status_before"], "stop_requested");
-    assert_eq!(second.output["status_after"], "stop_requested");
-    assert_eq!(second.output["stop_request_accepted"], false);
-    assert_eq!(second.output["target_was_active_at_request"], true);
-    assert_eq!(second.output["terminal"], false);
-    assert_eq!(second.output["terminal_pending"], true);
-    assert!(second.output["final_status"].is_null());
-    assert_eq!(second.output["stop_effect"], "already_stop_requested");
-}
-
-#[tokio::test]
-async fn model_facing_stop_job_session_project_mismatch_beats_auto_approve() {
-    let runtime = test_runtime();
-    let auth = open_auth_context();
-    register_job_agent_for_auth(&runtime, "client-one", "proj-one", &auth).await;
-    register_job_agent_for_auth(&runtime, "client-two", "proj-two", &auth).await;
-    let session = runtime.sessions.start_session(
-        Some("agent:client-one:proj-one".to_string()),
-        Some("mismatch".to_string()),
-    );
-
-    let outcome = runtime
-        .call_tool_with_context(
-            ToolCallRequest {
-                tool_name: "stop_job".to_string(),
-                arguments: json!({
-                    "project": "agent:client-two:proj-two",
-                    "job_id": "wc_job_not_needed",
-                    "session_id": session.session_id,
-                    "confirm": true,
-                }),
-            },
-            ToolCallContext {
-                transport: ToolTransport::Api,
-                session_id: None,
-                auth: Some(&auth),
-                window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-            },
-        )
-        .await;
-    let result = outcome.result.expect("tool result");
-
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "session_project_mismatch");
-    assert_eq!(result.output["failure_kind"], "session_project_mismatch");
-    assert_eq!(result.output["command_started"], false);
-    assert!(result.output.get("permission").is_none());
-    let summary = runtime
-        .sessions
-        .summary(result.output["session_id"].as_str().unwrap(), Some(20))
-        .unwrap();
-    let event = summary
-        .events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "stop_job")
-        .expect("stop_job finished event");
-    assert_eq!(
-        event.error_kind.as_deref(),
-        Some("session_project_mismatch")
-    );
-    assert!(event.permission.is_none());
 }
 
 pub(super) async fn register_job_agent_for_auth(
@@ -2215,22 +1180,28 @@ pub(super) async fn start_agent_runtime_job_in_session(
     session_id: Option<&str>,
     auth: &crate::auth::AuthContext,
 ) -> String {
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: format!("agent:{client_id}:{project_id}"),
-                command: format!("echo {client_id}"),
-                session_id: session_id.map(str::to_string),
-                timeout_secs: None,
-                cwd: None,
-                purpose: None,
-                shell: None,
+    let access = crate::test_support::runner_access(auth);
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(format!("agent:{client_id}:{project_id}")),
+                    session_id: session_id.map(str::to_string),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(auth),
+            "job-test".to_string(),
+            Some(&access),
         )
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    result.output["job_id"].as_str().unwrap().to_string()
+        .await
+        .unwrap();
+    job.job_id
 }
 
 pub(super) async fn mark_next_agent_job_running(runtime: &ToolRuntime, client_id: &str) -> String {
@@ -2406,8 +1377,6 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
     let runtime = test_runtime();
     let shared_a = shared_key_auth_context("hash-a");
     let shared_b = shared_key_auth_context("hash-b");
-    let bridge_a = oauth_bridge_auth_context("hash-a", &[crate::auth::SCOPE_JOB_RUN]);
-    let bridge_b = oauth_bridge_auth_context("hash-b", &[crate::auth::SCOPE_JOB_RUN]);
     let open = open_auth_context();
     let bootstrap = bootstrap_auth_context();
 
@@ -2434,32 +1403,6 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
         )
         .await;
     assert_eq!(listed_job_ids(&list_a), vec![job_a.clone()]);
-
-    let list_bridge = runtime
-        .dispatch_with_auth(
-            ToolCall::ListJobs {
-                limit: None,
-                status: None,
-                project: None,
-                session_id: None,
-            },
-            Some(&bridge_a),
-        )
-        .await;
-    assert_eq!(listed_job_ids(&list_bridge), vec![job_a.clone()]);
-
-    let list_bridge_b = runtime
-        .dispatch_with_auth(
-            ToolCall::ListJobs {
-                limit: None,
-                status: None,
-                project: None,
-                session_id: None,
-            },
-            Some(&bridge_b),
-        )
-        .await;
-    assert_eq!(listed_job_ids(&list_bridge_b), vec![job_b.clone()]);
 
     let list_open = runtime
         .dispatch_with_auth(
@@ -2495,30 +1438,9 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
         .query_job_status_for_auth(&job_b, Some(&shared_a))
         .await
         .is_err());
-    assert!(runtime
-        .query_job_status_for_auth(&job_a, Some(&bridge_b))
-        .await
-        .is_err());
-    assert!(runtime
-        .query_job_status_for_auth(&job_b, Some(&bridge_a))
-        .await
-        .is_err());
     assert_unknown_job(
         runtime
             .job_log_for_auth(job_b.clone(), None, None, Some(&shared_a), None, None)
-            .await,
-    );
-    assert_unknown_job(
-        runtime
-            .dispatch_with_auth(
-                ToolCall::JobTail {
-                    job_id: job_b.clone(),
-                    tail_lines: None,
-                    after_observation_token: None,
-                    wait_secs: None,
-                },
-                Some(&shared_a),
-            )
             .await,
     );
 
@@ -2534,20 +1456,6 @@ async fn shared_key_runtime_job_tools_filter_agent_jobs_by_auth_group_body() {
         .await;
     assert!(log_b.success, "{:?}", log_b.error);
     assert_eq!(log_b.output["stdout_tail"], "b-out\n");
-
-    let tail_b = runtime
-        .dispatch_with_auth(
-            ToolCall::JobTail {
-                job_id: job_b,
-                tail_lines: Some(10),
-                after_observation_token: None,
-                wait_secs: None,
-            },
-            Some(&shared_b),
-        )
-        .await;
-    assert!(tail_b.success, "{:?}", tail_b.error);
-    assert_eq!(tail_b.output["stdout_tail"], "b-out\n");
 }
 
 #[tokio::test]
@@ -2559,21 +1467,15 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
     register_job_agent_for_auth(&runtime, "target-b", "proj-b", &auth_b).await;
     let project_a = "agent:target-a:proj-a".to_string();
     let project_b = "agent:target-b:proj-b".to_string();
-    let session_a1 = runtime
-        .sessions
-        .start_session(Some(project_a.clone()), Some("A1".to_string()));
-    let session_a2 = runtime
-        .sessions
-        .start_session(Some(project_a.clone()), Some("A2".to_string()));
-    let session_b1 = runtime
-        .sessions
-        .start_session(Some(project_b.clone()), Some("B1".to_string()));
+    let session_a1 = "session-a1".to_string();
+    let session_a2 = "session-a2".to_string();
+    let session_b1 = "session-b1".to_string();
 
     let job_a1_running = start_agent_runtime_job_in_session(
         &runtime,
         "target-a",
         "proj-a",
-        Some(&session_a1.session_id),
+        Some(&session_a1),
         &auth_a,
     )
     .await;
@@ -2581,7 +1483,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         &runtime,
         "target-a",
         "proj-a",
-        Some(&session_a1.session_id),
+        Some(&session_a1),
         &auth_a,
     )
     .await;
@@ -2589,7 +1491,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         &runtime,
         "target-a",
         "proj-a",
-        Some(&session_a2.session_id),
+        Some(&session_a2),
         &auth_a,
     )
     .await;
@@ -2597,7 +1499,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         &runtime,
         "target-b",
         "proj-b",
-        Some(&session_b1.session_id),
+        Some(&session_b1),
         &auth_b,
     )
     .await;
@@ -2668,7 +1570,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: None,
                 project: Some(project_a.clone()),
-                session_id: Some(session_a1.session_id.clone()),
+                session_id: Some(session_a1.clone()),
             },
             Some(&auth_a),
         )
@@ -2690,7 +1592,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: None,
                 project: None,
-                session_id: Some(session_a2.session_id.clone()),
+                session_id: Some(session_a2.clone()),
             },
             Some(&auth_a),
         )
@@ -2703,7 +1605,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: Some("completed".to_string()),
                 project: Some(project_a.clone()),
-                session_id: Some(session_a1.session_id.clone()),
+                session_id: Some(session_a1.clone()),
             },
             Some(&auth_a),
         )
@@ -2716,7 +1618,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: Some(1),
                 status: None,
                 project: Some(project_a.clone()),
-                session_id: Some(session_a1.session_id.clone()),
+                session_id: Some(session_a1.clone()),
             },
             Some(&auth_a),
         )
@@ -2733,7 +1635,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
                 limit: None,
                 status: None,
                 project: Some(project_a.clone()),
-                session_id: Some(session_b1.session_id.clone()),
+                session_id: Some(session_b1.clone()),
             },
             Some(&auth_a),
         )
@@ -2752,7 +1654,7 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
             limit: None,
             status: None,
             project: None,
-            session_id: Some(session_b1.session_id.clone()),
+            session_id: Some(session_b1.clone()),
         },
     ] {
         let hidden = runtime
@@ -2762,46 +1664,6 @@ async fn list_jobs_filters_visible_jobs_by_project_session_and_status_before_lim
         assert_eq!(hidden.output["count"], 0);
         assert_eq!(hidden.output["matched_count"], 0);
     }
-
-    let unique = runtime
-        .active_jobs_summary(
-            Some(&project_a),
-            Some(&session_a1.session_id),
-            Some(&auth_a),
-            10,
-        )
-        .await;
-    assert_eq!(unique["active_job"]["job_id"], job_a1_running);
-    assert_eq!(unique["active_job"]["status"], "running");
-    assert!(unique["active_job"].get("project").is_none());
-
-    let no_exact_session = runtime
-        .active_jobs_summary(
-            Some(&project_a),
-            Some(&session_b1.session_id),
-            Some(&auth_a),
-            10,
-        )
-        .await;
-    assert!(no_exact_session.get("active_job").is_none());
-
-    let _second_a1 = start_agent_runtime_job_in_session(
-        &runtime,
-        "target-a",
-        "proj-a",
-        Some(&session_a1.session_id),
-        &auth_a,
-    )
-    .await;
-    let ambiguous = runtime
-        .active_jobs_summary(
-            Some(&project_a),
-            Some(&session_a1.session_id),
-            Some(&auth_a),
-            10,
-        )
-        .await;
-    assert!(ambiguous.get("active_job").is_none());
 
     let status = runtime
         .query_job_status_for_auth(&job_a1_running, Some(&auth_a))
@@ -3033,23 +1895,6 @@ async fn list_jobs_requires_no_runner_capability() {
     assert!(result.output["jobs"].is_array());
 }
 
-#[tokio::test]
-async fn job_tail_reaches_job_logic_without_agent_auth() {
-    // job_tail bypasses agent authorization (no project). An unknown job
-    // returns a structured "unknown job" error, proving it reached the job
-    // layer rather than an authorization gate.
-    let runtime = test_runtime();
-    let result = runtime
-        .dispatch(ToolCall::JobTail {
-            job_id: "no-such-job".to_string(),
-            tail_lines: None,
-            after_observation_token: None,
-            wait_secs: None,
-        })
-        .await;
-    assert_unknown_job(result);
-}
-
 // ============================================================================
 // Bounded `job_log` input contracts — Runner-owned Jobs
 // ============================================================================
@@ -3237,340 +2082,4 @@ fn run_shell_recovered_terminal_snapshot_stays_rich_after_projection() {
         "server_restart_reconciliation"
     );
     assert_run_shell_result_matches_schema(&result);
-}
-
-#[test]
-fn validation_ruff_profiles_keep_native_outcomes_and_do_not_borrow_counts() {
-    use crate::tool_runtime::jobs::{structured_validation_evidence, validation_job_projection};
-    for (tool, kind) in [
-        ("python:ruff:check", "check"),
-        ("python:ruff:format", "format"),
-    ] {
-        let stdout = "test result: ok. 20 passed; 0 failed; 0 ignored\n2 passed in 0.01s\n";
-        let evidence =
-            structured_validation_evidence(tool, kind, stdout, "error[E0308]: private", false);
-        assert_eq!(
-            evidence.diagnostics.as_ref().unwrap().parser,
-            "ruff_validation_parser_v1"
-        );
-        assert!(evidence.tests_run_count.is_none());
-        assert!(evidence.errors_count.is_none());
-        assert!(evidence.warnings_count.is_none());
-        for (status, exit, passed) in [
-            ("completed", 0, true),
-            ("failed", 1, false),
-            ("failed", 2, false),
-        ] {
-            let value = validation_job_projection(
-                Some(tool),
-                Some(kind),
-                status,
-                Some(exit),
-                stdout,
-                "",
-                false,
-                None,
-            )
-            .unwrap();
-            assert_eq!(value["passed"], passed);
-        }
-        for status in ["timed_out", "cancelled", "lost"] {
-            let value = validation_job_projection(
-                Some(tool),
-                Some(kind),
-                status,
-                None,
-                stdout,
-                "",
-                false,
-                None,
-            )
-            .unwrap();
-            assert!(value["passed"].is_null());
-        }
-    }
-    let contradiction = validation_job_projection(
-        Some("python:ruff:check"),
-        Some("check"),
-        "completed",
-        Some(0),
-        r#"{"code":"F401","location":{"row":1,"column":1},"filename":"private.py"}"#,
-        "",
-        false,
-        None,
-    )
-    .unwrap();
-    assert_eq!(contradiction["passed"], false);
-}
-
-#[test]
-fn node_native_test_evidence_requires_complete_tap_and_agrees_with_process_result() {
-    use crate::tool_runtime::jobs::validation_job_projection_with_policy;
-    let output = "TAP version 13\n# Subtest: works\nok 1 - works\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 13.3\n";
-    for (truncated, minimum, expected) in [(false, 1, true), (false, 2, false), (true, 1, false)] {
-        let result = validation_job_projection_with_policy(
-            Some("node:tap:test"),
-            Some("test"),
-            "completed",
-            Some(0),
-            output,
-            "",
-            truncated,
-            None,
-            Some(minimum),
-            Some(true),
-            None,
-        )
-        .unwrap();
-        assert_eq!(result["passed"], expected);
-        assert_eq!(
-            result["tests_run_count"],
-            if truncated {
-                serde_json::Value::Null
-            } else {
-                serde_json::json!(1)
-            }
-        );
-        assert_eq!(
-            result["test_count_assertion"]["status"],
-            if truncated {
-                "unproven"
-            } else if expected {
-                "passed"
-            } else {
-                "failed"
-            }
-        );
-    }
-    let unproven_without_minimum = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        "TAP version 13\n",
-        "",
-        false,
-        None,
-        None,
-        Some(false),
-        None,
-    )
-    .unwrap();
-    assert_eq!(unproven_without_minimum["passed"], false);
-    assert!(unproven_without_minimum["tests_run_count"].is_null());
-    let truncated_without_minimum = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        output,
-        "",
-        true,
-        None,
-        None,
-        Some(false),
-        None,
-    )
-    .unwrap();
-    assert_eq!(truncated_without_minimum["passed"], false);
-    let contradiction = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        &output
-            .replace("# fail 0", "# fail 1")
-            .replace("# tests 1", "# tests 2"),
-        "",
-        false,
-        None,
-        Some(1),
-        Some(true),
-        None,
-    )
-    .unwrap();
-    assert!(!contradiction["passed"].as_bool().unwrap());
-    assert!(contradiction["tests_run_count"].is_null());
-
-    let with_plain_diagnostics = output.replacen(
-        "\n1..1\n# tests",
-        "\n# pass phase complete\n# skipped optional setup\n1..1\n# tests",
-        1,
-    );
-    let accepted = validation_job_projection_with_policy(
-        Some("node:tap:test"),
-        Some("test"),
-        "completed",
-        Some(0),
-        &with_plain_diagnostics,
-        "",
-        false,
-        None,
-        Some(1),
-        Some(true),
-        None,
-    )
-    .unwrap();
-    assert_eq!(accepted["passed"], true);
-    assert_eq!(accepted["tests_run_count"], 1);
-
-    // A canonical exit cannot make malformed TAP accounting authoritative,
-    // including when the caller does not require a positive test count.
-    for forged in [
-        output.replace("\n1..1\n# tests", "\n    1..1\n# tests"),
-        output.replace("\n1..1\n# tests", "\n# pass 1\n1..1\n# tests"),
-        output.replace("# Subtest: works\nok 1 - works\n1..1", "1..0"),
-    ] {
-        for require_tests in [Some(true), Some(false)] {
-            let unproven = validation_job_projection_with_policy(
-                Some("node:tap:test"),
-                Some("test"),
-                "completed",
-                Some(0),
-                &forged,
-                "",
-                false,
-                None,
-                None,
-                require_tests,
-                None,
-            )
-            .unwrap();
-            assert_eq!(unproven["passed"], false);
-            assert_eq!(unproven["tests_detected"], false);
-            assert!(unproven["tests_run_count"].is_null());
-            assert!(unproven["tests_passed"].is_null());
-        }
-    }
-}
-
-#[test]
-fn node_json_validation_uses_only_owned_report_evidence_and_same_job_policy() {
-    use crate::runner_protocol::ShellJobTestCountEvidence;
-    use crate::tool_runtime::jobs::validation_job_projection_with_policy;
-    use webcodex_core::validation_evidence::CargoTestCountEvidenceStatus;
-    for tool in ["node:vitest:test", "node:jest:test"] {
-        let evidence = ShellJobTestCountEvidence {
-            tests_detected: true,
-            tests_run_count: Some(2),
-            tests_passed: Some(2),
-            tests_failed: Some(0),
-            status: CargoTestCountEvidenceStatus::CompleteSummary,
-        };
-        for (truncated, minimum, passed) in [(false, 1, true), (true, 1, true), (false, 3, false)] {
-            let value = validation_job_projection_with_policy(
-                Some(tool),
-                Some("test"),
-                "completed",
-                Some(0),
-                "arbitrary tests passed 999",
-                "",
-                truncated,
-                Some(&evidence),
-                Some(minimum),
-                Some(true),
-                None,
-            )
-            .unwrap();
-            assert_eq!(value["passed"], passed, "{tool}: {value}");
-            assert_eq!(value["tests_run_count"], 2);
-            assert_eq!(value["tests_passed"], 2);
-            assert_eq!(value["require_tests"], true);
-        }
-        let absent = validation_job_projection_with_policy(
-            Some(tool),
-            Some("test"),
-            "completed",
-            Some(0),
-            r#"{"numPassedTests":999}"#,
-            "",
-            false,
-            None,
-            None,
-            Some(false),
-            None,
-        )
-        .unwrap();
-        assert_eq!(absent["passed"], false);
-        assert!(absent["tests_run_count"].is_null());
-        let zero = ShellJobTestCountEvidence {
-            tests_detected: true,
-            tests_run_count: Some(0),
-            tests_passed: Some(0),
-            tests_failed: Some(0),
-            status: CargoTestCountEvidenceStatus::CompleteSummary,
-        };
-        for (required, minimum, expected) in [
-            (true, Some(1), false),
-            (false, None, true),
-            (false, Some(1), false),
-        ] {
-            let value = validation_job_projection_with_policy(
-                Some(tool),
-                Some("test"),
-                "completed",
-                Some(0),
-                "",
-                "",
-                false,
-                Some(&zero),
-                minimum,
-                Some(required),
-                None,
-            )
-            .unwrap();
-            assert_eq!(value["passed"], expected, "{tool}: {value}");
-            assert_eq!(value["zero_tests_run"], true);
-        }
-        for status in ["timeout", "stopped", "lost", "running"] {
-            let value = validation_job_projection_with_policy(
-                Some(tool),
-                Some("test"),
-                status,
-                Some(0),
-                "",
-                "",
-                false,
-                Some(&evidence),
-                Some(1),
-                Some(true),
-                None,
-            )
-            .unwrap();
-            assert!(
-                value["tests_run_count"].is_null(),
-                "{tool}/{status}: {value}"
-            );
-            assert_ne!(value["passed"], true);
-        }
-    }
-}
-
-#[test]
-fn rust_clippy_projection_requires_completed_zero_exit_and_keeps_warnings() {
-    use crate::tool_runtime::jobs::validation_job_projection;
-    for (status, exit, expected) in [
-        ("completed", Some(0), json!(true)),
-        ("completed", None, json!(false)),
-        ("failed", Some(101), json!(false)),
-        ("timed_out", None, serde_json::Value::Null),
-        ("cancelled", None, serde_json::Value::Null),
-        ("lost", None, serde_json::Value::Null),
-    ] {
-        let value = validation_job_projection(
-            Some("cargo_clippy"),
-            Some("lint"),
-            status,
-            exit,
-            "",
-            "warning: unused variable: `x`\n --> src/lib.rs:1:5\n",
-            false,
-            None,
-        )
-        .unwrap();
-        assert_eq!(value["passed"], expected, "{status}: {value}");
-        assert_eq!(value["kind"], "lint");
-        assert!(value.get("diagnostics").is_some());
-        assert!(value.get("tests_run_count").is_none());
-    }
 }

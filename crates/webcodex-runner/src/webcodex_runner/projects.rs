@@ -25,10 +25,9 @@ mod managed_worktree;
 mod registration;
 
 pub(crate) use catalog::load_runner_project_metadata;
-pub(crate) use catalog::{
-    find_project_shell_context, find_project_shell_context_by_id,
-    load_runner_project_summaries_from_dir, project_root_fingerprint,
-};
+#[cfg(test)]
+pub(crate) use catalog::load_runner_project_summaries_from_dir;
+pub(crate) use catalog::{find_project_shell_context, project_root_fingerprint};
 #[cfg(test)]
 pub(crate) use catalog::{parse_runner_project_toml, runner_project_summary};
 
@@ -143,8 +142,6 @@ pub(crate) struct RunnerProjectCache {
 pub(crate) struct RunnerProjectShellContext {
     pub(crate) id: String,
     pub(crate) path: String,
-    /// Current registry write authority; avoids Git/status probes on tool admission.
-    pub(crate) allow_patch: bool,
     pub(crate) shell_profile: Option<String>,
 }
 
@@ -225,26 +222,7 @@ pub(crate) fn handle_project_lifecycle_op(
 
 #[cfg(test)]
 mod durability_tests {
-    #[cfg(windows)]
-    use super::managed_worktree::managed_worktree_git_cli_path;
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn managed_worktree_git_cli_path_normalizes_only_verbatim_local_disk_paths() {
-        assert_eq!(
-            managed_worktree_git_cli_path(Path::new(r"\\?\C:\workspace\managed")),
-            r"C:\workspace\managed"
-        );
-        assert_eq!(
-            managed_worktree_git_cli_path(Path::new(r"C:\workspace\managed")),
-            r"C:\workspace\managed"
-        );
-        assert_eq!(
-            managed_worktree_git_cli_path(Path::new(r"\\server\share\managed")),
-            r"\\server\share\managed"
-        );
-    }
 
     /// Unix-only: verifies the POSIX directory-fsync contract (opening a
     /// directory as a file). On Windows directory sync is intentionally

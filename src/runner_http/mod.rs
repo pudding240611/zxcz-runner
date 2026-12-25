@@ -6,13 +6,11 @@ mod handlers;
 mod telemetry;
 
 pub(crate) use auth::{
-    detached_initiator_identity_from_auth, effective_register_owner, enforce_register_owner,
-    enforce_runner_transport, requested_by_from_auth, require_runner_transport_scope,
-    runner_access_from_auth,
+    effective_register_owner, enforce_register_owner, enforce_runner_transport,
+    requested_by_from_auth, require_runner_transport_scope, runner_access_from_auth,
 };
 pub use handlers::{
-    runner_job_update, runner_offline, runner_persistent_shell_result, runner_poll,
-    runner_register, runner_result,
+    runner_job_update, runner_offline, runner_poll, runner_register, runner_result,
 };
 pub(crate) use telemetry::{
     observe_server_stream_disconnect, observe_server_stream_incoming_envelope,
@@ -20,9 +18,8 @@ pub(crate) use telemetry::{
     observe_server_stream_writer_send, tool_request_trace_telemetry, RunnerStreamMetricOutcome,
 };
 pub(crate) use webcodex_runner_registry::{
-    command_preview, process_preview, recovery_timeout_sweep, script_preview, EnqueueLspError,
-    EnqueueRunnerSkillError, JobShellTarget, JobStartContext, JobStartExecution, JobStartRequest,
-    JobValidationCorrelation, JobValidationPlan, RunnerFeature, RunnerFeatureSet, RunnerRegistry,
+    command_preview, process_preview, recovery_timeout_sweep, JobShellTarget, JobStartContext,
+    JobStartExecution, JobStartRequest, JobValidationCorrelation, RunnerFeature, RunnerRegistry,
     RunnerSemanticView, RunnerTransport, ShellJobVisibility, RECOVERY_SWEEP_INTERVAL_SECS,
     RUNNER_ONLINE_WINDOW_SECS,
 };
@@ -37,10 +34,6 @@ pub(crate) fn routes() -> Router {
         .push(Router::with_path(api_path(RouteId::RunnerOffline)).post(runner_offline))
         .push(Router::with_path(api_path(RouteId::RunnerPoll)).post(runner_poll))
         .push(Router::with_path(api_path(RouteId::RunnerResult)).post(runner_result))
-        .push(
-            Router::with_path(api_path(RouteId::RunnerPersistentShellResult))
-                .post(runner_persistent_shell_result),
-        )
         .push(Router::with_path(api_path(RouteId::RunnerJobUpdate)).post(runner_job_update))
 }
 

@@ -6,7 +6,7 @@ WebCodex 之所以有多种认证方式，是因为 Server 管理、模型/API �
 
 ## 最短答案
 
-日常完整使用请直接按[完整使用指南](PERSONAL_SETUP.zh-CN.md)：用一次性登录 code 完成 `webcodex login`，让 CLI 生成本地用户凭据和 Runner 凭据，再使用它输出的连接信息接入 ChatGPT。
+日常完整使用请用一次性登录 code 完成 `webcodex login`，让 CLI 生成本地用户凭据和 Runner 凭据，再使用它输出的连接信息接入 MCP 客户端。
 
 如果你连接的是已有 hosted shared-key Server，就使用 operator 提供的 shared key 配合 `webcodex connect`。如果只是临时试用一个仓库，就使用本次 `webcodex share` 输出的临时凭据。
 
@@ -52,7 +52,7 @@ WebCodex 内部还有一些非 secret 的 ID 与 opaque tool state。普通用�
 `WEBCODEX_TOKEN` 是 Server bootstrap/admin 凭据。`webcodex server init` 会把它保存到 Server 环境中。通常用于初始管理、建用户/pairing 与紧急恢复，不应手动交给外部 MCP/GPT 客户端或用作 Runner token。
 
 同一所有者自部署的 Desktop/本地 Server Tunnel 是明确的例外：受保护的本地 authorization 文件在内部使用 bootstrap，ChatGPT 配置中不包含 WebCodex secret。此可信连接使用该所有者的权限，并不是受限的多用户委托；无需再签发一份 Tunnel token。跨信任域仍使用已有的委托凭据。
-[个人部署生命周期](implementation/personal-environment-lifecycle.md)。
+个人部署生命周期细节由 CLI 与环境运行时负责。
 
 ## Pairing 与 managed login
 
@@ -131,7 +131,7 @@ Authentication 回答“**调用方是谁**”；scope 回答“**该调用方�
 
 Computer Use 权限有意与普通 project/runtime 权限分开。只读 Computer observation 需要 `computer:read`，会产生 UI effect 的控制需要 `computer:control`，启动应用使用 `computer:launch`。全屏 display、pointer 与全局 clipboard 还拥有额外显式 scope，不会因为旧 credential 已经有普通 Computer 权限就自动继承。
 
-OAuth client 只有通过明确的 operator/user opt-in 才会得到这些 optional permission。真正调用时，runtime 仍会重新检查当前 Runner capability 与操作系统原生权限。产品层说明见 [Computer Use](COMPUTER_USE.md)。
+OAuth client 只有通过明确的 operator/user opt-in 才会得到这些 optional permission。真正调用时，runtime 仍会重新检查当前 Runner capability 与操作系统原生权限。
 
 ## 仍可能看到的兼容名称
 

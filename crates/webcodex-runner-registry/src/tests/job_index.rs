@@ -152,7 +152,7 @@ async fn fixture() -> (RunnerRegistry, String) {
     let mut request = shell_job_start_request("oe", "echo index-fixture", Some(60));
     request.context.project_id = Some("agent:oe:target".into());
     let job = registry
-        .start_job(request, "alice".into(), None, None)
+        .start_job(request, "alice".into(), None)
         .await
         .unwrap();
     (registry, job.job_id)
@@ -423,7 +423,6 @@ async fn populated_runtime_job_aggregate_fixture(count: usize) -> RunnerRegistry
                 _ => JobLifecycleState::TimedOut,
             };
             job.command_preview = "read-only synthetic job metadata".repeat(45);
-            job.validation_steps = vec!["validation evidence".repeat(16); 10];
             inner.jobs_by_id.insert(job.job_id.clone(), job);
         }
     }

@@ -7,9 +7,10 @@ use super::shell::{dispatch_uncertainty_lifecycle, runner_command_lifecycle};
 use super::{ExecutionPurpose, ToolResult};
 use crate::auth::AuthContext;
 use crate::runner_http::RunnerRegistry;
+#[cfg(test)]
+use crate::runner_protocol::SCRIPT_TIMEOUT_MAX_SECS;
 use crate::runner_protocol::{
     ShellCommandExecutionState, ShellJobInfo, ShellRunResponse, PROCESS_TIMEOUT_MAX_SECS,
-    RAW_SHELL_JOB_TIMEOUT_DEFAULT_SECS, RAW_SHELL_JOB_TIMEOUT_MAX_SECS, SCRIPT_TIMEOUT_MAX_SECS,
     STRUCTURED_EXECUTION_TIMEOUT_DEFAULT_SECS, STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
     STRUCTURED_EXECUTION_TIMEOUT_MIN_SECS,
 };
@@ -115,13 +116,7 @@ pub(crate) fn add_timeout_cap_notice(result: &mut ToolResult, evidence: Executio
 }
 
 impl StructuredExecutionBudget {
-    pub(crate) fn resolve_raw_shell_job(timeout_secs: Option<i64>) -> Result<Self, String> {
-        let requested = timeout_secs.unwrap_or(RAW_SHELL_JOB_TIMEOUT_DEFAULT_SECS as i64);
-        let timeout_secs =
-            u64::try_from(requested).map_err(|_| "timeout_secs must be at least 1".to_string())?;
-        Self::resolve_with_timeout_max(Some(timeout_secs), None, RAW_SHELL_JOB_TIMEOUT_MAX_SECS)
-    }
-
+    #[cfg(test)]
     pub(crate) fn resolve_process(timeout_secs: Option<u64>) -> Result<Self, String> {
         Self::resolve_with_timeout_max(timeout_secs, None, PROCESS_TIMEOUT_MAX_SECS)
     }
@@ -133,6 +128,7 @@ impl StructuredExecutionBudget {
         Self::resolve_with_timeout_max(timeout_secs, sync_wait_secs, PROCESS_TIMEOUT_MAX_SECS)
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_script_with_sync_wait(
         timeout_secs: Option<u64>,
         sync_wait_secs: Option<u64>,
@@ -232,6 +228,16 @@ pub(crate) async fn await_structured_job_result(
                 budget.sync_wait_secs,
                 true,
             );
+            let (lifecycle, terminal, server_recovery_state) =
+                super::jobs::orthogonal_job_lifecycle_fields(
+                    &job.status,
+                    job.underlying_lifecycle.as_deref(),
+                );
+            if let Some(lc) = lifecycle {
+                result.output["lifecycle"] = json!(lc);
+            }
+            result.output["terminal"] = json!(terminal);
+            result.output["server_recovery_state"] = json!(server_recovery_state);
             finalize_hidden_terminal_projection(
                 &clients,
                 auth,
@@ -262,6 +268,11 @@ pub(crate) async fn await_structured_job_result(
                 &observation.job.job_id,
                 observation.job.observation_token.as_deref(),
             );
+            let (lifecycle, _, server_recovery_state) =
+                super::jobs::orthogonal_job_lifecycle_fields(
+                    &observation.job.status,
+                    observation.job.underlying_lifecycle.as_deref(),
+                );
             Ok(ToolResult::ok(json!({
                 "execution_state": execution_state,
                 "command_started": command_started,
@@ -274,6 +285,8 @@ pub(crate) async fn await_structured_job_result(
                 "terminal": false,
                 "job_id": observation.job.job_id,
                 "job_status": observation.job.status,
+                "lifecycle": lifecycle,
+                "server_recovery_state": server_recovery_state,
                 "observation_token": observation.job.observation_token,
                 "continuation_semantics": super::jobs::job_observation_continuation_semantics(),
                 "activity": observation.job.activity,
@@ -299,6 +312,7 @@ pub(crate) async fn await_structured_job_result(
 #[derive(Clone, Copy)]
 pub(crate) enum StructuredRequestKind {
     Process,
+    #[cfg(test)]
     Script,
     Shell,
 }
@@ -307,6 +321,7 @@ impl StructuredRequestKind {
     fn name(self) -> &'static str {
         match self {
             Self::Process => "process",
+            #[cfg(test)]
             Self::Script => "script",
             Self::Shell => "shell",
         }
@@ -315,6 +330,7 @@ impl StructuredRequestKind {
     fn rejection_hint(self) -> &'static str {
         match self {
             Self::Process => "inspect the rejection, correct executable/argv/cwd, then retry.",
+            #[cfg(test)]
             Self::Script => "inspect the rejection, correct language/script/args/cwd, then retry.",
             Self::Shell => {
                 "inspect the rejection reason, adjust the cwd/command/project, then retry."
@@ -551,9 +567,17 @@ impl StructuredJobHandoffFailure {
             true,
         );
         if let Some(job) = self.public_job {
+            let (lifecycle, terminal, server_recovery_state) =
+                super::jobs::orthogonal_job_lifecycle_fields(
+                    &job.status,
+                    job.underlying_lifecycle.as_deref(),
+                );
             result.output["promoted_to_job"] = json!(true);
             result.output["job_id"] = json!(job.job_id);
             result.output["job_status"] = json!(job.status);
+            result.output["lifecycle"] = json!(lifecycle);
+            result.output["terminal"] = json!(terminal);
+            result.output["server_recovery_state"] = json!(server_recovery_state);
             result.output["activity"] = serde_json::Value::Null;
             result.output["continuation"] = super::jobs::observe_job_continuation(
                 &job.job_id,
@@ -611,9 +635,18 @@ pub(crate) async fn finalize_hidden_terminal_projection(
         budget.sync_wait_secs,
         true,
     );
+    let (lifecycle, terminal, server_recovery_state) = super::jobs::orthogonal_job_lifecycle_fields(
+        &public_job.status,
+        public_job.underlying_lifecycle.as_deref(),
+    );
     result.output["promoted_to_job"] = serde_json::json!(true);
     result.output["job_id"] = serde_json::json!(public_job.job_id);
     result.output["job_status"] = serde_json::json!(public_job.status);
+    if let Some(lc) = lifecycle {
+        result.output["lifecycle"] = serde_json::json!(lc);
+    }
+    result.output["terminal"] = serde_json::json!(terminal);
+    result.output["server_recovery_state"] = serde_json::json!(server_recovery_state);
     result.output["activity"] =
         serde_json::to_value(&public_job.activity).unwrap_or(serde_json::Value::Null);
     if let Some(token) = public_job.observation_token.as_deref() {

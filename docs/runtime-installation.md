@@ -2,7 +2,7 @@
 
 [简体中文](runtime-installation.zh-CN.md)
 
-The Linux **Runtime** package contains the CLI, Server and Runner. **Full** adds Desktop. Package contents and the machine's role are separate: installing Runtime does not create an environment or start a Server, and joining a main node starts only the local Runner. Runtime packages and this update path are under development; the source and focused tests described here do not establish native package installation, reboot or rollback acceptance. Published platform/architecture assets must be available before using the package workflow. See [Unified installation](unified-installation.md) and [Deployment validation](unified-deployment-validation.md).
+The Linux **Runtime** package contains the CLI, Server and Runner. **Full** adds Desktop. Package contents and the machine's role are separate: installing Runtime does not create an environment or start a Server, and joining a main node starts only the local Runner. Runtime packages and this update path are under development; the source and focused tests described here do not establish native package installation, reboot or rollback acceptance. Published platform/architecture assets must be available before using the package workflow.
 
 ## Join an existing main node
 

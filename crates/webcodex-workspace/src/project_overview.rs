@@ -347,6 +347,16 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+fn git_tracked_index_command(root: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut command);
+    command
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null());
+    command
+}
+
 /// Tracked files and their ancestor directories from `git ls-files -z`,
 /// project-root-relative with `/` separators. `None` when the directory is
 /// not a usable git checkout or the index is empty, so the caller falls back
@@ -357,11 +367,7 @@ fn git_tracked_index(
     std::collections::HashSet<String>,
     std::collections::HashSet<String>,
 )> {
-    let output = std::process::Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(root)
-        .output()
-        .ok()?;
+    let output = git_tracked_index_command(root).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1834,5 +1840,18 @@ mod validation_tests {
         }
         let result = validate_project_overview(&payload, "", 2, 120);
         assert!(result.is_err(), "misordered kinds accepted: {result:?}");
+    }
+
+    #[test]
+    fn git_tracked_index_command_removes_sensitive_env_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let command = git_tracked_index_command(temp.path());
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.map(|val| val.to_os_string()))))
+            .collect();
+        for key in webcodex_core::server_environment::SENSITIVE_CHILD_ENV_KEYS {
+            assert_eq!(envs.get(key), Some(&None), "expected {key} removed");
+        }
     }
 }

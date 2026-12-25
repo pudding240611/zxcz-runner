@@ -63,7 +63,7 @@ fn token_generate_api_prints_token_hash_and_prefix() {
             assert!(out.contains("\nHash:\nsha256:"));
             assert!(out.contains("\nPrefix:\nwc_pat_"));
             assert!(out.contains("generated offline and is not registered"));
-            assert!(out.contains("use `webcodex connect`"));
+            assert!(out.contains("managed credential flow"));
         }
         other => panic!("expected TokenGenerate, got {other:?}"),
     }
@@ -79,7 +79,7 @@ fn token_generate_runner_prints_legacy_compatible_token_prefix() {
             assert!(out.contains("\nHash:\nsha256:"));
             assert!(out.contains("\nPrefix:\nwc_agent_"));
             assert!(out.contains("generated offline and is not registered"));
-            assert!(out.contains("use `webcodex connect`"));
+            assert!(out.contains("managed credential flow"));
         }
         other => panic!("expected TokenGenerate, got {other:?}"),
     }
@@ -501,7 +501,9 @@ fn server_http_proxy_validation_and_flag_conflict_are_fail_closed() {
     }
 
     let action = cli_action(args(&[
-        "connect",
+        "runner-tokens",
+        "create-local",
+        "--server-url",
         "http://server.invalid",
         "--proxy",
         "http://127.0.0.1:7890",

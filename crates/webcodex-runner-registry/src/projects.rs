@@ -152,7 +152,6 @@ impl RunnerRegistry {
             .pending_by_id
             .values()
             .any(|pending| match &pending.operation {
-                RunnerOperation::PersistentShell(op) => op.request.workflow_session_id == session,
                 RunnerOperation::RunShell(op) => {
                     op.job_context
                         .as_ref()
@@ -205,17 +204,7 @@ impl RunnerRegistry {
     }
 
     /// Check whether a registered Runner supports a named capability.
-    /// Recognized capability names: `shell`, `file_read`, `file_write`,
-    /// `structured_file_delete`, `apply_text_edit_occurrence`,
-    /// `git`, `jobs`, `async_jobs`, `async_shell_jobs`,
-    /// `ssh_shell`, `persistent_shell`, `structured_validation_argv`,
-    /// `structured_cargo_test_count_assertion`, `structured_go_test_json`,
-    /// `structured_go_test_tool`,
-    /// `structured_process_argv`, `structured_script_payload`,
-    /// `internal_posix_script`, `structured_execution_jobs`,
-    /// `lsp_read_only_navigation`, `lsp_call_hierarchy`, `project_lifecycle`,
-    /// `project_path_registration`, `job_state_reconciliation`, `coding_agent_runs`,
-    /// `computer_observe`. Unknown capability names return `false`.
+    /// Unknown capability names return `false`.
     #[cfg(test)]
     pub(crate) async fn runner_supports(
         &self,

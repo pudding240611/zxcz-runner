@@ -270,7 +270,6 @@ async fn instance_replacement_keeps_job_reconciliation_contract_unchanged() {
             shell_job_start_request("replace-job-sync", "sleep 10", Some(10)),
             "tester".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();

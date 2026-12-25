@@ -33,17 +33,17 @@ async fn exercise() {
     let cases = [
         (
             "read_files",
-            json!({"project":"agent:missing:demo","items":[{"path":"src/example.rs","start_line":4,"limit":7}],"_wc":{"context":["project.instructions"]}}),
+            json!({"project":"agent:missing:demo","items":[{"path":"src/example.rs","start_line":4,"limit":7}]}),
             StatusCode::OK,
         ),
         (
             "call_runtime_tool",
-            json!({"tool":"run_script","arguments":{"project":"agent:missing:demo","language":"python","script":"body-only-private-sentinel".repeat(1_000)},"_wc":{"context":["project.instructions"]}}),
+            json!({"tool":"write_project_file","arguments":{"project":"agent:missing:demo","path":"example.txt","content":"body-only-private-sentinel".repeat(1_000)}}),
             StatusCode::OK,
         ),
         (
-            "work_on_project",
-            json!({"client_id":"missing","path":"/workspace/demo","instruction":"instruction-body-private-sentinel","_wc":{"context":"wrong-shape"}}),
+            "run_shell",
+            json!({"project":"agent:missing:demo","command":"echo instruction-body-private-sentinel","_wc":{"compact_execution":"wrong-shape"}}),
             StatusCode::BAD_REQUEST,
         ),
     ];
@@ -119,23 +119,13 @@ async fn exercise() {
         .unwrap();
     assert_eq!(direct["arguments"]["items"][0]["path"], "src/example.rs");
     assert!(direct["arguments"].get("_wc").is_none());
-    assert_eq!(
-        direct["invocation"]["context"],
-        json!(["project.instructions"])
-    );
     let gateway = supplied
         .iter()
-        .find(|item| item["tool"] == "run_script")
+        .find(|item| item["tool"] == "write_project_file")
         .unwrap();
     assert_eq!(gateway["entry_tool"], "call_runtime_tool");
-    assert_eq!(gateway["arguments"]["script"]["omitted"], "body");
-    assert_eq!(
-        supplied
-            .iter()
-            .find(|item| item["tool"] == "work_on_project")
-            .unwrap()["invocation"]["context"],
-        "wrong-shape"
-    );
+    assert_eq!(gateway["arguments"]["content"]["omitted"], "body");
+    assert!(supplied.iter().any(|item| item["tool"] == "run_shell"));
     assert!(phases.contains("kernel_arguments"));
     assert!(phases.contains("response_summary"));
 }

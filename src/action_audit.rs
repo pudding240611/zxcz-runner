@@ -1,6 +1,5 @@
 use crate::action_audit_sessions::{
     record_action_event, request_action_session_id, ActionAuditEventInput,
-    ActionAuditWorkflowLinkInput, WorkflowSessionRelation,
 };
 use crate::auth::AuthContext;
 use crate::get_db;
@@ -104,7 +103,7 @@ impl ActionAudit {
         event: ActionAuditRecord,
         audit_timing: ActionAuditRecordTiming,
         timing: crate::tool_request_trace::RequestCompletionTiming,
-        transition: Option<crate::tool_runtime::WindowLoopTransition>,
+        transition: Option<&'static str>,
         streaming: bool,
         continuity_eligible: bool,
     ) -> bool {
@@ -121,7 +120,7 @@ impl ActionAudit {
         audit_timing: ActionAuditRecordTiming,
         completion: Option<(
             crate::tool_request_trace::RequestCompletionTiming,
-            Option<crate::tool_runtime::WindowLoopTransition>,
+            Option<&'static str>,
             bool,
             bool,
         )>,
@@ -183,11 +182,9 @@ impl ActionAudit {
                         response_handed_at_ms: completion
                             .as_ref()
                             .map(|(timing, _, _, _)| timing.response_handed_at_ms),
-                        window_transition_kind: completion.as_ref().and_then(
-                            |(_, transition, _, _)| {
-                                transition.map(|transition| transition.as_str().to_string())
-                            },
-                        ),
+                        window_transition_kind: completion
+                            .as_ref()
+                            .and_then(|(_, transition, _, _)| transition.map(str::to_string)),
                         response_streaming: completion
                             .as_ref()
                             .map(|(_, _, streaming, _)| *streaming),
@@ -196,7 +193,6 @@ impl ActionAudit {
                             .map(|(_, _, _, eligible)| *eligible && event.window_meaningful),
                         window_meaningful: event.window_meaningful,
                         recorder_gap_session_id: event.recorder_gap_session_id,
-                        workflow_links: event.workflow_links,
                     },
                 )
             },
@@ -217,14 +213,10 @@ fn action_principal_attribution(
     let Some(auth) = auth else {
         return (None, None, None);
     };
-    let oauth_client_id = auth
-        .is_oauth_token()
-        .then(|| auth.allowed_client_id.clone())
-        .flatten();
     (
         Some(auth.principal_kind().to_string()),
         auth.user_id.clone(),
-        oauth_client_id,
+        None,
     )
 }
 
@@ -240,7 +232,6 @@ pub struct ActionAuditRecord {
     pub summary: Value,
     pub window_meaningful: bool,
     pub recorder_gap_session_id: Option<String>,
-    pub workflow_links: Vec<ActionAuditWorkflowLinkInput>,
 }
 
 impl ActionAuditRecord {
@@ -257,31 +248,11 @@ impl ActionAuditRecord {
             summary: json!({}),
             window_meaningful: false,
             recorder_gap_session_id: None,
-            workflow_links: Vec::new(),
         }
     }
 
     pub fn meaningful(mut self, meaningful: bool) -> Self {
         self.window_meaningful = meaningful;
-        self
-    }
-
-    pub fn recorder_gap(mut self, session_id: Option<String>) -> Self {
-        self.recorder_gap_session_id = session_id;
-        self
-    }
-
-    pub fn workflow_link(
-        mut self,
-        workflow_session_id: impl Into<String>,
-        relation: WorkflowSessionRelation,
-        project: Option<String>,
-    ) -> Self {
-        self.workflow_links.push(ActionAuditWorkflowLinkInput {
-            workflow_session_id: workflow_session_id.into(),
-            relation,
-            project,
-        });
         self
     }
 

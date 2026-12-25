@@ -13,7 +13,7 @@ async fn project_active_job_batch_preserves_visibility_lifecycle_and_bounds() {
         let mut request = shell_job_start_request("oe", "echo fixture-only", Some(60));
         request.context.project_id = Some(target.into());
         let job = registry
-            .start_job(request, "alice".into(), None, None)
+            .start_job(request, "alice".into(), None)
             .await
             .unwrap();
         ids.push(job.job_id);
@@ -100,7 +100,7 @@ async fn filtered_job_inventory_refreshes_only_authorized_static_candidates() {
         request.context.project_id = Some(project.to_string());
         request.context.session_id = Some(session.to_string());
         registry
-            .start_job(request, "alice".to_string(), None, None)
+            .start_job(request, "alice".to_string(), None)
             .await
             .unwrap();
     }
@@ -148,12 +148,7 @@ async fn project_active_job_query_is_not_truncated_and_unregister_fences_starts(
     };
     let target = "agent:oe:target";
     let target_job = registry
-        .start_job(
-            request("sleep 60", target),
-            "tester".to_string(),
-            None,
-            None,
-        )
+        .start_job(request("sleep 60", target), "tester".to_string(), None)
         .await
         .unwrap();
     {
@@ -169,7 +164,6 @@ async fn project_active_job_query_is_not_truncated_and_unregister_fences_starts(
             .start_job(
                 request(&format!("echo {index}"), &format!("agent:oe:other-{index}")),
                 "tester".to_string(),
-                None,
                 None,
             )
             .await
@@ -210,23 +204,13 @@ async fn project_active_job_query_is_not_truncated_and_unregister_fences_starts(
     );
     registry.end_project_unregister(target).await;
     let blocked = registry
-        .start_job(
-            request("echo blocked", target),
-            "tester".to_string(),
-            None,
-            None,
-        )
+        .start_job(request("echo blocked", target), "tester".to_string(), None)
         .await
         .unwrap_err();
     assert_eq!(blocked.to_string(), "project_unregister_in_progress");
     registry.end_project_unregister(target).await;
     registry
-        .start_job(
-            request("echo allowed", target),
-            "tester".to_string(),
-            None,
-            None,
-        )
+        .start_job(request("echo allowed", target), "tester".to_string(), None)
         .await
         .unwrap();
 }
@@ -251,7 +235,7 @@ async fn legacy_session_binding_observes_jobs_and_pending_requests_without_dispa
     request.context.project_id = Some(project.into());
     request.context.session_id = Some(session.into());
     let job = registry
-        .start_job(request, "alice".into(), None, None)
+        .start_job(request, "alice".into(), None)
         .await
         .unwrap();
     assert_eq!(busy().await, Some(true));

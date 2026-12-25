@@ -35,17 +35,15 @@ fn execution_control_input_is_explicit_closed_and_business_args_stay_unchanged()
 }
 
 #[tokio::test]
-async fn execution_control_unsupported_cargo_field_reports_same_target_allowlist_before_dispatch() {
+async fn execution_control_unsupported_field_reports_same_target_allowlist_before_dispatch() {
     let runtime = test_runtime();
     for gateway in [false, true] {
-        let mut request = params(
-            "cargo_test",
-            json!({"project": "private-project-fixture"}),
+        let request = params(
+            "read_files",
+            json!({"project": "private-project-fixture", "items": [{"path": "README.md"}]}),
             gateway,
             true,
         );
-        request["arguments"]["_wc"]["record"] = json!("private-record-fixture");
-        request["arguments"]["_wc"]["ack_ref"] = json!("private-token-fixture");
         let McpOutcome::BadRequest(body) =
             handle_mcp_request(&runtime, rpc("tools/call", Some(json!(1)), request), None).await
         else {
@@ -54,18 +52,12 @@ async fn execution_control_unsupported_cargo_field_reports_same_target_allowlist
         assert_eq!(body["error"]["code"], -32602);
         assert_eq!(
             body["error"]["message"],
-            "unsupported _wc field 'compact_execution' for tool 'cargo_test'; supported _wc fields: record, ack, ack_ref, resolve, context, reply, control"
+            "unsupported _wc field 'compact_execution' for tool 'read_files'; supported _wc fields: none"
         );
         assert!(body.get("result").is_none());
         assert!(runtime.runner_registry.list_jobs(None).await.is_empty());
         let encoded = body.to_string();
-        for private_value in [
-            "private-project-fixture",
-            "private-record-fixture",
-            "private-token-fixture",
-        ] {
-            assert!(!encoded.contains(private_value));
-        }
+        assert!(!encoded.contains("private-project-fixture"));
     }
 }
 
@@ -76,7 +68,7 @@ async fn execution_control_schema_exposes_opt_in_and_validates_both_result_views
         panic!()
     };
     let tools = body["result"]["tools"].as_array().unwrap();
-    for name in ["run_process", "run_script", "run_shell", "observe_jobs"] {
+    for name in ["run_process", "run_shell", "observe_jobs"] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(
             tool["inputSchema"]["properties"]["_wc"]["properties"]["compact_execution"]["type"],
@@ -88,7 +80,7 @@ async fn execution_control_schema_exposes_opt_in_and_validates_both_result_views
         } else {
             json!({"execution":execution,"details":{"stdout_tail":"preserved"}})
         };
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             &json!({"success":true,"error":null,"output":output}),
             &tool["outputSchema"],
         )
@@ -122,7 +114,6 @@ async fn execution_control_observe_direct_gateway_preserves_job_and_diagnostics(
                 ..JobStartRequest::shell("control-runner", "fixture")
             },
             "fixture".into(),
-            None,
             None,
         )
         .await
@@ -222,8 +213,8 @@ async fn execution_control_observe_direct_gateway_preserves_job_and_diagnostics(
 
 #[tokio::test]
 async fn execution_control_gateway_cannot_apply_to_unrelated_or_hidden_tools() {
-    let runtime = workflow_runtime();
-    for tool in ["list_projects", "sync_goal_plan"] {
+    let runtime = test_runtime();
+    for tool in ["list_projects", "unknown_hidden_tool"] {
         let result = handle_mcp_request(
             &runtime,
             rpc(
@@ -234,7 +225,7 @@ async fn execution_control_gateway_cannot_apply_to_unrelated_or_hidden_tools() {
             None,
         )
         .await;
-        if tool == "sync_goal_plan" {
+        if tool == "unknown_hidden_tool" {
             let McpOutcome::Ok(body) = result else {
                 panic!("hidden target response")
             };
@@ -292,14 +283,7 @@ fn execution_control_continuation_schema_and_audit_keep_identity_without_cursors
 #[tokio::test]
 async fn execution_control_manifest_keeps_business_arguments_canonical() {
     let runtime = test_runtime();
-    for name in [
-        "run_process",
-        "run_script",
-        "run_shell",
-        "project_build",
-        "run_skill_resource",
-        "observe_jobs",
-    ] {
+    for name in ["run_process", "run_shell", "observe_jobs"] {
         let request = mcp_2026_params(adaptive_runtime_gateway_params(
             "read_tool_manifest",
             json!({"tool_name":name}),

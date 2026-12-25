@@ -263,3 +263,108 @@ fn runner_file_read_rejects_alias_to_secret_inside_project() {
         Some("read_file failed: sensitive_path")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn runner_file_read_rejects_leaf_replaced_with_outside_symlink_before_open() {
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let note = project.path().join("note.txt");
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&note, "safe-content\n").unwrap();
+    std::fs::write(&secret, "outside-secret\n").unwrap();
+
+    let request = file_read_request(project.path(), "note.txt", Some(1), Some(1), Some(1024));
+    let webcodex_core::runner_operation::RunnerOperation::File(operation) =
+        request.decode_operation().unwrap()
+    else {
+        panic!("expected file operation");
+    };
+    let error = crate::webcodex_runner::files::open_file_read_target_in_project_with_hook(
+        operation.payload(),
+        &note,
+        || {
+            std::fs::remove_file(&note).unwrap();
+            std::os::unix::fs::symlink(&secret, &note).unwrap();
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        webcodex_workspace::file_read_range::ReadFileReason::IoError
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_file_read_rejects_parent_replaced_with_outside_symlink_before_open() {
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let sub = project.path().join("sub");
+    let moved = project.path().join("sub-moved");
+    let outside_dir = outside.path().join("escape");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::create_dir(&outside_dir).unwrap();
+    let note = sub.join("note.txt");
+    std::fs::write(&note, "safe-content\n").unwrap();
+    std::fs::write(outside_dir.join("note.txt"), "outside-secret\n").unwrap();
+
+    let request = file_read_request(project.path(), "sub/note.txt", Some(1), Some(1), Some(1024));
+    let webcodex_core::runner_operation::RunnerOperation::File(operation) =
+        request.decode_operation().unwrap()
+    else {
+        panic!("expected file operation");
+    };
+    let error = crate::webcodex_runner::files::open_file_read_target_in_project_with_hook(
+        operation.payload(),
+        &note,
+        || {
+            std::fs::rename(&sub, &moved).unwrap();
+            std::os::unix::fs::symlink(&outside_dir, &sub).unwrap();
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        webcodex_workspace::file_read_range::ReadFileReason::IoError
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_file_read_allows_in_project_alias_but_rejects_target_swap_before_open() {
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let real = project.path().join("real.txt");
+    let alias = project.path().join("alias.txt");
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&real, "safe-via-alias\n").unwrap();
+    std::fs::write(&secret, "outside-secret\n").unwrap();
+    std::os::unix::fs::symlink("real.txt", &alias).unwrap();
+
+    let out = file_read_json(handle_file_request(
+        &project_policy(project.path()),
+        &file_read_request(project.path(), "alias.txt", Some(1), Some(1), Some(1024)),
+    ));
+    assert_eq!(out["content"], "safe-via-alias");
+
+    let request = file_read_request(project.path(), "alias.txt", Some(1), Some(1), Some(1024));
+    let webcodex_core::runner_operation::RunnerOperation::File(operation) =
+        request.decode_operation().unwrap()
+    else {
+        panic!("expected file operation");
+    };
+    let error = crate::webcodex_runner::files::open_file_read_target_in_project_with_hook(
+        operation.payload(),
+        &alias,
+        || {
+            std::fs::remove_file(&real).unwrap();
+            std::os::unix::fs::symlink(&secret, &real).unwrap();
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        webcodex_workspace::file_read_range::ReadFileReason::IoError
+    );
+}

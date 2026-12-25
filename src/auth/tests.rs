@@ -63,9 +63,6 @@ fn is_runner_transport_path_allows_only_the_seven_exact_paths() {
     assert!(is_runner_transport_path("/api/shell/agent/offline"));
     assert!(is_runner_transport_path("/api/shell/agent/poll"));
     assert!(is_runner_transport_path("/api/shell/agent/result"));
-    assert!(is_runner_transport_path(
-        "/api/shell/agent/persistent_shell_result"
-    ));
     assert!(is_runner_transport_path("/api/shell/agent/job_update"));
     assert!(is_runner_transport_path("/api/agents/ws"));
 
@@ -102,9 +99,7 @@ fn is_runner_transport_path_allows_only_the_seven_exact_paths() {
 // that bootstrap/user tokens still reach the handler.
 
 use crate::test_support::{
-    seed_oauth_client_named as gate_seed_oauth_client, seed_user as gate_seed_user,
-    test_config as gate_test_config, test_config_oauth2 as gate_test_config_oauth2,
-    test_db as gate_test_db,
+    seed_user as gate_seed_user, test_config as gate_test_config, test_db as gate_test_db,
 };
 use salvo::prelude::{affix_state, Json};
 use salvo::test::{ResponseExt, TestClient};
@@ -190,74 +185,6 @@ fn gate_mint_account_credential(db: &crate::Database, user: &crate::models::User
     plaintext
 }
 
-/// Seed an OAuth2 access token and return `(record, plaintext_token)`.
-fn gate_seed_oauth_access_token(
-    db: &crate::Database,
-    client: &crate::models::OAuthClientRecord,
-    user: &crate::models::UserRecord,
-    scopes: &str,
-) -> (crate::models::OAuthAccessTokenRecord, String) {
-    gate_seed_oauth_access_token_with_shared_key_hash(db, client, user, scopes, None)
-}
-
-fn gate_seed_oauth_access_token_with_shared_key_hash(
-    db: &crate::Database,
-    client: &crate::models::OAuthClientRecord,
-    user: &crate::models::UserRecord,
-    scopes: &str,
-    shared_key_hash: Option<&str>,
-) -> (crate::models::OAuthAccessTokenRecord, String) {
-    let now = chrono::Utc::now().timestamp();
-    let plaintext = generate_oauth_access_token();
-    let token_hash = hash_token(&plaintext);
-    let record = crate::models::OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash,
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: scopes.to_string(),
-        resource: None,
-        shared_key_hash: shared_key_hash.map(str::to_string),
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&record).unwrap();
-    (record, plaintext)
-}
-
-fn gate_seed_shared_key_oauth_access_token(
-    db: &crate::Database,
-    client: &crate::models::OAuthClientRecord,
-    scopes: &str,
-    shared_key_hash: &str,
-) -> (crate::models::OAuthAccessTokenRecord, String) {
-    let now = chrono::Utc::now().timestamp();
-    let plaintext = generate_oauth_access_token();
-    let token_hash = hash_token(&plaintext);
-    let record = crate::models::OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash,
-        client_id: client.client_id.clone(),
-        subject_kind: "shared_key".to_string(),
-        subject_id: shared_key_hash.to_string(),
-        user_id: None,
-        scopes: scopes.to_string(),
-        resource: None,
-        shared_key_hash: Some(shared_key_hash.to_string()),
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&record).unwrap();
-    (record, plaintext)
-}
 /// Trivial handler that returns 200 OK JSON. Reaching it proves the central
 /// gate did not reject the request.
 #[salvo::handler]
@@ -300,14 +227,8 @@ fn gate_router(config: Arc<crate::Config>, db: Arc<crate::Database>) -> Router {
                 .push(Router::with_path("shell/agent/offline").post(echo_ok))
                 .push(Router::with_path("shell/agent/poll").post(echo_ok))
                 .push(Router::with_path("shell/agent/result").post(echo_ok))
-                .push(Router::with_path("shell/agent/persistent_shell_result").post(echo_ok))
                 .push(Router::with_path("shell/agent/job_update").post(echo_ok))
                 .push(Router::with_path("agents/ws").get(echo_ok)),
-        )
-        .push(
-            Router::with_path("oauth/authorize")
-                .hoop(AuthMiddleware)
-                .get(echo_ok),
         )
 }
 
@@ -321,12 +242,8 @@ async fn gate_send(
     auth: Option<&str>,
 ) -> (salvo::http::StatusCode, serde_json::Value) {
     let mut req = TestClient::post(format!("http://localhost{}", path));
-    if path == "/api/agents/ws"
-        || path.starts_with("/api/agents/ws?")
-        || path == "/oauth/authorize"
-        || path.starts_with("/oauth/authorize?")
-    {
-        // These endpoints are GET-mounted in this test router.
+    if path == "/api/agents/ws" || path.starts_with("/api/agents/ws?") {
+        // This endpoint is GET-mounted in this test router.
         req = TestClient::get(format!("http://localhost{}", path));
     }
     if let Some(token) = auth {
@@ -360,7 +277,6 @@ async fn gate_token_class_route_matrix_preserves_authority_boundaries() {
     for path in [
         "/api/runtime/status",
         "/api/tools/list",
-        "/api/runtime-console/projects",
         "/mcp",
         "/api/agent-tokens/list",
         "/api/tokens/list",
@@ -379,11 +295,7 @@ async fn gate_token_class_route_matrix_preserves_authority_boundaries() {
         }
     }
 
-    for path in [
-        "/api/runtime/status",
-        "/api/tools/list",
-        "/api/runtime-console/projects",
-    ] {
+    for path in ["/api/runtime/status", "/api/tools/list"] {
         let (status, body) = gate_send(&service, path, Some(&user_token)).await;
         assert_eq!(status, salvo::http::StatusCode::OK, "{path}: {body:?}");
     }
@@ -391,7 +303,6 @@ async fn gate_token_class_route_matrix_preserves_authority_boundaries() {
     for path in [
         "/api/runtime/status",
         "/api/tools/list",
-        "/api/runtime-console/projects",
         "/api/shell/agent/register",
         "/api/agent-tokens/list",
     ] {
@@ -593,7 +504,6 @@ async fn pat_verifier_rejects_when_bootstrap_token_is_missing() {
         data_dir: PathBuf::from("./data"),
         token: None, // auth disabled
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let verifier = PatVerifier;
     let result = verifier.verify(&config, None, "anything").await.unwrap();
@@ -610,7 +520,6 @@ async fn pat_verifier_bootstrap_token() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let verifier = PatVerifier;
     let result = verifier.verify(&config, None, "secret").await.unwrap();
@@ -625,7 +534,6 @@ async fn pat_verifier_rejects_unknown_token_without_db() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let verifier = PatVerifier;
     let result = verifier
@@ -638,556 +546,6 @@ async fn pat_verifier_rejects_unknown_token_without_db() {
     );
 }
 
-#[tokio::test]
-async fn oauth2_verifier_ignores_non_wc_oat_tokens() {
-    let config = crate::Config {
-        addr: "127.0.0.1:0".to_string(),
-        data_dir: PathBuf::from("./data"),
-        token: Some("secret".to_string()),
-        max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config {
-            enabled: true,
-            ..crate::OAuth2Config::default()
-        },
-    };
-    let verifier = OAuth2Verifier;
-    // Non-wc_oat_ tokens should return Ok(None) (not recognized).
-    for token in &[
-        "some-oauth2-jwt",
-        "wc_pat_abc123",
-        "wc_agent_abc123",
-        "wc_acct_abc123",
-        "wc_ort_abc123",
-        "wc_oac_abc123",
-        "wc_csec_abc123",
-        "wc_client_abc123",
-    ] {
-        let result = verifier.verify(&config, None, token).await.unwrap();
-        assert!(
-            result.is_none(),
-            "non-wc_oat_ token '{}' should return None",
-            token
-        );
-    }
-}
-
-#[tokio::test]
-async fn oauth2_verifier_returns_none_when_oauth2_disabled() {
-    let config = crate::Config {
-        addr: "127.0.0.1:0".to_string(),
-        data_dir: PathBuf::from("./data"),
-        token: Some("secret".to_string()),
-        max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(), // enabled: false
-    };
-    let verifier = OAuth2Verifier;
-    let result = verifier
-        .verify(&config, None, "wc_oat_sometoken")
-        .await
-        .unwrap();
-    assert!(
-        result.is_none(),
-        "OAuth2 disabled should return None for wc_oat_* tokens"
-    );
-}
-
-#[tokio::test]
-async fn oauth2_verifier_accepts_valid_access_token() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let (_at, plaintext) = gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
-
-    let verifier = OAuth2Verifier;
-    let result = verifier
-        .verify(&config, Some(&db), &plaintext)
-        .await
-        .unwrap();
-    let ctx = result.expect("valid access token should return AuthContext");
-    assert_eq!(ctx.kind, AuthKind::OAuth2Token);
-    assert_eq!(ctx.user_id.as_deref(), Some(user.id.as_str()));
-    assert_eq!(ctx.username.as_deref(), Some(user.username.as_str()));
-    assert_eq!(ctx.role.as_deref(), Some("user"));
-    assert!(ctx.scopes.contains(&"runtime:read".to_string()));
-    assert!(!ctx.is_bootstrap);
-    assert_eq!(ctx.token_kind.as_deref(), Some("oauth2"));
-    assert_eq!(
-        ctx.allowed_client_id.as_deref(),
-        Some(client.client_id.as_str())
-    );
-    assert_eq!(ctx.shared_key_hash, None);
-}
-
-#[tokio::test]
-async fn oauth2_verifier_ignores_managed_user_stray_shared_key_hash() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let (_at, plaintext) = gate_seed_oauth_access_token_with_shared_key_hash(
-        &db,
-        &client,
-        &user,
-        "runtime:read",
-        Some("test-hash-a"),
-    );
-
-    let verifier = OAuth2Verifier;
-    let ctx = verifier
-        .verify(&config, Some(&db), &plaintext)
-        .await
-        .unwrap()
-        .expect("managed-user access token should verify");
-    assert_eq!(ctx.kind, AuthKind::OAuth2Token);
-    assert_eq!(ctx.user_id.as_deref(), Some(user.id.as_str()));
-    assert_eq!(ctx.username.as_deref(), Some(user.username.as_str()));
-    assert_eq!(ctx.token_kind.as_deref(), Some("oauth2"));
-    assert_eq!(ctx.shared_key_hash, None);
-    assert!(!ctx.is_oauth_shared_key_subject());
-}
-
-#[tokio::test]
-async fn oauth2_verifier_accepts_shared_key_subject_without_user_lookup() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let owner = gate_seed_user(&db, "owner");
-    let (client, _secret) = gate_seed_oauth_client(&db, &owner, "Test App");
-    let (at, plaintext) = gate_seed_shared_key_oauth_access_token(
-        &db,
-        &client,
-        "runtime:read project:read",
-        "test-hash-a",
-    );
-    db.set_user_disabled(&owner.id, true, chrono::Utc::now().timestamp())
-        .unwrap();
-
-    let verifier = OAuth2Verifier;
-    let ctx = verifier
-        .verify(&config, Some(&db), &plaintext)
-        .await
-        .unwrap()
-        .expect("shared-key OAuth2 subject should verify");
-    assert_eq!(ctx.kind, AuthKind::OAuth2Token);
-    assert_eq!(ctx.user_id, None);
-    assert_eq!(ctx.username, None);
-    assert_eq!(ctx.api_key_id.as_deref(), Some(at.id.as_str()));
-    assert_eq!(ctx.role.as_deref(), Some("shared-key"));
-    assert_eq!(ctx.token_kind.as_deref(), Some("oauth2_shared_key"));
-    assert_eq!(
-        ctx.allowed_client_id.as_deref(),
-        Some(client.client_id.as_str())
-    );
-    assert_eq!(ctx.shared_key_hash.as_deref(), Some("test-hash-a"));
-    assert!(ctx.is_oauth_shared_key_subject());
-    assert!(ctx.scopes.contains(&"runtime:read".to_string()));
-    assert!(!ctx.is_admin());
-
-    let stored = db
-        .get_oauth_access_token_by_hash(&at.token_hash)
-        .unwrap()
-        .unwrap();
-    assert!(stored.last_used_at.is_some());
-}
-
-#[tokio::test]
-async fn oauth2_verifier_rejects_invalid_subject_combinations() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let owner = gate_seed_user(&db, "owner");
-    let (client, _secret) = gate_seed_oauth_client(&db, &owner, "Test App");
-    let now = chrono::Utc::now().timestamp();
-
-    let cases = [
-        (
-            "managed-missing-user",
-            "managed_user",
-            owner.id.as_str(),
-            None,
-            None,
-            "managed-user OAuth2 token missing user_id",
-        ),
-        (
-            "managed-mismatch",
-            "managed_user",
-            "other-user",
-            Some(owner.id.as_str()),
-            None,
-            "managed-user OAuth2 subject_id does not match user_id",
-        ),
-        (
-            "shared-with-user",
-            "shared_key",
-            "hash-a",
-            Some(owner.id.as_str()),
-            Some("hash-a"),
-            "shared-key OAuth2 token must not include user_id",
-        ),
-        (
-            "shared-missing-hash",
-            "shared_key",
-            "hash-a",
-            None,
-            None,
-            "shared-key OAuth2 token missing shared_key_hash",
-        ),
-        (
-            "shared-mismatch",
-            "shared_key",
-            "hash-a",
-            None,
-            Some("hash-b"),
-            "shared-key OAuth2 subject_id does not match shared_key_hash",
-        ),
-        (
-            "unknown-kind",
-            "surprise",
-            "subject",
-            None,
-            None,
-            "unsupported OAuth2 subject",
-        ),
-    ];
-
-    for (label, subject_kind, subject_id, user_id, shared_key_hash, expected_error) in cases {
-        let plaintext = generate_oauth_access_token();
-        let token_hash = hash_token(&plaintext);
-        let id = uuid::Uuid::new_v4().to_string();
-        {
-            let conn = db.conn_for_tests();
-            conn.execute(
-                "INSERT INTO oauth_access_tokens (
-                        id, token_hash, client_id, subject_kind, subject_id, user_id,
-                        scopes, resource, shared_key_hash, created_at, expires_at,
-                        revoked_at, last_used_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, NULL, NULL)",
-                rusqlite::params![
-                    id,
-                    token_hash,
-                    client.client_id,
-                    subject_kind,
-                    subject_id,
-                    user_id,
-                    "runtime:read",
-                    shared_key_hash,
-                    now,
-                    now + 3600,
-                ],
-            )
-            .unwrap();
-        }
-
-        let verifier = OAuth2Verifier;
-        let err = verifier
-            .verify(&config, Some(&db), &plaintext)
-            .await
-            .expect_err(label);
-        assert_eq!(err, expected_error, "{label}");
-        let conn = db.conn_for_tests();
-        let last_used: Option<i64> = conn
-            .query_row(
-                "SELECT last_used_at FROM oauth_access_tokens WHERE id = ?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(last_used, None, "{label}");
-    }
-}
-
-#[tokio::test]
-async fn oauth2_verifier_rejects_invalid_access_token_state_matrix() {
-    enum InvalidAccessToken {
-        Unknown,
-        Expired,
-        Revoked,
-        RevokedClient,
-        DisabledUser,
-    }
-
-    for (label, case) in [
-        ("unknown", InvalidAccessToken::Unknown),
-        ("expired", InvalidAccessToken::Expired),
-        ("revoked", InvalidAccessToken::Revoked),
-        ("revoked client", InvalidAccessToken::RevokedClient),
-        ("disabled user", InvalidAccessToken::DisabledUser),
-    ] {
-        let config = gate_test_config_oauth2(Some("secret"));
-        let (_tmp, db) = gate_test_db();
-        let plaintext = match case {
-            InvalidAccessToken::Unknown => "wc_oat_nonexistenttoken".to_string(),
-            InvalidAccessToken::Expired => {
-                let user = gate_seed_user(&db, "alice");
-                let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-                let now = chrono::Utc::now().timestamp();
-                let plaintext = generate_oauth_access_token();
-                db.insert_oauth_access_token(&crate::models::OAuthAccessTokenRecord {
-                    admin_authority: false,
-                    id: uuid::Uuid::new_v4().to_string(),
-                    token_hash: hash_token(&plaintext),
-                    client_id: client.client_id,
-                    subject_kind: "managed_user".to_string(),
-                    subject_id: user.id.clone(),
-                    user_id: Some(user.id),
-                    scopes: "runtime:read".to_string(),
-                    resource: None,
-                    shared_key_hash: None,
-                    created_at: now - 7200,
-                    expires_at: now - 1,
-                    revoked_at: None,
-                    last_used_at: None,
-                })
-                .unwrap();
-                plaintext
-            }
-            InvalidAccessToken::Revoked => {
-                let user = gate_seed_user(&db, "alice");
-                let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-                let (token, plaintext) =
-                    gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
-                db.revoke_oauth_access_token(&token.id, chrono::Utc::now().timestamp())
-                    .unwrap();
-                plaintext
-            }
-            InvalidAccessToken::RevokedClient => {
-                let user = gate_seed_user(&db, "alice");
-                let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-                let (_token, plaintext) =
-                    gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
-                db.revoke_oauth_client(&client.id, chrono::Utc::now().timestamp())
-                    .unwrap();
-                plaintext
-            }
-            InvalidAccessToken::DisabledUser => {
-                let user = gate_seed_user(&db, "alice");
-                let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-                let (_token, plaintext) =
-                    gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
-                db.set_user_disabled(&user.id, true, chrono::Utc::now().timestamp())
-                    .unwrap();
-                plaintext
-            }
-        };
-        let result = OAuth2Verifier.verify(&config, Some(&db), &plaintext).await;
-        assert!(result.is_err(), "{label} access token should return Err");
-    }
-}
-
-#[tokio::test]
-async fn oauth2_verifier_ignores_non_access_oauth_credential_kinds() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let now = chrono::Utc::now().timestamp();
-    let refresh = generate_oauth_refresh_token();
-    db.insert_oauth_refresh_token(&crate::models::OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: hash_token(&refresh),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    })
-    .unwrap();
-
-    for (label, token) in [
-        ("refresh token", refresh.as_str()),
-        ("authorization code", "wc_oac_sometoken"),
-        ("client secret", "wc_csec_sometoken"),
-    ] {
-        let result = OAuth2Verifier
-            .verify(&config, Some(&db), token)
-            .await
-            .unwrap();
-        assert!(
-            result.is_none(),
-            "{label} must not authenticate as an access token"
-        );
-    }
-}
-
-#[tokio::test]
-async fn oauth2_verifier_updates_last_used_on_success() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let (at, plaintext) = gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
-
-    // Verify last_used_at is initially None.
-    assert!(at.last_used_at.is_none());
-
-    let verifier = OAuth2Verifier;
-    let result = verifier
-        .verify(&config, Some(&db), &plaintext)
-        .await
-        .unwrap();
-    assert!(result.is_some());
-
-    // Verify last_used_at is now set.
-    let conn = db.conn_for_tests();
-    let last_used: Option<i64> = conn
-        .query_row(
-            "SELECT last_used_at FROM oauth_access_tokens WHERE id = ?1",
-            [&at.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(
-        last_used.is_some(),
-        "last_used_at should be set after successful verification"
-    );
-}
-
-#[tokio::test]
-async fn oauth2_verifier_does_not_update_last_used_on_failure() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let (at, plaintext) = gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
-
-    // Revoke the token.
-    let now = chrono::Utc::now().timestamp();
-    db.revoke_oauth_access_token(&at.id, now).unwrap();
-
-    let verifier = OAuth2Verifier;
-    let result = verifier.verify(&config, Some(&db), &plaintext).await;
-    assert!(result.is_err());
-
-    // last_used_at should still be None — failed verification should not
-    // update it. Note: the token is revoked so get_oauth_access_token_by_hash
-    // returns None, so we can't directly check. But we verify the error path
-    // doesn't panic or succeed.
-}
-
-#[tokio::test]
-async fn oauth2_verifier_accepts_current_project_share_and_preserves_project_identity() {
-    let mut config = (*gate_test_config_oauth2(Some("secret"))).clone();
-    config.oauth2.project_share_grant_id = Some("wc_pgrant_111111111111111111111111".to_string());
-    config.oauth2.project_share_session_id = Some(
-        "wc_share_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-    );
-    let config = Arc::new(config);
-    let (_tmp, db) = gate_test_db();
-    let secret = generate_oauth_client_secret();
-    let client = crate::models::OAuthClientRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        client_id: generate_oauth_client_id(),
-        dynamic_registration: None,
-        client_secret_hash: hash_token(&secret),
-        name: "project-share".to_string(),
-        owner_user_id: None,
-        owner_project_grant_id: Some("wc_pgrant_111111111111111111111111".to_string()),
-        owner_shared_key_hash: None,
-        redirect_uris: "https://client.example/callback".to_string(),
-        allowed_scopes: "runtime:read project:read project:write job:run".to_string(),
-        created_at: chrono::Utc::now().timestamp(),
-        revoked_at: None,
-    };
-    db.insert_oauth_client(&client).unwrap();
-    let plaintext = generate_oauth_access_token();
-    let now = chrono::Utc::now().timestamp();
-    db.insert_oauth_access_token(&crate::models::OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: hash_token(&plaintext),
-        client_id: client.client_id.clone(),
-        subject_kind: PROJECT_SHARE_OAUTH_SUBJECT_KIND.to_string(),
-        subject_id: "wc_pgrant_111111111111111111111111|wc_share_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-        user_id: None,
-        scopes: "runtime:read project:read project:write job:run".to_string(),
-        resource: Some("https://share.example/mcp".to_string()),
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    })
-    .unwrap();
-
-    let ctx = OAuth2Verifier
-        .verify(&config, Some(&db), &plaintext)
-        .await
-        .unwrap()
-        .expect("current project-share token should verify");
-    assert!(ctx.is_oauth_project_subject());
-    assert_eq!(
-        ctx.project_grant_id.as_deref(),
-        Some("wc_pgrant_111111111111111111111111")
-    );
-    assert_eq!(
-        ctx.token_kind.as_deref(),
-        Some(PROJECT_SHARE_OAUTH_TOKEN_KIND)
-    );
-    assert!(crate::auth::middleware::enforce_token_surface(&ctx, "/mcp").is_ok());
-    for path in crate::route_metadata::iter_routes()
-        .filter(|spec| spec.surface == crate::route_metadata::RouteSurface::RunnerTransport)
-        .map(|spec| spec.path)
-    {
-        assert!(enforce_token_surface(&ctx, path).is_err());
-    }
-}
-
-#[tokio::test]
-async fn oauth2_verifier_rejects_stale_project_share_session() {
-    let mut config = (*gate_test_config_oauth2(Some("secret"))).clone();
-    config.oauth2.project_share_grant_id = Some("wc_pgrant_111111111111111111111111".to_string());
-    config.oauth2.project_share_session_id = Some(
-        "wc_share_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
-    );
-    let config = Arc::new(config);
-    let (_tmp, db) = gate_test_db();
-    let client = crate::models::OAuthClientRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        client_id: generate_oauth_client_id(),
-        dynamic_registration: None,
-        client_secret_hash: hash_token(&generate_oauth_client_secret()),
-        name: "project-share".to_string(),
-        owner_user_id: None,
-        owner_project_grant_id: Some("wc_pgrant_111111111111111111111111".to_string()),
-        owner_shared_key_hash: None,
-        redirect_uris: "https://client.example/callback".to_string(),
-        allowed_scopes: "runtime:read project:read project:write job:run".to_string(),
-        created_at: chrono::Utc::now().timestamp(),
-        revoked_at: None,
-    };
-    db.insert_oauth_client(&client).unwrap();
-    let plaintext = generate_oauth_access_token();
-    let now = chrono::Utc::now().timestamp();
-    db.insert_oauth_access_token(&crate::models::OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: hash_token(&plaintext),
-        client_id: client.client_id,
-        subject_kind: PROJECT_SHARE_OAUTH_SUBJECT_KIND.to_string(),
-        subject_id: "wc_pgrant_111111111111111111111111|wc_share_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-        user_id: None,
-        scopes: "runtime:read".to_string(),
-        resource: Some("https://share.example/mcp".to_string()),
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    })
-    .unwrap();
-    assert!(OAuth2Verifier
-        .verify(&config, Some(&db), &plaintext)
-        .await
-        .is_err());
-}
-
 // -----------------------------------------------------------------------
 // enforce_token_surface tests
 // -----------------------------------------------------------------------
@@ -1196,14 +554,11 @@ async fn oauth2_verifier_rejects_stale_project_share_session() {
 fn enforce_token_surface_matrix() {
     let mut account = user_ctx("alice");
     account.kind = AuthKind::AccountCredential;
-    let mut oauth2 = user_ctx("alice");
-    oauth2.kind = AuthKind::OAuth2Token;
     let runner_transport = [
         "/api/shell/agent/register",
         "/api/shell/agent/offline",
         "/api/shell/agent/poll",
         "/api/shell/agent/result",
-        "/api/shell/agent/persistent_shell_result",
         "/api/shell/agent/job_update",
         "/api/agents/ws",
     ];
@@ -1300,19 +655,6 @@ fn enforce_token_surface_matrix() {
             ],
             "account credentials",
         ),
-        (
-            "oauth2 token",
-            oauth2,
-            vec![
-                "/api/runtime/status",
-                "/api/runtime-console/projects",
-                "/api/tools/list",
-                "/api/tools/call",
-                "/mcp",
-            ],
-            runner_transport.to_vec(),
-            "",
-        ),
     ];
     for (label, ctx, allowed, rejected, expected_msg) in &cases {
         for path in allowed {
@@ -1370,72 +712,21 @@ fn lightweight_contexts_have_no_admin_scope() {
     assert!(!sk.scopes.iter().any(|s| s == SCOPE_ADMIN));
     let open = open_anonymous_context();
     assert!(!open.scopes.iter().any(|s| s == SCOPE_ADMIN));
-    // A direct shared key retains interactive runtime/project access, Computer
-    // Use, and the four narrow Runner transport scopes needed by its Runner.
+    // A direct shared key retains interactive runtime/project access and the
+    // four narrow Runner transport scopes needed by its Runner.
     assert!(sk.scopes.contains(&SCOPE_RUNTIME_READ.to_string()));
     assert!(sk.scopes.contains(&SCOPE_PROJECT_WRITE.to_string()));
-    assert!(sk.scopes.contains(&SCOPE_COMPUTER_READ.to_string()));
-    assert!(sk.scopes.contains(&SCOPE_COMPUTER_CONTROL.to_string()));
-    assert!(
-        !sk.scopes.contains(&SCOPE_COMPUTER_LAUNCH.to_string()),
-        "direct shared-key quick-start must not implicitly gain application launch authority"
-    );
-    assert!(
-        !sk.scopes.contains(&SCOPE_COMPUTER_DISPLAY_READ.to_string()),
-        "direct shared-key quick-start must not implicitly gain full-display authority"
-    );
-    assert!(
-        !sk.scopes
-            .contains(&SCOPE_COMPUTER_POINTER_CONTROL.to_string()),
-        "direct shared-key quick-start must not implicitly gain pointer authority"
-    );
-    assert!(!sk
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_READ.to_string()));
-    assert!(!sk
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_WRITE.to_string()));
     for scope in AGENT_SCOPES {
         assert!(sk.scopes.contains(&scope.to_string()));
     }
-    // Open anonymous and project credentials do not inherit Computer or Agent
-    // transport authority from the direct shared-key quick-start profile.
-    assert!(!open.scopes.contains(&SCOPE_COMPUTER_READ.to_string()));
-    assert!(!open.scopes.contains(&SCOPE_COMPUTER_CONTROL.to_string()));
-    assert!(!open.scopes.contains(&SCOPE_COMPUTER_LAUNCH.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_DISPLAY_READ.to_string()));
+    // Open anonymous and project credentials do not inherit Agent transport
+    // authority from the direct shared-key quick-start profile.
     assert!(!open.scopes.contains(&SCOPE_AGENT_REGISTER.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_POINTER_CONTROL.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_READ.to_string()));
-    assert!(!open
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_WRITE.to_string()));
 
     let project = crate::auth::shared_key::project_credential_context("wc_pgrant_1111111111111111");
     assert!(project.is_project_credential());
     assert!(!project.is_lightweight());
-    assert!(!project.scopes.contains(&SCOPE_COMPUTER_READ.to_string()));
-    assert!(!project.scopes.contains(&SCOPE_COMPUTER_CONTROL.to_string()));
-    assert!(!project.scopes.contains(&SCOPE_COMPUTER_LAUNCH.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_DISPLAY_READ.to_string()));
     assert!(!project.scopes.contains(&SCOPE_AGENT_REGISTER.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_POINTER_CONTROL.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_READ.to_string()));
-    assert!(!project
-        .scopes
-        .contains(&SCOPE_COMPUTER_CLIPBOARD_WRITE.to_string()));
 }
 
 #[test]
@@ -1459,7 +750,6 @@ async fn shared_key_fallback_gated_by_env_and_prefix() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
 
     // Shared-key disabled (default): unknown non-wc token → None (reject).
@@ -1512,7 +802,6 @@ async fn http_shared_key_fallback_requires_remote_opt_in() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     });
     let (_tmp, db) = gate_test_db();
     let service = Service::new(gate_router(config, db));
@@ -1533,7 +822,6 @@ async fn direct_shared_key_policy_is_local_by_default_and_fails_closed_for_publi
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     env.enable_direct_shared_key();
     assert!(direct_shared_key_enabled(&local));
@@ -1559,7 +847,6 @@ fn direct_shared_key_policy_treats_remote_quic_as_remote_boundary() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     env.enable_direct_shared_key();
     assert!(direct_shared_key_enabled(&local));
@@ -1578,33 +865,22 @@ fn direct_shared_key_policy_treats_remote_quic_as_remote_boundary() {
 }
 
 #[tokio::test]
-async fn shared_key_fallback_and_oauth_bridge_flags_are_independent() {
+async fn shared_key_fallback_requires_remote_opt_in_when_bound_remotely() {
     let env = crate::auth::AuthEnvGuard::auth_required();
     let config = crate::Config {
         addr: "0.0.0.0:8080".to_string(),
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::from_env(),
     };
 
-    env.enable_oauth2_shared_key_bridge();
-    assert!(crate::OAuth2Config::from_env().shared_key_bridge_enabled);
     let r = authenticate_bearer(&Arc::new(config.clone()), None, Some("my-key")).await;
-    assert!(
-        r.is_none(),
-        "OAuth bridge flag must not enable direct Bearer shared-key fallback"
-    );
+    assert!(r.is_none());
 
-    env.disable_oauth2_shared_key_bridge();
     env.enable_direct_shared_key();
     env.enable_remote_shared_key();
-    assert!(!crate::OAuth2Config::from_env().shared_key_bridge_enabled);
     let r = authenticate_bearer(&Arc::new(config.clone()), None, Some("my-key")).await;
-    assert!(
-        r.is_some_and(|ctx| ctx.is_shared_key()),
-        "direct shared-key fallback must not require OAuth bridge"
-    );
+    assert!(r.is_some_and(|ctx| ctx.is_shared_key()));
 }
 
 // -----------------------------------------------------------------------
@@ -1623,7 +899,6 @@ async fn authenticate_returns_none_for_unknown_token_with_db() {
         data_dir: PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let (_tmp, db) = gate_test_db();
     let result = authenticate(Arc::new(config.clone()), Some(&db), "wc_pat_bogus")
@@ -1716,22 +991,15 @@ async fn authenticate_rejects_expired_token() {
 }
 
 #[tokio::test]
-async fn authenticate_oauth2_stub_does_not_break_pat_fallback() {
-    // PatVerifier runs before OAuth2Verifier for PAT-shaped tokens, so PAT
-    // authentication should remain stable while OAuth2 support is present in
-    // the chain.
+async fn authenticate_pat_verifier_succeeds_for_user_pat() {
     let config = gate_test_config(Some("secret"));
     let (_tmp, db) = gate_test_db();
     let user = gate_seed_user(&db, "alice");
     let token = gate_mint_user_token(&db, &user);
-    // authenticate runs PatVerifier first, which should succeed.
     let result = authenticate(config.clone(), Some(&db), &token)
         .await
         .unwrap();
-    assert!(
-        result.is_some(),
-        "PAT should still work with OAuth2 verifier in chain"
-    );
+    assert!(result.is_some(), "PAT should authenticate via PatVerifier");
     let ctx = result.unwrap();
     assert_eq!(ctx.kind, AuthKind::ApiToken);
 }
@@ -1764,7 +1032,6 @@ async fn authenticate_bearer_bootstrap_and_no_token() {
         data_dir: PathBuf::from("./data"),
         token: None,
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     assert!(
         authenticate_bearer(&Arc::new(config.clone()), None, Some("anything"))
@@ -1807,32 +1074,15 @@ async fn authenticate_bearer_rejects_account_credential() {
 }
 
 #[tokio::test]
-async fn authenticate_bearer_rejects_oauth2_access_token() {
-    let config = gate_test_config_oauth2(Some("secret"));
+async fn authenticate_bearer_rejects_removed_oauth2_prefix_tokens() {
+    let _env = AuthEnvGuard::auth_required();
+    let config = gate_test_config(Some("secret"));
     let (_tmp, db) = gate_test_db();
-    let owner = gate_seed_user(&db, "owner");
-    let (client, _secret) = gate_seed_oauth_client(&db, &owner, "Test App");
-    let (at, plaintext) =
-        gate_seed_shared_key_oauth_access_token(&db, &client, "runtime:read", "test-hash-a");
-    assert!(at.last_used_at.is_none(), "precondition");
-    let result = authenticate_bearer(&config.clone(), Some(&db), Some(&plaintext)).await;
+    let plaintext = format!("wc_oat_{}", "a".repeat(64));
+    let result = authenticate_bearer(&config, Some(&db), Some(&plaintext)).await;
     assert!(
         result.is_none(),
-        "OAuth2 access tokens must be rejected on Runner transport (QUIC)"
-    );
-    // last_used_at must NOT be updated — the token was pre-rejected
-    // before OAuth2Verifier ran.
-    let conn = db.conn_for_tests();
-    let last_used: Option<i64> = conn
-        .query_row(
-            "SELECT last_used_at FROM oauth_access_tokens WHERE id = ?1",
-            [&at.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(
-        last_used.is_none(),
-        "last_used_at must not be updated on forbidden surface"
+        "OAuth2-prefixed tokens must be rejected on Runner transport (QUIC)"
     );
 }
 
@@ -1895,7 +1145,6 @@ async fn unknown_token_rejection_survives_concurrent_guarded_mode_toggles() {
         data_dir: PathBuf::from("./data"),
         token: Some("canary-secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
 
     let toggler = std::thread::spawn(|| {
@@ -1935,206 +1184,27 @@ async fn unknown_token_rejection_survives_concurrent_guarded_mode_toggles() {
     toggler.join().expect("toggler thread must not panic");
 }
 
-// -----------------------------------------------------------------------
-// AuthMiddleware integration: OAuth2 access token on HTTP surface
-// -----------------------------------------------------------------------
-
 #[tokio::test]
-async fn auth_middleware_accepts_valid_oauth2_access_token() {
-    let config = gate_test_config_oauth2(Some("secret"));
+async fn auth_middleware_rejects_removed_oauth_tokens_without_challenge() {
+    let _env = AuthEnvGuard::auth_required();
+    let config = gate_test_config(Some("secret"));
     let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let (at, plaintext) = gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
-    assert!(at.last_used_at.is_none(), "precondition");
-
-    let service = salvo::Service::new(gate_router(config, db.clone()));
-    let resp = salvo::test::TestClient::post("http://localhost/api/runtime/status")
-        .add_header("authorization", format!("Bearer {}", plaintext), true)
-        .send(&service)
-        .await;
-    assert_eq!(
-        resp.status_code,
-        Some(StatusCode::OK),
-        "valid OAuth2 access token should be accepted by AuthMiddleware"
-    );
-    // last_used_at MUST be updated on successful verification.
-    let conn = db.conn_for_tests();
-    let last_used: Option<i64> = conn
-        .query_row(
-            "SELECT last_used_at FROM oauth_access_tokens WHERE id = ?1",
-            [&at.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(
-        last_used.is_some(),
-        "last_used_at must be updated on successful HTTP auth"
-    );
-}
-
-#[tokio::test]
-async fn auth_middleware_rejects_refresh_token_as_bearer() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-
-    // Create a refresh token.
-    let now = chrono::Utc::now().timestamp();
-    let plaintext = generate_oauth_refresh_token();
-    let token_hash = hash_token(&plaintext);
-    let record = crate::models::OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash,
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    };
-    db.insert_oauth_refresh_token(&record).unwrap();
-
     let service = salvo::Service::new(gate_router(config, db));
-    let resp = salvo::test::TestClient::post("http://localhost/api/runtime/status")
-        .add_header("authorization", format!("Bearer {}", plaintext), true)
-        .send(&service)
-        .await;
-    assert_eq!(
-        resp.status_code,
-        Some(StatusCode::UNAUTHORIZED),
-        "refresh token should not be accepted as bearer"
-    );
-}
 
-#[tokio::test]
-async fn auth_middleware_rejects_bridge_oauth2_on_agent_path_without_updating_last_used() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let owner = gate_seed_user(&db, "owner");
-    let (client, _secret) = gate_seed_oauth_client(&db, &owner, "Test App");
-    let (at, plaintext) =
-        gate_seed_shared_key_oauth_access_token(&db, &client, "runtime:read", "test-hash-a");
-    assert_eq!(at.shared_key_hash.as_deref(), Some("test-hash-a"));
-    assert!(at.last_used_at.is_none(), "precondition");
-
-    let service = salvo::Service::new(gate_router(config, db.clone()));
-    let resp = salvo::test::TestClient::post("http://localhost/api/shell/agent/register")
-        .add_header("authorization", format!("Bearer {}", plaintext), true)
-        .send(&service)
-        .await;
-    assert_eq!(
-        resp.status_code,
-        Some(StatusCode::FORBIDDEN),
-        "OAuth2 token on Runner transport path should be 403"
-    );
-    // last_used_at must NOT be updated — the token was pre-rejected
-    // before OAuth2Verifier ran.
-    let conn = db.conn_for_tests();
-    let last_used: Option<i64> = conn
-        .query_row(
-            "SELECT last_used_at FROM oauth_access_tokens WHERE id = ?1",
-            [&at.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(
-        last_used.is_none(),
-        "last_used_at must not be updated on forbidden Runner transport path"
-    );
-}
-
-async fn gate_oauth2_token_with_scopes(scopes: &str) -> (tempfile::TempDir, Service, String) {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (tmp, db) = gate_test_db();
-    let owner = gate_seed_user(&db, "owner");
-    let (client, _secret) = gate_seed_oauth_client(&db, &owner, "Test App");
-    let (_at, plaintext) =
-        gate_seed_shared_key_oauth_access_token(&db, &client, scopes, "test-hash-a");
-    let service = Service::new(gate_router(config, db));
-    (tmp, service, plaintext)
-}
-
-fn assert_insufficient_scope(status: StatusCode, body: &serde_json::Value, expected: Option<&str>) {
-    assert_eq!(status, StatusCode::FORBIDDEN, "body: {:?}", body);
-    assert_eq!(body["error"], "insufficient_scope");
-    if let Some(scope) = expected {
-        assert!(
-            body["error_description"]
-                .as_str()
-                .unwrap_or("")
-                .contains(scope),
-            "body: {:?}",
-            body
-        );
-    }
-}
-
-#[tokio::test]
-async fn oauth2_scope_gate_matrix() {
-    // A granted scope opens exactly its own surface…
-    for (scopes, path) in [
-        ("runtime:read", "/api/runtime/status"),
-        ("project:read", "/api/runtime-console/projects"),
+    for token in [
+        format!("wc_oat_{}", "a".repeat(64)),
+        format!("wc_ort_{}", "b".repeat(64)),
     ] {
-        let (_tmp, service, token) = gate_oauth2_token_with_scopes(scopes).await;
-        let (status, body) = gate_send(&service, path, Some(&token)).await;
-        assert_eq!(status, StatusCode::OK, "{scopes} on {path}: {body:?}");
-    }
-    // …every other surface stays closed with insufficient_scope, including
-    // the OAuth authorize page, the Runner transport, and unknown routes
-    // (fail closed).
-    let insufficient: [(&str, &str, Option<&str>); 5] = [
-        (
-            "project:read",
-            "/api/runtime/status",
-            Some(SCOPE_RUNTIME_READ),
-        ),
-        (
-            "runtime:read",
-            "/api/runtime-console/projects",
-            Some(SCOPE_PROJECT_READ),
-        ),
-        ("runtime:read", "/oauth/authorize", None),
-        ("runtime:read", "/api/shell/agent/register", None),
-        ("runtime:read", "/api/future/authenticated-route", None),
-    ];
-    for (scopes, path, expected_scope) in insufficient {
-        let (_tmp, service, token) = gate_oauth2_token_with_scopes(scopes).await;
-        let (status, body) = gate_send(&service, path, Some(&token)).await;
-        assert_insufficient_scope(status, &body, expected_scope);
-    }
-    // Shared-key-minted OAuth2 tokens can never reach account control,
-    // with or without account:manage.
-    for scopes in ["account:manage", "runtime:read"] {
-        let (_tmp, service, token) = gate_oauth2_token_with_scopes(scopes).await;
-        let (status, body) = gate_send(&service, "/api/users/me", Some(&token)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{scopes}: {body:?}");
-        assert_eq!(
-            body["error"].as_str(),
-            Some("shared-key principals are not allowed on account control endpoints")
+        let resp = salvo::test::TestClient::post("http://localhost/api/runtime/status")
+            .bearer_auth(&token)
+            .send(&service)
+            .await;
+        assert_eq!(resp.status_code, Some(StatusCode::UNAUTHORIZED));
+        assert!(
+            !resp.headers.contains_key("www-authenticate"),
+            "removed OAuth2 token rejection must not emit WWW-Authenticate"
         );
     }
-}
-
-#[tokio::test]
-async fn managed_oauth2_token_with_account_manage_can_call_users_me() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let (_at, token) = gate_seed_oauth_access_token(&db, &client, &user, "account:manage");
-    let service = Service::new(gate_router(config, db));
-    let (status, body) = gate_send(&service, "/api/users/me", Some(&token)).await;
-    assert_eq!(status, StatusCode::OK, "body: {:?}", body);
 }
 
 #[tokio::test]
@@ -2151,23 +1221,10 @@ async fn api_token_obeys_declared_scope_and_unknown_route_policy() {
     );
     let service = Service::new(gate_router(config, db));
 
-    for path in ["/api/runtime/status", "/api/runtime-console/projects"] {
+    for path in ["/api/runtime/status", "/api/tools/list"] {
         let (status, body) = gate_send(&service, path, Some(&user_token)).await;
         assert_eq!(status, StatusCode::OK, "{} body: {:?}", path, body);
     }
-
-    let (status, body) = gate_send(
-        &service,
-        "/api/runtime-console/projects",
-        Some(&runtime_only_token),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body:?}");
-    assert_ne!(body["error"], "insufficient_scope");
-    assert!(body["error"]
-        .as_str()
-        .unwrap_or("")
-        .contains(SCOPE_PROJECT_READ));
 
     let (status, body) = gate_send(&service, "/api/users/me", Some(&runtime_only_token)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "body: {body:?}");
@@ -2224,137 +1281,6 @@ async fn api_token_without_account_manage_cannot_read_audit_routes() {
             "path: {path}, body: {body:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn managed_oauth2_without_account_manage_gets_audit_scope_challenge() {
-    let config = gate_test_config_oauth2(Some("secret"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Audit Scope App");
-    let (_at, token) = gate_seed_oauth_access_token(&db, &client, &user, SCOPE_RUNTIME_READ);
-    let service = Service::new(gate_router(config, db));
-
-    for path in [
-        "/api/audit/sessions",
-        "/api/audit/session",
-        "/api/audit/stats",
-    ] {
-        let mut resp = TestClient::post(format!("http://localhost{path}"))
-            .bearer_auth(&token)
-            .send(&service)
-            .await;
-        assert_eq!(gate_status(&resp), StatusCode::FORBIDDEN, "path: {path}");
-        let challenge = resp
-            .headers
-            .get("www-authenticate")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
-        assert!(
-            challenge.contains("error=\"insufficient_scope\""),
-            "OAuth audit scope denial must use insufficient_scope on {path}: {challenge}"
-        );
-        let body = resp.take_json::<serde_json::Value>().await.unwrap();
-        assert_eq!(body["error"], "insufficient_scope", "path: {path}");
-        assert!(
-            body["error_description"]
-                .as_str()
-                .unwrap_or("")
-                .contains(SCOPE_ACCOUNT_MANAGE),
-            "path: {path}, body: {body:?}"
-        );
-    }
-}
-
-// ------------------------------------------------------------------
-// WWW-Authenticate resource_metadata in 401 responses
-// ------------------------------------------------------------------
-
-#[tokio::test]
-async fn auth_middleware_unauthorized_includes_resource_metadata() {
-    let _env = crate::auth::AuthEnvGuard::auth_required();
-    let mut config = gate_test_config_oauth2(Some("test-token"));
-    Arc::get_mut(&mut config).unwrap().oauth2.issuer =
-        Some("https://codex.example.com".to_string());
-    let (_tmp, db) = gate_test_db();
-    let service = salvo::Service::new(gate_router(config, db));
-    // No Authorization header → 401
-    let resp = salvo::test::TestClient::post("http://localhost/api/runtime/status")
-        .send(&service)
-        .await;
-    assert_eq!(resp.status_code, Some(StatusCode::UNAUTHORIZED));
-    let challenge = resp
-        .headers
-        .get("www-authenticate")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        challenge.contains("Bearer"),
-        "WWW-Authenticate should contain Bearer, got: {}",
-        challenge
-    );
-    assert!(
-        challenge.contains("resource_metadata="),
-        "WWW-Authenticate should contain resource_metadata, got: {}",
-        challenge
-    );
-    assert!(
-        challenge.contains(".well-known/oauth-protected-resource"),
-        "WWW-Authenticate should reference metadata endpoint, got: {}",
-        challenge
-    );
-}
-
-#[tokio::test]
-async fn invalid_oauth_token_challenges_reauthorization_without_exposing_token() {
-    let _env = crate::auth::AuthEnvGuard::auth_required();
-    let mut config = gate_test_config_oauth2(Some("test-token"));
-    Arc::get_mut(&mut config).unwrap().oauth2.issuer =
-        Some("https://codex.example.com".to_string());
-    let (_tmp, db) = gate_test_db();
-    let service = salvo::Service::new(gate_router(config, db));
-    let resp = salvo::test::TestClient::post("http://localhost/api/runtime/status")
-        .add_header("authorization", "Bearer wc_oat_invalid", true)
-        .send(&service)
-        .await;
-    assert_eq!(resp.status_code, Some(StatusCode::UNAUTHORIZED));
-    let challenge = resp
-        .headers
-        .get("www-authenticate")
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(challenge.contains(
-        "resource_metadata=\"https://codex.example.com/.well-known/oauth-protected-resource\""
-    ));
-    assert!(challenge.contains("error=\"invalid_token\""));
-    assert!(challenge.contains("error_description=\"Authentication is required\""));
-    assert!(!challenge.contains("wc_oat_invalid"));
-}
-
-#[tokio::test]
-async fn auth_middleware_unauthorized_includes_resource_metadata_with_issuer() {
-    let _env = crate::auth::AuthEnvGuard::auth_required();
-    let mut config_inner = gate_test_config_oauth2(Some("test-token"));
-    // Set a specific issuer
-    Arc::get_mut(&mut config_inner).unwrap().oauth2.issuer =
-        Some("https://codex.example.com".to_string());
-    let (_tmp, db) = gate_test_db();
-    let service = salvo::Service::new(gate_router(config_inner, db));
-    let resp = salvo::test::TestClient::post("http://localhost/api/runtime/status")
-        .send(&service)
-        .await;
-    assert_eq!(resp.status_code, Some(StatusCode::UNAUTHORIZED));
-    let challenge = resp
-        .headers
-        .get("www-authenticate")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        challenge.contains("https://codex.example.com/.well-known/oauth-protected-resource"),
-        "WWW-Authenticate should use issuer URL, got: {}",
-        challenge
-    );
 }
 
 #[tokio::test]
@@ -2429,30 +1355,18 @@ async fn auth_middleware_lightweight_empty_and_open_paths() {
 }
 
 #[tokio::test]
-async fn auth_middleware_direct_shared_key_and_oauth_bridge_flags_are_independent() {
+async fn auth_middleware_direct_shared_key_denial_does_not_emit_www_authenticate() {
     let env = crate::auth::AuthEnvGuard::auth_required();
     let config = gate_test_config(Some("secret"));
     let (_tmp, db) = gate_test_db();
     let service = salvo::Service::new(gate_router(config, db));
 
-    env.enable_oauth2_shared_key_bridge();
-    assert!(crate::OAuth2Config::from_env().shared_key_bridge_enabled);
-    let (status, body) = gate_send(&service, "/api/runtime/status", Some("my-key")).await;
-    assert_eq!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "OAuth bridge flag must not enable direct Bearer shared-key fallback: {:?}",
-        body
-    );
-
-    env.disable_oauth2_shared_key_bridge();
     env.enable_direct_shared_key();
-    assert!(!crate::OAuth2Config::from_env().shared_key_bridge_enabled);
     let (status, body) = gate_send(&service, "/api/runtime/status", Some("my-key")).await;
     assert_eq!(
         status,
         StatusCode::OK,
-        "direct shared-key fallback should not require OAuth bridge: {:?}",
+        "shared-key status failed: {:?}",
         body
     );
     let mut resp = TestClient::post("http://localhost/api/future/authenticated-route")
@@ -2472,36 +1386,104 @@ async fn auth_middleware_direct_shared_key_and_oauth_bridge_flags_are_independen
         .contains("no declared scope policy"));
 }
 
-#[tokio::test]
-async fn auth_middleware_forbidden_uses_insufficient_scope_challenge() {
-    let config = gate_test_config_oauth2(Some("test-token"));
-    let (_tmp, db) = gate_test_db();
-    let user = gate_seed_user(&db, "alice");
-    let (client, _secret) = gate_seed_oauth_client(&db, &user, "Test App");
-    let (_at, plaintext) = gate_seed_oauth_access_token(&db, &client, &user, "runtime:read");
+#[test]
+fn require_mcp_request_authority_and_json_contract() {
+    let config = gate_test_config(Some("secret"));
 
-    let service = salvo::Service::new(gate_router(config, db));
-    // OAuth2 token on Runner transport path → 403, not 401
-    let resp = salvo::test::TestClient::post("http://localhost/api/shell/agent/register")
-        .add_header("authorization", format!("Bearer {}", plaintext), true)
-        .send(&service)
-        .await;
-    assert_eq!(resp.status_code, Some(StatusCode::FORBIDDEN));
-    let challenge = resp
-        .headers
-        .get("www-authenticate")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        challenge.contains("error=\"insufficient_scope\""),
-        "403 should include insufficient_scope challenge, got: {}",
-        challenge
+    // Duplicate Host header -> 400
+    let mut dup_host = salvo::Request::new();
+    dup_host
+        .headers_mut()
+        .append("host", salvo::http::HeaderValue::from_static("localhost"));
+    dup_host
+        .headers_mut()
+        .append("host", salvo::http::HeaderValue::from_static("127.0.0.1"));
+    assert_eq!(
+        require_mcp_request_authority(&dup_host, &config),
+        Err((
+            400,
+            "invalid_request_authority",
+            "ambiguous Host or Origin header",
+        ))
     );
-    assert!(
-        !challenge.contains("resource_metadata="),
-        "403 scope challenge should not include resource metadata, got: {}",
-        challenge
+
+    // Duplicate Origin header -> 400
+    let mut dup_origin = salvo::Request::new();
+    dup_origin
+        .headers_mut()
+        .insert("host", salvo::http::HeaderValue::from_static("localhost"));
+    dup_origin.headers_mut().append(
+        "origin",
+        salvo::http::HeaderValue::from_static("http://localhost"),
     );
+    dup_origin.headers_mut().append(
+        "origin",
+        salvo::http::HeaderValue::from_static("http://localhost"),
+    );
+    assert_eq!(
+        require_mcp_request_authority(&dup_origin, &config),
+        Err((
+            400,
+            "invalid_request_authority",
+            "ambiguous Host or Origin header",
+        ))
+    );
+
+    // Untrusted Host -> 403
+    let mut untrusted_host = salvo::Request::new();
+    untrusted_host.headers_mut().insert(
+        "host",
+        salvo::http::HeaderValue::from_static("evil.example"),
+    );
+    assert_eq!(
+        require_mcp_request_authority(&untrusted_host, &config)
+            .unwrap_err()
+            .0,
+        403
+    );
+
+    // Cross-origin Origin -> 403
+    let mut cross_origin = salvo::Request::new();
+    cross_origin
+        .headers_mut()
+        .insert("host", salvo::http::HeaderValue::from_static("localhost"));
+    cross_origin.headers_mut().insert(
+        "origin",
+        salvo::http::HeaderValue::from_static("https://evil.example"),
+    );
+    assert_eq!(
+        require_mcp_request_authority(&cross_origin, &config)
+            .unwrap_err()
+            .0,
+        403
+    );
+
+    // Non-application/json POST -> 415
+    let mut non_json = salvo::Request::new();
+    non_json
+        .headers_mut()
+        .insert("host", salvo::http::HeaderValue::from_static("localhost"));
+    non_json.headers_mut().insert(
+        "content-type",
+        salvo::http::HeaderValue::from_static("text/plain"),
+    );
+    assert_eq!(
+        crate::auth::middleware::require_mcp_json_request(&non_json, &config)
+            .unwrap_err()
+            .0,
+        415
+    );
+
+    // Valid loopback Host + application/json -> Ok
+    let mut valid = salvo::Request::new();
+    valid
+        .headers_mut()
+        .insert("host", salvo::http::HeaderValue::from_static("127.0.0.1"));
+    valid.headers_mut().insert(
+        "content-type",
+        salvo::http::HeaderValue::from_static("application/json"),
+    );
+    assert!(crate::auth::middleware::require_mcp_json_request(&valid, &config).is_ok());
 }
 
 #[tokio::test]

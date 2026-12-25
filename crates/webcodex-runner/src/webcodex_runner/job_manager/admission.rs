@@ -3,6 +3,7 @@
 use super::lifecycle::{job_prestart_lifecycle, runner_job_is_active};
 use super::*;
 use webcodex_core::workflow_session_contract::ExecutionPurpose;
+
 pub(super) fn validate_runner_job_context_operation(
     context: &ShellJobContext,
     operation: &RunnerJobOperation,
@@ -15,6 +16,17 @@ pub(super) fn validate_runner_job_context_operation(
     if !operation.is_start() {
         return Err("stop_job is not a Job start operation".to_string());
     }
+    if matches!(
+        operation,
+        RunnerJobOperation::StartValidation(_)
+            | RunnerJobOperation::StartBuild(_)
+            | RunnerJobOperation::StartFormat(_)
+            | RunnerJobOperation::StartInteractiveProcess(_)
+            | RunnerJobOperation::StartDetachedProcess(_)
+    ) || context.ssh_resource.is_some()
+    {
+        return Err("operation_removed_in_zxcz_runner".to_string());
+    }
     if operation.context() != Some(context) {
         return Err("job recovery context does not match the typed Job operation".to_string());
     }
@@ -24,7 +36,6 @@ pub(super) fn validate_runner_job_context_operation(
         return Err("job recovery context command_preview is invalid or oversized".to_string());
     }
     for (name, value) in [
-        ("ssh_resource", context.ssh_resource.as_deref()),
         ("project_cwd", context.project_cwd.as_deref()),
         ("cwd", context.cwd.as_deref()),
         ("purpose", context.purpose.as_deref()),
@@ -38,9 +49,6 @@ pub(super) fn validate_runner_job_context_operation(
     }
     if context.cwd.as_deref() != operation.cwd() {
         return Err("job recovery context cwd does not match the execution request".to_string());
-    }
-    if context.ssh_resource.is_some() && context.workflow_session_id.is_none() {
-        return Err("job recovery context SSH resource requires a Workflow Session".to_string());
     }
     if context
         .purpose
@@ -56,50 +64,10 @@ pub(super) fn validate_runner_job_context_operation(
     {
         return Err("job recovery context shell is invalid".to_string());
     }
-
-    let validation_steps = match operation {
-        RunnerJobOperation::StartValidation(operation) => {
-            let project_all_packages = operation
-                .context
-                .validation
-                .as_ref()
-                .and_then(|metadata| metadata.project_validation.as_ref())
-                .and_then(|provenance| provenance.request.scope.as_ref())
-                .is_some_and(
-                    webcodex_core::project_validation::ProjectValidationScope::selects_all_packages,
-                );
-            let names = operation
-                .steps
-                .iter()
-                .map(|step| step.name.clone())
-                .collect::<Vec<_>>();
-            if !(1..=3).contains(&operation.steps.len())
-                || operation.steps.iter().any(|step| {
-                    if project_all_packages {
-                        !step.is_canonical_project_step()
-                    } else {
-                        !step.is_canonical()
-                    }
-                })
-                || operation.steps.iter().enumerate().any(|(index, step)| {
-                    operation.steps[..index]
-                        .iter()
-                        .any(|earlier| earlier.name == step.name)
-                })
-            {
-                return Err("invalid structured validation plan".to_string());
-            }
-            names
-        }
-        _ => Vec::new(),
-    };
-    if context.validation_steps != validation_steps || !context.validation_steps_are_valid() {
+    if !context.validation_steps.is_empty() || !context.validation_steps_are_valid() {
         return Err("job recovery context validation_steps are invalid".to_string());
     }
-    let validation_context = matches!(operation, RunnerJobOperation::StartValidation(_));
-    if (!validation_context && context.validation.is_some())
-        || !context.validation_metadata_is_valid()
-    {
+    if context.validation.is_some() || !context.validation_metadata_is_valid() {
         return Err("job recovery context validation metadata is invalid".to_string());
     }
     if context
@@ -114,48 +82,7 @@ pub(super) fn validate_runner_job_context_operation(
         RunnerJobOperation::StartShell(operation) => {
             runner_protocol::validate_raw_shell_wire_command(&operation.command)?;
         }
-        RunnerJobOperation::StartFormat(operation) => {
-            if context.ssh_resource.is_some() || !operation.plan.is_valid() {
-                return Err("invalid project format Job".into());
-            }
-            validate_runner_structured_common(
-                operation.cwd.as_deref(),
-                None,
-                operation.timeout_secs,
-                webcodex_core::project_format::PROJECT_FORMAT_TIMEOUT_MAX_SECS,
-            )?;
-        }
-        RunnerJobOperation::StartBuild(operation) => {
-            if context.ssh_resource.is_some() {
-                return Err("typed project build Job request shape is invalid".to_string());
-            }
-            runner_protocol::validate_process_argv(&operation.process)?;
-            validate_runner_structured_common(
-                operation.cwd.as_deref(),
-                None,
-                operation.timeout_secs,
-                runner_protocol::PROCESS_TIMEOUT_MAX_SECS,
-            )?;
-            if !operation.provenance.is_valid() {
-                return Err("project build Job provenance is invalid".to_string());
-            }
-            // Use the same canonical process and digest contract as the typed
-            // plan. Node builds may select npm, pnpm, yarn or bun from the
-            // Runner-owned manifest; project_build::fence checks that source.
-            let plan = webcodex_core::project_build::ProjectBuildPlan {
-                provenance: operation.provenance.clone(),
-                process: operation.process.clone(),
-            };
-            if !plan.is_valid() {
-                return Err("project build Job process does not match provenance".to_string());
-            }
-        }
-        RunnerJobOperation::StartProcess(operation)
-        | RunnerJobOperation::StartInteractiveProcess(operation)
-        | RunnerJobOperation::StartDetachedProcess(operation) => {
-            if context.ssh_resource.is_some() {
-                return Err("typed process Job request shape is invalid".to_string());
-            }
+        RunnerJobOperation::StartProcess(operation) => {
             runner_protocol::validate_process_argv(&operation.process)?;
             validate_runner_structured_common(
                 operation.cwd.as_deref(),
@@ -165,9 +92,6 @@ pub(super) fn validate_runner_job_context_operation(
             )?;
         }
         RunnerJobOperation::StartScript(operation) => {
-            if context.ssh_resource.is_some() {
-                return Err("typed script Job request shape is invalid".to_string());
-            }
             runner_protocol::validate_script_request(
                 &operation.script,
                 operation.stdin.as_deref(),
@@ -175,22 +99,13 @@ pub(super) fn validate_runner_job_context_operation(
                 operation.timeout_secs,
             )?;
         }
-        RunnerJobOperation::StartSkillResource(operation) => {
-            if context.ssh_resource.is_some() {
-                return Err("typed Skill resource Job request shape is invalid".to_string());
-            }
-            operation
-                .request
-                .validate()
-                .map_err(|error| format!("invalid Runner Skill execution request: {error}"))?;
-            validate_runner_structured_common(
-                operation.cwd.as_deref(),
-                None,
-                operation.timeout_secs,
-                runner_protocol::STRUCTURED_EXECUTION_TIMEOUT_MAX_SECS,
-            )?;
+        RunnerJobOperation::StartValidation(_)
+        | RunnerJobOperation::StartBuild(_)
+        | RunnerJobOperation::StartFormat(_)
+        | RunnerJobOperation::StartInteractiveProcess(_)
+        | RunnerJobOperation::StartDetachedProcess(_) => {
+            return Err("operation_removed_in_zxcz_runner".to_string());
         }
-        RunnerJobOperation::StartValidation(_) => {}
         RunnerJobOperation::Stop { .. } => unreachable!("stop rejected above"),
     }
 
@@ -276,9 +191,10 @@ pub(super) fn validate_runner_structured_common(
     }
     Ok(())
 }
+
 impl JobManager {
     pub(super) fn shutdown_rejection(&self, operation: &RunnerJobOperation) {
-        self.fail_job(operation, "runner is shutting down".to_string(), None);
+        self.fail_job(operation, "runner is shutting down".to_string());
     }
 
     pub(in crate::webcodex_runner) fn enqueue(&self, sink: RunnerSink, start: PendingJobStart) {
@@ -339,29 +255,7 @@ impl JobManager {
                 })
                 .count();
             let inventory_full = active_count >= JOB_INVENTORY_MAX_ACTIVE_JOBS;
-            let admission_failure = crate::webcodex_runner::validation::project::fence(
-                &start.policy,
-                &start.project_registry_dir,
-                &start.operation,
-            )
-            .and_then(|_| {
-                crate::webcodex_runner::project_build::fence(
-                    &start.policy,
-                    &start.project_registry_dir,
-                    &start.operation,
-                )
-            })
-            .and_then(|_| {
-                crate::webcodex_runner::project_format::fence(
-                    &start.policy,
-                    &start.project_registry_dir,
-                    &start.operation,
-                )
-            })
-            .err();
-            let immediate_failure = if let Some(error) = admission_failure {
-                Some(error)
-            } else if inventory_full {
+            let immediate_failure = if inventory_full {
                 Some(format!(
                     "runner active job inventory limit reached ({})",
                     JOB_INVENTORY_MAX_ACTIVE_JOBS
@@ -412,7 +306,6 @@ impl JobManager {
                         activity: None,
                     },
                     child: None,
-                    input: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved,
                 },
@@ -449,16 +342,20 @@ impl JobManager {
             return;
         }
         match &start.operation {
-            RunnerJobOperation::StartInteractiveProcess(_) => self.start_interactive_process(start),
-            RunnerJobOperation::StartDetachedProcess(_) => self.start_detached_process_job(start),
-            RunnerJobOperation::StartFormat(_) => self.start_format_job(start),
-            RunnerJobOperation::StartBuild(_)
-            | RunnerJobOperation::StartProcess(_)
-            | RunnerJobOperation::StartScript(_)
-            | RunnerJobOperation::StartSkillResource(_) => self.start_structured_job(start),
-            RunnerJobOperation::StartShell(_) | RunnerJobOperation::StartValidation(_) => {
-                self.start_shell_job(start)
+            RunnerJobOperation::StartValidation(_)
+            | RunnerJobOperation::StartBuild(_)
+            | RunnerJobOperation::StartFormat(_)
+            | RunnerJobOperation::StartInteractiveProcess(_)
+            | RunnerJobOperation::StartDetachedProcess(_) => {
+                self.fail_job(
+                    &start.operation,
+                    "operation_removed_in_zxcz_runner".to_string(),
+                );
             }
+            RunnerJobOperation::StartProcess(_) | RunnerJobOperation::StartScript(_) => {
+                self.start_structured_job(start)
+            }
+            RunnerJobOperation::StartShell(_) => self.start_shell_job(start),
             RunnerJobOperation::Stop { .. } => {
                 unreachable!("stop Job operation cannot enter the start queue")
             }

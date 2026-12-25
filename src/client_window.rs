@@ -15,8 +15,6 @@ const OPENAI_CONVERSATION_HEADER: &str = "openai-conversation-id";
 const WINDOW_COOKIE: &str = "webcodex_window";
 const WINDOW_COOKIE_MAX_AGE_SECS: i64 = 60 * 60 * 24 * 90;
 const MAX_OPAQUE_ID_BYTES: usize = 256;
-pub(crate) const PEER_ID_PREFIX: &str = "wc_peer_";
-const PEER_WINDOW_KEY_PREFIX_HEX_LEN: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClientWindow {
@@ -61,18 +59,8 @@ impl ClientWindow {
         &self.key
     }
 
-    pub(crate) fn peer_id(&self) -> String {
-        peer_id_from_window_key(&self.key)
-            .expect("ClientWindow keys are canonical lowercase SHA-256 hex")
-    }
-
     pub(crate) fn source(&self) -> &'static str {
         self.source
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(value: &str) -> Self {
-        Self::from_opaque("test", value).expect("test window identity")
     }
 }
 
@@ -169,24 +157,16 @@ fn scoped_mcp_window(
     use crate::auth::AuthKind;
 
     let auth = auth.filter(|auth| !auth.is_bootstrap())?;
-    if let Some((user, client)) = auth.managed_oauth_window_identity() {
-        return Some(ClientWindow::from_scoped(
-            source,
-            &["managed-oauth", user, client],
-            raw,
-        ));
-    }
     let (scope_kind, scope_id) = if auth.is_project_scoped_model_subject() {
         ("project-grant", auth.project_grant_id.as_deref())
-    } else if auth.is_shared_key() || auth.is_oauth_shared_key_subject() {
-        // Direct shared-key and its OAuth bridge identify the same credential,
-        // not individual holders. Never use an access-token id for this scope.
+    } else if auth.is_shared_key() {
+        // Direct shared-key identifies the credential, not individual holders.
         ("shared-key", auth.shared_key_hash.as_deref())
     } else if auth.kind == AuthKind::ApiToken {
         ("api-token", auth.api_key_id.as_deref())
     } else {
-        // Anonymous, bootstrap, incomplete managed OAuth and unsupported
-        // credential kinds can still execute normally without Window affinity.
+        // Anonymous, bootstrap, and unsupported credential kinds can still
+        // execute normally without Window affinity.
         return None;
     };
     let scope_id = scope_id.filter(|id| !id.trim().is_empty())?;
@@ -203,31 +183,6 @@ fn scoped_mcp_window(
 pub(crate) fn stateless_mcp_window(params: &serde_json::Value) -> McpWindow {
     mcp_window(&Request::new(), params, None, false, false)
         .expect("fixture contains valid Window metadata")
-}
-pub(crate) fn peer_id_from_window_key(window_key: &str) -> Option<String> {
-    if window_key.len() != 64
-        || !window_key
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
-        return None;
-    }
-    Some(format!(
-        "{PEER_ID_PREFIX}{}",
-        &window_key[..PEER_WINDOW_KEY_PREFIX_HEX_LEN]
-    ))
-}
-
-pub(crate) fn peer_window_key_prefix(peer_id: &str) -> Option<&str> {
-    let suffix = peer_id.strip_prefix(PEER_ID_PREFIX)?;
-    if suffix.len() != PEER_WINDOW_KEY_PREFIX_HEX_LEN
-        || !suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
-        return None;
-    }
-    Some(suffix)
 }
 
 pub(crate) fn set_mcp_session_header(res: &mut Response, session_id: &str) {
@@ -411,7 +366,6 @@ mod tests {
         for kind in [
             AuthKind::OpenAnonymous,
             AuthKind::Bootstrap,
-            AuthKind::OAuth2Token,
             AuthKind::AgentToken,
             AuthKind::AccountCredential,
             AuthKind::ApiToken,
@@ -424,10 +378,5 @@ mod tests {
             auth.allowed_client_id = Some("same-client".into());
             assert!(scoped_mcp_window("codex-thread", "thread", Some(&auth)).is_none());
         }
-        let mut oauth = AuthContext::new(AuthKind::OAuth2Token);
-        oauth.token_kind = Some("oauth2".into());
-        oauth.user_id = Some("user".into());
-        oauth.api_key_id = Some("access-token-must-not-substitute-for-client".into());
-        assert!(scoped_mcp_window("codex-thread", "thread", Some(&oauth)).is_none());
     }
 }

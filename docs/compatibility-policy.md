@@ -21,10 +21,8 @@ coverage. State intentional surface changes in upgrade notes; MCP clients refres
 This rule does not preserve every old model tool name. v0.5 intentionally changes
 the model/API surface: clients refresh the advertised MCP schema and use the new
 canonical tools. Retired tool names and App resource versions fail closed.
-Persisted installation identity, credentials, saved history, Runner wire
-contracts, and negotiated Desktop management contracts are separate concerns.
-See [the API transition](implementation/v05-tool-surface.md) and
-[Desktop/Runtime compatibility](DESKTOP_RUNTIME_COMPATIBILITY.md).
+Persisted installation identity, credentials, saved history, and Runner wire
+contracts are separate concerns.
 
 A package version or Git revision is not a protocol generation. Keep declared
 management ranges, Runner capabilities, and dated MCP protocol negotiation.
@@ -101,10 +99,8 @@ The following code is retained for concrete consumers:
 
 The scope decoder and default-value coverage are in
 [`types/setup_wire.rs`](../crates/webcodex-environment/src/types/setup_wire.rs).
-The Windows classifications and package transaction are in
-[`upgrade/windows_package.rs`](../crates/webcodex-environment/src/upgrade/windows_package.rs).
-The current installer calls are in
-[`build_windows_unified_bootstrap.py`](../scripts/build_windows_unified_bootstrap.py).
+The Windows classifications and package transaction were in
+`crates/webcodex-environment/src/upgrade/windows_package.rs` (removed in Phase 4).
 
 ## Native Tunnel replacement
 
@@ -179,8 +175,7 @@ range reads, stale-content rejection, and App-only admission. The Work Result
 PDF metadata path (`work_result_files` / `webcodex/pdfChunk`) remains a current consumer;
 its similar name does not make it part of the retired tool.
 
-Earlier completed removals are recorded in
-[v0.5 pruning](implementation/v05-pruning.md): historical model aliases, App URI
+Earlier completed v0.5 pruning removed historical model aliases, App URI
 aliases, old authority-setting translation, obsolete startup discovery, and
 the GPT Actions/OpenAPI adapter. Do not recreate them to accommodate a stale
 cached Host schema. Reopen the reader or reconnect/refresh the MCP schema.

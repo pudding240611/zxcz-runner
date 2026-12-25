@@ -40,15 +40,6 @@ pub(super) const ROUTES: &[RouteSpec] = &[
         AuthMiddleware,
     ),
     route(
-        RunnerPersistentShellResult,
-        Post,
-        "/api/shell/agent/persistent_shell_result",
-        AgentSurface,
-        RunnerTransport,
-        Other,
-        AuthMiddleware,
-    ),
-    route(
         RunnerJobUpdate,
         Post,
         "/api/shell/agent/job_update",

@@ -176,8 +176,7 @@ state and one selected Session's full message board can add memory.
 Existing JSON-v2 history imports once with an atomic marker, preserving the source
 file and previous loss evidence. Unsupported or structurally corrupt input fails
 startup rather than publishing a partial/empty store. The original JSON stops
-receiving updates after cutover. Current storage, recovery, metrics and operational
-limits: [Session storage and residency](../implementation/session-active-residency.md).
+receiving updates after cutover.
 
 `recording_session_id` remains a separate provenance contract. It may explicitly carry the same principal-scoped `session_ref` returned for that exact Session; Runtime canonicalizes the ref before recorder authorization and durable provenance recording. This does not make recorder provenance a business Session target, and omission never selects a recorder implicitly or creates sticky recorder context.
 
@@ -273,7 +272,7 @@ reported truthfully in the brief. There is no implicit handoff or ACK baseline.
 
 Task context also carries source-referenced relevant files, failure locations,
 recorded decisions/progress, advisory next steps, and an exact continuation entry.
-The [bounded task-context contract](../implementation/task-context-recovery.md)
+The bounded task-context contract
 defines its 4 KiB envelope, task-boundary identity and conservative repeated-failure
 diagnostic. These recovery pointers do not become execution or completion proof.
 
@@ -644,8 +643,8 @@ a selected Plugin still requires `plugin_tool describe` before `call`.
 Session selection uses the explicit selectors in `work_on_project`; a ClientWindow
 or ActionAudit correlation never silently restores a current Workflow Session.
 The retired `durable_current_bindings` ledger member is not a compatibility
-projection: strict import rejects it, as covered by
-[`current_ledger_rejects_retired_top_level_binding_member`](../../crates/webcodex-workflow-session/src/session_lifecycle_tests.rs).
+projection: strict import rejects it, as covered historically by
+`legacy current_ledger_rejects_retired_top_level_binding_member` (`crates/webcodex-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
 
 ### Current lifecycle contract
 
@@ -762,8 +761,6 @@ directory. The report's adapter/event IDs provide scoped replay correlation, not
 authentication or execution proof. Unknown outcomes remain unknown. The first
 adapter has no durable source sequence, so list results explicitly report incomplete
 coverage and must not be interpreted as complete capture or source execution order.
-See [`../../integrations/codex/README.md`](../../integrations/codex/README.md) for
-the optional adapter, capacity/recovery contract and unverified Host boundaries.
 The authorized `read_session_handoff` handoff brief now includes a bounded
 `external_observations` section, separate from native progress and validation.
 It shows the last five retained reports in server timestamp and identity order,
@@ -1155,7 +1152,7 @@ See [ClientWindow](#clientwindow-is-not-a-third-session-type) for identity selec
 and [storage and ownership](#storage-and-ownership) for recorder authorization.
 
 The typed producers are [`src/action_audit.rs`](../../src/action_audit.rs) and the
-[MCP call adapters](../../src/mcp/tools/call/specialized.rs); the Workflow Session
+MCP call adapters (`src/mcp/tools/call/specialized.rs`, removed in Phase 3); the Workflow Session
 store remains in its independent crate.
 
 ---
@@ -1201,7 +1198,7 @@ renamed without an explicit compatibility migration:
   values `normal` / `read_only`. A pre-0.4 persisted v2 row containing
   `mode = "inspect"` is malformed under the current enum. The one-time legacy
   import fails atomically; it neither drops only that row nor reinterprets it as
-  `normal`. See [`legacy_inspect_v2_row_rejects_atomic_import`](../../crates/webcodex-workflow-session/src/session_lifecycle_tests.rs).
+  `normal`. See historical `legacy_inspect_v2_row_rejects_atomic_import` (`crates/webcodex-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
 - Error kinds such as `unknown_session_id` and `session_retention_expired`
 
 ### MCP and Runtime API tool surface
@@ -1235,13 +1232,13 @@ Renaming tables, routes, or serialized field names does.
 | Learn whether an accepted command finished | Same Job; `observe_jobs` | A new execution or proof that a failed transport never dispatched |
 | Continue durable Agent work | Exact Agent/Endpoint/Wake or TaskAttempt contract | Inherited Workflow Session, Runner or filesystem access |
 
-Implementation entry points are the
-[Workflow Session crate](../../crates/webcodex-workflow-session/src/lib.rs),
-[Session database](../../crates/webcodex-workflow-session/src/persistence/database.rs),
+Implementation entry points were historically the
+Workflow Session crate (`crates/webcodex-workflow-session/src/lib.rs`, retired in `zxcz-runner` slimming),
+Session database (`crates/webcodex-workflow-session/src/persistence/database.rs`, retired),
 [ClientWindow resolver](../../src/client_window.rs), and
 [Action Audit Session adapter](../../src/action_audit_sessions.rs).
-[SQLite writer tests](../../crates/webcodex-workflow-session/src/store/writer/sqlite_tests.rs)
-and [MCP Window tests](../../src/mcp_tests/http_transport/client_window.rs) exercise
+Historical SQLite writer tests (`crates/webcodex-workflow-session/src/store/writer/sqlite_tests.rs`, retired)
+and [MCP Window tests](../../src/mcp_tests/http_transport/client_window.rs) exercised
 these storage and identity boundaries.
 
 ---

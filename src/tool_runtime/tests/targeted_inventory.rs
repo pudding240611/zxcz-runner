@@ -216,7 +216,6 @@ async fn list_projects_batch_job_counts_join_exact_projects_and_skip_empty_selec
                 },
                 "fixture".into(),
                 None,
-                None,
             )
             .await
             .unwrap();
@@ -923,7 +922,6 @@ async fn runtime_status_focused_job_counts_do_not_leak_other_runners() {
                     },
                     "fixture".into(),
                     None,
-                    None,
                 )
                 .await
                 .unwrap();
@@ -1154,7 +1152,7 @@ fn targeted_inventory_schemas_and_tool_parsing_are_bounded() {
     assert!(job_props["limit"].get("maximum").is_none());
     assert!(job_props["limit"]["description"]
         .as_str()
-        .is_some_and(|description| description.contains("clamped to 100")));
+        .is_some_and(|description| description.contains("clamped to 256")));
     assert!(jobs_spec.description.contains("project/session_id"));
 
     let projects = ToolCall::from_tool_name(
@@ -1295,11 +1293,6 @@ fn targeted_inventory_audit_summaries_do_not_persist_raw_query_or_id_filters() {
     assert!(!serialized.contains(query));
     assert!(!serialized.contains("secret-project"));
     assert!(!serialized.contains("special"));
-
-    let defensive = super::super::sessions::session_input_summary_for_tool("list_projects", &raw);
-    let defensive_text = defensive.to_string();
-    assert!(!defensive_text.contains(query));
-    assert!(!defensive_text.contains("secret-project"));
 }
 
 #[tokio::test]
@@ -1409,7 +1402,6 @@ async fn workspace_resolution_never_creates_sessions_or_dispatches_and_does_not_
         None,
     )
     .await;
-    let before = runtime.sessions.active_session_count_for_test(None);
     for invalid_args in [
         json!({"client_id":"special"}),
         json!({"client_id":"special","query":"   "}),
@@ -1463,7 +1455,6 @@ async fn workspace_resolution_never_creates_sessions_or_dispatches_and_does_not_
     )
     .await;
     assert!(!wrong.success);
-    assert_eq!(before, runtime.sessions.active_session_count_for_test(None));
     assert!(runtime
         .runner_registry
         .poll(crate::runner_protocol::RunnerPollRequest {
@@ -1934,72 +1925,4 @@ async fn unregister_batch_uncertain_native_response_stops_without_replaying() {
         .await
         .unwrap()
         .is_none());
-}
-
-#[tokio::test]
-async fn workbench_scopes_projects_by_runner_before_paging_and_never_selects_a_session() {
-    use webcodex_tool_contracts::tool_call::WebcodexResourceKind;
-    let runtime = test_runtime();
-    register_target_agent(
-        &runtime,
-        "special",
-        (0..160)
-            .map(|n| maintenance_project(&format!("main-{n}")))
-            .collect(),
-        None,
-    )
-    .await;
-    register_target_agent(&runtime, "sf", vec![maintenance_project("release")], None).await;
-    let empty = runtime
-        .open_webcodex_workbench(None, None, None, None)
-        .await;
-    assert!(empty.success, "{empty:?}");
-    assert_eq!(empty.output["runners"]["count"], 2);
-    assert_eq!(
-        empty.output["projects"]["items"].as_array().unwrap().len(),
-        0
-    );
-    assert!(empty.output["session_id"].is_null());
-    let scoped = runtime
-        .search_webcodex_resources(
-            WebcodexResourceKind::Project,
-            None,
-            None,
-            None,
-            None,
-            Some(1),
-            Some("sf".into()),
-            None,
-        )
-        .await;
-    assert!(scoped.success, "{scoped:?}");
-    assert_eq!(scoped.output["total"], 1);
-    assert_eq!(scoped.output["items"][0]["_meta"]["client_id"], "sf");
-    assert_eq!(
-        scoped.output["items"][0]["_meta"]["git"]["freshness"],
-        "unverified"
-    );
-    let mismatch = runtime
-        .open_webcodex_workbench(
-            Some("agent:sf:release".into()),
-            None,
-            Some("special".into()),
-            None,
-        )
-        .await;
-    assert!(!mismatch.success);
-    assert_eq!(runtime.sessions.active_session_count_for_test(None), 0);
-    let session = runtime
-        .sessions
-        .start_session(Some("agent:special:main-0".into()), Some("existing".into()));
-    let wrong_session = runtime
-        .open_webcodex_workbench(
-            Some("agent:sf:release".into()),
-            Some(session.session_id),
-            Some("sf".into()),
-            None,
-        )
-        .await;
-    assert!(!wrong_session.success);
-    assert_eq!(runtime.sessions.active_session_count_for_test(None), 1);
 }

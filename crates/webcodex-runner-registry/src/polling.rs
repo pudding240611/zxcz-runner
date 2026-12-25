@@ -1,32 +1,16 @@
-use super::dispatch_fence::PendingDispatchFence;
 use super::jobs::{
     assert_active_instance_locked, combine_result_stream_truncation, observe_job_terminal,
     replace_log_limited, request_preview, retain_ordinary_result_stream_with_evidence,
     retain_result_stream_to_with_evidence,
 };
-use super::requests::{
-    record_sync_request_cancellation, remove_pending_request_locked, take_pending_request_locked,
-};
+use super::requests::take_pending_request_locked;
 use super::state::JobLifecycleState;
 use super::validation::{validate_id, validate_runner_instance_id};
-use super::RunnerRequestCancellationReason;
-use super::{now_ts, RunnerFeature, RunnerRegistry};
-use webcodex_core::coding_agent::{
-    validate_response_for_request as validate_coding_agent_response, CodingAgentDispatchState,
-    CodingAgentResponse,
-};
-use webcodex_core::mcp_gateway::{
-    validate_response as validate_mcp_gateway_response, McpGatewayDispatchState, McpGatewayRequest,
-    McpGatewayResponse, McpGatewayResponsePayload,
-};
-use webcodex_core::plugin::{
-    validate_response_for_request as validate_plugin_gateway_response, PluginDispatchState,
-    PluginGatewayResponse,
-};
+use super::{now_ts, RunnerRegistry};
 use webcodex_core::runner_operation::{RunnerJobOperation, RunnerOperation};
 use webcodex_core::runner_protocol::{
-    RunnerPersistentShellResultRequest, RunnerPollRequest, RunnerRequest, RunnerResultPayload,
-    ShellCommandExecutionState, ShellRunResponse,
+    RunnerPollRequest, RunnerRequest, RunnerResultPayload, ShellCommandExecutionState,
+    ShellRunResponse,
 };
 
 impl RunnerRegistry {
@@ -98,68 +82,21 @@ impl RunnerRegistry {
             let Some(request_id) = request_id else {
                 return Ok(None);
             };
-            // The exact synchronous Computer caller has stopped waiting. Retire
-            // only work not yet dispatched; this says nothing about a Host turn
-            // or an already dispatched native operation.
-            let abandoned_computer = inner.pending_by_id.get(&request_id).is_some_and(|pending| {
-                matches!(&pending.operation, RunnerOperation::Computer(_))
-                    && pending.job_id.is_none()
+            let abandoned_sync = inner.pending_by_id.get(&request_id).is_some_and(|pending| {
+                pending.job_id.is_none()
                     && !pending.dispatched
                     && pending
                         .waiter
                         .as_ref()
                         .is_some_and(tokio::sync::oneshot::Sender::is_closed)
             });
-            if abandoned_computer {
+            if abandoned_sync {
                 if let Some(pending) = take_pending_request_locked(&mut inner, &request_id) {
-                    record_sync_request_cancellation(
+                    super::requests::record_sync_request_cancellation(
                         self.telemetry.as_ref(),
                         &pending,
-                        RunnerRequestCancellationReason::WaiterClosed,
+                        crate::RunnerRequestCancellationReason::WaiterClosed,
                     );
-                }
-                continue;
-            }
-            let stale_input = inner.pending_by_id.get(&request_id).and_then(|pending| {
-                super::job_input::dispatch_rejection(&inner, &pending.operation, &body.client_id)
-            });
-            if let Some(code) = stale_input {
-                let Some(mut pending) = inner.pending_by_id.remove(&request_id) else {
-                    continue;
-                };
-                if let Some(id) = pending.job_id.as_deref() {
-                    inner.request_to_job.remove(&request_id);
-                    if let Some(job) = inner.jobs_by_id.get_mut(id) {
-                        let now = now_ts();
-                        job.lifecycle = JobLifecycleState::Failed;
-                        job.ended_at = Some(now);
-                        job.activity = None;
-                        job.command_execution_state = Some(ShellCommandExecutionState::NotStarted);
-                        job.error = Some(code.into());
-                        observe_job_terminal(job, now);
-                        super::jobs::notify_job_update(job);
-                    }
-                    self.telemetry.runner_job_finalized(Some(&request_id), id);
-                } else {
-                    self.telemetry.runner_result_finalized(&request_id);
-                }
-                if let Some(waiter) = pending.waiter.take() {
-                    let _ = waiter.send(ShellRunResponse {
-                        success: false,
-                        request_id: request_id.clone(),
-                        client_id: body.client_id.clone(),
-                        cwd: None,
-                        command_preview: String::new(),
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        stdout_truncated: false,
-                        stderr_truncated: false,
-                        duration_ms: None,
-                        error: Some(code.into()),
-                        request_dispatched: Some(false),
-                        command_execution_state: Some(ShellCommandExecutionState::NotStarted),
-                    });
                 }
                 continue;
             }
@@ -175,9 +112,7 @@ impl RunnerRegistry {
                 if let Some(waiter) = pending.waiter.take() {
                     let (cwd, command_preview) = match &pending.operation {
                         RunnerOperation::RunnerInstruction(_)
-                        | RunnerOperation::RunnerConfig(_)
-                        | RunnerOperation::SshResource(_) => (None, String::new()),
-                        RunnerOperation::Skill(_) => (None, request_preview(&pending.request)),
+                        | RunnerOperation::RunnerConfig(_) => (None, String::new()),
                         _ => (
                             pending.request.cwd.clone(),
                             request_preview(&pending.request),
@@ -200,238 +135,6 @@ impl RunnerRegistry {
                         command_execution_state: Some(ShellCommandExecutionState::NotStarted),
                     });
                 }
-                inner.persistent_waiters.remove(&request_id);
-                continue;
-            }
-            let stale_bridge_error =
-                inner.pending_by_id.get(&request_id).and_then(|pending| {
-                    match (&pending.operation, &pending.dispatch_fence) {
-                        (
-                            RunnerOperation::McpGateway(operation),
-                            PendingDispatchFence::McpGateway(fence),
-                        ) => {
-                            let expected_runner = fence.runner_instance_id.as_str();
-                            let expected_provider = fence.provider_id.as_str();
-                            let expected_provider_instance = fence.provider_instance_id.as_str();
-                            if operation.provider_id() != expected_provider
-                                || operation.provider_instance_id() != expected_provider_instance
-                            {
-                                return Some((
-                                "stale_provider",
-                                "stale_mcp_gateway: pending exact-provider fence is inconsistent"
-                                    .to_string(),
-                            ));
-                            }
-                            let Some(runner) = inner.runners.get(&body.client_id) else {
-                                return Some((
-                                    "stale_runner",
-                                    "stale_mcp_gateway: target Runner disappeared before dispatch"
-                                        .to_string(),
-                                ));
-                            };
-                            if runner.runner_instance_id != expected_runner {
-                                return Some((
-                                    "stale_runner",
-                                    "stale_mcp_gateway: target Runner changed before dispatch"
-                                        .to_string(),
-                                ));
-                            }
-                            let provider_is_current = runner
-                                .policy
-                                .as_ref()
-                                .and_then(|policy| policy.mcp_gateway_providers.as_ref())
-                                .is_some_and(|providers| {
-                                    providers.iter().any(|provider| {
-                                        provider.provider_id == expected_provider
-                                            && provider.provider_instance_id
-                                                == expected_provider_instance
-                                    })
-                                });
-                            (!provider_is_current).then_some((
-                                "stale_provider",
-                                "stale_mcp_gateway: target provider changed before dispatch"
-                                    .to_string(),
-                            ))
-                        }
-                        (operation, fence)
-                            if !matches!(operation, RunnerOperation::McpGateway(_))
-                                && !matches!(fence, PendingDispatchFence::McpGateway(_)) =>
-                        {
-                            None
-                        }
-                        _ => Some((
-                            "stale_provider",
-                            "stale_mcp_gateway: pending exact bridge fence is incomplete"
-                                .to_string(),
-                        )),
-                    }
-                });
-            if let Some((bridge_code, error)) = stale_bridge_error {
-                let Some(mut pending) = inner.pending_by_id.remove(&request_id) else {
-                    continue;
-                };
-                if let Some(waiter) = pending.waiter.take() {
-                    let response = ShellRunResponse {
-                        success: false,
-                        request_id: request_id.clone(),
-                        client_id: body.client_id.clone(),
-                        cwd: pending.request.cwd.clone(),
-                        command_preview: request_preview(&pending.request),
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        stdout_truncated: false,
-                        stderr_truncated: false,
-                        duration_ms: None,
-                        error: Some(error.clone()),
-                        request_dispatched: Some(false),
-                        command_execution_state: Some(ShellCommandExecutionState::NotStarted),
-                    };
-                    let _ = waiter.send(response);
-                }
-                if let Some(waiter) = inner.mcp_gateway_waiters.remove(&request_id) {
-                    let _ = waiter.send(McpGatewayResponse::error(
-                        McpGatewayDispatchState::NotStarted,
-                        bridge_code,
-                        if bridge_code == "stale_runner" {
-                            "Exact Runner changed before bridge dispatch; request was not started"
-                        } else {
-                            "Exact provider changed before bridge dispatch; request was not started"
-                        },
-                    ));
-                }
-                inner.persistent_waiters.remove(&request_id);
-                continue;
-            }
-            let stale_plugin_error = inner.pending_by_id.get(&request_id).and_then(|pending| {
-                let RunnerOperation::PluginGateway(operation) = &pending.operation else {
-                    return None;
-                };
-                let Some(fence) = inner.plugin_gateway_fences.get(&request_id) else {
-                    return Some((
-                        "stale_plugin_fence",
-                        "native Plugin exact dispatch fence is missing".to_string(),
-                    ));
-                };
-                let operation_binding = operation.provider_binding();
-                let fence_binding = fence
-                    .provider
-                    .as_ref()
-                    .map(|(provider, instance)| (provider.as_str(), instance.as_str()));
-                if operation_binding != fence_binding {
-                    return Some((
-                        "stale_plugin_provider",
-                        "native Plugin provider binding changed before dispatch".to_string(),
-                    ));
-                }
-                let Some(runner) = inner.runners.get(&body.client_id) else {
-                    return Some((
-                        "stale_runner",
-                        "native Plugin target Runner disappeared before dispatch".to_string(),
-                    ));
-                };
-                if runner.runner_instance_id != fence.runner_instance_id {
-                    return Some((
-                        "stale_runner",
-                        "native Plugin target Runner changed before dispatch".to_string(),
-                    ));
-                }
-                if !runner
-                    .runner_features
-                    .supports(RunnerFeature::NativeToolPlugins)
-                {
-                    return Some((
-                        "plugin_capability_unavailable",
-                        "native Plugin capability changed before dispatch".to_string(),
-                    ));
-                }
-                None
-            });
-            if let Some((code, message)) = stale_plugin_error {
-                let Some(mut pending) = inner.pending_by_id.remove(&request_id) else {
-                    continue;
-                };
-                if let Some(waiter) = pending.waiter.take() {
-                    let _ = waiter.send(ShellRunResponse {
-                        success: false,
-                        request_id: request_id.clone(),
-                        client_id: body.client_id.clone(),
-                        cwd: pending.request.cwd.clone(),
-                        command_preview: request_preview(&pending.request),
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        stdout_truncated: false,
-                        stderr_truncated: false,
-                        duration_ms: None,
-                        error: Some(message.clone()),
-                        request_dispatched: Some(false),
-                        command_execution_state: Some(ShellCommandExecutionState::NotStarted),
-                    });
-                }
-                if let Some(waiter) = inner.plugin_gateway_waiters.remove(&request_id) {
-                    let _ = waiter.send(PluginGatewayResponse::error(
-                        PluginDispatchState::NotStarted,
-                        code,
-                        "Exact native Plugin dispatch target changed before dispatch; request was not started",
-                    ));
-                }
-                inner.plugin_gateway_fences.remove(&request_id);
-                inner.mcp_gateway_waiters.remove(&request_id);
-                inner.coding_agent_waiters.remove(&request_id);
-                inner.coding_agent_fences.remove(&request_id);
-                inner.persistent_waiters.remove(&request_id);
-                continue;
-            }
-            let stale_coding_agent_error =
-                inner.pending_by_id.get(&request_id).and_then(|pending| {
-                    if !matches!(&pending.operation, RunnerOperation::CodingAgent(_)) {
-                        return None;
-                    }
-                    let Some(fence) = inner.coding_agent_fences.get(&request_id) else {
-                        return Some((
-                            "stale_coding_agent_fence",
-                            "CodingAgentRun exact dispatch fence is missing".to_string(),
-                        ));
-                    };
-                    let Some(runner) = inner.runners.get(&body.client_id) else {
-                        return Some((
-                            "stale_runner",
-                            "CodingAgentRun target Runner disappeared before dispatch".to_string(),
-                        ));
-                    };
-                    if runner.runner_instance_id != fence.runner_instance_id {
-                        return Some((
-                            "stale_runner",
-                            "CodingAgentRun target Runner changed before dispatch".to_string(),
-                        ));
-                    }
-                    if !runner.coding_agent_providers.iter().any(|provider| {
-                        provider.provider_id == fence.provider_id
-                            && provider.provider_instance_id == fence.provider_instance_id
-                    }) {
-                        return Some((
-                            "stale_provider",
-                            "CodingAgentRun target ACP provider changed before dispatch"
-                                .to_string(),
-                        ));
-                    }
-                    None
-                });
-            if let Some((code, message)) = stale_coding_agent_error {
-                inner.pending_by_id.remove(&request_id);
-                if let Some(waiter) = inner.coding_agent_waiters.remove(&request_id) {
-                    let _ = waiter.send(CodingAgentResponse::error(
-                        CodingAgentDispatchState::NotStarted,
-                        code,
-                        message,
-                        Some("stale_state"),
-                        Some("reobserve"),
-                    ));
-                }
-                inner.coding_agent_fences.remove(&request_id);
-                inner.mcp_gateway_waiters.remove(&request_id);
-                inner.persistent_waiters.remove(&request_id);
                 continue;
             }
             let Some(dispatch_transport) = inner
@@ -539,20 +242,11 @@ impl RunnerRegistry {
         if pending.request.client_id != body.client_id {
             return Err("request_id does not belong to client_id".to_string());
         }
-        if !matches!(&pending.operation, RunnerOperation::CodingAgent(_))
-            && payload.coding_agent.is_some()
+        if payload.coding_agent.is_some()
+            || payload.mcp_gateway.is_some()
+            || payload.plugin_gateway.is_some()
         {
-            return Err("unexpected CodingAgentRun result for non-coding request".to_string());
-        }
-        if !matches!(&pending.operation, RunnerOperation::McpGateway(_))
-            && payload.mcp_gateway.is_some()
-        {
-            return Err("unexpected MCP gateway result for non-bridge request".to_string());
-        }
-        if !matches!(&pending.operation, RunnerOperation::PluginGateway(_))
-            && payload.plugin_gateway.is_some()
-        {
-            return Err("unexpected Plugin gateway result for non-Plugin request".to_string());
+            return Err("unexpected gateway result payload".to_string());
         }
         let request_round_trip = pending.enqueued_at.elapsed();
         let dispatched_transport = pending.dispatched_transport;
@@ -569,9 +263,9 @@ impl RunnerRegistry {
         let RunnerResultPayload {
             result: body,
             command_execution_state,
-            mcp_gateway,
-            plugin_gateway,
-            coding_agent,
+            mcp_gateway: _,
+            plugin_gateway: _,
+            coding_agent: _,
         } = payload;
         let Some(mut pending) = take_pending_request_locked(&mut inner, &body.request_id) else {
             return Err(format!(
@@ -579,147 +273,6 @@ impl RunnerRegistry {
                 body.request_id
             ));
         };
-        if matches!(&pending.operation, RunnerOperation::McpGateway(_)) {
-            let response = match mcp_gateway {
-                Some(response)
-                    if command_execution_state.is_none()
-                        && body.exit_code.is_none()
-                        && body.stdout.is_none()
-                        && body.stderr.is_none()
-                        && body.duration_ms.is_none()
-                        && body.error.is_none()
-                        && validate_mcp_gateway_response(&response).is_ok() =>
-                {
-                    response
-                }
-                _ => McpGatewayResponse::error(
-                    if pending.dispatched {
-                        McpGatewayDispatchState::OutcomeUnknown
-                    } else {
-                        McpGatewayDispatchState::NotStarted
-                    },
-                    "invalid_runner_response",
-                    if pending.dispatched {
-                        "Runner returned an invalid bridge response after dispatch; downstream outcome is unknown and must not be retried automatically"
-                    } else {
-                        "Runner returned an invalid bridge response before provider dispatch"
-                    },
-                ),
-            };
-            if pending.dispatched {
-                if let (
-                    RunnerOperation::McpGateway(McpGatewayRequest::ToolsCall {
-                        provider_id,
-                        provider_instance_id,
-                        name,
-                        ..
-                    }),
-                    Some(McpGatewayResponsePayload::ToolResult { result }),
-                    PendingDispatchFence::McpGateway(fence),
-                ) = (
-                    &pending.operation,
-                    response.payload.as_ref(),
-                    &pending.dispatch_fence,
-                ) {
-                    if fence.runner_instance_id == body.runner_instance_id
-                        && provider_id == &fence.provider_id
-                        && provider_instance_id == &fence.provider_instance_id
-                    {
-                        self.telemetry
-                            .mcp_tool_result_validated(crate::ValidatedMcpToolResult {
-                                request_id: &trace_request_id,
-                                client_id: &pending.request.client_id,
-                                runner_instance_id: &fence.runner_instance_id,
-                                provider_id,
-                                provider_instance_id,
-                                tool_name: name,
-                                result,
-                            });
-                    }
-                }
-            }
-            let waiter = inner.mcp_gateway_waiters.remove(&body.request_id);
-            if let Some(waiter) = waiter {
-                let _ = waiter.send(response);
-            }
-            self.telemetry.runner_result_finalized(&trace_request_id);
-            return Ok(());
-        }
-        if let RunnerOperation::PluginGateway(plugin_request) = &pending.operation {
-            let response = match plugin_gateway {
-                Some(response)
-                    if command_execution_state.is_none()
-                        && mcp_gateway.is_none()
-                        && coding_agent.is_none()
-                        && body.exit_code.is_none()
-                        && body.stdout.is_none()
-                        && body.stderr.is_none()
-                        && body.duration_ms.is_none()
-                        && body.error.is_none()
-                        && validate_plugin_gateway_response(plugin_request, &response).is_ok() =>
-                {
-                    response
-                }
-                _ => PluginGatewayResponse::error(
-                    if pending.dispatched {
-                        PluginDispatchState::OutcomeUnknown
-                    } else {
-                        PluginDispatchState::NotStarted
-                    },
-                    "invalid_runner_response",
-                    if pending.dispatched {
-                        "Runner returned an invalid Plugin response after dispatch; downstream outcome is unknown and must not be retried automatically"
-                    } else {
-                        "Runner returned an invalid Plugin response before provider dispatch"
-                    },
-                ),
-            };
-            let waiter = inner.plugin_gateway_waiters.remove(&body.request_id);
-            inner.plugin_gateway_fences.remove(&body.request_id);
-            if let Some(waiter) = waiter {
-                let _ = waiter.send(response);
-            }
-            self.telemetry.runner_result_finalized(&trace_request_id);
-            return Ok(());
-        }
-        if let RunnerOperation::CodingAgent(coding_request) = &pending.operation {
-            let response = match coding_agent {
-                Some(response)
-                    if command_execution_state.is_none()
-                        && mcp_gateway.is_none()
-                        && body.exit_code.is_none()
-                        && body.stdout.is_none()
-                        && body.stderr.is_none()
-                        && body.duration_ms.is_none()
-                        && body.error.is_none()
-                        && validate_coding_agent_response(coding_request, &response).is_ok() =>
-                {
-                    response
-                }
-                _ => CodingAgentResponse::error(
-                    if pending.dispatched {
-                        CodingAgentDispatchState::OutcomeUnknown
-                    } else {
-                        CodingAgentDispatchState::NotStarted
-                    },
-                    "invalid_runner_response",
-                    if pending.dispatched {
-                        "Runner returned an invalid CodingAgentRun response after dispatch; reconcile the same run_id before any new initiation"
-                    } else {
-                        "Runner returned an invalid CodingAgentRun response before dispatch"
-                    },
-                    Some("protocol"),
-                    Some("reobserve"),
-                ),
-            };
-            let waiter = inner.coding_agent_waiters.remove(&body.request_id);
-            inner.coding_agent_fences.remove(&body.request_id);
-            if let Some(waiter) = waiter {
-                let _ = waiter.send(response);
-            }
-            self.telemetry.runner_result_finalized(&trace_request_id);
-            return Ok(());
-        }
         let request_id = body.request_id.clone();
         let client_id = body.client_id.clone();
         let error = body.error.clone();
@@ -802,134 +355,10 @@ impl RunnerRegistry {
         }
         Ok(())
     }
-
-    pub async fn complete_persistent_shell(
-        &self,
-        body: RunnerPersistentShellResultRequest,
-    ) -> Result<(), String> {
-        self.complete_persistent_shell_checked(body, None).await
-    }
-
-    pub async fn complete_persistent_shell_for_connection(
-        &self,
-        body: RunnerPersistentShellResultRequest,
-        connection_id: &str,
-    ) -> Result<(), String> {
-        self.complete_persistent_shell_checked(body, Some(connection_id))
-            .await
-    }
-
-    async fn complete_persistent_shell_checked(
-        &self,
-        mut body: RunnerPersistentShellResultRequest,
-        expected_connection_id: Option<&str>,
-    ) -> Result<(), String> {
-        validate_id(&body.client_id, "client_id")?;
-        validate_id(&body.request_id, "request_id")?;
-        validate_runner_instance_id(&body.runner_instance_id)?;
-        normalize_persistent_shell_result(&mut body.result)?;
-        let mut inner = self.inner.lock().await;
-        assert_active_instance_locked(&inner, &body.client_id, &body.runner_instance_id)?;
-        if expected_connection_id.is_none()
-            || inner
-                .runners
-                .get(&body.client_id)
-                .is_some_and(|runner| runner.connection_id.as_deref() == expected_connection_id)
-        {
-            if let Some(runner) = inner.runners.get_mut(&body.client_id) {
-                runner.last_seen = now_ts();
-            }
-        }
-        let Some(pending) = inner.pending_by_id.get(&body.request_id) else {
-            return Err(format!(
-                "unknown or expired persistent shell request: {}",
-                body.request_id
-            ));
-        };
-        if pending.request.client_id != body.client_id {
-            return Err("request_id does not belong to client_id".to_string());
-        }
-        let RunnerOperation::PersistentShell(operation) = &pending.operation else {
-            return Err("request_id does not belong to a persistent shell request".to_string());
-        };
-        let expected = &operation.request;
-        if expected.shell_id != body.result.shell_id
-            || expected.workflow_session_id != body.result.workflow_session_id
-            || expected.runtime_project_id != body.result.runtime_project_id
-        {
-            remove_pending_request_locked(&mut inner, &body.request_id);
-            inner.persistent_waiters.remove(&body.request_id);
-            return Err("persistent shell result identity mismatch".to_string());
-        }
-        take_pending_request_locked(&mut inner, &body.request_id)
-            .expect("persistent shell request remained present after identity validation");
-        let waiter = inner.persistent_waiters.remove(&body.request_id);
-        if let Some(waiter) = waiter {
-            let _ = waiter.send(body.result);
-        }
-        Ok(())
-    }
-}
-
-fn normalize_persistent_shell_result(
-    result: &mut webcodex_core::runner_protocol::PersistentShellResult,
-) -> Result<(), String> {
-    validate_id(&result.shell_id, "shell_id")?;
-    validate_id(&result.workflow_session_id, "workflow_session_id")?;
-    if result.runtime_project_id.is_empty()
-        || result.runtime_project_id.len() > 1024
-        || result.runtime_project_id.chars().any(char::is_control)
-    {
-        return Err("invalid runtime_project_id in persistent shell result".to_string());
-    }
-    if !matches!(
-        result.shell_state.as_str(),
-        "opening" | "running" | "exited" | "closed" | "poisoned" | "lost" | "unknown"
-    ) {
-        return Err("invalid shell_state in persistent shell result".to_string());
-    }
-    const MAX_METADATA_BYTES: usize = 8 * 1024;
-    for (name, value) in [
-        ("execution_state", Some(&result.execution_state)),
-        ("cwd", result.cwd.as_ref()),
-        ("initial_cwd", result.initial_cwd.as_ref()),
-        ("shell", result.shell.as_ref()),
-        ("profile", result.profile.as_ref()),
-        ("close_reason", result.close_reason.as_ref()),
-        ("error_code", result.error_code.as_ref()),
-        ("error", result.error.as_ref()),
-    ] {
-        if value.is_some_and(|value| value.len() > MAX_METADATA_BYTES) {
-            return Err(format!(
-                "{name} exceeds persistent shell result metadata limit"
-            ));
-        }
-    }
-    if truncate_persistent_shell_stream(&mut result.stdout) {
-        result.stdout_truncated = true;
-    }
-    if truncate_persistent_shell_stream(&mut result.stderr) {
-        result.stderr_truncated = true;
-    }
-    Ok(())
-}
-
-fn truncate_persistent_shell_stream(value: &mut String) -> bool {
-    if value.len() <= crate::registry::PERSISTENT_SHELL_STREAM_RETENTION_BYTES {
-        return false;
-    }
-    let mut start = value.len() - crate::registry::PERSISTENT_SHELL_STREAM_RETENTION_BYTES;
-    while start < value.len() && !value.is_char_boundary(start) {
-        start += 1;
-    }
-    *value = value[start..].to_string();
-    true
 }
 
 #[cfg(test)]
 mod retention_contract_tests {
-    use super::*;
-
     #[test]
     fn server_stream_retention_contracts_remain_256_kib_and_independent() {
         assert_eq!(
@@ -937,19 +366,5 @@ mod retention_contract_tests {
             256 * 1024
         );
         assert_eq!(crate::registry::LIVE_JOB_STREAM_RETENTION_BYTES, 256 * 1024);
-        assert_eq!(
-            crate::registry::PERSISTENT_SHELL_STREAM_RETENTION_BYTES,
-            256 * 1024
-        );
-
-        let limit = crate::registry::PERSISTENT_SHELL_STREAM_RETENTION_BYTES;
-        let mut exact = "x".repeat(limit);
-        assert!(!truncate_persistent_shell_stream(&mut exact));
-        assert_eq!(exact.len(), limit);
-
-        let mut oversized = format!("🙂{}", "x".repeat(limit));
-        assert!(truncate_persistent_shell_stream(&mut oversized));
-        assert_eq!(oversized.len(), limit);
-        assert!(oversized.bytes().all(|byte| byte == b'x'));
     }
 }

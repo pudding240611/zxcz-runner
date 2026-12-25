@@ -12,7 +12,7 @@ This implements the evidence-collection follow-up in
 [#1159](https://github.com/yyjeqhc/webcodex/issues/1159) and
 [#1051](https://github.com/yyjeqhc/webcodex/issues/1051). It is not a new Host
 acceptance result or a replacement for the
-[continuation acceptance procedure](../implementation/mcp-app-auto-resume-restoration.md).
+continuation acceptance procedure.
 
 ## Coordinator procedure
 

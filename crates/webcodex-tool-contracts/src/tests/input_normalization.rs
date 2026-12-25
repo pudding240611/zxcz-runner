@@ -36,14 +36,12 @@ fn input_normalization_vocabulary_is_unique_closed_and_wire_stable() {
 
 #[test]
 fn input_normalization_output_enums_derive_from_canonical_vocabulary() {
-    for name in ["run_process", "run_detached_process"] {
-        let schema = output_schema_for_tool(name);
-        assert_eq!(
-            schema
-                .pointer("/properties/output/properties/input_normalization/properties/code/enum")
-                .unwrap(),
-            &serde_json::to_value(ToolInputNormalizationCode::all()).unwrap(),
-            "{name}"
-        );
-    }
+    let schema = output_schema_for_tool("run_process");
+    assert_eq!(
+        schema
+            .pointer("/properties/output/properties/input_normalization/properties/code/enum")
+            .unwrap(),
+        &serde_json::to_value(ToolInputNormalizationCode::all()).unwrap(),
+        "run_process"
+    );
 }

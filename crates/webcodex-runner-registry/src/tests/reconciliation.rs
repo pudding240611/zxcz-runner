@@ -1,5 +1,7 @@
 use crate::test_support::runner_registration_request;
-use super::job_updates::{JobShellTarget, JobStartContext, JobStartExecution, JobStartRequest, JobValidationCorrelation, JobValidationPlan};
+use super::job_updates::{
+    JobShellTarget, JobStartContext, JobStartExecution, JobStartRequest, JobValidationCorrelation,
+};
 use super::reconciliation::{
     reconcile_inventory_locked, recovery_timeout_sweep, validate_job_inventory,
     validate_job_inventory_without_project_membership, RECOVERY_SWEEP_PASS_CAP,
@@ -16,16 +18,12 @@ use webcodex_core::runner_operation::{
     RunnerInvocationMetadata, RunnerJobOperation, RunnerOperation,
 };
 use crate::runner_protocol::{
-    PersistentShellResult, RunnerJobUpdateRequest, RunnerPollRequest,
-    RunnerProjectSummary, RunnerRequest, RunnerCapabilities,
-    RunnerRegisterRequest, ShellCommandExecutionState, ShellJobContext, ShellJobInventory,
-    ShellJobLogSnapshot, ShellJobSnapshot, ShellJobStreamSnapshot,
-    ShellJobTestCountEvidence, ShellJobValidationMetadata, ShellJobValidationProgress,
-    ShellJobValidationStep,
-    ShellProcessArgv, ShellScriptLanguage, ShellScriptPayload, JOB_INVENTORY_MAX_TERMINAL_JOBS,
-    JOB_SNAPSHOT_STREAM_MAX_BYTES, JOB_TERMINAL_RETENTION_SECS, PROCESS_TIMEOUT_MAX_SECS,
+    RunnerCapabilities, RunnerJobUpdateRequest, RunnerPollRequest, RunnerProjectSummary,
+    RunnerRegisterRequest, RunnerRequest, ShellCommandExecutionState, ShellJobContext,
+    ShellJobInventory, ShellJobLogSnapshot, ShellJobSnapshot, ShellJobStreamSnapshot,
+    ShellProcessArgv, JOB_INVENTORY_MAX_TERMINAL_JOBS, JOB_SNAPSHOT_STREAM_MAX_BYTES,
+    JOB_TERMINAL_RETENTION_SECS, PROCESS_TIMEOUT_MAX_SECS,
 };
-use webcodex_core::validation_evidence::CargoTestCountEvidenceStatus;
 
 const CLIENT_ID: &str = "oe";
 const INSTANCE_A: &str = "instance-reconcile-a";
@@ -40,15 +38,8 @@ fn reconciliation_capabilities() -> RunnerCapabilities {
         async_jobs: true,
         async_shell_jobs: true,
         structured_process_argv: true,
-        structured_script_payload: true,
         structured_execution_jobs: true,
-        structured_validation_argv: true,
-        structured_cargo_test_count_assertion: true,
-        structured_cargo_test_execution_policy: true,
-        structured_cargo_test_lib: true,
-        structured_cargo_check_packages: true,
         job_state_reconciliation: true,
-        coding_agent_runs: false,
         ..Default::default()
     }
 }
@@ -119,133 +110,6 @@ fn start_request(command: &str) -> JobStartRequest {
     })
 }
 
-fn validation_start_request(metadata: ShellJobValidationMetadata, purpose: &str) -> JobStartRequest {
-    JobStartRequest {
-        context: JobStartContext {
-            project_id: Some(RUNTIME_PROJECT_ID.to_string()),
-            session_id: Some(SESSION_ID.to_string()),
-            project_cwd: Some("/srv/demo".to_string()),
-            purpose: Some(purpose.to_string()),
-            shell: Some("direct_argv".to_string()),
-            visibility: ShellJobVisibility::Public,
-        },
-        ..execution_start_request(JobStartExecution::Validation {
-            plan: JobValidationPlan::Metadata(metadata), ssh_resource: None,
-        })
-    }
-}
-
-fn cargo_validation_metadata(
-    require_tests: Option<bool>,
-    no_run: Option<bool>,
-    minimum_tests: Option<u64>,
-) -> ShellJobValidationMetadata {
-    let step = ShellJobValidationStep {
-        name: "test".to_string(),
-        program: "cargo".to_string(),
-        args: vec!["test".to_string(), "focused".to_string()],
-        env: Vec::new(),
-    };
-    ShellJobValidationMetadata {
-            project_validation: None,
-            source_fence: None,
-            tool: "cargo_test".to_string(),
-            kind: "test".to_string(),
-            steps: vec![step],
-            effective_timeout_secs: 1800,
-            sync_wait_secs: 30,
-            adapter: "cargo_test".to_string(),
-            validation_target_id: Some("target:0123456789abcdef01234567".to_string()),
-            minimum_tests,
-            require_tests,
-            no_run,
-        }
-}
-
-
-
-fn go_project_validation_metadata() -> ShellJobValidationMetadata {
-    use webcodex_core::project_validation::{
-        ProjectValidationAction, ProjectValidationAdapter, ProjectValidationProvenance,
-        ProjectValidationRequest,
-    };
-
-    let step = ShellJobValidationStep {
-        name: "check".to_string(),
-        program: "go".to_string(),
-        args: vec!["vet".to_string(), "./...".to_string()],
-        env: Vec::new(),
-    };
-    ShellJobValidationMetadata {
-            project_validation: Some(ProjectValidationProvenance {
-                request: ProjectValidationRequest {
-                    project_id: "demo".into(),
-                    cwd: None,
-                    action: ProjectValidationAction::Check,
-                    adapter: ProjectValidationAdapter::Go,
-                    scope: None,
-                    dependency_policy: None,
-                    dependency_resolution_policy: None,
-                    test: None,
-                },
-                backend: "go".into(),
-                recipe_root: ".".into(),
-                root_digest: "a".repeat(64),
-                manifest_digest: "b".repeat(64),
-                invocation_digest: "c".repeat(64),
-            }),
-            source_fence: None,
-            tool: "project_validate".to_string(),
-            kind: "check".to_string(),
-            steps: vec![step],
-            effective_timeout_secs: 600,
-            sync_wait_secs: 1,
-            adapter: "go_vet".to_string(),
-            validation_target_id: Some("target:2123456789abcdef01234567".to_string()),
-            minimum_tests: None,
-            require_tests: None,
-            no_run: None,
-        }
-}
-
-fn cargo_lib_validation_metadata() -> ShellJobValidationMetadata {
-    let mut metadata = cargo_validation_metadata(None, None, None);
-    for step in &mut metadata.steps {
-        step.args.push("--lib".to_string());
-    }
-    metadata
-}
-
-fn multi_package_cargo_check_metadata() -> ShellJobValidationMetadata {
-    let step = ShellJobValidationStep {
-        name: "check".to_string(),
-        program: "cargo".to_string(),
-        args: vec![
-            "check".to_string(),
-            "--all-targets".to_string(),
-            "-p".to_string(),
-            "package-a".to_string(),
-            "-p".to_string(),
-            "package-b".to_string(),
-        ],
-        env: Vec::new(),
-    };
-    ShellJobValidationMetadata {
-            project_validation: None,
-            source_fence: None,
-            tool: "cargo_check".to_string(),
-            kind: "check".to_string(),
-            steps: vec![step],
-            effective_timeout_secs: 600,
-            sync_wait_secs: 1,
-            adapter: "cargo_check".to_string(),
-            validation_target_id: Some("target:1123456789abcdef01234567".to_string()),
-            minimum_tests: None,
-            require_tests: None,
-            no_run: None,
-        }
-}
-
 async fn start_and_take_over(
     registry: &RunnerRegistry,
     instance: &str,
@@ -264,7 +128,7 @@ async fn start_and_take_over(
     ..Default::default()
 },
     ..start_request("printf 'one\\ntwo\\n'; sleep 30")
-}, "tester".to_string(), None, None)
+}, "tester".to_string(), None)
         .await
         .unwrap();
     let request = registry
@@ -382,18 +246,15 @@ async fn terminal_protocol_violation_during_recovery_keeps_execution_terminal_au
     }
 
     // A same-instance sequenced update while recovering must carry an
-    // authoritative log snapshot. Deliberately attach validation progress to a
-    // non-validation Job so executor protocol validation terminalizes it.
+    // authoritative log snapshot. Deliberately attach a terminal command
+    // execution state to an active update so executor protocol validation
+    // terminalizes it.
     let mut invalid = update(INSTANCE_A, &job.job_id, 2, "running", None, false);
     invalid.log_snapshot = Some(ShellJobLogSnapshot {
         stdout: ShellJobStreamSnapshot::default(),
         stderr: ShellJobStreamSnapshot::default(),
     });
-    invalid.validation_progress = Some(ShellJobValidationProgress {
-        completed: 0,
-        current_step: None,
-        failed_step: None,
-    });
+    invalid.command_execution_state = Some(ShellCommandExecutionState::Completed);
     let failed = registry.update_job(invalid).await.unwrap();
     assert_eq!(failed.status, "failed");
     assert_eq!(failed.recovery_state.as_deref(), Some("recovering"));
@@ -431,501 +292,6 @@ async fn terminal_protocol_violation_during_recovery_keeps_execution_terminal_au
     let after_sweep = registry.get_job(&job.job_id).await.unwrap();
     assert_eq!(after_sweep.status, "failed");
     assert_eq!(after_sweep.recovery_state.as_deref(), Some("recovering"));
-}
-
-#[tokio::test]
-async fn validation_progress_accepts_sequence_only_heartbeats_and_coalesced_gaps() {
-    let registry = RunnerRegistry::default();
-    register(&registry, INSTANCE_A, empty_inventory()).await;
-    let steps = vec![
-        ShellJobValidationStep {
-            name: "format".to_string(),
-            program: "cargo".to_string(),
-            args: vec!["fmt".to_string(), "--".to_string(), "--check".to_string()],
-            env: Vec::new(),
-        },
-        ShellJobValidationStep {
-            name: "check".to_string(),
-            program: "cargo".to_string(),
-            args: vec!["check".to_string(), "--all-targets".to_string()],
-            env: Vec::new(),
-        },
-        ShellJobValidationStep {
-            name: "test".to_string(),
-            program: "cargo".to_string(),
-            args: vec!["test".to_string()],
-            env: Vec::new(),
-        },
-    ];
-    let job = registry
-        .start_job(JobStartRequest {
-    context: JobStartContext {
-    project_id: Some(RUNTIME_PROJECT_ID.to_string()),
-    session_id: Some(SESSION_ID.to_string()),
-    project_cwd: Some("/srv/demo".to_string()),
-    purpose: Some("validation".to_string()),
-    shell: Some("bash".to_string()),
-    ..Default::default()
-},
-    ..execution_start_request(JobStartExecution::Validation { plan: JobValidationPlan::Steps(steps), ssh_resource: None })
-}, "tester".to_string(), None, None)
-        .await
-        .unwrap();
-    let request = registry
-        .poll(RunnerPollRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("validation start request");
-    assert_eq!(request.kind, "start_validation_job");
-
-    let validation_update = |sequence: u64,
-                             status: &str,
-                             completed: usize,
-                             current_step: Option<&str>,
-                             finished: bool| {
-        let activity = current_step.map(|step| crate::runner_protocol::ShellJobActivity {
-            state: crate::runner_protocol::ShellJobActivityState::Working,
-            phase: match step {
-                "format" => crate::runner_protocol::ShellJobActivityPhase::ValidationFormat,
-                "check" => crate::runner_protocol::ShellJobActivityPhase::ValidationCheck,
-                "test" => crate::runner_protocol::ShellJobActivityPhase::ValidationTest,
-                other => panic!("unexpected validation step: {other}"),
-            },
-            source: crate::runner_protocol::ShellJobActivitySource::ValidationPlan,
-        });
-        RunnerJobUpdateRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-            job_id: job.job_id.clone(),
-            request_id: Some(request.request_id.clone()),
-            update_seq: Some(sequence),
-            status: status.to_string(),
-            stdout_chunk: None,
-            stderr_chunk: None,
-            log_snapshot: None,
-            exit_code: finished.then_some(0),
-            duration_ms: finished.then_some(2_000),
-            error: None,
-            command_execution_state: None,
-            validation_progress: Some(ShellJobValidationProgress {
-                completed,
-                current_step: current_step.map(str::to_string),
-                failed_step: None,
-            }),
-            test_count_evidence: None,
-            format_mutation: None,
-            build_artifacts: None,
-            activity,
-            finished,
-        }
-    };
-
-    registry
-        .update_job(validation_update(2, "running", 0, Some("format"), false))
-        .await
-        .unwrap();
-    let mut heartbeat = validation_update(3, "running", 0, Some("format"), false);
-    heartbeat.activity = None;
-    let heartbeat_view = registry.update_job(heartbeat).await.unwrap();
-    assert_eq!(heartbeat_view.status, "running");
-    assert_eq!(heartbeat_view.last_update_seq, Some(3));
-    assert_eq!(
-        heartbeat_view.validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 0,
-            current_step: Some("format".to_string()),
-            failed_step: None,
-        })
-    );
-
-    for update in [
-        validation_update(37, "running", 1, Some("check"), false),
-        validation_update(81, "running", 2, Some("test"), false),
-    ] {
-        registry.update_job(update).await.unwrap();
-    }
-    let before_stale = registry.get_job(&job.job_id).await.unwrap();
-    assert_eq!(before_stale.last_update_seq, Some(81));
-    assert_eq!(
-        before_stale.activity,
-        Some(crate::runner_protocol::ShellJobActivity {
-            state: crate::runner_protocol::ShellJobActivityState::Working,
-            phase: crate::runner_protocol::ShellJobActivityPhase::ValidationTest,
-            source: crate::runner_protocol::ShellJobActivitySource::ValidationPlan,
-        })
-    );
-
-    registry
-        .update_job(validation_update(37, "running", 1, Some("check"), false))
-        .await
-        .unwrap();
-    let after_stale = registry.get_job(&job.job_id).await.unwrap();
-    assert_eq!(after_stale.last_update_seq, Some(81));
-    assert_eq!(after_stale.activity, before_stale.activity);
-
-    registry
-        .update_job(validation_update(144, "completed", 3, None, true))
-        .await
-        .unwrap();
-
-    let completed = registry.get_job(&job.job_id).await.unwrap();
-    assert_eq!(completed.status, "completed");
-    assert_eq!(completed.exit_code, Some(0));
-    assert_eq!(completed.last_update_seq, Some(144));
-    assert_eq!(completed.activity, None);
-    assert_eq!(
-        completed.validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 3,
-            current_step: None,
-            failed_step: None,
-        })
-    );
-}
-
-#[tokio::test]
-async fn old_count_capable_runner_accepts_cargo_validation_without_explicit_execution_policy() {
-    let registry = RunnerRegistry::default();
-    let mut registration = register_request(INSTANCE_A, empty_inventory());
-    registration
-        .capabilities
-        .structured_cargo_test_execution_policy = false;
-    assert!(registration
-        .capabilities
-        .structured_cargo_test_count_assertion);
-    registry.register(registration).await.unwrap();
-
-    registry
-        .start_job(validation_start_request(cargo_validation_metadata(None, None, None), "test"), "tester".to_string(), None, None)
-        .await
-        .unwrap();
-    let request = registry
-        .poll(RunnerPollRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("compatible Cargo validation request");
-    assert_eq!(request.kind, "start_validation_job");
-}
-
-
-
-#[tokio::test]
-async fn go_project_validation_is_fenced_again_at_job_admission() {
-    for supported in [false, true] {
-        let registry = RunnerRegistry::default();
-        let mut registration = register_request(INSTANCE_A, empty_inventory());
-        registration.capabilities.project_validation_v1 = true;
-        registration.capabilities.project_go_single_module_v1 = supported;
-        registry.register(registration).await.unwrap();
-
-        let metadata = go_project_validation_metadata();
-        assert!(metadata.is_valid());
-        let result = registry
-            .start_job(validation_start_request(metadata, "validation"), "tester".to_string(), None, None)
-            .await;
-
-        if supported {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().starts_with("capability_unavailable:"), "{error}");
-            assert!(error.to_string().contains(&format!("Runner `{CLIENT_ID}`")), "{error}");
-            assert!(error.to_string().contains("project_go_single_module_v1"), "{error}");
-            assert!(error.to_string().contains("upgrade that Runner"), "{error}");
-            assert!(registry.list_jobs(Some(10)).await.is_empty());
-        }
-    }
-}
-
-#[tokio::test]
-async fn project_test_options_are_fenced_again_at_job_admission() {
-    use webcodex_core::project_validation::*;
-    for supported in [false, true] {
-        let registry = RunnerRegistry::default();
-        let mut registration = register_request(INSTANCE_A, empty_inventory());
-        registration.capabilities.project_validation_v1 = true;
-        registration.capabilities.project_validation_test_options_v1 = supported;
-        registry.register(registration).await.unwrap();
-        let mut metadata = cargo_validation_metadata(Some(true), None, Some(3));
-        let validation = &mut metadata;
-        validation.tool = "project_validate".into();
-        validation.project_validation = Some(ProjectValidationProvenance {
-            request:ProjectValidationRequest {project_id:"demo".into(),cwd:None,action:ProjectValidationAction::Test,
-                adapter:ProjectValidationAdapter::Rust,scope:None,dependency_policy:None,
-                dependency_resolution_policy: None,
-                test:Some(ProjectValidationTestOptions {filter:Some("focused".into()),min_tests:Some(3),require_tests:None})},
-            backend:"rust".into(),recipe_root:".".into(),root_digest:"a".repeat(64),manifest_digest:"b".repeat(64),invocation_digest:"c".repeat(64),
-        });
-        assert!(validation.is_valid());
-        let result = registry.start_job(validation_start_request(metadata, "test"), "tester".into(), None, None).await;
-        if supported { assert!(result.is_ok(), "{result:?}"); }
-        else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().starts_with("capability_unavailable:"), "{error}");
-            assert!(error.to_string().contains(&format!("Runner `{CLIENT_ID}`")), "{error}");
-            assert!(error.to_string().contains("project_validation_test_options_v1"), "{error}");
-            assert!(error.to_string().contains("upgrade that Runner"), "{error}");
-            assert!(registry.list_jobs(Some(10)).await.is_empty());
-        }
-    }
-}
-
-#[tokio::test]
-async fn old_count_capable_runner_fails_closed_on_explicit_cargo_execution_policy() {
-    for (label, require_tests, no_run, minimum_tests) in [
-        ("require-false", Some(false), None, None),
-        ("require-true", Some(true), None, Some(1)),
-        ("no-run", None, Some(true), None),
-    ] {
-        let registry = RunnerRegistry::default();
-        let mut registration = register_request(INSTANCE_A, empty_inventory());
-        registration
-            .capabilities
-            .structured_cargo_test_execution_policy = false;
-        assert!(registration
-            .capabilities
-            .structured_cargo_test_count_assertion);
-        registry.register(registration).await.unwrap();
-
-        let error = registry
-            .start_job(validation_start_request(cargo_validation_metadata(require_tests, no_run, minimum_tests), "test"), "tester".to_string(), None, None)
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("structured_cargo_test_execution_policy_unavailable"),
-            "case={label} error={error}"
-        );
-        assert!(registry.list_jobs(Some(100)).await.is_empty(), "case={label}");
-    }
-}
-
-#[tokio::test]
-async fn old_structured_runner_fails_closed_on_cargo_test_lib_selector() {
-    let registry = RunnerRegistry::default();
-    let mut registration = register_request(INSTANCE_A, empty_inventory());
-    registration.capabilities.structured_cargo_test_lib = false;
-    assert!(registration.capabilities.structured_validation_argv);
-    registry.register(registration).await.unwrap();
-
-    let error = registry
-        .start_job(validation_start_request(cargo_lib_validation_metadata(), "test"), "tester".to_string(), None, None)
-        .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("structured_cargo_test_lib_unavailable"),
-        "error={error}"
-    );
-    assert!(registry.list_jobs(Some(100)).await.is_empty());
-}
-
-#[tokio::test]
-async fn old_structured_runner_fails_closed_on_multi_package_cargo_check() {
-    let registry = RunnerRegistry::default();
-    let mut registration = register_request(INSTANCE_A, empty_inventory());
-    registration.capabilities.structured_cargo_check_packages = false;
-    assert!(registration.capabilities.structured_validation_argv);
-    registry.register(registration).await.unwrap();
-
-    let error = registry
-        .start_job(validation_start_request(multi_package_cargo_check_metadata(), "validation"), "tester".to_string(), None, None)
-        .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("structured_cargo_check_packages_unavailable"),
-        "error={error}"
-    );
-    assert!(registry.list_jobs(Some(100)).await.is_empty());
-}
-
-#[tokio::test]
-async fn cargo_execution_policy_survives_inventory_roundtrip_and_server_restart() {
-    let registry_a = RunnerRegistry::default();
-    register(&registry_a, INSTANCE_A, empty_inventory()).await;
-    let job = registry_a
-        .start_job(validation_start_request(cargo_validation_metadata(Some(false), None, None), "test"), "tester".to_string(), None, None)
-        .await
-        .unwrap();
-    let request = registry_a
-        .poll(RunnerPollRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("validation Job request");
-    let durable = request
-        .job_context
-        .as_ref()
-        .and_then(|context| context.validation.as_ref())
-        .expect("durable validation metadata");
-    assert_eq!(durable.require_tests, Some(false));
-    assert_eq!(durable.no_run, None);
-
-    let mut snapshot = snapshot_from_request(&job, &request, "running", 2, stream("", 1, false));
-    snapshot.validation_progress = Some(ShellJobValidationProgress {
-        completed: 0,
-        current_step: Some("test".to_string()),
-        failed_step: None,
-    });
-    let inventory: ShellJobInventory = serde_json::from_value(
-        serde_json::to_value(ShellJobInventory {
-            active_complete: true,
-            jobs: vec![snapshot],
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    let registry_b = RunnerRegistry::default();
-    register(&registry_b, INSTANCE_A, inventory).await;
-    let restored = registry_b.get_job(&job.job_id).await.unwrap();
-    let restored_validation = restored.validation.expect("restored validation metadata");
-    assert_eq!(restored_validation.require_tests, Some(false));
-    assert_eq!(restored_validation.no_run, None);
-    assert!(restored.recovered_after_server_restart);
-}
-
-#[tokio::test]
-async fn cargo_test_count_assertion_survives_inventory_roundtrip_and_server_restart() {
-    let registry_a = RunnerRegistry::default();
-    register(&registry_a, INSTANCE_A, empty_inventory()).await;
-    let step = ShellJobValidationStep {
-        name: "test".to_string(),
-        program: "cargo".to_string(),
-        args: vec!["test".to_string(), "focused".to_string()],
-        env: Vec::new(),
-    };
-    let target = "target:0123456789abcdef01234567";
-    let job = registry_a
-        .start_job(JobStartRequest {
-    context: JobStartContext {
-    project_id: Some(RUNTIME_PROJECT_ID.to_string()),
-    session_id: Some(SESSION_ID.to_string()),
-    project_cwd: Some("/srv/demo".to_string()),
-    purpose: Some("test".to_string()),
-    shell: Some("direct_argv".to_string()),
-    visibility: ShellJobVisibility::Public,
-    ..Default::default()
-},
-    ..execution_start_request(JobStartExecution::Validation { plan: JobValidationPlan::Metadata(ShellJobValidationMetadata {
-                    project_validation: None,
-                    source_fence: None,
-                    tool: "cargo_test".to_string(),
-                    kind: "test".to_string(),
-                    steps: vec![step],
-                    effective_timeout_secs: 1800,
-                    sync_wait_secs: 30,
-                    adapter: "cargo_test".to_string(),
-                    validation_target_id: Some(target.to_string()),
-                    minimum_tests: Some(6),
-                    require_tests: None,
-                    no_run: None,
-                }), ssh_resource: None })
-}, "tester".to_string(), None, None)
-        .await
-        .unwrap();
-    let request = registry_a
-        .poll(RunnerPollRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("validation Job request");
-    assert_eq!(request.kind, "start_validation_job");
-    assert_eq!(
-        request
-            .job_context
-            .as_ref()
-            .and_then(|context| context.validation.as_ref())
-            .and_then(|validation| validation.minimum_tests),
-        Some(6)
-    );
-
-    let mut snapshot = snapshot_from_request(
-        &job,
-        &request,
-        "completed",
-        2,
-        stream("retained tail after truncation\n", 42, true),
-    );
-    snapshot.validation_progress = Some(ShellJobValidationProgress {
-        completed: 1,
-        current_step: None,
-        failed_step: None,
-    });
-    snapshot.test_count_evidence = Some(ShellJobTestCountEvidence {
-            tests_passed: None,
-            tests_failed: None,
-        tests_detected: true,
-        tests_run_count: Some(6),
-        status: CargoTestCountEvidenceStatus::CompleteSummary,
-    });
-    let expected_evidence = snapshot.test_count_evidence.clone();
-    let inventory: ShellJobInventory = serde_json::from_value(
-        serde_json::to_value(ShellJobInventory {
-            active_complete: true,
-            jobs: vec![snapshot],
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    let registry_b = RunnerRegistry::default();
-    register(&registry_b, INSTANCE_A, inventory).await;
-    let restored = registry_b.get_job(&job.job_id).await.unwrap();
-    let restored_validation = restored.validation.expect("restored validation metadata");
-    assert_eq!(restored_validation.minimum_tests, Some(6));
-    assert_eq!(
-        restored_validation.validation_target_id.as_deref(),
-        Some(target)
-    );
-    assert_eq!(restored.status, "completed");
-    assert!(restored.stdout_log_truncated);
-    assert_eq!(restored.stdout_retained_from_line, Some(42));
-    assert_eq!(restored.test_count_evidence, expected_evidence);
-    assert!(restored.recovered_after_server_restart);
-}
-
-#[tokio::test]
-async fn reconciliation_rejects_cross_product_first_class_go_test_metadata() {
-    let registry = RunnerRegistry::default();
-    register(&registry, INSTANCE_A, empty_inventory()).await;
-    let (job, request) = start_and_take_over(&registry, INSTANCE_A).await;
-    let mut snapshot = snapshot_from_request(&job, &request, "running", 2, stream("", 1, false));
-    let cargo_step = ShellJobValidationStep {
-        name: "test".to_string(),
-        program: "cargo".to_string(),
-        args: vec!["test".to_string(), "tool_runtime".to_string()],
-        env: Vec::new(),
-    };
-    snapshot.context.purpose = Some("validation".to_string());
-    snapshot.context.validation_steps = vec!["test".to_string()];
-    snapshot.context.validation = Some(ShellJobValidationMetadata {
-        project_validation: None,
-        source_fence: None,
-        tool: "go_test".to_string(),
-        kind: "test".to_string(),
-        steps: vec![cargo_step],
-        effective_timeout_secs: 1800,
-        sync_wait_secs: 10,
-        adapter: "go_test".to_string(),
-        validation_target_id: None,
-        minimum_tests: None,
-        require_tests: None,
-        no_run: None,
-    });
-    let inventory = ShellJobInventory {
-        active_complete: true,
-        jobs: vec![snapshot],
-    };
-
-    let error = validate_job_inventory(CLIENT_ID, &[project_summary()], &inventory).unwrap_err();
-    assert!(error.contains("validation metadata is invalid"), "{error}");
 }
 
 #[tokio::test]
@@ -1006,7 +372,7 @@ async fn long_process_terminal_wait_horizon_covers_execution_recovery_and_retent
     validation_tool: None,
     assertion_name: None,
 } })
-}, "tester".to_string(), None, None)
+}, "tester".to_string(), None)
         .await
         .unwrap();
 
@@ -1034,7 +400,7 @@ async fn raw_shell_terminal_wait_horizon_covers_accepted_day_long_budget() {
     request.context.project_id = Some(RUNTIME_PROJECT_ID.to_string());
     request.context.project_cwd = Some(".".to_string());
     request.context.visibility = ShellJobVisibility::Public;
-    let job = registry.start_job(request, "tester".to_string(), None, None).await.unwrap();
+    let job = registry.start_job(request, "tester".to_string(), None).await.unwrap();
     let before = now_ts();
     let snapshot = registry
         .job_terminal_registration_snapshot_for_auth(None, &job.job_id)
@@ -1071,7 +437,7 @@ async fn structured_process_reconciliation_restores_active_and_terminal_evidence
     validation_tool: Some("cargo_test".to_string()),
     assertion_name: Some("restart process assertion".to_string()),
 } })
-}, "tester".to_string(), None, None)
+}, "tester".to_string(), None)
         .await
         .unwrap();
     let request = registry_a
@@ -1254,286 +620,6 @@ async fn structured_process_reconciliation_restores_active_and_terminal_evidence
 }
 
 #[tokio::test]
-async fn javascript_structured_job_start_requires_additive_runner_capability() {
-    let registry = RunnerRegistry::default();
-    register(&registry, INSTANCE_A, empty_inventory()).await;
-    let request = || JobStartRequest {
-    context: JobStartContext {
-    project_id: Some(RUNTIME_PROJECT_ID.to_string()),
-    session_id: Some(SESSION_ID.to_string()),
-    project_cwd: Some("/srv/demo".to_string()),
-    purpose: Some("operation".to_string()),
-    shell: Some("javascript".to_string()),
-    visibility: ShellJobVisibility::HiddenUntilHandoff,
-    ..Default::default()
-},
-    ..execution_start_request(JobStartExecution::Script { script: ShellScriptPayload {
-            language: ShellScriptLanguage::Javascript,
-            script: "await Promise.resolve();\n".to_string(),
-            args: Vec::new(),
-        }, stdin: None, correlation: JobValidationCorrelation {
-    validation_identity: None,
-    validation_tool: None,
-    assertion_name: None,
-} })
-};
-
-    let error = registry
-        .start_job(request(), "tester".to_string(), None, None)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("structured_script_javascript"), "{error}");
-
-    let mut upgraded = register_request(INSTANCE_A, empty_inventory());
-    upgraded.capabilities.structured_script_javascript = true;
-    registry.register(upgraded).await.unwrap();
-    let job = registry
-        .start_job(request(), "tester".to_string(), None, None)
-        .await
-        .unwrap();
-    let request = registry
-        .poll(RunnerPollRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("JavaScript script Job request");
-    assert_eq!(request.job_id.as_deref(), Some(job.job_id.as_str()));
-    assert_eq!(
-        request.script.as_ref().map(|script| script.language),
-        Some(ShellScriptLanguage::Javascript)
-    );
-}
-
-#[tokio::test]
-async fn typescript_structured_job_start_requires_additive_runner_capability() {
-    let registry = RunnerRegistry::default();
-    let mut old_style = register_request(INSTANCE_A, empty_inventory());
-    old_style.capabilities.structured_script_javascript = true;
-    old_style.capabilities.structured_script_typescript = false;
-    registry.register(old_style).await.unwrap();
-    let request = || JobStartRequest {
-    context: JobStartContext {
-    project_id: Some(RUNTIME_PROJECT_ID.to_string()),
-    session_id: Some(SESSION_ID.to_string()),
-    project_cwd: Some("/srv/demo".to_string()),
-    purpose: Some("operation".to_string()),
-    shell: Some("typescript".to_string()),
-    visibility: ShellJobVisibility::HiddenUntilHandoff,
-    ..Default::default()
-},
-    ..execution_start_request(JobStartExecution::Script { script: ShellScriptPayload {
-            language: ShellScriptLanguage::Typescript,
-            script: "const value: string = 'ok';\nvoid value;\n".to_string(),
-            args: Vec::new(),
-        }, stdin: None, correlation: JobValidationCorrelation {
-    validation_identity: None,
-    validation_tool: None,
-    assertion_name: None,
-} })
-};
-
-    let error = registry
-        .start_job(request(), "tester".to_string(), None, None)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("structured_script_typescript"), "{error}");
-
-    let mut upgraded = register_request(INSTANCE_A, empty_inventory());
-    upgraded.capabilities.structured_script_javascript = true;
-    upgraded.capabilities.structured_script_typescript = true;
-    registry.register(upgraded).await.unwrap();
-    let job = registry
-        .start_job(request(), "tester".to_string(), None, None)
-        .await
-        .unwrap();
-    let request = registry
-        .poll(RunnerPollRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("TypeScript script Job request");
-    assert_eq!(request.job_id.as_deref(), Some(job.job_id.as_str()));
-    assert_eq!(
-        request.script.as_ref().map(|script| script.language),
-        Some(ShellScriptLanguage::Typescript)
-    );
-}
-
-#[tokio::test]
-async fn python_script_job_requires_additive_runner_capability() {
-    let registry = RunnerRegistry::default();
-    let mut old_runner = register_request(INSTANCE_A, empty_inventory());
-    old_runner.capabilities.structured_script_payload = true;
-    old_runner.capabilities.structured_execution_jobs = true;
-    old_runner.capabilities.structured_script_python = false;
-    registry.register(old_runner).await.unwrap();
-    let request = || JobStartRequest {
-    context: JobStartContext {
-    project_id: Some(RUNTIME_PROJECT_ID.to_string()),
-    session_id: Some(SESSION_ID.to_string()),
-    project_cwd: Some("/srv/demo".to_string()),
-    purpose: Some("operation".to_string()),
-    shell: Some("python".to_string()),
-    visibility: ShellJobVisibility::HiddenUntilHandoff,
-    ..Default::default()
-},
-    ..execution_start_request(JobStartExecution::Script { script: ShellScriptPayload {
-            language: ShellScriptLanguage::Python,
-            script: "print('雪')\n".to_string(),
-            args: vec!["two words".to_string()],
-        }, stdin: None, correlation: JobValidationCorrelation {
-    validation_identity: None,
-    validation_tool: None,
-    assertion_name: None,
-} })
-};
-    let error = registry.start_job(request(), "tester".to_string(), None, None).await.unwrap_err();
-    assert!(error.to_string().contains("structured_script_python"), "{error}");
-    assert!(registry.poll(RunnerPollRequest {client_id: CLIENT_ID.to_string(), runner_instance_id: INSTANCE_A.to_string()}).await.unwrap().is_none());
-
-    let mut upgraded = register_request(INSTANCE_A, empty_inventory());
-    upgraded.capabilities.structured_script_python = true;
-    registry.register(upgraded).await.unwrap();
-    let job = registry.start_job(request(), "tester".to_string(), None, None).await.unwrap();
-    let request = registry.poll(RunnerPollRequest {client_id: CLIENT_ID.to_string(), runner_instance_id: INSTANCE_A.to_string()}).await.unwrap().unwrap();
-    assert_eq!(request.job_id.as_deref(), Some(job.job_id.as_str()));
-    assert_eq!(request.script.unwrap().language, ShellScriptLanguage::Python);
-}
-
-#[tokio::test]
-async fn terminal_structured_script_snapshot_is_recovered_with_safe_metadata_without_redispatch() {
-    let registry_a = RunnerRegistry::default();
-    register(&registry_a, INSTANCE_A, empty_inventory()).await;
-    let script_body = "printf 'retained script output\\n'\n".to_string();
-    let script_arg = "private structured script arg".to_string();
-    let script_stdin = "private structured script stdin".to_string();
-    let job = registry_a
-        .start_job(JobStartRequest {
-    context: JobStartContext {
-    project_id: Some(RUNTIME_PROJECT_ID.to_string()),
-    session_id: Some(SESSION_ID.to_string()),
-    project_cwd: Some("/srv/demo".to_string()),
-    purpose: Some("test".to_string()),
-    shell: Some("bash".to_string()),
-    visibility: ShellJobVisibility::HiddenUntilHandoff,
-    ..Default::default()
-},
-    ..execution_start_request(JobStartExecution::Script { script: ShellScriptPayload {
-                    language: ShellScriptLanguage::Bash,
-                    script: script_body.clone(),
-                    args: vec![script_arg.clone()],
-                }, stdin: Some(script_stdin.clone()), correlation: JobValidationCorrelation {
-    validation_identity: Some("assertion:fedcba9876543210fedcba98".to_string()),
-    validation_tool: None,
-    assertion_name: Some("restart script assertion".to_string()),
-} })
-}, "tester".to_string(), None, None)
-        .await
-        .unwrap();
-    let request = registry_a
-        .poll(RunnerPollRequest {
-            client_id: CLIENT_ID.to_string(),
-            runner_instance_id: INSTANCE_A.to_string(),
-        })
-        .await
-        .unwrap()
-        .expect("typed script Job request");
-    assert_eq!(request.kind, "start_script_job");
-    assert_eq!(request.command, "");
-    assert!(request.process.is_none());
-    assert!(request.script.is_some());
-
-    let mut terminal_snapshot = snapshot_from_request(
-        &job,
-        &request,
-        "completed",
-        2,
-        stream("retained script stdout\n", 17, true),
-    );
-    terminal_snapshot.stderr = stream("retained script stderr\n", 4, true);
-    terminal_snapshot.command_execution_state = Some(ShellCommandExecutionState::Completed);
-
-    let registry_b = RunnerRegistry::default();
-    register(
-        &registry_b,
-        INSTANCE_A,
-        ShellJobInventory {
-            active_complete: true,
-            jobs: vec![terminal_snapshot],
-        },
-    )
-    .await;
-
-    let recovered = registry_b.get_job(&job.job_id).await.unwrap();
-    assert_eq!(recovered.job_id, job.job_id);
-    assert_eq!(recovered.kind, "run_script");
-    assert_eq!(recovered.status, "completed");
-    assert_eq!(recovered.exit_code, Some(0));
-    assert_eq!(
-        recovered.command_execution_state,
-        Some(ShellCommandExecutionState::Completed)
-    );
-    assert_eq!(recovered.project_id.as_deref(), Some(RUNTIME_PROJECT_ID));
-    assert_eq!(recovered.session_id.as_deref(), Some(SESSION_ID));
-    assert_eq!(recovered.project_cwd.as_deref(), Some("/srv/demo"));
-    assert_eq!(recovered.cwd.as_deref(), Some("/srv/demo"));
-    assert_eq!(recovered.purpose.as_deref(), Some("test"));
-    assert_eq!(recovered.shell.as_deref(), Some("bash"));
-    assert_eq!(recovered.stdout_retained_from_line, Some(17));
-    assert_eq!(recovered.stderr_retained_from_line, Some(4));
-    assert!(recovered.stdout_log_truncated);
-    assert!(recovered.stderr_log_truncated);
-    let metadata = recovered
-        .structured_execution
-        .as_ref()
-        .expect("safe script metadata");
-    assert_eq!(metadata.execution_source, "run_script");
-    assert_eq!(metadata.language, Some(ShellScriptLanguage::Bash));
-    assert_eq!(metadata.script_bytes, Some(script_body.len()));
-    assert_eq!(metadata.arg_count, 1);
-    assert!(metadata.stdin_present);
-    assert_eq!(
-        metadata.validation_identity.as_deref(),
-        Some("assertion:fedcba9876543210fedcba98")
-    );
-    assert!(metadata.validation_tool.is_none());
-    assert_eq!(
-        metadata.assertion_name.as_deref(),
-        Some("restart script assertion")
-    );
-    assert!(recovered.recovered_after_server_restart);
-    let (_, stdout, stderr, _, _) = registry_b
-        .job_log(&job.job_id, None, None, None)
-        .await
-        .unwrap();
-    assert_eq!(stdout.as_deref(), Some("retained script stdout\n"));
-    assert_eq!(stderr.as_deref(), Some("retained script stderr\n"));
-    let durable = serde_json::to_string(&recovered).unwrap();
-    for raw in [&script_body, &script_arg, &script_stdin] {
-        assert!(
-            !durable.contains(raw),
-            "recovered durable state leaked raw structured script input"
-        );
-    }
-    assert_eq!(registry_b.list_jobs(Some(10)).await.len(), 1);
-    assert!(
-        registry_b
-            .poll(RunnerPollRequest {
-                client_id: CLIENT_ID.to_string(),
-                runner_instance_id: INSTANCE_A.to_string(),
-            })
-            .await
-            .unwrap()
-            .is_none(),
-        "fresh-registry terminal recovery must not enqueue typed script input"
-    );
-}
-
-#[tokio::test]
 async fn projected_hidden_structured_terminal_is_suppressed_only_by_same_server_history() {
     let registry = RunnerRegistry::default();
     register(&registry, INSTANCE_A, empty_inventory()).await;
@@ -1556,7 +642,7 @@ async fn projected_hidden_structured_terminal_is_suppressed_only_by_same_server_
     validation_tool: None,
     assertion_name: None,
 } })
-}, "tester".to_string(), None, None)
+}, "tester".to_string(), None)
         .await
         .unwrap();
     let request = registry
@@ -1741,7 +827,7 @@ async fn projected_hidden_raw_shell_terminal_does_not_resurrect_on_same_instance
     ..Default::default()
 },
     ..start_request("printf raw-shell")
-}, "tester".to_string(), None, None)
+}, "tester".to_string(), None)
         .await
         .unwrap();
     let request = registry
@@ -1839,7 +925,7 @@ async fn projected_hidden_terminal_removes_after_runner_instance_replacement() {
     ..Default::default()
 },
     ..start_request("printf projected-before-replacement")
-}, "tester".to_string(), None, None)
+}, "tester".to_string(), None)
         .await
         .unwrap();
     let request = registry
@@ -1945,20 +1031,13 @@ async fn terminal_observed_inventory_replay_is_idempotent() {
     let registry_a = RunnerRegistry::default();
     register(&registry_a, INSTANCE_A, empty_inventory()).await;
     let (job, request) = start_and_take_over(&registry_a, INSTANCE_A).await;
-    let mut snapshot = snapshot_from_request(
+    let snapshot = snapshot_from_request(
         &job,
         &request,
         "completed",
         7,
         stream("offline output\n", 4, true),
     );
-    snapshot.context.command_preview = "validation: check".to_string();
-    snapshot.context.validation_steps = vec!["check".to_string()];
-    snapshot.validation_progress = Some(ShellJobValidationProgress {
-        completed: 1,
-        current_step: None,
-        failed_step: None,
-    });
     let inventory = ShellJobInventory {
         active_complete: true,
         jobs: vec![snapshot],
@@ -1970,14 +1049,6 @@ async fn terminal_observed_inventory_replay_is_idempotent() {
     assert_eq!(first.status, "completed");
     assert_eq!(first.exit_code, Some(0));
     assert_eq!(first.duration_ms, Some(2_000));
-    assert_eq!(
-        first.validation_progress,
-        Some(ShellJobValidationProgress {
-            completed: 1,
-            current_step: None,
-            failed_step: None,
-        })
-    );
     assert_eq!(first.stdout_retained_from_line, Some(4));
     let first_reconciled_at = first.reconciled_at;
     let first_ended_at = first.ended_at;
@@ -2095,7 +1166,6 @@ async fn terminal_observed_future_inventory_ended_at_cannot_bypass_prune() {
         }),
     )
     .unwrap();
-    let (persistent_tx, _persistent_rx) = tokio::sync::oneshot::channel::<PersistentShellResult>();
     {
         let mut inner = registry_b.inner.lock().await;
         inner
@@ -2114,9 +1184,6 @@ async fn terminal_observed_future_inventory_ended_at_cannot_bypass_prune() {
                 dispatched: true,
             },
         );
-        inner
-            .persistent_waiters
-            .insert(original_request_id.clone(), persistent_tx);
         inner.pending_by_id.insert(
             control_request_id.clone(),
             PendingShellRequest {
@@ -2159,7 +1226,6 @@ async fn terminal_observed_future_inventory_ended_at_cannot_bypass_prune() {
     assert!(!inner.request_to_job.values().any(|id| id == &job.job_id));
     assert!(!inner.pending_by_id.contains_key(&original_request_id));
     assert!(!inner.pending_by_id.contains_key(&control_request_id));
-    assert!(!inner.persistent_waiters.contains_key(&original_request_id));
     assert!(inner.queues_by_runner.get(CLIENT_ID).is_none_or(|queue| {
         !queue.contains(&original_request_id) && !queue.contains(&control_request_id)
     }));
@@ -2632,7 +1698,7 @@ async fn job_reconciliation_instance_replacement_does_not_redispatch_server_queu
     let registry = RunnerRegistry::default();
     register(&registry, INSTANCE_A, empty_inventory()).await;
     let queued = registry
-        .start_job(start_request("echo must-not-run"), "tester".to_string(), None, None)
+        .start_job(start_request("echo must-not-run"), "tester".to_string(), None)
         .await
         .unwrap();
     assert_eq!(queued.status, "queued");
@@ -2841,127 +1907,6 @@ fn job_inventory_accepts_bash_login_shell_context() {
 }
 
 #[tokio::test]
-async fn job_inventory_recovers_python_script_without_changing_semantic_identity() {
-    let mut snapshot = standalone_snapshot("python-reconnect", "running");
-    snapshot.context.shell = Some("python".to_string());
-    snapshot.context.structured_execution = Some(
-        crate::runner_protocol::ShellJobStructuredExecutionMetadata {
-            execution_source: "run_script".to_string(),
-            language: Some(ShellScriptLanguage::Python),
-            script_bytes: Some(24),
-            arg_count: 0,
-            stdin_present: false,
-            validation_identity: None,
-            validation_tool: None,
-            assertion_name: None,
-        },
-    );
-    let inventory = ShellJobInventory {
-        active_complete: true,
-        jobs: vec![snapshot.clone()],
-    };
-    validate_job_inventory(CLIENT_ID, &[project_summary()], &inventory).unwrap();
-    // A fresh Server must accept the retained Python Job at registration,
-    // rather than kill an otherwise healthy Runner on reconnect.
-    register(&RunnerRegistry::default(), INSTANCE_A, inventory).await;
-    for shell in ["python3", "python.exe", "unknown"] {
-        snapshot.context.shell = Some(shell.to_string());
-        let error = validate_job_inventory(
-            CLIENT_ID,
-            &[project_summary()],
-            &ShellJobInventory {
-                active_complete: true,
-                jobs: vec![snapshot.clone()],
-            },
-        )
-        .unwrap_err();
-        assert!(error.contains("shell is invalid"), "{error}");
-    }
-}
-
-#[test]
-fn job_inventory_accepts_javascript_structured_script_context() {
-    let mut javascript = standalone_snapshot("javascript-running", "running");
-    javascript.context.shell = Some("javascript".to_string());
-    javascript.context.command_preview = "javascript script (24 bytes, 1 args)".to_string();
-    javascript.context.structured_execution = Some(
-        crate::runner_protocol::ShellJobStructuredExecutionMetadata {
-            execution_source: "run_script".to_string(),
-            language: Some(ShellScriptLanguage::Javascript),
-            script_bytes: Some(24),
-            arg_count: 1,
-            stdin_present: false,
-            validation_identity: None,
-            validation_tool: None,
-            assertion_name: None,
-        },
-    );
-    let inventory = ShellJobInventory {
-        active_complete: true,
-        jobs: vec![javascript.clone()],
-    };
-    validate_job_inventory(CLIENT_ID, &[project_summary()], &inventory).unwrap();
-
-    javascript.context.shell = Some("node".to_string());
-    let error = validate_job_inventory(
-        CLIENT_ID,
-        &[project_summary()],
-        &ShellJobInventory {
-            active_complete: true,
-            jobs: vec![javascript],
-        },
-    )
-    .unwrap_err();
-    assert!(error.contains("shell is invalid"), "{error}");
-}
-
-#[test]
-fn job_inventory_accepts_typescript_semantic_identity_and_rejects_runtime_identity() {
-    let snapshot = || {
-        let mut typescript = standalone_snapshot("typescript-running", "running");
-        typescript.context.shell = Some("typescript".to_string());
-        typescript.context.command_preview = "typescript script (24 bytes, 1 args)".to_string();
-        typescript.context.structured_execution = Some(
-            crate::runner_protocol::ShellJobStructuredExecutionMetadata {
-                execution_source: "run_script".to_string(),
-                language: Some(ShellScriptLanguage::Typescript),
-                script_bytes: Some(24),
-                arg_count: 1,
-                stdin_present: false,
-                validation_identity: None,
-                validation_tool: None,
-                assertion_name: None,
-            },
-        );
-        typescript
-    };
-    validate_job_inventory(
-        CLIENT_ID,
-        &[project_summary()],
-        &ShellJobInventory {
-            active_complete: true,
-            jobs: vec![snapshot()],
-        },
-    )
-    .unwrap();
-
-    for concrete_runtime in ["node", "tsx"] {
-        let mut invalid = snapshot();
-        invalid.context.shell = Some(concrete_runtime.to_string());
-        let error = validate_job_inventory(
-            CLIENT_ID,
-            &[project_summary()],
-            &ShellJobInventory {
-                active_complete: true,
-                jobs: vec![invalid],
-            },
-        )
-        .unwrap_err();
-        assert!(error.contains("shell is invalid"), "{error}");
-    }
-}
-
-#[tokio::test]
 async fn fresh_server_reconstructs_agent_queued_job_with_same_identity() {
     let registry = RunnerRegistry::default();
     let mut queued = standalone_snapshot("queued-across-server-restart", "agent_queued");
@@ -3112,24 +2057,6 @@ fn job_reconciliation_inventory_validation_is_bounded_and_atomic() {
     .unwrap_err()
     .contains("status"));
 
-    let mut incomplete_validation = standalone_snapshot("incomplete-validation", "completed");
-    incomplete_validation.context.validation_steps = vec!["check".to_string()];
-    incomplete_validation.validation_progress = Some(ShellJobValidationProgress {
-        completed: 0,
-        current_step: None,
-        failed_step: None,
-    });
-    assert!(validate_job_inventory(
-        CLIENT_ID,
-        &projects,
-        &ShellJobInventory {
-            active_complete: true,
-            jobs: vec![incomplete_validation],
-        },
-    )
-    .unwrap_err()
-    .contains("does not match status"));
-
     let mut oversized_stream = standalone_snapshot("oversized-stream", "running");
     oversized_stream.stdout = stream(&"x".repeat(JOB_SNAPSHOT_STREAM_MAX_BYTES + 1), 1, true);
     assert!(validate_job_inventory(
@@ -3258,7 +2185,7 @@ async fn job_reconciliation_malformed_inventory_does_not_mutate_registry() {
 
     register(&registry, INSTANCE_A, empty_inventory()).await;
     let queued = registry
-        .start_job(start_request("echo request-id-collision"), "tester".to_string(), None, None)
+        .start_job(start_request("echo request-id-collision"), "tester".to_string(), None)
         .await
         .unwrap();
     let queued_request_id = {
@@ -3335,7 +2262,7 @@ async fn job_reconciliation_absent_capability_keeps_immediate_lost_semantics() {
     request.job_inventory = None;
     registry.register(request).await.unwrap();
     let job = registry
-        .start_job(start_request("sleep 30"), "tester".to_string(), None, None)
+        .start_job(start_request("sleep 30"), "tester".to_string(), None)
         .await
         .unwrap();
     registry
@@ -3602,7 +2529,7 @@ async fn recovery_sweep_pass_cap_bounds_a_single_pass() {
     let mut job_ids = Vec::new();
     for _ in 0..count {
         let job = registry
-            .start_job(start_request("sleep 30"), "tester".to_string(), None, None)
+            .start_job(start_request("sleep 30"), "tester".to_string(), None)
             .await
             .unwrap();
         let request = registry
@@ -3868,259 +2795,3 @@ async fn sweep_only_transitions_expired_jobs_and_leaves_recent_recovering() {
 #[path = "job_receipts.rs"]
 mod job_receipts;
 
-#[tokio::test]
-async fn project_validation_python_pytest_capability_rechecked_at_job_admission() {
-    use webcodex_core::project_validation::*;
-    for supported in [false, true] {
-        let registry = RunnerRegistry::default();
-        let mut registration = register_request(INSTANCE_A, empty_inventory());
-        registration.capabilities.project_validation_v1 = true;
-        registration
-            .capabilities
-            .project_validation_python_pytest_v1 = supported;
-        registry.register(registration).await.unwrap();
-        let mut metadata = cargo_validation_metadata(Some(true), None, Some(1));
-        let validation = &mut metadata;
-        validation.tool = "project_validate".into();
-        validation.adapter = "python:pytest:test".into();
-        validation.steps = vec![ShellJobValidationStep {
-            name: "test".into(),
-            program: "python".into(),
-            args: ["-m", "pytest", "--color=no", "-rA"]
-                .map(str::to_string)
-                .to_vec(),
-            env: vec![],
-        }];
-        validation.project_validation = Some(ProjectValidationProvenance {
-            request: ProjectValidationRequest {
-                project_id: "demo".into(),
-                cwd: None,
-                action: ProjectValidationAction::Test,
-                adapter: ProjectValidationAdapter::Auto,
-                scope: None,
-                dependency_policy: None,
-                dependency_resolution_policy: None,
-                test: None,
-            },
-            backend: "python".into(),
-            recipe_root: ".".into(),
-            root_digest: "a".repeat(64),
-            manifest_digest: "b".repeat(64),
-            invocation_digest: "c".repeat(64),
-        });
-        assert!(validation.is_valid());
-
-        let result = registry
-            .start_job(validation_start_request(metadata, "test"), "tester".into(), None, None)
-            .await;
-        if supported {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().starts_with("capability_unavailable:"), "{error}");
-            assert!(error.to_string().contains(&format!("Runner `{CLIENT_ID}`")), "{error}");
-            assert!(error.to_string().contains("project_validation_python_pytest_v1"), "{error}");
-            assert!(error.to_string().contains("upgrade that Runner"), "{error}");
-            assert!(registry.list_jobs(Some(10)).await.is_empty());
-        }
-    }
-}
-
-#[tokio::test]
-async fn project_validation_ruff_admission_requires_ruff_capability_even_with_pytest() {
-    use webcodex_core::project_validation::*;
-    for action in [ProjectValidationAction::Check, ProjectValidationAction::FormatCheck] {
-        for supported in [false, true] {
-            let registry = RunnerRegistry::default();
-            let mut registration = register_request(INSTANCE_A, empty_inventory());
-            registration.capabilities.project_validation_v1 = true;
-            registration.capabilities.project_validation_python_pytest_v1 = !supported;
-            registration.capabilities.project_validation_python_ruff_v1 = supported;
-            registry.register(registration).await.unwrap();
-            let mut metadata = cargo_validation_metadata(None, None, None);
-            let validation = &mut metadata;
-            validation.tool = "project_validate".into();
-            validation.adapter = format!("python:ruff:{}", action.kind());
-            validation.kind = action.kind().into();
-            validation.steps = vec![ShellJobValidationStep::python_ruff(action.kind()).unwrap()];
-            validation.project_validation = Some(ProjectValidationProvenance {
-                request: ProjectValidationRequest { project_id: "demo".into(), cwd: None, action, adapter: ProjectValidationAdapter::Auto, scope: None, dependency_policy: None, dependency_resolution_policy: None, test: None },
-                backend: "python".into(), recipe_root: ".".into(), root_digest: "a".repeat(64), manifest_digest: "b".repeat(64), invocation_digest: "c".repeat(64),
-            });
-            assert!(validation.is_valid());
-
-            let result = registry.start_job(validation_start_request(metadata, "test"), "tester".into(), None, None).await;
-            if supported { assert!(result.is_ok(), "{result:?}"); }
-            else {
-                assert!(result.unwrap_err().to_string().contains("project_validation_python_ruff_v1"));
-                assert!(registry.list_jobs(Some(10)).await.is_empty());
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn project_validation_workspace_exclusion_capability_rechecked_at_admission() {
-    use webcodex_core::project_validation::*;
-    for supported in [false, true] {
-        let registry = RunnerRegistry::default();
-        let mut registration = register_request(INSTANCE_A, empty_inventory());
-        registration.capabilities.project_validation_v1 = true;
-        registration.capabilities.project_all_packages_v1 = true;
-        registration.capabilities.project_workspace_exclusions_v1 = supported;
-        registry.register(registration).await.unwrap();
-
-        let mut metadata = cargo_validation_metadata(None, None, None);
-        metadata.tool = "project_validate".into();
-        metadata.kind = "check".into();
-        metadata.adapter = "cargo_check".into();
-        metadata.steps = vec![ShellJobValidationStep {
-            name: "check".into(),
-            program: "cargo".into(),
-            args: ["check", "--all-targets", "--workspace", "--exclude", "alpha"]
-                .map(str::to_string)
-                .to_vec(),
-            env: vec![],
-        }];
-        metadata.project_validation = Some(ProjectValidationProvenance {
-            request: ProjectValidationRequest {
-                project_id: "demo".into(),
-                cwd: None,
-                action: ProjectValidationAction::Check,
-                adapter: ProjectValidationAdapter::Rust,
-                scope: Some(ProjectValidationScope {
-                    packages: vec![],
-                    all_packages: true,
-                    exclude_packages: vec!["alpha".into()],
-                }),
-                dependency_policy: None,
-                dependency_resolution_policy: None,
-                test: None,
-            },
-            backend: "rust".into(),
-            recipe_root: ".".into(),
-            root_digest: "a".repeat(64),
-            manifest_digest: "b".repeat(64),
-            invocation_digest: "c".repeat(64),
-        });
-        assert!(metadata.is_valid());
-
-        let result = registry
-            .start_job(
-                validation_start_request(metadata, "test"),
-                "tester".into(),
-                None,
-                None,
-            )
-            .await;
-        if supported {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().starts_with("capability_unavailable:"), "{error}");
-            assert!(error.to_string().contains("project_workspace_exclusions_v1"), "{error}");
-            assert!(registry.list_jobs(Some(10)).await.is_empty());
-        }
-    }
-}
-
-#[tokio::test]
-async fn project_validation_node_native_capability_rechecked_at_job_admission() {
-    use webcodex_core::project_validation::*;
-    for supported in [false, true] {
-        let registry = RunnerRegistry::default();
-        let mut registration = register_request(INSTANCE_A, empty_inventory());
-        registration.capabilities.project_validation_v1 = true;
-        registration.capabilities.project_validation_node_tap_v1 = supported;
-        registry.register(registration).await.unwrap();
-
-        let mut metadata = cargo_validation_metadata(Some(true), None, Some(1));
-        let validation = &mut metadata;
-        validation.tool = "project_validate".into();
-        validation.adapter = "node:tap:test".into();
-        validation.steps = vec![ShellJobValidationStep {
-            name: "test".into(),
-            program: "node".into(),
-            args: ["--test", "--test-reporter=tap"].map(str::to_string).to_vec(),
-            env: vec![],
-        }];
-        validation.project_validation = Some(ProjectValidationProvenance {
-            request: ProjectValidationRequest {
-                project_id: "demo".into(),
-                cwd: None,
-                action: ProjectValidationAction::Test,
-                adapter: ProjectValidationAdapter::Auto,
-                scope: None,
-                dependency_policy: None,
-                dependency_resolution_policy: None,
-                test: None,
-            },
-            backend: "node".into(),
-            recipe_root: ".".into(),
-            root_digest: "a".repeat(64),
-            manifest_digest: "b".repeat(64),
-            invocation_digest: "c".repeat(64),
-        });
-        assert!(validation.is_valid());
-
-        let result = registry
-            .start_job(validation_start_request(metadata, "test"), "tester".into(), None, None)
-            .await;
-        if supported {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().starts_with("capability_unavailable:"), "{error}");
-            assert!(error.to_string().contains("project_validation_node_tap_v1"), "{error}");
-            assert!(registry.list_jobs(Some(10)).await.is_empty());
-        }
-    }
-}
-
-#[tokio::test]
-async fn project_validation_node_json_capability_rechecked_at_job_admission() {
-    use webcodex_core::project_validation::*;
-    for (supported,framework) in [(false,"vitest"),(true,"vitest"),(false,"jest"),(true,"jest")] {
-        let registry = RunnerRegistry::default();
-        let mut registration = register_request(INSTANCE_A, empty_inventory());
-        registration.capabilities.project_validation_v1 = true;
-        registration.capabilities.project_validation_node_json_v1 = supported;
-        registry.register(registration).await.unwrap();
-
-        let mut metadata = cargo_validation_metadata(Some(true), None, Some(1));
-        let validation = &mut metadata;
-        validation.tool = "project_validate".into();
-        validation.adapter = format!("node:{framework}:test");
-        validation.steps = vec![ShellJobValidationStep::node_json_test(framework).unwrap()];
-        validation.project_validation = Some(ProjectValidationProvenance {
-            request: ProjectValidationRequest {
-                project_id: "demo".into(),
-                cwd: None,
-                action: ProjectValidationAction::Test,
-                adapter: ProjectValidationAdapter::Auto,
-                scope: None,
-                dependency_policy: None,
-                dependency_resolution_policy: None,
-                test: None,
-            },
-            backend: "node".into(),
-            recipe_root: ".".into(),
-            root_digest: "a".repeat(64),
-            manifest_digest: "b".repeat(64),
-            invocation_digest: "c".repeat(64),
-        });
-        assert!(validation.is_valid());
-
-        let result = registry
-            .start_job(validation_start_request(metadata, "test"), "tester".into(), None, None)
-            .await;
-        if supported {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().starts_with("capability_unavailable:"), "{error}");
-            assert!(error.to_string().contains("project_validation_node_json_v1"), "{error}");
-            assert!(registry.list_jobs(Some(10)).await.is_empty());
-        }
-    }
-}

@@ -3,9 +3,8 @@
 
 use super::registry::{CapturedProjection, ResultProjection};
 use super::{
-    sparsify_structured_validation_runtime_metadata,
-    sparsify_structured_validation_success_evidence, sparsify_terminal_shell_success,
-    sparsify_terminal_structured_execution_success, ToolCall, ToolResult, ValidationSuccessPolicy,
+    sparsify_structured_validation_runtime_metadata, sparsify_terminal_shell_success,
+    sparsify_terminal_structured_execution_success, ToolCall, ToolResult,
 };
 use serde_json::{json, Value};
 
@@ -74,37 +73,18 @@ pub(super) fn sparsify_started_job_output(output: &mut Value) {
 
 pub(super) struct ExecutionProjection {
     pub(super) tool_name: &'static str,
-    pub(super) validation_policy: ValidationSuccessPolicy,
     // A Session or an explicit setting may change execution semantics even
     // when the resolved output happens to look like an ordinary default.
     pub(super) default_execution_context: bool,
 }
 
 pub(super) fn capture(call: &ToolCall) -> Option<CapturedProjection> {
-    let validation_policy = match call {
-        ToolCall::CargoTest {
-            require_tests,
-            no_run,
-            min_tests,
-            ..
-        } => ValidationSuccessPolicy {
-            require_tests: *require_tests,
-            no_run: *no_run,
-            min_tests: *min_tests,
-        },
-        ToolCall::ProjectFormat { .. }
-        | ToolCall::ProjectBuild { .. }
-        | ToolCall::RunProcess { .. }
-        | ToolCall::RunDetachedProcess { .. }
-        | ToolCall::RunSkillResource { .. }
-        | ToolCall::RunScript { .. }
-        | ToolCall::RunShell { .. }
-        | ToolCall::CargoFmt { .. }
-        | ToolCall::CargoCheck { .. }
-        | ToolCall::ProjectValidate { .. }
-        | ToolCall::GoTest { .. } => ValidationSuccessPolicy::default(),
-        _ => return None,
-    };
+    if !matches!(
+        call,
+        ToolCall::RunProcess { .. } | ToolCall::RunShell { .. }
+    ) {
+        return None;
+    }
     let default_execution_context = match call {
         ToolCall::RunShell {
             session_id,
@@ -115,26 +95,17 @@ pub(super) fn capture(call: &ToolCall) -> Option<CapturedProjection> {
         } => session_id.is_none() && cwd.is_none() && shell.is_none() && !*login,
         ToolCall::RunProcess {
             session_id, cwd, ..
-        }
-        | ToolCall::RunScript {
-            session_id, cwd, ..
         } => session_id.is_none() && cwd.is_none(),
         _ => false,
     };
     Some(Box::new(ExecutionProjection {
         tool_name: call.tool_name(),
-        validation_policy,
         default_execution_context,
     }))
 }
 
 impl ResultProjection for ExecutionProjection {
     fn project(self: Box<Self>, result: &mut ToolResult) {
-        sparsify_structured_validation_success_evidence(
-            self.tool_name,
-            self.validation_policy,
-            result,
-        );
         let ordinary_terminal_success = if self.tool_name == "run_shell" {
             sparsify_terminal_shell_success(result)
         } else {

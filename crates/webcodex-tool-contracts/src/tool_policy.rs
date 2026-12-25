@@ -416,20 +416,7 @@ pub fn is_model_visible_tool_name(name: &str) -> bool {
 /// sidecar. Explicit Job lifecycle/control surfaces and the Window diagnostic
 /// remain self-describing and must not recursively consume the sidecar.
 pub fn runtime_tool_supports_passive_job_attention(name: &str) -> bool {
-    is_model_visible_tool_name(name)
-        && !matches!(
-            name,
-            "read_current_window_activity"
-                | "plugin_tool"
-                | "run_job"
-                | "run_detached_process"
-                | "observe_jobs"
-                | "list_jobs"
-                | "stop_job"
-                | "wait_for_job_readiness"
-                | "wait_for_job_terminal"
-                | "present_job_terminal_continuation"
-        )
+    is_model_visible_tool_name(name) && !matches!(name, "observe_jobs" | "list_jobs" | "stop_job")
 }
 
 #[cfg(any(test, feature = "root-test-support"))]

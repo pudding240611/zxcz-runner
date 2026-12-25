@@ -7,18 +7,12 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{oneshot, watch, Notify};
-use webcodex_core::coding_agent::{
-    CodingAgentProvider, CodingAgentResponse, CodingAgentRunInventory,
-};
-use webcodex_core::mcp_gateway::McpGatewayResponse;
-use webcodex_core::plugin::PluginGatewayResponse;
 pub(super) use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle as JobLifecycleState;
 use webcodex_core::runner_operation::RunnerOperation;
 use webcodex_core::runner_protocol::{
-    PersistentShellResult, RunnerBuildInfo, RunnerHostContext, RunnerPolicySummary,
-    RunnerProjectSummary, RunnerRequest, RunnerView, ShellCommandExecutionState, ShellJobActivity,
-    ShellJobCodexMetadata, ShellJobStructuredExecutionMetadata, ShellJobTestCountEvidence,
-    ShellJobValidationProgress, ShellProcessArgv, ShellProjectInventoryStatus, ShellRunResponse,
+    RunnerBuildInfo, RunnerHostContext, RunnerPolicySummary, RunnerProjectSummary, RunnerRequest,
+    RunnerView, ShellCommandExecutionState, ShellJobActivity, ShellJobCodexMetadata,
+    ShellJobStructuredExecutionMetadata, ShellProjectInventoryStatus, ShellRunResponse,
     JOB_INVENTORY_MAX_TERMINAL_JOBS, JOB_TERMINAL_RETENTION_SECS,
 };
 
@@ -67,10 +61,6 @@ pub(super) struct RunnerRecord {
     /// registration snapshot. It also owns the public wire projection, so the
     /// record has no second independently stored capability copy.
     pub(super) runner_features: RunnerFeatureSet,
-    /// None preserves legacy direct-session behavior; brokered persistent
-    /// Runners report current helper eligibility separately from support.
-    pub(super) computer_session_availability: Option<bool>,
-    pub(super) computer_control_epoch: Option<String>,
     pub(super) projects: Vec<RunnerProjectSummary>,
     /// Authoritative project snapshot plus bounded in-progress staging. A
     /// staging failure never changes liveness or partially publishes projects.
@@ -110,11 +100,6 @@ pub(super) struct RunnerRecord {
     /// safe operational metadata and remains unknown for older Runners.
     pub(super) job_concurrency_limit: Option<usize>,
     pub(super) job_capacity_generation: u64,
-    /// Sanitized startup-owned ACP providers for this exact Runner process.
-    pub(super) coding_agent_providers: Vec<CodingAgentProvider>,
-    /// Authoritative active/recent-terminal CodingAgentRun inventory from this
-    /// Runner. Bodies/events are deliberately absent from this durable projection.
-    pub(super) coding_agent_inventory: CodingAgentRunInventory,
     /// Same-Server evidence that a hidden structured terminal Job was already
     /// projected into its initiating tool result and deliberately discarded.
     /// This stays process-local and is preserved only across registrations by
@@ -140,9 +125,6 @@ pub struct RunnerSemanticView {
 impl RunnerSemanticView {
     pub fn supports(&self, feature: RunnerFeature) -> bool {
         self.runner_features.supports(feature)
-            && (!crate::capabilities::is_computer(feature)
-                || self.view.computer_session_availability.is_none()
-                || (self.view.computer_session_availability == Some(true) && self.view.connected))
     }
 
     #[cfg(any(test, feature = "root-test-support"))]
@@ -168,11 +150,6 @@ pub(super) struct ProjectedStructuredTerminalSuppression {
 impl RunnerRecord {
     pub(super) fn supports(&self, feature: RunnerFeature) -> bool {
         self.runner_features.supports(feature)
-            && (!crate::capabilities::is_computer(feature)
-                || self.computer_session_availability.is_none()
-                || (self.computer_session_availability == Some(true)
-                    && super::now_ts().saturating_sub(self.last_seen)
-                        <= super::RUNNER_ONLINE_WINDOW_SECS))
     }
 
     pub(super) fn prune_projected_structured_terminal_suppressions(&mut self, now: i64) {
@@ -246,19 +223,6 @@ pub(super) struct PendingShellRequest {
     pub(super) dispatched: bool,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct CodingAgentDispatchFence {
-    pub(super) runner_instance_id: String,
-    pub(super) provider_id: String,
-    pub(super) provider_instance_id: String,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PluginGatewayDispatchFence {
-    pub(super) runner_instance_id: String,
-    pub(super) provider: Option<(String, String)>,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ShellJobVisibility {
     #[default]
@@ -297,7 +261,6 @@ pub enum JobRecoveryReason {
     ServerRestartReconciliation,
     SameInstanceReconciliation,
     SameInstanceUpdateReconciliation,
-    DetachedInstanceTransfer,
 }
 
 impl JobRecoveryReason {
@@ -316,7 +279,6 @@ impl JobRecoveryReason {
             Self::ServerRestartReconciliation => "server_restart_reconciliation",
             Self::SameInstanceReconciliation => "same_instance_reconciliation",
             Self::SameInstanceUpdateReconciliation => "same_instance_update_reconciliation",
-            Self::DetachedInstanceTransfer => "detached_instance_transfer",
         }
     }
 
@@ -394,22 +356,6 @@ impl JobObservationState {
     }
 }
 
-/// Server-process-local exact intent retained only to prove same-key detached
-/// replays. It is never serialized into Runner protocol, durable state, audit,
-/// or Session evidence; restart reconstruction deliberately restores `None`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DetachedIdempotencyIntent {
-    pub(super) project_id: Option<String>,
-    pub(super) session_id: Option<String>,
-    pub(super) project_cwd: Option<String>,
-    pub(super) cwd: Option<String>,
-    pub(super) purpose: Option<String>,
-    pub(super) shell: Option<String>,
-    pub(super) process: ShellProcessArgv,
-    pub(super) stdin: Option<String>,
-    pub(super) timeout_secs: u64,
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct ShellJobRecord {
     pub(super) job_id: String,
@@ -427,16 +373,11 @@ pub(super) struct ShellJobRecord {
     pub(super) kind: String,
     pub(super) project_id: Option<String>,
     pub(super) session_id: Option<String>,
-    pub(super) ssh_resource: Option<String>,
     pub(super) cwd: Option<String>,
     pub(super) project_cwd: Option<String>,
     pub(super) purpose: Option<String>,
     pub(super) shell: Option<String>,
     pub(super) command_preview: String,
-    /// Exact detached replay intent is process-local only. Reconstructed Jobs
-    /// keep this `None`, forcing exact logical-Job recovery instead of guessing
-    /// that a resent body matches after Server restart.
-    pub(super) detached_idempotency_intent: Option<DetachedIdempotencyIntent>,
     pub(super) lifecycle: JobLifecycleState,
     pub(super) created_at: i64,
     pub(super) started_at: Option<i64>,
@@ -449,12 +390,6 @@ pub(super) struct ShellJobRecord {
     pub(super) command_execution_state: Option<ShellCommandExecutionState>,
     pub(super) structured_execution: Option<ShellJobStructuredExecutionMetadata>,
     pub(super) codex: Option<ShellJobCodexMetadata>,
-    pub(super) validation_steps: Vec<String>,
-    pub(super) validation: Option<webcodex_core::runner_protocol::ShellJobValidationMetadata>,
-    pub(super) validation_progress: Option<ShellJobValidationProgress>,
-    pub(super) test_count_evidence: Option<ShellJobTestCountEvidence>,
-    pub(super) format_mutation: Option<webcodex_core::project_format::ProjectFormatMutationReport>,
-    pub(super) build_artifacts: Option<Vec<webcodex_core::project_build::ProjectBuildArtifact>>,
     /// Last Runner-authoritative bounded activity for an active Job. Cleared on
     /// terminal/recovery transitions; never used as execution authority.
     pub(super) activity: Option<ShellJobActivity>,
@@ -509,22 +444,6 @@ pub(super) struct RunnerRegistryInner {
     pub(super) runtime_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(super) runners: HashMap<String, RunnerRecord>,
     pub(super) pending_by_id: HashMap<String, PendingShellRequest>,
-    /// Waiters for explicit persistent-shell lifecycle results. Kept separate
-    /// from synchronous `ShellRunResponse` waiters so PersistentShell never
-    /// enters the Job/run_shell model.
-    pub(super) persistent_waiters: HashMap<String, oneshot::Sender<PersistentShellResult>>,
-    /// Waiters for the closed MCP gateway response contract. They remain
-    /// separate from shell stdout/stderr so bridge calls cannot become a raw
-    /// result tunnel.
-    pub(super) mcp_gateway_waiters: HashMap<String, oneshot::Sender<McpGatewayResponse>>,
-    /// Independent typed native Plugin gateway result channels. Provider
-    /// identities stay internal and are fenced separately from MCP/ACP.
-    pub(super) plugin_gateway_waiters: HashMap<String, oneshot::Sender<PluginGatewayResponse>>,
-    pub(super) plugin_gateway_fences: HashMap<String, PluginGatewayDispatchFence>,
-    /// Waiters and exact process/provider dispatch fences for CodingAgentRun
-    /// operations. They are independent from shell/Job/MCP result channels.
-    pub(super) coding_agent_waiters: HashMap<String, oneshot::Sender<CodingAgentResponse>>,
-    pub(super) coding_agent_fences: HashMap<String, CodingAgentDispatchFence>,
     pub(super) queues_by_runner: HashMap<String, VecDeque<String>>,
     pub(super) jobs_by_id: crate::job_index::JobRecords,
     pub(super) request_to_job: HashMap<String, String>,

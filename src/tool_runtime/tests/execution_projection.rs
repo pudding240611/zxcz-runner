@@ -5,7 +5,6 @@ fn project(name: &'static str, result: &mut ToolResult) {
     registry::ResultProjection::project(
         Box::new(execution::ExecutionProjection {
             tool_name: name,
-            validation_policy: ValidationSuccessPolicy::default(),
             default_execution_context: false,
         }),
         result,
@@ -14,16 +13,7 @@ fn project(name: &'static str, result: &mut ToolResult) {
 
 #[test]
 fn late_execution_projection_preserves_existing_shapes_and_canonical_consumers() {
-    for name in [
-        "run_process",
-        "run_script",
-        "run_skill_resource",
-        "project_validate",
-        "cargo_fmt",
-        "cargo_check",
-        "cargo_test",
-        "go_test",
-    ] {
+    for name in ["run_process"] {
         let mut canonical =
             super::structured_execution_sparse_projection_tests::terminal_process_result(name);
         canonical.output["passed"] = json!(true);
@@ -85,16 +75,7 @@ fn late_execution_projection_preserves_existing_shapes_and_canonical_consumers()
 
 #[test]
 fn late_execution_projection_preserves_failure_uncertainty_and_pending_shapes() {
-    for name in [
-        "run_process",
-        "run_script",
-        "run_skill_resource",
-        "project_validate",
-        "cargo_fmt",
-        "cargo_check",
-        "cargo_test",
-        "go_test",
-    ] {
+    for name in ["run_process"] {
         for state in [
             "not_started",
             "outcome_unknown",
@@ -140,7 +121,7 @@ fn terminal_shell_result() -> ToolResult {
 }
 
 fn assert_shell_schema(result: &ToolResult) {
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(result).unwrap(),
         &crate::tool_runtime::registry::output_schema_for_tool("run_shell"),
     )
@@ -291,8 +272,7 @@ fn shell_sparse_schema_rejects_lifecycle_fragments() {
         let mut wire = serde_json::to_value(&result).unwrap();
         wire["output"][key] = value;
         assert!(
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&wire, &schema)
-                .is_err(),
+            crate::test_support::validate_schema_instance_for_test(&wire, &schema).is_err(),
             "{key}"
         );
     }
@@ -428,7 +408,7 @@ fn ordinary_shell_failure_omits_timing_but_keeps_outcome_and_schema() {
 #[test]
 fn started_job_projection_keeps_ownership_and_exact_recovery_without_sync_handoff() {
     let call =
-        ToolCall::from_tool_name("run_job", json!({"project":"p","command":"worker"})).unwrap();
+        ToolCall::from_tool_name("stop_job", json!({"project":"p","job_id":"job-exact"})).unwrap();
     assert!(
         execution::capture(&call).is_none(),
         "Job start must not use synchronous handoff projection"

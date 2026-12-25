@@ -237,25 +237,6 @@ fn valid_project_root_fingerprint(value: &str) -> bool {
 /// canonical PathBuf values for policy, registry, recovery, and identity checks;
 /// only the child-process argv gets the equivalent ordinary local-disk spelling.
 pub(super) fn managed_worktree_git_cli_path(path: &Path) -> String {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-
-        let mut components = path.components();
-        if let Some(Component::Prefix(prefix)) = components.next() {
-            if let Prefix::VerbatimDisk(drive) = prefix.kind() {
-                let mut rendered = PathBuf::from(format!("{}:\\", char::from(drive)));
-                for component in components {
-                    match component {
-                        Component::RootDir => {}
-                        Component::Normal(part) => rendered.push(part),
-                        _ => return path.to_string_lossy().into_owned(),
-                    }
-                }
-                return rendered.to_string_lossy().into_owned();
-            }
-        }
-    }
     path.to_string_lossy().into_owned()
 }
 

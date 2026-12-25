@@ -260,7 +260,6 @@ async fn operator_grant_http_rejects_nonadmin_before_reading_or_mutating_credent
         AuthKind::ApiToken,
         AuthKind::AgentToken,
         AuthKind::SharedKey,
-        AuthKind::OAuth2Token,
     ] {
         let mut auth = AuthContext::new(kind);
         auth.username = Some("alice".into());

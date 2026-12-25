@@ -1,16 +1,10 @@
 //! Durable handoff from a known legacy process owner to its selected native service manager.
 //! The journal contains paths and process identities, never credential contents.
 use crate::native::{canonical_server_url, same_project_path};
-#[cfg(windows)]
-use crate::service::ServiceCredential;
 use crate::service::{self, Component, Ownership, ServiceManager};
 use crate::storage::{
     atomic_private_write, ensure_private_directory, is_link, read_legacy_source, read_private,
     EnvironmentLock,
-};
-use crate::tunnel::{
-    import_embedded_tunnel_profile_under_lock, tunnel_profiles, tunnel_service_spec,
-    TunnelCredentials, TunnelHostMode, TunnelProxyUpdate,
 };
 use crate::{
     service_spec, EnvironmentMode, EnvironmentRecord, EnvironmentSetup, EnvironmentStore,
@@ -71,42 +65,6 @@ pub trait LegacyOwner {
     fn replaces_native_service(&self, _component: Component) -> bool {
         false
     }
-    /// Retrieve a saved credential transiently; never serialize it in a journal.
-    async fn tunnel_credentials(
-        &mut self,
-        _profile_id: &str,
-    ) -> SetupResultValue<TunnelCredentials> {
-        Err(diagnostic(
-            "legacy_tunnel_credentials",
-            "The original Tunnel credential source is unavailable",
-        ))
-    }
-    /// Effective HTTP(S) proxy URL for OpenAI Tunnel control-plane traffic, if configured.
-    fn tunnel_proxy(&self) -> Option<crate::Secret> {
-        None
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LegacyTunnelProfile {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    pub profile_id: String,
-    pub start: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_mode: Option<TunnelHostMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autostart: Option<bool>,
-}
-
-impl LegacyTunnelProfile {
-    pub fn effective_host_mode(&self) -> TunnelHostMode {
-        self.host_mode.unwrap_or(TunnelHostMode::Standalone)
-    }
-
-    pub fn effective_autostart(&self) -> bool {
-        self.autostart.unwrap_or(self.start)
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,8 +75,6 @@ pub struct LegacyImport {
     pub username: String,
     pub runner_client_id: Option<String>,
     pub projects: Vec<ProjectRecord>,
-    #[serde(default)]
-    pub tunnel_profiles: Vec<LegacyTunnelProfile>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,23 +120,8 @@ fn recovery_hint_for(code: &str) -> &'static str {
         | "legacy_component_conflict" => {
             "Check that the original Runner configuration and user credential match this Server, then check again."
         }
-        "legacy_tunnel_credentials" | "legacy_tunnel_profile" => {
-            "Check the saved ChatGPT Tunnel ID and API key in Connections, then check again."
-        }
-        "legacy_tunnel_owner" => {
-            "Check the running Tunnel connections in Connections, then check again."
-        }
-        "legacy_process_changed" | "legacy_owner_changed" => {
-            "The running Desktop processes or settings changed since the unfinished migration was recorded. Clear the unfinished record if no background services were installed, then check again."
-        }
-        "migration_conflict" => {
-            "Another unfinished migration record exists. Review Diagnostics or clear the unfinished record if no background services were installed."
-        }
         "project_user_required" => {
             "Run migration as the same local user account that owns the projects."
-        }
-        "tunnel_host_unsupported" => {
-            "Embedded Tunnel hosting requires user-session services on Windows; use user startup or standalone Tunnel services."
         }
         _ => "Inspect both owners and resume the saved migration only after their state is known",
     }
@@ -313,23 +254,6 @@ fn check_resettable_migration(
             return Ok(false);
         }
     }
-    let mut tunnel_ids = journal
-        .import
-        .tunnel_profiles
-        .iter()
-        .map(|profile| profile.profile_id.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    if let Ok(saved_tunnels) = tunnel_profiles(store) {
-        for profile in saved_tunnels {
-            tunnel_ids.insert(profile.profile_id);
-        }
-    }
-    for profile_id in tunnel_ids {
-        let spec = tunnel_service_spec(store, &record, &profile_id)?;
-        if inspect(&spec).map_err(service_diagnostic)?.ownership != Ownership::Absent {
-            return Ok(false);
-        }
-    }
     Ok(true)
 }
 
@@ -415,22 +339,6 @@ pub fn reset_failed_migration(store: &EnvironmentStore) -> SetupResultValue<()> 
     remove_staged_path(&store.root().join("migration.json"))
 }
 
-async fn validate_legacy_tunnel_credentials(
-    import: &LegacyImport,
-    owner: &mut impl LegacyOwner,
-) -> SetupResultValue<()> {
-    for profile in &import.tunnel_profiles {
-        let credentials = owner.tunnel_credentials(&profile.profile_id).await?;
-        crate::tunnel::validate_credentials(&credentials).map_err(|_| {
-            diagnostic(
-                "legacy_tunnel_credentials",
-                "Original Tunnel credentials are incomplete or invalid",
-            )
-        })?;
-    }
-    Ok(())
-}
-
 /// The caller provides a host owner adapter; setup, imported identities,
 /// system-service reconciliation and rollback ordering remain in this Core.
 pub async fn migrate_legacy_environment(
@@ -472,31 +380,11 @@ pub async fn migrate_legacy_environment(
             // BEFORE persisting migration.json so a validation failure never leaves
             // a stale Prepared journal behind.
             inspect_import(&request, &import)?;
-            validate_legacy_tunnel_credentials(&import, owner).await?;
             let captured = owner.inspect().await?;
             if captured.owner_id.is_empty() || captured.configuration_fingerprint.is_empty() {
                 return Err(diagnostic(
                     "legacy_owner_unknown",
                     "The legacy owner identity is incomplete",
-                ));
-            }
-            let mut active_tunnels = captured
-                .processes
-                .iter()
-                .filter_map(|process| process.kind.strip_prefix("tunnel:").map(str::to_owned))
-                .collect::<Vec<_>>();
-            active_tunnels.sort();
-            let mut requested_tunnels = import
-                .tunnel_profiles
-                .iter()
-                .filter(|profile| profile.start)
-                .map(|profile| profile.profile_id.clone())
-                .collect::<Vec<_>>();
-            requested_tunnels.sort();
-            if active_tunnels != requested_tunnels {
-                return Err(diagnostic(
-                    "legacy_tunnel_owner",
-                    "Active legacy Tunnel processes do not match the import list",
                 ));
             }
             let operation_id = uuid::Uuid::new_v4().to_string();
@@ -548,10 +436,8 @@ pub async fn migrate_legacy_environment(
     let observed = owner.inspect().await?;
     migration.verify_current_owner(&observed)?;
     if migration.phase == MigrationPhase::Prepared {
-        // Re-verify read-only checks for resumed Prepared journals and, on Windows
-        // system scope, reserve the disabled Runner service before cutover.
+        // Re-verify read-only checks for resumed Prepared journals before cutover.
         inspect_import(&migration.request, &migration.import)?;
-        validate_legacy_tunnel_credentials(&migration.import, owner).await?;
         preflight_new_owner(store, &migration, secrets, owner).await?;
         migration.phase = MigrationPhase::OldStopRequested;
         save(store, &migration)?;
@@ -623,13 +509,6 @@ pub async fn migrate_legacy_environment(
             restore_original(store, &mut migration, owner).await?;
             return Err(error);
         }
-        if let Err(error) = import_embedded_tunnels(store, &lock, &migration, owner).await {
-            migration.phase = MigrationPhase::Restoring;
-            migration.last_diagnostic = Some(error.clone());
-            save(store, &migration)?;
-            restore_original(store, &mut migration, owner).await?;
-            return Err(error);
-        }
         if let Err(error) = owner.verify_imported_data().await {
             migration.phase = MigrationPhase::Restoring;
             migration.last_diagnostic = Some(error.clone());
@@ -667,13 +546,6 @@ pub async fn migrate_legacy_environment(
             Ok(result) => {
                 migration.phase = MigrationPhase::NewVerified;
                 save(store, &migration)?;
-                if let Err(error) = finish_tunnels(store, &lock, &migration, owner).await {
-                    migration.phase = MigrationPhase::Restoring;
-                    migration.last_diagnostic = Some(error.clone());
-                    save(store, &migration)?;
-                    restore_original(store, &mut migration, owner).await?;
-                    return Err(error);
-                }
                 migration.phase = MigrationPhase::Committed;
                 save(store, &migration)?;
                 return Ok(result);
@@ -696,13 +568,6 @@ pub async fn migrate_legacy_environment(
                 "The new runtime no longer passes authenticated readiness",
             ));
         }
-        if let Err(error) = finish_tunnels(store, &lock, &migration, owner).await {
-            migration.phase = MigrationPhase::Restoring;
-            migration.last_diagnostic = Some(error.clone());
-            save(store, &migration)?;
-            restore_original(store, &mut migration, owner).await?;
-            return Err(error);
-        }
         migration.phase = MigrationPhase::Committed;
         save(store, &migration)?;
         return Ok(result);
@@ -711,77 +576,6 @@ pub async fn migrate_legacy_environment(
         "migration_state",
         "Migration has an unrecognized recovery state",
     ))
-}
-
-async fn import_embedded_tunnels(
-    store: &EnvironmentStore,
-    lock: &EnvironmentLock,
-    migration: &MigrationJournal,
-    owner: &mut impl LegacyOwner,
-) -> SetupResultValue<()> {
-    let proxy_update = match owner.tunnel_proxy() {
-        Some(proxy) => TunnelProxyUpdate::Explicit(proxy),
-        None => TunnelProxyUpdate::Direct,
-    };
-    for profile in &migration.import.tunnel_profiles {
-        if profile.effective_host_mode() != TunnelHostMode::Embedded {
-            continue;
-        }
-        let credentials = owner.tunnel_credentials(&profile.profile_id).await?;
-        import_embedded_tunnel_profile_under_lock(
-            store,
-            lock,
-            &profile.profile_id,
-            profile.name.as_deref(),
-            profile.effective_autostart(),
-            &credentials,
-            &proxy_update,
-        )?;
-    }
-    Ok(())
-}
-
-async fn finish_tunnels(
-    store: &EnvironmentStore,
-    lock: &EnvironmentLock,
-    migration: &MigrationJournal,
-    owner: &mut impl LegacyOwner,
-) -> SetupResultValue<()> {
-    let standalone = migration
-        .import
-        .tunnel_profiles
-        .iter()
-        .filter(|profile| profile.effective_host_mode() == TunnelHostMode::Standalone)
-        .collect::<Vec<_>>();
-    if standalone.is_empty() {
-        return Ok(());
-    }
-    let proxy_update = match owner.tunnel_proxy() {
-        Some(proxy) => TunnelProxyUpdate::Explicit(proxy),
-        None => TunnelProxyUpdate::Direct,
-    };
-    let native = NativeEnvironment::new()?;
-    for profile in standalone {
-        let credentials = owner.tunnel_credentials(&profile.profile_id).await?;
-        let status = native
-            .configure_tunnel_under_lock(
-                store,
-                lock,
-                &profile.profile_id,
-                profile.name.as_deref(),
-                Some(&credentials),
-                &proxy_update,
-                profile.start,
-            )
-            .await?;
-        if profile.start && (status.ownership != Ownership::Owned || status.running != Some(true)) {
-            return Err(diagnostic(
-                "tunnel_start_unconfirmed",
-                "The new Tunnel service did not confirm startup",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn preflight_new_owner_readonly(
@@ -826,20 +620,6 @@ fn preflight_new_owner_readonly(
             ServiceManager::preflight_replacing(&spec).map_err(service_diagnostic)?;
         }
     }
-    for profile in &import.tunnel_profiles {
-        let spec = tunnel_service_spec(store, &record, &profile.profile_id)?;
-        if profile.effective_host_mode() == TunnelHostMode::Embedded {
-            let status = ServiceManager::inspect_for_control(&spec).map_err(service_diagnostic)?;
-            if status.ownership != Ownership::Absent {
-                return Err(diagnostic(
-                    "tunnel_owner_conflict",
-                    "A standalone Tunnel service already exists for an imported profile",
-                ));
-            }
-        } else {
-            ServiceManager::preflight(&spec).map_err(service_diagnostic)?;
-        }
-    }
     Ok(())
 }
 
@@ -857,31 +637,6 @@ async fn preflight_new_owner(
         owner.replaces_native_service(Component::Server),
         owner.replaces_native_service(Component::Runner),
     )?;
-    #[cfg(windows)]
-    if migration.request.local_runner() && migration.request.service_scope.is_system() {
-        let record = EnvironmentRecord {
-            schema_version: ENVIRONMENT_SCHEMA,
-            environment_id: migration.operation_id.clone(),
-            request: migration.request.clone(),
-            username: Some(migration.import.username.clone()),
-            runner_client_id: migration.import.runner_client_id.clone(),
-            projects: migration.import.projects.clone(),
-            configured: false,
-        };
-        let credential = secrets
-            .service_password
-            .as_ref()
-            .map(|secret| ServiceCredential::from_password(secret.expose()));
-        crate::privilege::service_operation(
-            store,
-            &record,
-            Component::Runner,
-            ServiceOperation::PrepareRunner,
-            credential.as_ref(),
-        )
-        .await?;
-    }
-    #[cfg(not(windows))]
     let _ = secrets;
     Ok(())
 }
@@ -906,10 +661,6 @@ async fn restore_original(
             projects: migration.import.projects.clone(),
             configured: false,
         });
-    for profile in migration.import.tunnel_profiles.clone() {
-        let spec = tunnel_service_spec(store, &record, &profile.profile_id)?;
-        stop_and_remove_new_service(store, migration, &record, spec, Component::Tunnel).await?;
-    }
     for component in [Component::Runner, Component::Server] {
         if (component == Component::Runner && !record.request.local_runner())
             || (component == Component::Server && !record.request.local_server())
@@ -1084,63 +835,6 @@ fn validate_import(request: &SetupRequest, import: &LegacyImport) -> SetupResult
         return Err(diagnostic(
             "legacy_project_identity",
             "The selected project is not registered under the original Runner",
-        ));
-    }
-    if !request.local_server() && !import.tunnel_profiles.is_empty() {
-        return Err(diagnostic(
-            "legacy_tunnel_owner",
-            "A Runner-only machine cannot import Server Tunnel profiles",
-        ));
-    }
-    if cfg!(windows)
-        && request.service_scope.is_system()
-        && import
-            .tunnel_profiles
-            .iter()
-            .any(|profile| profile.effective_host_mode() == TunnelHostMode::Embedded)
-    {
-        return Err(diagnostic(
-            "tunnel_host_unsupported",
-            "Embedded Tunnel setup currently requires a user-owned Server on Windows",
-        ));
-    }
-    if import
-        .tunnel_profiles
-        .iter()
-        .filter(|profile| profile.effective_host_mode() == TunnelHostMode::Embedded)
-        .count()
-        > 16
-    {
-        return Err(diagnostic(
-            "tunnel_profile_capacity",
-            "At most 16 Server-owned Tunnel profiles are supported",
-        ));
-    }
-    for profile in &import.tunnel_profiles {
-        if let Some(name) = &profile.name {
-            crate::tunnel::validate_name(name)?;
-        }
-    }
-    if import.tunnel_profiles.iter().any(|profile| {
-        profile.profile_id.is_empty()
-            || profile.profile_id.len() > 64
-            || !profile
-                .profile_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    }) || import
-        .tunnel_profiles
-        .iter()
-        .enumerate()
-        .any(|(index, profile)| {
-            import.tunnel_profiles[..index]
-                .iter()
-                .any(|previous| previous.profile_id == profile.profile_id)
-        })
-    {
-        return Err(diagnostic(
-            "legacy_tunnel_profile",
-            "Original Tunnel profile identifiers are invalid or duplicated",
         ));
     }
     Ok(())
@@ -1534,18 +1228,6 @@ fn copy_data_tree(source: &Path, target: &Path) -> SetupResultValue<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn legacy_tunnel_receipts_retain_the_original_wire_format_without_a_name() {
-        let original = serde_json::json!({"profile_id": "primary", "start": true});
-        let mut profile: LegacyTunnelProfile = serde_json::from_value(original.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&profile).unwrap(), original);
-        profile.name = Some("ChatGPT Personal".into());
-        let encoded = serde_json::to_vec(&profile).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<LegacyTunnelProfile>(&encoded).unwrap(),
-            profile
-        );
-    }
 
     #[test]
     fn rejects_changed_owner_generation_and_unknown_process() {
@@ -1615,7 +1297,6 @@ mod tests {
                     username: "owner".into(),
                     runner_client_id: Some("runner".into()),
                     projects: vec![],
-                    tunnel_profiles: vec![],
                 },
                 captured: LegacyOwnerSnapshot {
                     owner_id: "desktop".into(),
@@ -1732,7 +1413,6 @@ mod tests {
                     id: "existing-project".into(),
                     path: project.clone(),
                 }],
-                tunnel_profiles: vec![],
             },
             captured: LegacyOwnerSnapshot {
                 owner_id: "desktop".into(),
@@ -1877,7 +1557,6 @@ mod tests {
                 id: "existing-project".into(),
                 path: canonical_project,
             }],
-            tunnel_profiles: vec![],
         };
         inspect_legacy_import(&request, &import).unwrap();
 
@@ -1957,7 +1636,6 @@ mod tests {
             username: "alice".into(),
             runner_client_id: None,
             projects: vec![],
-            tunnel_profiles: vec![],
         };
         let mut owner = NoopOwner;
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -2005,7 +1683,6 @@ mod tests {
                 username: "alice".into(),
                 runner_client_id: None,
                 projects: vec![],
-                tunnel_profiles: vec![],
             },
             captured: LegacyOwnerSnapshot {
                 owner_id: "desktop".into(),

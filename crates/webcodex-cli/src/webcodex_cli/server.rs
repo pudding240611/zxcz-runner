@@ -5,8 +5,7 @@ use webcodex::SERVER_SYSTEMD_TIMEOUT_STOP_SECS;
 use webcodex_admin::ServerHttpOptions;
 
 use crate::{
-    ServerInitOptions, ServerInstallServiceOptions, ServerTunnelOptions, ServiceActionKind,
-    ServiceActionOptions,
+    ServerInitOptions, ServerInstallServiceOptions, ServiceActionKind, ServiceActionOptions,
 };
 
 use super::{
@@ -31,67 +30,7 @@ pub(crate) struct ServerStatusOptions {
     pub(crate) json: bool,
 }
 
-pub(crate) async fn run_server_tunnel(opts: ServerTunnelOptions) -> Result<(), String> {
-    run_server_tunnel_with_stop(opts, std::future::pending()).await
-}
-
-pub(crate) async fn run_server_tunnel_with_stop(
-    opts: ServerTunnelOptions,
-    stop: impl std::future::Future<Output = ()>,
-) -> Result<(), String> {
-    if let Some(runtime_binding) = opts.runtime_binding {
-        let profile =
-            webcodex_environment::load_cloudflare_tunnel_materialization(&runtime_binding)
-                .map_err(|error| error.to_string())?;
-        if !opts.provider.matches(&profile.provider) {
-            return Err(
-                "The requested Tunnel provider does not match its private runtime binding".into(),
-            );
-        }
-        return webcodex::run_cloudflare_tunnel_with_stop(
-            runtime_binding,
-            opts.stop_on_stdin_eof,
-            stop,
-        )
-        .await;
-    }
-    webcodex::load_service_environment_file(&opts.env_file)?;
-    let local_server_url = derive_regular_tunnel_server_url(&opts.env_file)?;
-    let bootstrap_token = derive_regular_tunnel_bootstrap_token(&opts.env_file)?;
-    let runtime_parent = opts
-        .env_file
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    webcodex::run_regular_server_tunnel_with_stop(
-        webcodex::RegularServerTunnelOptions {
-            local_server_url,
-            bootstrap_token,
-            runtime_parent,
-            stop_on_stdin_eof: opts.stop_on_stdin_eof,
-        },
-        stop,
-    )
-    .await
-}
-
-pub(crate) fn derive_regular_tunnel_bootstrap_token(env_file: &Path) -> Result<String, String> {
-    let value = match std::env::var("WEBCODEX_TOKEN") {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => read_env_file_value(env_file, "WEBCODEX_TOKEN")?,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err("WEBCODEX_TOKEN is not valid UTF-8".to_string())
-        }
-    };
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            "regular Server Tunnel requires the effective local Server WEBCODEX_TOKEN".to_string()
-        })
-}
-
-pub(crate) fn derive_regular_tunnel_server_url(env_file: &Path) -> Result<String, String> {
+pub(crate) fn derive_local_server_url(env_file: &Path) -> Result<String, String> {
     if !env_file.is_file() {
         return Err(format!("env file {} does not exist", env_file.display()));
     }
@@ -112,7 +51,7 @@ pub(crate) fn derive_regular_tunnel_server_url(env_file: &Path) -> Result<String
         });
     }
     if !addr.ip().is_loopback() {
-        return Err("server tunnel requires a loopback WEBCODEX_ADDR".to_string());
+        return Err("local Server requires a loopback WEBCODEX_ADDR".to_string());
     }
     Ok(format!("http://{addr}"))
 }

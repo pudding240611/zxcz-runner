@@ -152,11 +152,6 @@ async fn bounded_project_discovery_pages_all_107_matches_after_filtering() {
     assert_eq!(beyond.output["matched_count"], 211);
     assert_eq!(beyond.output["next_offset"], serde_json::Value::Null);
     assert_eq!(beyond.output["truncated"], false);
-    let console = runtime
-        .query_projects_for_runtime_console(None, None, None, None, 211)
-        .await
-        .unwrap();
-    assert_eq!(console.projects.len(), 211);
 }
 
 #[tokio::test]

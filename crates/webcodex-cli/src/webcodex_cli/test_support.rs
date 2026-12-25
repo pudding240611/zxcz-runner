@@ -77,10 +77,7 @@ impl Drop for EnvGuard {
 /// Canonical `/tmp` becomes `/private/tmp` on macOS and stays outside those
 /// policies. Windows keeps its canonical ambient temp directory.
 pub(crate) fn canonical_test_tempdir() -> tempfile::TempDir {
-    #[cfg(unix)]
     let root = std::path::PathBuf::from("/tmp");
-    #[cfg(windows)]
-    let root = std::env::temp_dir();
     let root = root
         .canonicalize()
         .expect("canonicalize CLI test temp root");

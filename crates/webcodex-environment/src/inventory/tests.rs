@@ -269,37 +269,14 @@ fn revision_changes_with_projected_configuration_but_not_time() {
 }
 
 #[test]
-fn secret_like_path_values_are_suppressed_and_profile_inventory_is_bounded() {
+fn secret_like_path_values_are_suppressed_and_inventory_is_bounded() {
     let (temp, _) = fixture(true, false);
     let root = temp.path().join("environment");
     private_file(
         &root.join("server/webcodex.env"),
         b"WEBCODEX_DATA=/tmp/wc_pat_PRIVATE_CANARY\n",
     );
-    let profiles: Vec<_> = (0..100)
-        .map(|i| crate::TunnelRecord {
-            oauth_dynamic_registration_enabled: false,
-            configuration_id: None,
-            provider: crate::TunnelProvider::Openai,
-            profile_id: format!("profile{i}"),
-            name: format!("Profile {i}"),
-            host_mode: crate::TunnelHostMode::Standalone,
-            autostart: true,
-            revision: 1,
-            runtime_revision: 1,
-            installed: true,
-            started: false,
-        })
-        .collect();
-    private_file(
-        &root.join("tunnel.json"),
-        &serde_json::to_vec(&profiles).unwrap(),
-    );
     let inventory = inspect_environment_paths(&root, None);
-    assert!(inventory
-        .issues
-        .iter()
-        .any(|i| i.code == "tunnel_profiles_truncated"));
     assert!(inventory.entries.len() <= MAX_INVENTORY_ENTRIES);
     assert!(!serde_json::to_string(&inventory)
         .unwrap()

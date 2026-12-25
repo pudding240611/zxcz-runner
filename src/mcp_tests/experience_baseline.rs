@@ -2,7 +2,7 @@
 //! Counts are declared calls and UTF-8/JSON bytes, never tokens or latency.
 use super::*;
 use crate::mcp::request_policy::McpSurface;
-use crate::tool_runtime::startup_brief::validate_schema_instance_for_test;
+use crate::test_support::validate_schema_instance_for_test;
 
 struct Step {
     tool: &'static str,
@@ -85,18 +85,18 @@ fn scenarios() -> Vec<(&'static str, Vec<Step>)> {
             "unfamiliar_repository",
             vec![
                 step(
-                    "list_project_tracked_files",
-                    json!({"project":project,"query":"sum","limit":4}),
+                    "list_project_files",
+                    json!({"project":project,"limit":4}),
                     true,
-                    json!({"entries":[{"path":"src/sum.rs","kind":"file"}],"returned":1,"total_files":1,"total_entries":1,"depth":null,"depth_auto":false,"truncated":false,"next_offset":null,"list_truncated":false,"source":"git_index"}),
+                    json!({"entries":[{"path":"src/sum.rs","kind":"file"}],"returned":1,"total_entries":1,"offset":0,"truncated":false,"next_offset":null}),
                     &["src/sum.rs"],
                 ),
                 step(
-                    "search_file_context",
-                    json!({"project":project,"queries":[{"pattern":"fn sum","pattern_mode":"literal"}],"max_reads":1}),
+                    "search_project_texts",
+                    json!({"project":project,"queries":[{"pattern":"fn sum","pattern_mode":"literal"}]}),
                     true,
-                    json!({"search":{"items":[{"index":0,"output":{"matches":[{"path":"src/sum.rs","line":1,"preview":"fn sum() {}"}]}}]},"reads":{"items":[{"index":0,"path":"src/sum.rs","output":{"text":"fn sum() {}","read_revision":9}}]}}),
-                    &["src/sum.rs", "fn sum()", "read_revision", "9"],
+                    json!({"items":[{"index":0,"output":{"matches":[{"path":"src/sum.rs","line":1,"preview":"fn sum() {}"}]}}]}),
+                    &["src/sum.rs", "fn sum()"],
                 ),
             ],
         ),
@@ -104,13 +104,6 @@ fn scenarios() -> Vec<(&'static str, Vec<Step>)> {
             "long_job_success",
             vec![
                 pending(),
-                step(
-                    "wait_for_job_readiness",
-                    json!({"job_ids":["wc_job_fixture"],"mode":"all","wait_secs":45}),
-                    true,
-                    json!({"wait_state":"ready","ready":[{"job_id":"wc_job_fixture","status":"completed","outcome":"succeeded"}],"pending_job_ids":[]}),
-                    &["ready", "wc_job_fixture", "completed"],
-                ),
                 step(
                     "observe_jobs",
                     continuation["arguments"].clone(),
@@ -174,30 +167,24 @@ fn scenarios() -> Vec<(&'static str, Vec<Step>)> {
             vec![
                 step(
                     "read_tool_manifest",
-                    json!({"query":"run_script","limit":1}),
+                    json!({"query":"apply_patch","limit":1}),
                     true,
-                    json!({"tools":[{"name":"run_script","description":"Execute typed script data.","route":{"mode":"gateway","via":"call_runtime_tool"}}]}),
-                    &["run_script"],
+                    json!({"tools":[{"name":"apply_patch","description":"Apply a unified patch.","route":{"mode":"gateway","via":"call_runtime_tool"}}]}),
+                    &["apply_patch"],
                 ),
                 step(
                     "read_tool_manifest",
-                    json!({"tool_name":"run_script"}),
+                    json!({"tool_name":"apply_patch"}),
                     true,
-                    json!({"name":"run_script","input_schema":webcodex_tool_contracts::input_schema_for_tool("run_script"),"route":{"primary":{"mode":"gateway","tool":"call_runtime_tool","target":"run_script"}}}),
-                    &[
-                        "run_script",
-                        "input_schema",
-                        "language",
-                        "script",
-                        "required",
-                    ],
+                    json!({"name":"apply_patch","input_schema":webcodex_tool_contracts::input_schema_for_tool("apply_patch"),"route":{"primary":{"mode":"gateway","tool":"call_runtime_tool","target":"apply_patch"}}}),
+                    &["apply_patch", "input_schema", "patch", "required"],
                 ),
                 step(
-                    "run_script",
-                    json!({"project":project,"language":"python","script":"print('ready')"}),
+                    "apply_patch",
+                    json!({"project":project,"patch":"*** Begin Patch\n*** End Patch","dry_run":true}),
                     true,
-                    json!({"stdout_tail":"ready"}),
-                    &["ready"],
+                    json!({"changed":false}),
+                    &["false"],
                 ),
             ],
         ),
@@ -327,7 +314,7 @@ async fn tool_experience_exact_discovery_constructs_callable_arguments() {
         let mut response = request
             .json(&json!({
                 "jsonrpc":"2.0","id":501,"method":"tools/call",
-                "params":{"name":"read_tool_manifest","arguments":{"tool_name":"run_script"}}
+                "params":{"name":"read_tool_manifest","arguments":{"tool_name":"apply_patch"}}
             }))
             .send(&service)
             .await;
@@ -344,9 +331,8 @@ async fn tool_experience_exact_discovery_constructs_callable_arguments() {
         } else {
             body["result"]["structuredContent"]["output"]["input_schema"].clone()
         };
-        let arguments =
-            json!({"project":"agent:fixture:repo","language":"python","script":"print('ready')"});
-        let mut expected = webcodex_tool_contracts::input_schema_for_tool("run_script");
+        let arguments = json!({"project":"agent:fixture:repo","patch":"*** Begin Patch\n*** End Patch","dry_run":true});
+        let mut expected = webcodex_tool_contracts::input_schema_for_tool("apply_patch");
         if cli {
             expected["properties"]
                 .as_object_mut()
@@ -360,16 +346,16 @@ async fn tool_experience_exact_discovery_constructs_callable_arguments() {
             expected
         );
         validate_schema_instance_for_test(&arguments, &schema).unwrap();
-        crate::tool_runtime::ToolCall::from_tool_name("run_script", arguments.clone()).unwrap();
+        crate::tool_runtime::ToolCall::from_tool_name("apply_patch", arguments.clone()).unwrap();
         for invalid in [
-            json!({"project":"agent:fixture:repo","language":"python"}),
-            json!({"project":"agent:fixture:repo","language":"python","script":"print(1)","workdir":"."}),
+            json!({"project":"agent:fixture:repo"}),
+            json!({"project":"agent:fixture:repo","patch":"x","workdir":"."}),
         ] {
             assert!(validate_schema_instance_for_test(&invalid, &schema).is_err());
-            assert!(crate::tool_runtime::ToolCall::from_tool_name("run_script", invalid).is_err());
+            assert!(crate::tool_runtime::ToolCall::from_tool_name("apply_patch", invalid).is_err());
         }
         // Gateway wrapping does not remove the canonical inner contract.
-        let gateway = json!({"tool":"run_script","arguments":arguments});
+        let gateway = json!({"tool":"apply_patch","arguments":arguments});
         validate_schema_instance_for_test(
             &gateway,
             &adaptive_runtime_gateway_input_schema_for_test(),

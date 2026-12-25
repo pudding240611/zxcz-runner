@@ -1,6 +1,11 @@
 use super::project_resolution::ResolvedProject;
-use serde_json::json;
+use serde_json::{json, Value};
 
+use super::execution_admissions::{
+    annotate_execution_lifecycle_and_admission, compute_execution_request_fingerprint,
+    execution_admission_principal_partition, execution_admission_rejected_result,
+    validate_client_request_id,
+};
 use super::helpers::{
     command_failed_message, command_outcome_unknown_message, command_rejected_message,
     command_timeout_message, project_relative_runner_cwd, resolve_runner_cwd,
@@ -16,15 +21,95 @@ use super::{ExecutionPurpose, ToolResult, ToolRuntime};
 use crate::auth::AuthContext;
 use crate::runner_http::{
     process_preview, JobStartContext, JobStartExecution, JobStartRequest, JobValidationCorrelation,
-    RunnerFeature, ShellJobVisibility,
+    ShellJobVisibility,
 };
 use crate::runner_protocol::{
-    validate_process_argv, ShellCommandExecutionState, ShellJobInfo, ShellProcessArgv,
-    PROCESS_CWD_MAX_BYTES, PROCESS_STDIN_MAX_BYTES,
-    STRUCTURED_EXECUTION_DIRECT_SYNC_TIMEOUT_MAX_SECS, STRUCTURED_EXECUTION_TIMEOUT_DEFAULT_SECS,
+    validate_process_argv, ShellCommandExecutionState, ShellJobCodexMetadata, ShellJobInfo,
+    ShellProcessArgv, PROCESS_CWD_MAX_BYTES, PROCESS_STDIN_MAX_BYTES,
+    STRUCTURED_EXECUTION_DIRECT_SYNC_TIMEOUT_MAX_SECS,
 };
-use webcodex_core::runner_skill::RunnerSkillExecutionRequest;
 use webcodex_runner_registry::ExecutionAdmissionError;
+
+/// Lightweight per-call expectation metadata for `run_process`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RunProcessExpectation {
+    pub(crate) result_expectation: Option<String>,
+    pub(crate) accepted_exit_codes: Vec<i64>,
+}
+
+impl RunProcessExpectation {
+    pub(crate) fn from_arguments(tool_name: &str, arguments: &Value) -> Self {
+        if tool_name != "run_process" {
+            return Self::default();
+        }
+        let result_expectation = arguments
+            .get("result_expectation")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let accepted_exit_codes = arguments
+            .get("accepted_exit_codes")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        Self {
+            result_expectation,
+            accepted_exit_codes,
+        }
+    }
+
+    pub(crate) fn prevents_shell_recovery(&self) -> bool {
+        !self.accepted_exit_codes.is_empty()
+            || self
+                .result_expectation
+                .as_deref()
+                .is_some_and(|value| value != "success")
+    }
+
+    pub(crate) fn evaluate(&self, success: bool, output: &Value) -> Option<bool> {
+        if self.result_expectation.is_none() && self.accepted_exit_codes.is_empty() {
+            return None;
+        }
+        let pending_job = output.get("job_id").and_then(Value::as_str).is_some()
+            && output.get("exit_code").is_none_or(Value::is_null)
+            && matches!(
+                output.get("execution_state").and_then(Value::as_str),
+                Some("started" | "queued" | "running")
+            );
+        if pending_job {
+            return None;
+        }
+        let known_business_result = output.get("command_completed") == Some(&Value::Bool(true))
+            && output.get("tool_failure") != Some(&Value::Bool(true))
+            && output.get("execution_state").and_then(Value::as_str) == Some("completed");
+
+        if !self.accepted_exit_codes.is_empty() {
+            if known_business_result
+                && output
+                    .get("exit_code")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|code| self.accepted_exit_codes.contains(&code))
+            {
+                Some(true)
+            } else if !success || known_business_result {
+                Some(false)
+            } else {
+                None
+            }
+        } else if self.result_expectation.as_deref() == Some("observe") {
+            if known_business_result {
+                Some(true)
+            } else if !success {
+                Some(false)
+            } else {
+                None
+            }
+        } else if self.result_expectation.as_deref() == Some("failure") {
+            Some(!success && known_business_result)
+        } else {
+            Some(success && known_business_result)
+        }
+    }
+}
 
 fn command_started(state: ShellCommandExecutionState) -> bool {
     !matches!(state, ShellCommandExecutionState::NotStarted)
@@ -32,27 +117,6 @@ fn command_started(state: ShellCommandExecutionState) -> bool {
 
 fn command_completed(state: ShellCommandExecutionState) -> bool {
     matches!(state, ShellCommandExecutionState::Completed)
-}
-
-fn skill_resource_validation_identity_args(request: &RunnerSkillExecutionRequest) -> Vec<String> {
-    let source = match request.expected_source {
-        webcodex_core::runner_skill::RunnerSkillSource::Configured => "configured",
-        webcodex_core::runner_skill::RunnerSkillSource::Managed => "managed",
-    };
-    let mut identity_args = Vec::with_capacity(request.args.len() + 6);
-    identity_args.push(request.skill_id.clone());
-    identity_args.push(source.to_string());
-    identity_args.push(request.path.clone());
-    identity_args.push(request.expected_definition_revision.clone());
-    identity_args.push(
-        request
-            .expected_package_revision
-            .clone()
-            .unwrap_or_else(|| "<live-configured>".to_string()),
-    );
-    identity_args.push(request.expected_resource_sha256.clone());
-    identity_args.extend(request.args.iter().cloned());
-    identity_args
 }
 
 pub(crate) fn success_output(
@@ -174,6 +238,13 @@ pub(crate) fn outcome_unknown_result(reason: impl AsRef<str>) -> ToolResult {
     )
 }
 
+/// Populate baseline continuation facts for structured execution results.
+///
+/// For non-Job unproven `outcome_unknown` outcomes, `terminal` defaults to `false`
+/// (the caller cannot prove no remote process is still running). Durable Job
+/// projections overwrite `terminal` from `orthogonal_job_lifecycle_fields` so a
+/// terminal `lost` Job emits `terminal: true` while active or `recovering` Jobs
+/// emit `terminal: false`.
 pub(crate) fn add_structured_continuation_facts(
     result: &mut ToolResult,
     effective_timeout_secs: u64,
@@ -203,7 +274,6 @@ pub(crate) fn terminal_structured_job_result(
     let state = job
         .command_execution_state
         .unwrap_or(ShellCommandExecutionState::OutcomeUnknown);
-    let artifact_failure = super::project_build::artifact_observation_failure_kind(job);
     let mut result = match state {
         ShellCommandExecutionState::NotStarted => {
             let reason = job
@@ -237,21 +307,6 @@ pub(crate) fn terminal_structured_job_result(
         {
             ToolResult::ok(success_output(0, stdout, stderr, job.duration_ms))
         }
-        ShellCommandExecutionState::Completed if artifact_failure.is_some() => {
-            let mut result = command_failure_result(
-                job.exit_code,
-                stdout,
-                stderr,
-                job.duration_ms,
-                timeout_secs,
-                state,
-            );
-            let kind = artifact_failure.expect("artifact failure guard");
-            let missing = kind == "build_artifacts_missing";
-            result.error = Some(if missing { "Build process exited successfully, but expected packaging artifact observations are missing." } else { "Build process exited successfully, but artifact observation failed." }.into());
-            result.output["failure_kind"] = json!(kind);
-            result
-        }
         ShellCommandExecutionState::Completed => command_failure_result(
             job.exit_code,
             stdout,
@@ -261,9 +316,6 @@ pub(crate) fn terminal_structured_job_result(
             state,
         ),
     };
-    if let Some(artifacts) = &job.build_artifacts {
-        result.output["build_artifacts"] = json!(artifacts);
-    }
     if job.stdout_log_truncated {
         result.output["stdout_truncated"] = json!(true);
     }
@@ -375,12 +427,11 @@ impl ToolRuntime {
     pub(super) async fn process_shell_recovery_call(
         &self,
         call: &super::ToolCall,
-        expectation: &super::sessions::ToolCallExpectation,
+        expectation: &RunProcessExpectation,
         ssh_resource: Option<&str>,
         resolved: Option<&super::project_resolution::ResolvedProject>,
     ) -> Option<serde_json::Value> {
         let super::ToolCall::RunProcess {
-            interactive,
             project,
             executable,
             args,
@@ -390,13 +441,20 @@ impl ToolRuntime {
             sync_wait_secs,
             cwd,
             purpose,
+            client_request_id,
+            sent_after_seq,
         } = call
         else {
             return None;
         };
+        if sent_after_seq.is_some_and(|seq| seq < 0)
+            || (sent_after_seq.is_some() && client_request_id.is_none())
+            || expectation.prevents_shell_recovery()
+        {
+            return None;
+        }
         let login = executable == "bash" && args.first().is_some_and(|flag| flag == "-lc");
-        if *interactive
-            || !matches!(executable.as_str(), "sh" | "bash")
+        if !matches!(executable.as_str(), "sh" | "bash")
             || args.len() != 2
             || !(args[0] == "-c" || login)
             || stdin.is_some()
@@ -404,13 +462,6 @@ impl ToolRuntime {
                 .as_ref()
                 .is_some_and(|cwd| cwd.len() > PROCESS_CWD_MAX_BYTES || cwd.contains('\0'))
             || ssh_resource.is_some()
-            || !expectation.accepted_exit_codes.is_empty()
-            || expectation.expected_failure
-            || expectation.expected_failure_kind.is_some()
-            || expectation
-                .result_expectation
-                .as_deref()
-                .is_some_and(|value| value != "success")
         {
             return None;
         }
@@ -459,8 +510,8 @@ impl ToolRuntime {
             ("timeout_secs", json!(timeout_secs)),
             ("sync_wait_secs", json!(sync_wait_secs)),
             ("purpose", json!(purpose)),
-            ("assertion_name", json!(expectation.assertion_name)),
-            ("result_expectation", json!(expectation.result_expectation)),
+            ("client_request_id", json!(client_request_id)),
+            ("sent_after_seq", json!(sent_after_seq)),
         ] {
             if !value.is_null() {
                 arguments[name] = value;
@@ -484,6 +535,8 @@ impl ToolRuntime {
         purpose: Option<ExecutionPurpose>,
         ssh_resource: Option<&str>,
         session_id: Option<String>,
+        client_request_id: Option<String>,
+        sent_after_seq: Option<i64>,
         validation_assertion_name: Option<&str>,
         auth: Option<&AuthContext>,
     ) -> ToolResult {
@@ -498,273 +551,13 @@ impl ToolRuntime {
             purpose,
             ssh_resource,
             session_id,
+            client_request_id,
+            sent_after_seq,
             auth,
             validation_assertion_name,
             true,
-            None,
         )
         .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn run_skill_resource_with_contract(
-        &self,
-        target: ResolvedProject,
-        request: RunnerSkillExecutionRequest,
-        timeout_secs: Option<u64>,
-        sync_wait_secs: Option<u64>,
-        cwd: Option<String>,
-        purpose: Option<ExecutionPurpose>,
-        session_id: Option<String>,
-        auth: Option<&AuthContext>,
-    ) -> ToolResult {
-        self.run_process_with_contract_mode(
-            target,
-            String::new(),
-            Vec::new(),
-            None,
-            timeout_secs,
-            sync_wait_secs,
-            cwd,
-            purpose,
-            None,
-            session_id,
-            auth,
-            None,
-            true,
-            Some(request),
-        )
-        .await
-    }
-
-    /// Admit one explicitly detached native process through the existing durable
-    /// Job identity/admission path. This never falls back to ordinary process,
-    /// shell, script, local execution, or a retrying respawn path.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn run_detached_process_with_contract(
-        &self,
-        target: ResolvedProject,
-        idempotency_key: String,
-        executable: String,
-        args: Vec<String>,
-        stdin: Option<String>,
-        timeout_secs: Option<u64>,
-        cwd: Option<String>,
-        purpose: Option<ExecutionPurpose>,
-        ssh_resource: Option<&str>,
-        session_id: Option<String>,
-        auth: Option<&AuthContext>,
-    ) -> ToolResult {
-        let project = target.resolved_id;
-        let proj = target.config;
-        let requested_timeout_secs =
-            timeout_secs.unwrap_or(STRUCTURED_EXECUTION_TIMEOUT_DEFAULT_SECS);
-        let budget = match StructuredExecutionBudget::resolve_process(timeout_secs) {
-            Ok(budget) => budget,
-            Err(error) => {
-                return process_tool_failure_result(
-                    command_rejected_message(
-                        format!("run_detached_process {error}"),
-                        "pass a positive timeout_secs, or omit it for the default of 60 seconds; values above 604800 seconds (7 days) are clamped.",
-                    ),
-                    "invalid_arguments",
-                    ShellCommandExecutionState::NotStarted,
-                )
-            }
-        };
-        let timeout = budget.effective_timeout_secs;
-        let process = ShellProcessArgv { executable, args };
-        if let Err(error) = validate_process_input(&process, stdin.as_deref(), cwd.as_deref()) {
-            return process_tool_failure_result(
-                command_rejected_message(
-                    error,
-                    "correct the structured process fields and retry; detached execution accepts native argv only.",
-                ),
-                "invalid_arguments",
-                ShellCommandExecutionState::NotStarted,
-            );
-        }
-        if ssh_resource.is_some() {
-            return process_tool_failure_result(
-                command_rejected_message(
-                    "named Session SSH resources do not support detached native argv ownership",
-                    "run the detached process against the Runner-host project; use run_shell explicitly for remote shell semantics.",
-                ),
-                "unsupported_resource",
-                ShellCommandExecutionState::NotStarted,
-            );
-        }
-        let summary = format!("detached process ({} args)", process.args.len());
-        let declared_purpose = purpose.unwrap_or_default();
-
-        let client_id = proj.client_id.clone();
-        let effective_cwd = match resolve_runner_cwd(&proj, cwd.as_deref()) {
-            Ok(cwd) => cwd,
-            Err(error) => {
-                return process_tool_failure_result(
-                    command_rejected_message(
-                        error,
-                        "choose '.', an existing project-relative cwd, or an absolute path inside the registered project root.",
-                    ),
-                    "permission_denied",
-                    ShellCommandExecutionState::NotStarted,
-                )
-            }
-        };
-        let resolved_cwd =
-            project_relative_runner_cwd(&proj, &effective_cwd).unwrap_or_else(|_| ".".to_string());
-        let features = match self
-            .runner_registry
-            .get_runner_feature_set(&client_id)
-            .await
-        {
-            Ok(features) => features,
-            Err(error) => {
-                return process_tool_failure_result(
-                    command_rejected_message(
-                        &error,
-                        "confirm the Runner is registered and connected, then retry.",
-                    ),
-                    "agent_offline",
-                    ShellCommandExecutionState::NotStarted,
-                )
-            }
-        };
-        if !features.supports(RunnerFeature::DetachedProcessJobs) {
-            return process_tool_failure_result(
-                command_rejected_message(
-                    "capability_unavailable: this Runner does not advertise the complete detached_process_jobs structured Job contract",
-                    "upgrade or select a Runner that explicitly advertises detached_process_jobs; do not retry as ordinary run_process.",
-                ),
-                "capability_unavailable",
-                ShellCommandExecutionState::NotStarted,
-            );
-        }
-        let access = crate::runner_http::runner_access_from_auth(auth);
-        let (_, timeout_notice) = apply_runner_timeout_cap(
-            &self.runner_registry,
-            &client_id,
-            auth,
-            Some(requested_timeout_secs),
-            budget,
-        )
-        .await;
-        let detached_initiator = match crate::runner_http::detached_initiator_identity_from_auth(auth)
-        {
-            Ok(identity) => identity,
-            Err(error) => {
-                return process_tool_failure_result(
-                    command_rejected_message(
-                        &error,
-                        "observe the deterministic logical Job if an initiating response may have been lost; do not retry with a fresh key unless no Job was admitted.",
-                    ),
-                    classify_process_failure(&error),
-                    ShellCommandExecutionState::NotStarted,
-                )
-            }
-        };
-        match self
-            .runner_registry
-            .start_job(
-                JobStartRequest {
-                    client_id: client_id,
-                    cwd: Some(effective_cwd),
-                    timeout_secs: timeout,
-                    execution: JobStartExecution::DetachedProcess {
-                        process,
-                        stdin,
-                        idempotency_key,
-                        validation_identity: None,
-                        validation_tool: None,
-                    },
-                    context: JobStartContext {
-                        project_id: Some(project.clone()),
-                        session_id: session_id,
-                        project_cwd: Some(resolved_cwd.clone()),
-                        purpose: Some(declared_purpose.as_str().to_string()),
-                        shell: Some("direct_argv".to_string()),
-                        visibility: ShellJobVisibility::Public,
-                    },
-                    codex: None,
-                },
-                "tool_runtime".to_string(),
-                access.as_ref(),
-                Some(&detached_initiator),
-            )
-            .await
-        {
-            Ok(job) => {
-                let continuation = crate::tool_runtime::jobs::observe_job_continuation(
-                    &job.job_id,
-                    job.observation_token.as_deref(),
-                );
-                // Idempotent replay can return an existing terminal Job. Its
-                // original execution truth is not a fresh pending handoff.
-                let terminal = super::jobs::is_terminal_job_status(&job.status);
-                let (execution_state, started, completed) = if terminal {
-                    let state = job
-                        .command_execution_state
-                        .unwrap_or(ShellCommandExecutionState::OutcomeUnknown);
-                    (
-                        command_execution_state_name(state),
-                        command_started(state),
-                        command_completed(state),
-                    )
-                } else {
-                    ("pending", false, false)
-                };
-                let mut result = ToolResult::ok(json!({
-                    "job_id": job.job_id,
-                    "kind": job.kind,
-                    "status": job.status,
-                    "project": project,
-                    "execution_source": "run_detached_process",
-                    "purpose": declared_purpose.as_str(),
-                    "process_summary": summary,
-                    "cwd": resolved_cwd,
-                    "shell": "direct_argv",
-                    "executor": "agent",
-                    "execution_state": execution_state,
-                    "command_started": started,
-                    "command_completed": completed,
-                    "terminal": terminal,
-                    "created_at": job.created_at,
-                    "observation_token": job.observation_token,
-                    "continuation_semantics": crate::tool_runtime::jobs::job_observation_continuation_semantics(),
-                    "last_update_seq": job.last_update_seq,
-                    "continuation": continuation,
-                }));
-                add_timeout_cap_notice(&mut result, timeout_notice);
-                result
-            }
-            Err(error) => {
-                if let Some(job_id) = error.recovery_job_id() {
-                    return ToolResult::err_with_output(
-                        "detached initiation key already identifies a durable logical Job reconstructed after Server restart; the resent body was not redispatched. Observe the returned job_id instead of retrying execution.".to_string(),
-                        json!({
-                            "job_id": job_id,
-                            "execution_state": "not_started",
-                            "command_started": false,
-                            "command_completed": false,
-                            "command_ok": false,
-                            "failure_kind": "idempotency_recovery_required",
-                            "redispatched": false,
-                            "tool_failure": true,
-                        }),
-                    );
-                }
-                if error.is_idempotency_conflict() {
-                    return execution_admission_failure_result(
-                        error,
-                        "use a fresh idempotency_key for a different detached process intent; the existing logical Job was left unchanged.",
-                    );
-                }
-                execution_admission_failure_result(
-                        error,
-                        "observe the deterministic logical Job if an initiating response may have been lost; do not retry with a fresh key unless no Job was admitted.",
-                    )
-            }
-        }
     }
 
     /// Execute one server-owned fixed process synchronously without exposing the
@@ -794,8 +587,9 @@ impl ToolRuntime {
             None,
             None,
             None,
-            false,
             None,
+            None,
+            false,
         )
         .await
     }
@@ -813,18 +607,101 @@ impl ToolRuntime {
         purpose: Option<ExecutionPurpose>,
         ssh_resource: Option<&str>,
         session_id: Option<String>,
+        client_request_id: Option<String>,
+        sent_after_seq: Option<i64>,
         auth: Option<&AuthContext>,
         validation_assertion_name: Option<&str>,
         allow_async_handoff: bool,
-        skill_resource: Option<RunnerSkillExecutionRequest>,
     ) -> ToolResult {
+        let req_id_for_annotation = client_request_id.clone();
+        let mut result = self
+            .run_process_with_contract_mode_inner(
+                target,
+                executable,
+                args,
+                stdin,
+                timeout_secs,
+                sync_wait_secs,
+                cwd,
+                purpose,
+                ssh_resource,
+                session_id,
+                client_request_id,
+                sent_after_seq,
+                auth,
+                validation_assertion_name,
+                allow_async_handoff,
+            )
+            .await;
+        if result.output.get("current_admission_seq").is_none() {
+            annotate_execution_lifecycle_and_admission(
+                &mut result,
+                req_id_for_annotation.as_deref(),
+                self.current_execution_admission_seq(),
+            );
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_process_with_contract_mode_inner(
+        &self,
+        target: ResolvedProject,
+        executable: String,
+        args: Vec<String>,
+        stdin: Option<String>,
+        timeout_secs: Option<u64>,
+        sync_wait_secs: Option<u64>,
+        cwd: Option<String>,
+        purpose: Option<ExecutionPurpose>,
+        ssh_resource: Option<&str>,
+        session_id: Option<String>,
+        client_request_id: Option<String>,
+        sent_after_seq: Option<i64>,
+        auth: Option<&AuthContext>,
+        validation_assertion_name: Option<&str>,
+        allow_async_handoff: bool,
+    ) -> ToolResult {
+        if sent_after_seq.is_some() && client_request_id.is_none() {
+            let mut result = process_tool_failure_result(
+                command_rejected_message(
+                    "sent_after_seq requires client_request_id",
+                    "pass client_request_id alongside sent_after_seq, or omit both.",
+                ),
+                "invalid_arguments",
+                ShellCommandExecutionState::NotStarted,
+            );
+            annotate_execution_lifecycle_and_admission(
+                &mut result,
+                None,
+                self.current_execution_admission_seq(),
+            );
+            return result;
+        }
+        if let Some(ref req_id) = client_request_id {
+            if let Err(error) = validate_client_request_id(req_id) {
+                let mut result = process_tool_failure_result(
+                    command_rejected_message(
+                        error,
+                        "provide a client_request_id of 1..=128 ASCII [A-Za-z0-9._:-] characters or omit it.",
+                    ),
+                    "invalid_arguments",
+                    ShellCommandExecutionState::NotStarted,
+                );
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    Some(req_id),
+                    self.current_execution_admission_seq(),
+                );
+                return result;
+            }
+        }
         let project = target.resolved_id;
         let proj = target.config;
-        let budget = match if skill_resource.is_some() {
-            StructuredExecutionBudget::resolve_with_sync_wait(timeout_secs, sync_wait_secs)
-        } else {
-            StructuredExecutionBudget::resolve_process_with_sync_wait(timeout_secs, sync_wait_secs)
-        } {
+        let budget = match StructuredExecutionBudget::resolve_process_with_sync_wait(
+            timeout_secs,
+            sync_wait_secs,
+        ) {
             Ok(budget) => budget,
             Err(error) => {
                 return process_tool_failure_result(
@@ -838,34 +715,11 @@ impl ToolRuntime {
             }
         };
         let process = ShellProcessArgv { executable, args };
-        let skill_execution = skill_resource.as_ref();
-        let validation_error = match skill_execution {
-            Some(request) => request.validate().map_err(str::to_string).and_then(|_| {
-                if stdin.is_some() {
-                    Err(
-                        "trusted Skill execution source must be carried only in its typed request"
-                            .to_string(),
-                    )
-                } else if cwd
-                    .as_deref()
-                    .is_some_and(|cwd| cwd.len() > PROCESS_CWD_MAX_BYTES || cwd.contains('\0'))
-                {
-                    Err("cwd is invalid or too long".to_string())
-                } else {
-                    Ok(())
-                }
-            }),
-            None => validate_process_input(&process, stdin.as_deref(), cwd.as_deref()),
-        };
-        if let Err(error) = validation_error {
+        if let Err(error) = validate_process_input(&process, stdin.as_deref(), cwd.as_deref()) {
             return process_tool_failure_result(
                 command_rejected_message(
                     error,
-                    if skill_execution.is_some() {
-                        "correct the trusted Skill resource identity, revisions, arguments, or project-relative cwd and retry."
-                    } else {
-                        "correct the structured process fields and retry; use run_shell only when shell syntax is required."
-                    },
+                    "correct the structured process fields and retry; use run_shell only when shell syntax is required.",
                 ),
                 "invalid_arguments",
                 ShellCommandExecutionState::NotStarted,
@@ -874,45 +728,22 @@ impl ToolRuntime {
         if ssh_resource.is_some() {
             return process_tool_failure_result(
                 command_rejected_message(
-                    if skill_execution.is_some() {
-                        "named Session SSH resources do not support trusted Skill resource execution"
-                    } else {
-                        "named Session SSH resources do not support native structured argv"
-                    },
-                    if skill_execution.is_some() {
-                        "run the trusted Skill against the Runner-host project."
-                    } else {
-                        "use run_shell explicitly for this SSH resource, or run_process against the Runner-host project."
-                    },
+                    "named Session SSH resources do not support native structured argv",
+                    "use run_shell explicitly for this SSH resource, or run_process against the Runner-host project.",
                 ),
                 "unsupported_resource",
                 ShellCommandExecutionState::NotStarted,
             );
         }
-        let summary = match skill_execution {
-            Some(request) => format!("trusted Skill resource {}", request.path),
-            None => process_preview(&process.executable, process.args.iter().map(String::as_str)),
-        };
+        let summary = process_preview(&process.executable, process.args.iter().map(String::as_str));
         let declared_purpose = purpose.unwrap_or_default();
-        let validation_identity = match skill_execution {
-            Some(request) => {
-                let identity_args = skill_resource_validation_identity_args(request);
-                run_process_validation_identity(
-                    "run_skill_resource",
-                    &identity_args,
-                    None,
-                    cwd.as_deref(),
-                    Some(declared_purpose.as_str()),
-                )
-            }
-            None => run_process_validation_identity(
-                &process.executable,
-                &process.args,
-                stdin.as_deref(),
-                cwd.as_deref(),
-                Some(declared_purpose.as_str()),
-            ),
-        }
+        let validation_identity = run_process_validation_identity(
+            &process.executable,
+            &process.args,
+            stdin.as_deref(),
+            cwd.as_deref(),
+            Some(declared_purpose.as_str()),
+        )
         .map(|mut identity| {
             if let Some(assertion_name) = validation_assertion_name {
                 identity.identity = assertion_validation_identity(assertion_name);
@@ -973,7 +804,84 @@ impl ToolRuntime {
             );
             return result;
         }
+        let admission_context = if let Some(ref req_id) = client_request_id {
+            let principal_partition = match execution_admission_principal_partition(auth) {
+                Ok(partition) => partition,
+                Err(error) => {
+                    let mut result = process_tool_failure_result(
+                        command_rejected_message(
+                            format!("execution admission authority unavailable: {error}"),
+                            "authenticate with a canonical principal before using client_request_id.",
+                        ),
+                        "runtime_error",
+                        ShellCommandExecutionState::NotStarted,
+                    );
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        Some(req_id),
+                        self.current_execution_admission_seq(),
+                    );
+                    return result;
+                }
+            };
+            let key_lock =
+                self.execution_admission_key_lock(&principal_partition, &project, req_id);
+            let lock_guard = key_lock.lock_owned().await;
+            let fingerprint = compute_execution_request_fingerprint(
+                "run_process",
+                &project,
+                &json!({
+                    "executable": &process.executable,
+                    "args": &process.args,
+                    "stdin_present": stdin.is_some(),
+                    "cwd": &resolved_cwd,
+                }),
+            );
+            match self.admit_execution_request_durable(
+                &principal_partition,
+                &project,
+                req_id,
+                sent_after_seq,
+                &fingerprint,
+            ) {
+                Ok(Ok(_seq)) => Some((principal_partition, req_id.clone(), lock_guard)),
+                Ok(Err(rejection)) => {
+                    return execution_admission_rejected_result(req_id, &rejection);
+                }
+                Err(error) => {
+                    let mut result = process_tool_failure_result(
+                        command_rejected_message(
+                            error,
+                            "execution admission store is unavailable; process was not started.",
+                        ),
+                        "runtime_error",
+                        ShellCommandExecutionState::NotStarted,
+                    );
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        Some(req_id),
+                        self.current_execution_admission_seq(),
+                    );
+                    return result;
+                }
+            }
+        } else {
+            None
+        };
         if async_handoff_available && timeout > budget.sync_wait_secs {
+            let codex_meta = client_request_id
+                .as_ref()
+                .map(|req_id| ShellJobCodexMetadata {
+                    project: Some(project.clone()),
+                    goal_id: None,
+                    client_request_id: Some(req_id.clone()),
+                    command: None,
+                    kind: None,
+                    suite: None,
+                    script_path: None,
+                    reason: None,
+                    max_runtime_secs: None,
+                });
             let job = self
                 .runner_registry
                 .start_job(
@@ -994,16 +902,10 @@ impl ToolRuntime {
                                     .filter(|identity| identity.identity.starts_with("assertion:"))
                                     .and_then(|_| validation_assertion_name.map(str::to_string)),
                             };
-                            match skill_execution {
-                                Some(request) => JobStartExecution::SkillResource {
-                                    request: request.clone(),
-                                    correlation,
-                                },
-                                None => JobStartExecution::Process {
-                                    process: process.clone(),
-                                    stdin: stdin.clone(),
-                                    correlation,
-                                },
+                            JobStartExecution::Process {
+                                process: process.clone(),
+                                stdin: stdin.clone(),
+                                correlation,
                             }
                         },
                         context: JobStartContext {
@@ -1014,16 +916,20 @@ impl ToolRuntime {
                             shell: Some("direct_argv".to_string()),
                             visibility: ShellJobVisibility::HiddenUntilHandoff,
                         },
-                        codex: None,
+                        codex: codex_meta,
                     },
                     "tool_runtime".to_string(),
                     crate::runner_http::runner_access_from_auth(auth).as_ref(),
-                    None,
                 )
                 .await;
             let job = match job {
                 Ok(job) => job,
                 Err(error) => {
+                    if let Some((ref principal, ref req_id, _)) = admission_context {
+                        self.record_execution_admission_rejected_pre_dispatch_durable(
+                            principal, &project, req_id,
+                        );
+                    }
                     let mut result = execution_admission_failure_result(
                         error,
                         "confirm the Runner is connected and advertises structured_execution_jobs, then retry only if target state proves no process started.",
@@ -1041,9 +947,22 @@ impl ToolRuntime {
                         budget.sync_wait_secs,
                         true,
                     );
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        client_request_id.as_deref(),
+                        self.current_execution_admission_seq(),
+                    );
                     return result;
                 }
             };
+            if let Some((ref principal, ref req_id, _)) = admission_context {
+                self.record_execution_admission_job_durable(
+                    principal,
+                    &project,
+                    req_id,
+                    &job.job_id,
+                );
+            }
             let mut result = match await_structured_job_result(
                 self.runner_registry.clone(),
                 job.job_id,
@@ -1057,8 +976,30 @@ impl ToolRuntime {
             .await
             {
                 Ok(result) => result,
-                Err(failure) => return failure.into_tool_result(&project, budget),
+                Err(failure) => {
+                    let mut result = failure.into_tool_result(&project, budget);
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        client_request_id.as_deref(),
+                        self.current_execution_admission_seq(),
+                    );
+                    return result;
+                }
             };
+            let sync_terminal_without_promotion = result.output.get("promoted_to_job")
+                != Some(&json!(true))
+                && result.output.get("terminal") == Some(&json!(true))
+                && result
+                    .output
+                    .get("job_id")
+                    .is_none_or(serde_json::Value::is_null);
+            if sync_terminal_without_promotion {
+                if let Some((ref principal, ref req_id, _)) = admission_context {
+                    self.record_execution_admission_completed_sync_durable(
+                        principal, &project, req_id,
+                    );
+                }
+            }
             add_timeout_cap_notice(&mut result, timeout_notice);
             decorate(
                 &mut result.output,
@@ -1067,47 +1008,44 @@ impl ToolRuntime {
                 &resolved_cwd,
                 "agent",
             );
+            annotate_execution_lifecycle_and_admission(
+                &mut result,
+                client_request_id.as_deref(),
+                self.current_execution_admission_seq(),
+            );
             return result;
         }
         let wait_timeout = timeout;
-        let enqueued = match skill_execution {
-            Some(request) => {
-                self.runner_registry
-                    .enqueue_skill_resource_execution_typed(
-                        client_id,
-                        Some(effective_cwd),
-                        request.clone(),
-                        timeout,
-                        wait_timeout,
-                        "tool_runtime".to_string(),
-                    )
-                    .await
-            }
-            None => {
-                self.runner_registry
-                    .enqueue_process_typed(
-                        client_id,
-                        Some(effective_cwd),
-                        process,
-                        stdin,
-                        timeout,
-                        wait_timeout,
-                        "tool_runtime".to_string(),
-                    )
-                    .await
-            }
-        };
+        let enqueued = self
+            .runner_registry
+            .enqueue_process_typed(
+                client_id,
+                Some(effective_cwd),
+                process,
+                stdin,
+                timeout,
+                wait_timeout,
+                "tool_runtime".to_string(),
+            )
+            .await;
         let (request_id, receiver) = match enqueued {
             Ok(enqueued) => enqueued,
             Err(error) => {
-                return execution_admission_failure_result(
+                if let Some((ref principal, ref req_id, _)) = admission_context {
+                    self.record_execution_admission_rejected_pre_dispatch_durable(
+                        principal, &project, req_id,
+                    );
+                }
+                let mut result = execution_admission_failure_result(
                     error,
-                    if skill_execution.is_some() {
-                        "confirm the Runner is connected and advertises skill_resource_execution, then retry only if target state proves no process started."
-                    } else {
-                        "confirm the Runner is connected and advertises structured_process_argv, then retry only if target state proves no process started."
-                    },
-                )
+                    "confirm the Runner is connected and advertises structured_process_argv, then retry only if target state proves no process started.",
+                );
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    client_request_id.as_deref(),
+                    self.current_execution_admission_seq(),
+                );
+                return result;
             }
         };
         let mut result = await_structured_request_result(
@@ -1118,6 +1056,25 @@ impl ToolRuntime {
             StructuredRequestKind::Process,
         )
         .await;
+        if let Some((ref principal, ref req_id, _)) = admission_context {
+            match result
+                .output
+                .get("execution_state")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some("completed" | "timed_out") => {
+                    self.record_execution_admission_completed_sync_durable(
+                        principal, &project, req_id,
+                    );
+                }
+                Some("not_started") => {
+                    self.record_execution_admission_rejected_pre_dispatch_durable(
+                        principal, &project, req_id,
+                    );
+                }
+                _ => {}
+            }
+        }
         decorate(
             &mut result.output,
             declared_purpose,
@@ -1135,53 +1092,11 @@ impl ToolRuntime {
             },
             async_handoff_available,
         );
+        annotate_execution_lifecycle_and_admission(
+            &mut result,
+            client_request_id.as_deref(),
+            self.current_execution_admission_seq(),
+        );
         result
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use webcodex_core::runner_skill::RunnerSkillSource;
-
-    fn validation_identity(request: &RunnerSkillExecutionRequest) -> String {
-        run_process_validation_identity(
-            "run_skill_resource",
-            &skill_resource_validation_identity_args(request),
-            None,
-            Some("."),
-            Some("test"),
-        )
-        .expect("test purpose is validation-like")
-        .identity
-    }
-
-    #[test]
-    fn skill_resource_validation_identity_includes_package_execution_context() {
-        let base = RunnerSkillExecutionRequest {
-            skill_id: "wc_skill_aaaaaaaaaaaaaaaaaaaaaA".to_string(),
-            expected_source: RunnerSkillSource::Managed,
-            path: "scripts/check.py".to_string(),
-            expected_definition_revision: "b".repeat(64),
-            expected_package_revision: Some(
-                "wc_skillpkg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-            ),
-            expected_resource_sha256: "c".repeat(64),
-            args: vec!["--fast".to_string()],
-        };
-        let base_identity = validation_identity(&base);
-
-        let mut different_skill = base.clone();
-        different_skill.skill_id = "wc_skill_bbbbbbbbbbbbbbbbbbbbbQ".to_string();
-        assert_ne!(base_identity, validation_identity(&different_skill));
-
-        let mut different_package = base.clone();
-        different_package.expected_package_revision =
-            Some("wc_skillpkg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string());
-        assert_ne!(base_identity, validation_identity(&different_package));
-
-        let mut different_definition = base.clone();
-        different_definition.expected_definition_revision = "d".repeat(64);
-        assert_ne!(base_identity, validation_identity(&different_definition));
     }
 }

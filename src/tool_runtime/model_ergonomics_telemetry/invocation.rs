@@ -32,36 +32,6 @@ pub(crate) struct InvocationFacts {
 }
 
 impl InvocationFacts {
-    pub(crate) fn from_metadata(
-        metadata: &super::super::kernel::ToolInvocationMetadata,
-        record_present: bool,
-    ) -> Self {
-        // Reuse the same closed-key classifier; only context keys are inspected,
-        // and no request Value survives this projection.
-        let mut facts = Self::from_arguments(
-            &serde_json::json!({"_wc": {"context": metadata.context_request}}),
-        );
-        facts.record_present = record_present;
-        facts.ack_present = !metadata.ack_session_message_ids.is_empty();
-        facts.ack_count = metadata.ack_session_message_ids.len().min(COUNT_CAP);
-        facts.ack_ref_present = metadata.ack_ref.is_some();
-        facts.reply_present = metadata.window_reply.is_some();
-        facts.resolve_present = metadata.session_message_resolution.is_some();
-        facts.context_present = !metadata.context_request.is_empty();
-        facts.control_present = metadata.control.is_some();
-        facts.control_before = metadata
-            .control
-            .as_ref()
-            .and_then(|c| c.before.as_ref())
-            .map(|c| c.kind());
-        facts.control_after_success = metadata
-            .control
-            .as_ref()
-            .and_then(|c| c.after_success.as_ref())
-            .map(|c| c.kind());
-        facts
-    }
-
     pub(crate) fn from_arguments(arguments: &Value) -> Self {
         let wc = &arguments["_wc"];
         let context = wc["context"].as_array();
@@ -134,12 +104,14 @@ pub(crate) struct BootstrapFacts {
     semantic_status: Option<&'static str>,
 }
 
+#[cfg(test)]
 fn label(value: &Value, labels: &[&'static str]) -> Option<&'static str> {
     labels
         .iter()
         .copied()
         .find(|label| value.as_str() == Some(*label))
 }
+#[cfg(test)]
 fn available(value: &Value) -> Option<bool> {
     match value["status"].as_str() {
         Some("available") => Some(true),
@@ -147,6 +119,7 @@ fn available(value: &Value) -> Option<bool> {
         _ => None,
     }
 }
+#[cfg(test)]
 impl BootstrapFacts {
     pub(crate) fn from_output(output: &Value) -> Self {
         let brief = output.get("startup_brief").unwrap_or(output);
@@ -215,30 +188,6 @@ impl BootstrapFacts {
             ),
         }
     }
-
-    pub(crate) fn complete_instruction_body(&self) -> bool {
-        self.instructions_available == Some(true)
-            && self.instructions_content_included == Some(true)
-            && self.instructions_truncated == Some(false)
-            && self.instruction_source_count.is_some_and(|count| count > 0)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InstructionReadTarget {
-    AgentsMd,
-    ClaudeMd,
-    Both,
-}
-
-impl InstructionReadTarget {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::AgentsMd => "agents_md",
-            Self::ClaudeMd => "claude_md",
-            Self::Both => "both",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -264,14 +213,5 @@ impl InstructionReadFacts {
             agents_md: reads("AGENTS.md"),
             claude_md: reads("CLAUDE.md"),
         })
-    }
-
-    pub(crate) fn target(&self) -> Option<InstructionReadTarget> {
-        match (self.agents_md, self.claude_md) {
-            (true, true) => Some(InstructionReadTarget::Both),
-            (true, false) => Some(InstructionReadTarget::AgentsMd),
-            (false, true) => Some(InstructionReadTarget::ClaudeMd),
-            (false, false) => None,
-        }
     }
 }

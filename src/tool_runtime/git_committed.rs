@@ -14,11 +14,151 @@ pub(crate) struct CommittedGitScope {
     pub(crate) binary_files: u64,
 }
 
+/// Canonical SHA-1 empty tree object recognized natively by `git diff`.
+pub(crate) const EMPTY_GIT_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 pub(crate) fn normalize_exact_commit_id(value: &str) -> Result<String, &'static str> {
     if value.len() != 40 || !value.as_bytes().iter().all(u8::is_ascii_hexdigit) {
         return Err("invalid_commit_id");
     }
     Ok(value.to_ascii_lowercase())
+}
+
+pub(crate) fn normalize_commit_selector(value: &str) -> Result<String, &'static str> {
+    if value == "HEAD" {
+        return Ok("HEAD".to_string());
+    }
+    normalize_exact_commit_id(value)
+}
+
+pub(crate) fn select_single_commit_diff_base(
+    parents: &[String],
+    parent_policy: Option<&str>,
+    parent_commit: Option<&str>,
+) -> Result<String, &'static str> {
+    if let Some(policy) = parent_policy {
+        if !matches!(policy, "first_parent" | "exact") {
+            return Err("invalid_parent_policy");
+        }
+    }
+    let normalized_parent_commit = match parent_commit {
+        Some(value) => Some(normalize_exact_commit_id(value)?),
+        None => None,
+    };
+    match parents {
+        [] => {
+            if normalized_parent_commit.is_some() || parent_policy == Some("exact") {
+                return Err("root_commit_has_no_parent");
+            }
+            Ok(EMPTY_GIT_TREE_SHA1.to_string())
+        }
+        [single_parent] => {
+            if let Some(expected_parent) = normalized_parent_commit {
+                if expected_parent != *single_parent {
+                    return Err("parent_commit_mismatch");
+                }
+            }
+            Ok(single_parent.clone())
+        }
+        [first_parent, ..] => match (parent_policy, normalized_parent_commit) {
+            (Some("first_parent"), None) => Ok(first_parent.clone()),
+            (Some("first_parent"), Some(expected)) if expected == *first_parent => {
+                Ok(first_parent.clone())
+            }
+            (Some("first_parent"), Some(_)) => Err("parent_commit_mismatch"),
+            (Some("exact"), Some(expected))
+                if parents.iter().any(|candidate| candidate == &expected) =>
+            {
+                Ok(expected)
+            }
+            (Some("exact"), Some(_)) => Err("parent_commit_not_a_parent"),
+            (Some("exact"), None) => Err("merge_commit_parent_commit_required"),
+            _ => Err("merge_commit_parent_policy_required"),
+        },
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn committed_single_commit_probe_command(commit_selector: &str) -> String {
+    let commit_q = shell_escape_simple(commit_selector);
+    format!(
+        concat!(
+            "{prefix}",
+            "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf 'status=not_git\\n'; exit 0; fi; ",
+            "resolved=$(git rev-parse --verify {commit_q}'^{{commit}}' 2>/dev/null) || {{ printf 'status=commit_not_found\\n'; exit 0; }}; ",
+            "parents_line=$(git rev-list --parents -n 1 \"$resolved\" 2>/dev/null) || {{ printf 'status=parents_unavailable\\n'; exit 0; }}; ",
+            "printf 'status=ok\\ncommit=%s\\nparents_line=%s\\n' \"$resolved\" \"$parents_line\""
+        ),
+        prefix = committed_git_discovery_prefix(),
+        commit_q = commit_q,
+    )
+}
+
+pub(crate) fn parse_single_commit_probe(
+    stdout: &str,
+) -> Result<(String, Vec<String>), &'static str> {
+    match parse_scope_value(stdout, "status") {
+        Some("ok") => {}
+        Some("not_git") => return Err("not_a_git_repository"),
+        Some("commit_not_found") => return Err("head_commit_missing_or_not_commit"),
+        Some("parents_unavailable") => return Err("scope_observation_unavailable"),
+        _ => return Err("scope_observation_unavailable"),
+    }
+    let commit = normalize_exact_commit_id(
+        parse_scope_value(stdout, "commit").ok_or("scope_observation_unavailable")?,
+    )
+    .map_err(|_| "scope_observation_unavailable")?;
+    let parents_line =
+        parse_scope_value(stdout, "parents_line").ok_or("scope_observation_unavailable")?;
+    let mut tokens = parents_line.split_whitespace();
+    let first = tokens
+        .next()
+        .ok_or("scope_observation_unavailable")
+        .and_then(normalize_exact_commit_id)
+        .map_err(|_| "scope_observation_unavailable")?;
+    if first != commit {
+        return Err("scope_observation_mismatch");
+    }
+    let parents = tokens
+        .map(|token| normalize_exact_commit_id(token).map_err(|_| "scope_observation_unavailable"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((commit, parents))
+}
+
+#[cfg(test)]
+pub(crate) fn committed_single_commit_stats_command(
+    base_tree_or_commit: &str,
+    head: &str,
+) -> String {
+    let isolated_view =
+        committed_git_isolated_view_setup(head, "printf 'status=git_view_unavailable\\n'; exit 0");
+    let base_q = shell_escape_simple(base_tree_or_commit);
+    let head_q = shell_escape_simple(head);
+    let stats_producer = format!(
+        "git --no-pager -c core.quotePath=false diff --no-ext-diff --no-textconv --find-renames --numstat {base_q} {head_q}"
+    );
+    let stats_pipeline = checked_git_pipeline_to_file(
+        &stats_producer,
+        "awk 'BEGIN{f=0;a=0;d=0;b=0} {f++; if ($1==\"-\" || $2==\"-\") b++; else {a+=$1; d+=$2}} END{printf \"files_changed=%d\\ninsertions=%d\\ndeletions=%d\\nbinary_files=%d\\n\",f,a,d,b}'",
+        "scope_stats",
+        "printf 'status=diff_failed\\n'; exit 0",
+    );
+    format!(
+        concat!(
+            "{prefix}",
+            "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf 'status=not_git\\n'; exit 0; fi; ",
+            "{isolated_view}",
+            "{stats_pipeline}",
+            "stats=$(cat \"$view/scope_stats.out\" 2>/dev/null) || {{ printf 'status=stats_failed\\n'; exit 0; }}; ",
+            "printf 'status=ok\\nrequested_base=%s\\nrequested_head=%s\\nmerge_base=%s\\nbase_is_ancestor=true\\ncommit_count=1\\n%s' ",
+            "{base_q} {head_q} {base_q} \"$stats\""
+        ),
+        prefix = committed_git_discovery_prefix(),
+        isolated_view = isolated_view,
+        stats_pipeline = stats_pipeline,
+        base_q = base_q,
+        head_q = head_q,
+    )
 }
 
 pub(crate) fn committed_git_discovery_prefix() -> &'static str {
@@ -33,7 +173,79 @@ pub(crate) fn committed_git_discovery_prefix() -> &'static str {
     )
 }
 
+/// Single-hop commit scope resolution: resolve the commit selector, inspect
+/// parents, enforce parent selection rules, and collect `--numstat` in the same
+/// Runner script. Rust re-validates `select_single_commit_diff_base` over the
+/// returned parents list before trusting the computed scope.
+pub(crate) fn committed_single_commit_scope_command(
+    commit_selector: &str,
+    parent_policy: Option<&str>,
+    parent_commit: Option<&str>,
+) -> String {
+    let commit_q = shell_escape_simple(commit_selector);
+    let policy_q = shell_escape_simple(parent_policy.unwrap_or(""));
+    let parent_q = shell_escape_simple(parent_commit.unwrap_or(""));
+    let isolated_view = committed_git_isolated_view_setup_ref(
+        "\"$resolved\"",
+        "printf 'status=git_view_unavailable\\n'; exit 0",
+    );
+    let stats_pipeline = checked_git_pipeline_to_file(
+        "git --no-pager -c core.quotePath=false diff --no-ext-diff --no-textconv --find-renames --numstat \"$diff_base\" \"$resolved\"",
+        "awk 'BEGIN{f=0;a=0;d=0;b=0} {f++; if ($1==\"-\" || $2==\"-\") b++; else {a+=$1; d+=$2}} END{printf \"files_changed=%d\\ninsertions=%d\\ndeletions=%d\\nbinary_files=%d\\n\",f,a,d,b}'",
+        "scope_stats",
+        "printf 'status=diff_failed\\n'; exit 0",
+    );
+    format!(
+        concat!(
+            "{prefix}",
+            "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf 'status=not_git\\n'; exit 0; fi; ",
+            "resolved=$(git rev-parse --verify {commit_q}'^{{commit}}' 2>/dev/null) || {{ printf 'status=commit_not_found\\n'; exit 0; }}; ",
+            "parents_line=$(git rev-list --parents -n 1 \"$resolved\" 2>/dev/null) || {{ printf 'status=parents_unavailable\\n'; exit 0; }}; ",
+            "policy={policy_q}; expected_parent={parent_q}; ",
+            "if [ -n \"$policy\" ] && [ \"$policy\" != first_parent ] && [ \"$policy\" != exact ]; then printf 'status=invalid_parent_policy\\n'; exit 0; fi; ",
+            "IFS=' '; set -- $parents_line; ",
+            "if [ $# -lt 1 ] || [ \"$1\" != \"$resolved\" ]; then printf 'status=scope_observation_mismatch\\n'; exit 0; fi; ",
+            "shift; parent_count=$#; diff_base=''; ",
+            "if [ \"$parent_count\" -eq 0 ]; then ",
+            "  if [ -n \"$expected_parent\" ] || [ \"$policy\" = exact ]; then printf 'status=root_commit_has_no_parent\\ncommit=%s\\nparents_line=%s\\n' \"$resolved\" \"$parents_line\"; exit 0; fi; ",
+            "  diff_base={empty_tree}; ",
+            "elif [ \"$parent_count\" -eq 1 ]; then ",
+            "  if [ -n \"$expected_parent\" ] && [ \"$expected_parent\" != \"$1\" ]; then printf 'status=parent_commit_mismatch\\ncommit=%s\\nparents_line=%s\\n' \"$resolved\" \"$parents_line\"; exit 0; fi; ",
+            "  diff_base=\"$1\"; ",
+            "else ",
+            "  if [ \"$policy\" = first_parent ]; then ",
+            "    if [ -z \"$expected_parent\" ] || [ \"$expected_parent\" = \"$1\" ]; then diff_base=\"$1\"; ",
+            "    else printf 'status=parent_commit_mismatch\\ncommit=%s\\nparents_line=%s\\n' \"$resolved\" \"$parents_line\"; exit 0; fi; ",
+            "  elif [ \"$policy\" = exact ]; then ",
+            "    if [ -z \"$expected_parent\" ]; then printf 'status=merge_commit_parent_commit_required\\ncommit=%s\\nparents_line=%s\\n' \"$resolved\" \"$parents_line\"; exit 0; fi; ",
+            "    found=0; for p in \"$@\"; do if [ \"$p\" = \"$expected_parent\" ]; then found=1; break; fi; done; ",
+            "    if [ \"$found\" -eq 1 ]; then diff_base=\"$expected_parent\"; ",
+            "    else printf 'status=parent_commit_not_a_parent\\ncommit=%s\\nparents_line=%s\\n' \"$resolved\" \"$parents_line\"; exit 0; fi; ",
+            "  else ",
+            "    printf 'status=merge_commit_parent_policy_required\\ncommit=%s\\nparents_line=%s\\n' \"$resolved\" \"$parents_line\"; exit 0; ",
+            "  fi; ",
+            "fi; ",
+            "{isolated_view}",
+            "{stats_pipeline}",
+            "stats=$(cat \"$view/scope_stats.out\" 2>/dev/null) || {{ printf 'status=stats_failed\\n'; exit 0; }}; ",
+            "printf 'status=ok\\ncommit=%s\\nparents_line=%s\\nrequested_base=%s\\nrequested_head=%s\\nmerge_base=%s\\nbase_is_ancestor=true\\ncommit_count=1\\n%s' ",
+            "\"$resolved\" \"$parents_line\" \"$diff_base\" \"$resolved\" \"$diff_base\" \"$stats\""
+        ),
+        prefix = committed_git_discovery_prefix(),
+        commit_q = commit_q,
+        policy_q = policy_q,
+        parent_q = parent_q,
+        empty_tree = EMPTY_GIT_TREE_SHA1,
+        isolated_view = isolated_view,
+        stats_pipeline = stats_pipeline,
+    )
+}
+
 pub(crate) fn committed_git_isolated_view_setup(head: &str, failure: &str) -> String {
+    committed_git_isolated_view_setup_ref(&shell_escape_simple(head), failure)
+}
+
+fn committed_git_isolated_view_setup_ref(head_expr: &str, failure: &str) -> String {
     format!(
         concat!(
             "object_dir=$(git rev-parse --path-format=absolute --git-path objects 2>/dev/null) || {{ {failure}; }}; ",
@@ -45,13 +257,13 @@ pub(crate) fn committed_git_isolated_view_setup(head: &str, failure: &str) -> St
             "printf '[core]\\n\\trepositoryformatversion = 0\\n\\tbare = true\\n\\tattributesFile = /dev/null\\n' >\"$view/config\" || {{ {failure}; }}; ",
             "export GIT_DIR=\"$view\" GIT_OBJECT_DIRECTORY=\"$object_dir\" GIT_INDEX_FILE=\"$view/index\" GIT_WORK_TREE=\"$view/worktree\" ",
             "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1; ",
-            "git read-tree {head_q} >/dev/null 2>&1 || {{ {failure}; }}; ",
+            "git read-tree {head_expr} >/dev/null 2>&1 || {{ {failure}; }}; ",
             "git ls-files -z -- .gitattributes ':(glob)**/.gitattributes' >\"$view/attr.paths\" || {{ {failure}; }}; ",
             "git checkout-index -z --stdin --prefix=\"$view/worktree/\" <\"$view/attr.paths\" || {{ {failure}; }}; ",
             "cd \"$view/worktree\" || {{ {failure}; }}; "
         ),
         failure = failure,
-        head_q = shell_escape_simple(head),
+        head_expr = head_expr,
     )
 }
 
@@ -144,6 +356,7 @@ pub(crate) fn parse_committed_git_scope(stdout: &str) -> Result<CommittedGitScop
         Some("head_not_commit") => return Err("head_commit_missing_or_not_commit"),
         Some("no_merge_base") => return Err("no_merge_base"),
         Some("ambiguous_merge_base") => return Err("ambiguous_merge_base"),
+        Some("invalid_parent_policy") => return Err("invalid_parent_policy"),
         Some("git_view_unavailable") => return Err("git_isolated_view_unavailable"),
         Some("ancestor_failed") => return Err("merge_base_ancestor_check_failed"),
         Some("rev_list_failed") => return Err("commit_count_unavailable"),
@@ -206,6 +419,75 @@ impl ToolRuntime {
         }
         let scope = parse_committed_git_scope(&output.stdout)?;
         if scope.requested_base != base || scope.requested_head != head {
+            return Err("scope_observation_mismatch");
+        }
+        Ok(scope)
+    }
+
+    pub(crate) async fn resolve_single_commit_git_scope(
+        &self,
+        resolved_project: &str,
+        commit_selector: &str,
+        parent_policy: Option<&str>,
+        parent_commit: Option<&str>,
+    ) -> Result<CommittedGitScope, &'static str> {
+        let selector = normalize_commit_selector(commit_selector)?;
+        if let Some(policy) = parent_policy {
+            if !matches!(policy, "first_parent" | "exact") {
+                return Err("invalid_parent_policy");
+            }
+        }
+        let normalized_parent_commit = match parent_commit {
+            Some(parent) => Some(normalize_exact_commit_id(parent)?),
+            None => None,
+        };
+        let output = self
+            .run_project_internal_posix_script_capture(
+                resolved_project,
+                committed_single_commit_scope_command(
+                    &selector,
+                    parent_policy,
+                    normalized_parent_commit.as_deref(),
+                ),
+                30,
+                None,
+            )
+            .await
+            .map_err(|_| "scope_observation_unavailable")?;
+        if output.exit_code != Some(0) || output.error.is_some() {
+            return Err("scope_observation_unavailable");
+        }
+        let status = parse_scope_value(&output.stdout, "status");
+        if status != Some("ok") {
+            return Err(match status {
+                Some("not_git") => "not_a_git_repository",
+                Some("commit_not_found") => "head_commit_missing_or_not_commit",
+                Some("parents_unavailable") => "scope_observation_unavailable",
+                Some("invalid_parent_policy") => "invalid_parent_policy",
+                Some("root_commit_has_no_parent") => "root_commit_has_no_parent",
+                Some("parent_commit_mismatch") => "parent_commit_mismatch",
+                Some("parent_commit_not_a_parent") => "parent_commit_not_a_parent",
+                Some("merge_commit_parent_commit_required") => {
+                    "merge_commit_parent_commit_required"
+                }
+                Some("merge_commit_parent_policy_required") => {
+                    "merge_commit_parent_policy_required"
+                }
+                Some("git_view_unavailable") => "git_isolated_view_unavailable",
+                Some("diff_failed") | Some("stats_failed") => "git_diff_failed",
+                Some("scope_observation_mismatch") => "scope_observation_mismatch",
+                _ => "scope_observation_unavailable",
+            });
+        }
+        // Re-verify commit + parent selection in Rust as the authoritative check.
+        let (resolved_commit, parents) = parse_single_commit_probe(&output.stdout)?;
+        let expected_diff_base = select_single_commit_diff_base(
+            &parents,
+            parent_policy,
+            normalized_parent_commit.as_deref(),
+        )?;
+        let scope = parse_committed_git_scope(&output.stdout)?;
+        if scope.requested_base != expected_diff_base || scope.requested_head != resolved_commit {
             return Err("scope_observation_mismatch");
         }
         Ok(scope)

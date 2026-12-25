@@ -980,56 +980,6 @@ fn full_mode_trace_storage_is_private_on_unix() {
 }
 
 #[tokio::test]
-async fn window_correlation_without_tracing_does_not_retain_runner_requests() {
-    let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "off");
-    let guard = ToolRequestLifecycle::new(
-        "mcp",
-        new_trace_id(),
-        "none",
-        "tools/call",
-        Some("read_files".into()),
-    );
-    let runtime = crate::tool_runtime::ToolRuntime::new(
-        std::sync::Arc::new(crate::RunnerRegistry::default()),
-        std::sync::Arc::new(crate::tool_runtime::RuntimeInfo::default()),
-    );
-    let registry = runtime.window_activity_registry();
-    let window = crate::client_window::ClientWindow::for_test("trace-disabled-window");
-    let trace_id = guard.correlation_trace_id();
-    let _active = registry.start(&window, &trace_id, "tools/call", None);
-    assert!(guard.active_trace_id().is_none());
-    scope_active_trace(Some(trace_id), async {
-        let current = current_active_trace_id().unwrap();
-        registry.update(&current, Some("read_files"), Some("agent:r:p"));
-        assert!(current_full_trace_ref().is_none());
-        record_runner_request_enqueued(
-            &json!({}),
-            "window-without-tracing",
-            "r",
-            "read_files",
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-    })
-    .await;
-    assert_eq!(
-        registry.list_for_window(window.key(), None)[0]
-            .project
-            .as_deref(),
-        Some("agent:r:p")
-    );
-    assert!(!correlations()
-        .lock()
-        .unwrap()
-        .requests
-        .contains_key("window-without-tracing"));
-}
-
-#[tokio::test]
 async fn runner_payload_serialization_is_full_trace_only() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();

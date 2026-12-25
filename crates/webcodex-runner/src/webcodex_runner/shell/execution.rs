@@ -2,11 +2,17 @@
 
 use super::*;
 
-/// Keep the short-lived bounded-search hot path responsive without increasing
-/// polling work for ordinary commands or long-running searches.
-pub(super) fn child_poll_interval(bounded_search: bool, elapsed: Duration) -> Duration {
-    if bounded_search && elapsed < Duration::from_millis(100) {
+/// Ramp subprocess exit polling quickly for short commands while keeping long-
+/// running commands at the original 50ms ceiling.
+pub(super) fn child_poll_interval(_bounded_search: bool, elapsed: Duration) -> Duration {
+    if elapsed < Duration::from_millis(15) {
+        Duration::from_millis(1)
+    } else if elapsed < Duration::from_millis(75) {
+        Duration::from_millis(3)
+    } else if elapsed < Duration::from_millis(250) {
         Duration::from_millis(10)
+    } else if elapsed < Duration::from_millis(1000) {
+        Duration::from_millis(25)
     } else {
         Duration::from_millis(50)
     }
@@ -34,36 +40,6 @@ pub(super) fn execute_configured_command(
         spawn_error_prefix,
         on_started,
         None,
-        false,
-        None,
-    )
-}
-
-#[cfg(any(windows, all(test, feature = "runner-real-process-tests")))]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn execute_configured_command_with_prefix(
-    policy: &RunnerPolicy,
-    cmd: Command,
-    cwd_path: &Path,
-    stdin: Option<&str>,
-    timeout_secs: u64,
-    stop_requested: Option<&AtomicBool>,
-    start: Instant,
-    spawn_error_prefix: &str,
-    on_started: Option<&dyn Fn()>,
-    prefix: Option<super::drains::StdoutPrefixLimit>,
-) -> ShellCommandResult {
-    execute_configured_command_impl(
-        policy,
-        cmd,
-        cwd_path,
-        stdin,
-        timeout_secs,
-        stop_requested,
-        start,
-        spawn_error_prefix,
-        on_started,
-        prefix,
         false,
         None,
     )

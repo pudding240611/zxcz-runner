@@ -100,35 +100,16 @@ impl ToolExposureConfig {
         Ok(config)
     }
 
-    pub(super) fn resolve(&self, surface: McpSurface, auth: Option<&AuthContext>) -> ToolExposure {
-        let client = auth
-            .filter(|auth| auth.is_oauth_token())
-            .and_then(|auth| auth.allowed_client_id.as_deref())
-            .and_then(|id| {
-                self.oauth_clients
-                    .iter()
-                    .find(|client| client.client_id == id)
-            });
+    pub(super) fn resolve(&self, surface: McpSurface, _auth: Option<&AuthContext>) -> ToolExposure {
         match surface {
-            McpSurface::Adaptive => client
-                .and_then(|client| client.adaptive)
-                .unwrap_or(self.adaptive),
-            McpSurface::Cli => client.and_then(|client| client.cli).unwrap_or(self.cli),
+            McpSurface::Adaptive => self.adaptive,
+            McpSurface::Cli | McpSurface::ZxczV1 => self.cli,
         }
     }
 
     pub(crate) fn status(&self) -> Value {
         // Diagnostics report defaults and the bounded override count, never client ids.
         json!({"adaptive": self.adaptive, "cli": self.cli, "oauth_client_overrides": self.oauth_clients.len()})
-    }
-
-    #[cfg(test)]
-    pub(crate) fn all_enabled() -> Self {
-        Self {
-            adaptive: ToolExposure::ALL,
-            cli: ToolExposure::ALL,
-            ..Self::default()
-        }
     }
 }
 
@@ -146,31 +127,6 @@ impl ToolExposure {
         }) {
             return self.goals;
         }
-        if super::tools::is_agent_continuation_app_tool_name(name)
-            || matches!(
-                name,
-                "create_agent_identity"
-                    | "list_agent_identities"
-                    | "update_agent_identity"
-                    | "rotate_agent_continuation_endpoint"
-                    | "present_agent_continuation"
-                    | "bootstrap_agent_conversation"
-                    | "consume_agent_wake"
-                    | "detach_agent_endpoint"
-                    | "wait_for_agent_events"
-                    | "start_agent_task_endpoint_continuation"
-            )
-        {
-            return self.agent_continuation;
-        }
-        if super::tools::is_job_terminal_continuation_app_tool_name(name)
-            || matches!(
-                name,
-                "wait_for_job_terminal" | "present_job_terminal_continuation"
-            )
-        {
-            return self.job_continuation;
-        }
         true
     }
 
@@ -180,17 +136,17 @@ impl ToolExposure {
         name: &str,
         stateless: bool,
     ) -> SuggestedToolCallRoute {
-        if !self.allows(name) || (surface == McpSurface::Cli && !super::cli::admits(name)) {
+        if !self.allows(name) || (surface.is_cli_like() && !super::cli::admits(name)) {
             return SuggestedToolCallRoute::Unavailable;
         }
-        if surface == McpSurface::Cli {
+        if surface.is_cli_like() {
             if super::cli::is_app_tool(name) {
                 SuggestedToolCallRoute::Unavailable
             } else if crate::model_surface::tool_requires_individual_host_review(name) {
                 // Opted-in reviewed operations need their own CLI callable too.
                 SuggestedToolCallRoute::Direct
             } else {
-                super::cli::suggested_route(name, stateless)
+                super::cli::suggested_route_for_surface(surface, name, stateless)
             }
         } else {
             super::tools::mcp_suggested_tool_call_route(name, stateless)
@@ -199,24 +155,13 @@ impl ToolExposure {
 
     pub(super) fn is_direct(self, surface: McpSurface, name: &str) -> bool {
         self.allows(name)
-            && if surface == McpSurface::Cli {
+            && if surface.is_cli_like() {
                 super::cli::admits(name)
-                    && (super::cli::is_direct(name)
+                    && (super::cli::is_direct_for_surface(surface, name)
                         || crate::model_surface::tool_requires_individual_host_review(name))
             } else {
                 crate::tool_runtime::tool_definition::is_adaptive_runtime_direct_tool(name)
             }
-    }
-
-    pub(super) fn allows_resource(self, uri: &str) -> bool {
-        match uri {
-            super::app_registry::MCP_GOAL_PLAN_UI_RESOURCE_URI => self.goals,
-            super::app_registry::MCP_AGENT_CONTINUATION_UI_RESOURCE_URI => self.agent_continuation,
-            super::app_registry::MCP_JOB_TERMINAL_CONTINUATION_UI_RESOURCE_URI => {
-                self.job_continuation
-            }
-            _ => true,
-        }
     }
 
     pub(super) fn project_manifest(

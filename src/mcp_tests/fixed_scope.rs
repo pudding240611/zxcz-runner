@@ -9,9 +9,6 @@ struct ScopeFixture {
     runtime: Arc<ToolRuntime>,
     service: Service,
     pat: String,
-    oauth: String,
-    runtime_only_pat: String,
-    runtime_only_oauth: String,
     project_only_pat: String,
 }
 
@@ -97,14 +94,11 @@ async fn scope_fixture_runner(
 async fn fixed_scope_fixture() -> ScopeFixture {
     let (temp, db) = test_db();
     let user = seed_user(&db, "scope-alice-owner");
-    let client = seed_oauth_client(&db, &user);
     let pat = mint_fixed_scope_pat(&db, &user, "runtime:read project:read");
-    let oauth = seed_oauth_access_token(&db, &client, &user, "runtime:read project:read");
-    let runtime_only_pat = mint_fixed_scope_pat(&db, &user, "runtime:read");
-    let runtime_only_oauth = seed_oauth_access_token(&db, &client, &user, "runtime:read");
     let project_only_pat = mint_fixed_scope_pat(&db, &user, "project:read");
     let runtime = Arc::new(
-        test_runtime_with_mcp_snapshot(true, true, false).with_window_activity_database(db.clone()),
+        test_runtime_with_mcp_snapshot(true, true, false)
+            .with_project_reference_database(db.clone()),
     );
     scope_fixture_runner(&runtime, "scope-alice", Some("scope-alice-owner"), None).await;
     scope_fixture_runner(&runtime, "scope-bob", Some("scope-bob-owner"), None).await;
@@ -123,7 +117,7 @@ async fn fixed_scope_fixture() -> ScopeFixture {
     )
     .await;
     let router = build_test_router(
-        test_config_oauth2(Some("unused-fixed-scope-bootstrap")),
+        test_config(Some("unused-fixed-scope-bootstrap")),
         db.clone(),
         runtime.clone(),
     )
@@ -138,9 +132,6 @@ async fn fixed_scope_fixture() -> ScopeFixture {
         runtime,
         service: Service::new(router),
         pat,
-        oauth,
-        runtime_only_pat,
-        runtime_only_oauth,
         project_only_pat,
     }
 }
@@ -281,86 +272,73 @@ async fn assert_scope_fixture_did_not_dispatch(fixture: &ScopeFixture) {
 
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
-async fn fixed_credential_scope_canonical_http_matrix_preserves_failure_and_oauth() {
+async fn fixed_credential_scope_canonical_http_matrix_preserves_failure() {
     let env = crate::auth::AuthEnvGuard::auth_required();
     env.enable_direct_shared_key();
     let fixture = fixed_scope_fixture().await;
-    for (credential, token, oauth) in [
-        ("pat", fixture.pat.as_str(), false),
-        ("oauth", fixture.oauth.as_str(), true),
-    ] {
-        for modern in [false, true] {
-            for route in ["direct", "gateway", "cli"] {
-                for client in ["generic-test-client", "openai-mcp"] {
-                    let mut baseline = None;
-                    for (index, project) in [
-                        "agent:scope-alice:repo",
-                        "agent:scope-bob:repo",
-                        "agent:scope-missing:repo",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let audit_id =
-                            format!("fixed-scope-{credential}-{modern}-{route}-{client}-{index}");
-                        let params = fixed_scope_params(
-                            route,
-                            "run_shell",
-                            json!({"project":project,"command":"printf scope-fixture"}),
+    let (credential, token) = ("pat", fixture.pat.as_str());
+    for modern in [false, true] {
+        for route in ["direct", "gateway", "cli"] {
+            for client in ["generic-test-client", "openai-mcp"] {
+                let mut baseline = None;
+                for (index, project) in [
+                    "agent:scope-alice:repo",
+                    "agent:scope-bob:repo",
+                    "agent:scope-missing:repo",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let audit_id =
+                        format!("fixed-scope-{credential}-{modern}-{route}-{client}-{index}");
+                    let params = fixed_scope_params(
+                        route,
+                        "run_shell",
+                        json!({"project":project,"command":"printf scope-fixture"}),
+                    );
+                    let (status, body, challenge) = fixed_scope_request(
+                        &fixture.service,
+                        token,
+                        route,
+                        modern,
+                        client,
+                        &audit_id,
+                        params,
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::OK, "{body}");
+                    assert!(challenge.is_none(), "{challenge:?}");
+                    assert_fixed_scope_failure(
+                        &body,
+                        crate::auth::SCOPE_JOB_RUN,
+                        route == "cli",
+                        "fixed token",
+                    );
+                    assert_fixed_scope_failed_audit(
+                        &fixture,
+                        &audit_id,
+                        &body,
+                        route == "cli",
+                        true,
+                    );
+                    let text = body.to_string();
+                    for private in [
+                        "scope-alice",
+                        "scope-bob",
+                        "scope-missing",
+                        "/scope-fixture",
+                        "printf scope-fixture",
+                        token,
+                    ] {
+                        assert!(!text.contains(private), "{text}");
+                    }
+                    if let Some(baseline) = &baseline {
+                        assert_eq!(
+                            &body, baseline,
+                            "scope errors must not disclose target existence"
                         );
-                        let (status, body, challenge) = fixed_scope_request(
-                            &fixture.service,
-                            token,
-                            route,
-                            modern,
-                            client,
-                            &audit_id,
-                            params,
-                        )
-                        .await;
-                        if oauth {
-                            super::oauth_scope::assert_mcp_oauth_scope_rejected(
-                                status,
-                                &body,
-                                challenge.as_deref(),
-                                Some(crate::auth::SCOPE_JOB_RUN),
-                            );
-                        } else {
-                            assert_eq!(status, StatusCode::OK, "{body}");
-                            assert!(challenge.is_none(), "{challenge:?}");
-                            assert_fixed_scope_failure(
-                                &body,
-                                crate::auth::SCOPE_JOB_RUN,
-                                route == "cli",
-                                "fixed token",
-                            );
-                            assert_fixed_scope_failed_audit(
-                                &fixture,
-                                &audit_id,
-                                &body,
-                                route == "cli",
-                                true,
-                            );
-                        }
-                        let text = body.to_string();
-                        for private in [
-                            "scope-alice",
-                            "scope-bob",
-                            "scope-missing",
-                            "/scope-fixture",
-                            "printf scope-fixture",
-                            token,
-                        ] {
-                            assert!(!text.contains(private), "{text}");
-                        }
-                        if let Some(baseline) = &baseline {
-                            assert_eq!(
-                                &body, baseline,
-                                "scope errors must not disclose target existence"
-                            );
-                        } else {
-                            baseline = Some(body);
-                        }
+                    } else {
+                        baseline = Some(body);
                     }
                 }
             }
@@ -368,13 +346,23 @@ async fn fixed_credential_scope_canonical_http_matrix_preserves_failure_and_oaut
     }
 
     // tools/list stays HTTP 403 for a valid PAT lacking runtime:read.
-    let (status, body, challenge) = oauth_mcp_request(
-        &fixture.service,
-        &fixture.project_only_pat,
-        "tools/list",
-        json!({}),
-    )
-    .await;
+    let mut list_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth(&fixture.project_only_pat)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/list",
+            "params": {},
+        }))
+        .send(&fixture.service)
+        .await;
+    let status = effective_status(&list_resp);
+    let challenge = list_resp
+        .headers()
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body: Value = list_resp.take_json().await.unwrap();
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(challenge.is_none());
     assert_ne!(body["error"], "insufficient_scope");
@@ -400,192 +388,5 @@ async fn fixed_credential_scope_canonical_http_matrix_preserves_failure_and_oaut
         .as_str()
         .unwrap()
         .contains(crate::auth::SCOPE_JOB_RUN));
-    assert_scope_fixture_did_not_dispatch(&fixture).await;
-}
-
-#[allow(clippy::await_holding_lock)]
-#[tokio::test]
-async fn fixed_credential_scope_specialized_and_shared_key_paths_fail_before_effects() {
-    let env = crate::auth::AuthEnvGuard::auth_required();
-    env.enable_direct_shared_key();
-    let fixture = fixed_scope_fixture().await;
-    let requests = [
-        (
-            json!({"name":crate::mcp_gateway::MCP_TOOL_NAME,"arguments":{"action":"list"}}),
-            crate::auth::SCOPE_MCP_LOCAL,
-        ),
-        (
-            json!({"name":crate::plugin_gateway::PLUGIN_TOOL_NAME,"arguments":{"action":"list"}}),
-            crate::auth::SCOPE_PLUGIN_INSPECT,
-        ),
-        (
-            json!({"name":crate::plugin_gateway::PLUGIN_TOOL_NAME,"arguments":{
-                "action":"call","binding":"wc_pbind_AAAAAAAAAAAAAAAAAAAAAA","arguments":{}
-            }}),
-            crate::auth::SCOPE_PLUGIN_INVOKE,
-        ),
-        (
-            json!({"name":crate::plugin_gateway::PLUGIN_TOOL_NAME,"arguments":{
-                "action":"check","runner":"scope-bob","plugin":"private-plugin"
-            }}),
-            crate::auth::SCOPE_PLUGIN_MANAGE,
-        ),
-        (
-            adaptive_runtime_gateway_params(
-                crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME,
-                json!({"action":"list","runner":"scope-bob"}),
-            ),
-            crate::auth::SCOPE_SSH_LOCAL,
-        ),
-    ];
-    for (credential, token, oauth) in [
-        ("pat", fixture.pat.as_str(), false),
-        ("oauth", fixture.oauth.as_str(), true),
-        ("shared", "fixed-scope-shared-a", false),
-    ] {
-        // Use the real shared-key profile, not a hand-edited AuthContext.
-        for (index, (params, scope)) in requests.iter().enumerate() {
-            for modern in [false, true] {
-                let audit_id = format!("fixed-scope-special-{credential}-{index}-{modern}");
-                let (status, body, challenge) = fixed_scope_request(
-                    &fixture.service,
-                    token,
-                    "direct",
-                    modern,
-                    "openai-mcp",
-                    &audit_id,
-                    params.clone(),
-                )
-                .await;
-                if oauth {
-                    super::oauth_scope::assert_mcp_oauth_scope_rejected(
-                        status,
-                        &body,
-                        challenge.as_deref(),
-                        Some(scope),
-                    );
-                } else {
-                    assert_eq!(status, StatusCode::OK, "{body}");
-                    assert!(challenge.is_none());
-                    assert_fixed_scope_failure(
-                        &body,
-                        scope,
-                        false,
-                        if credential == "shared" {
-                            "fixed permission profile"
-                        } else {
-                            "fixed token"
-                        },
-                    );
-                    assert_fixed_scope_failed_audit(&fixture, &audit_id, &body, false, false);
-                }
-                let text = body.to_string();
-                for private in ["scope-bob", "private-plugin", "wc_pbind_", token] {
-                    assert!(!text.contains(private), "{text}");
-                }
-            }
-        }
-    }
-
-    // Shared Key includes job:run but does not acquire the independent job:detach scope.
-    for route in ["gateway", "cli"] {
-        let mut baseline = None;
-        for (index, project) in [
-            "agent:scope-shared-a:repo",
-            "agent:scope-shared-b:repo",
-            "agent:scope-missing:repo",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let arguments = json!({
-                "project":project,"executable":"argv-helper","args":[],
-                "idempotency_key":"fixed-scope-detach"
-            });
-            let params = adaptive_runtime_gateway_params("run_detached_process", arguments);
-            let audit_id = format!("fixed-scope-detach-{route}-{index}");
-            let (status, body, challenge) = fixed_scope_request(
-                &fixture.service,
-                "fixed-scope-shared-a",
-                route,
-                true,
-                "openai-mcp",
-                &audit_id,
-                params,
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert!(challenge.is_none());
-            assert_fixed_scope_failure(
-                &body,
-                crate::auth::SCOPE_JOB_DETACH,
-                route == "cli",
-                "fixed permission profile",
-            );
-            assert_fixed_scope_failed_audit(&fixture, &audit_id, &body, route == "cli", true);
-            if let Some(baseline) = &baseline {
-                assert_eq!(&body, baseline);
-            } else {
-                baseline = Some(body);
-            }
-        }
-    }
-
-    // An empty Window still needs project:read, exactly as get_work_result_state does.
-    // Fixed Shared Key grants already include it, so use genuinely limited PAT/OAuth tokens.
-    for (token, oauth) in [
-        (fixture.runtime_only_pat.as_str(), false),
-        (fixture.runtime_only_oauth.as_str(), true),
-    ] {
-        let (status, body, challenge) = fixed_scope_request(
-            &fixture.service,
-            token,
-            "direct",
-            true,
-            "openai-mcp",
-            if oauth {
-                "fixed-scope-empty-oauth"
-            } else {
-                "fixed-scope-empty-pat"
-            },
-            json!({"name":"work_result_thread_panel","arguments":{}}),
-        )
-        .await;
-        if oauth {
-            super::oauth_scope::assert_mcp_oauth_scope_rejected(
-                status,
-                &body,
-                challenge.as_deref(),
-                Some(crate::auth::SCOPE_PROJECT_READ),
-            );
-        } else {
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert!(challenge.is_none());
-            assert_fixed_scope_failure(
-                &body,
-                crate::auth::SCOPE_PROJECT_READ,
-                false,
-                "fixed token",
-            );
-            // Keep standard stateless metadata; denial must not attach App state.
-            let meta = &body["result"]["_meta"];
-            assert_eq!(
-                meta["io.modelcontextprotocol/serverInfo"]["name"],
-                "webcodex"
-            );
-            for forbidden in [
-                "ui",
-                "ui/resourceUri",
-                "mcp/www_authenticate",
-                crate::mcp::tools::WORK_RESULT_APP_RESULT_META_KEY,
-                crate::mcp::tools::WORK_RESULT_THREAD_CONTEXT_META_KEY,
-            ] {
-                assert!(
-                    meta.get(forbidden).is_none(),
-                    "unexpected {forbidden}: {meta}"
-                );
-            }
-        }
-    }
     assert_scope_fixture_did_not_dispatch(&fixture).await;
 }

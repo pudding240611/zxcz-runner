@@ -1,5 +1,5 @@
 use super::RunnerCapabilityRequirement::FileWrite;
-use super::ToolVisibility::{ModelHidden, ModelVisible};
+use super::ToolVisibility::ModelVisible;
 use super::{
     adaptive_runtime_direct, model_spec, permission_risk, ToolDeclaration, ToolDefinition,
     PERMISSION_RISK_WRITE, TOOL_CATEGORY_EDIT,
@@ -16,7 +16,7 @@ pub(super) const DEFINITIONS: &[ToolDefinition] = &[
             ToolDeclaration {
                 name: "write_project_file",
                 audit: super::ToolAuditPolicy::TYPED_CANONICAL,
-                visibility: ModelHidden,
+                visibility: ModelVisible,
                 category: TOOL_CATEGORY_EDIT,
                 runner_capability: Some(FileWrite),
                 provider_id: TOOL_PROVIDER_RUNNER,

@@ -55,32 +55,22 @@ fn capability_classification_keeps_environment_dependent_features_registration_r
     for feature in [
         RunnerFeature::Shell,
         RunnerFeature::Git,
-        RunnerFeature::StructuredCargoTestExecutionPolicy,
-        RunnerFeature::StructuredCargoTestLib,
-        RunnerFeature::ProjectGoSingleModule,
-        RunnerFeature::StructuredScriptJavascript,
-        RunnerFeature::StructuredScriptTypescript,
         RunnerFeature::ApplyTextEditLineScope,
         RunnerFeature::ApplyTextEditRange,
         RunnerFeature::ApplyTextEditExpectedMatchCount,
         RunnerFeature::ApplyTextEditLocalGuardWithoutSha,
         RunnerFeature::ApplyPatchMatchMetadata,
         RunnerFeature::ApplyPatchMatchingMode,
-        RunnerFeature::SshShell,
-        RunnerFeature::PersistentShell,
-        RunnerFeature::SshPersistentShell,
-        RunnerFeature::DetachedProcessJobs,
-        RunnerFeature::BrowserObserve,
-        RunnerFeature::BrowserControl,
-        RunnerFeature::BrowserLaunch,
-        RunnerFeature::ComputerObserve,
-        RunnerFeature::ComputerControl,
-        RunnerFeature::ComputerTextInput,
         RunnerFeature::JobStateReconciliation,
-        RunnerFeature::CodingAgentRuns,
         RunnerFeature::SkillRuntime,
         RunnerFeature::SkillManagement,
-        RunnerFeature::ManagedSshResources,
+        RunnerFeature::StructuredValidationArgv,
+        RunnerFeature::StructuredCargoTestCountAssertion,
+        RunnerFeature::StructuredGoTestJson,
+        RunnerFeature::StructuredGoTestTool,
+        RunnerFeature::StructuredGoTestPackages,
+        RunnerFeature::LspReadOnlyNavigation,
+        RunnerFeature::LspCallHierarchy,
     ] {
         assert!(!feature.is_v2_baseline(), "{}", feature.as_wire_name());
     }
@@ -88,7 +78,6 @@ fn capability_classification_keeps_environment_dependent_features_registration_r
     for feature in [
         RunnerFeature::FileRead,
         RunnerFeature::StructuredProcessArgv,
-        RunnerFeature::LspReadOnlyNavigation,
         RunnerFeature::ProjectLifecycle,
     ] {
         assert!(feature.is_v2_baseline(), "{}", feature.as_wire_name());
@@ -138,13 +127,11 @@ fn v2_baseline_exactly_matches_generation_eligible_classification() {
         .map(RunnerFeature::as_wire_name)
         .collect::<BTreeSet<_>>();
 
-    assert_eq!(baseline.len(), 22);
     assert_eq!(
         baseline.len(),
         RUNNER_PROTOCOL_GENERATION_V2_BASELINE_CAPABILITY_NAMES.len()
     );
     assert_eq!(baseline, generation_eligible);
-    assert!(!baseline.contains(RunnerFeature::StructuredCargoTestExecutionPolicy.as_wire_name()));
     for feature in RunnerFeature::all() {
         if !feature.is_v2_baseline() {
             assert!(
@@ -213,20 +200,11 @@ fn v2_registration_required_features_are_never_inferred_from_generation() {
     }
 
     for feature in [
-        RunnerFeature::SshShell,
-        RunnerFeature::BrowserObserve,
-        RunnerFeature::BrowserControl,
-        RunnerFeature::BrowserLaunch,
-        RunnerFeature::ComputerObserve,
-        RunnerFeature::ComputerControl,
-        RunnerFeature::ComputerTextInput,
         RunnerFeature::JobStateReconciliation,
-        RunnerFeature::CodingAgentRuns,
-        RunnerFeature::ManagedSshResources,
-        RunnerFeature::StructuredCargoTestExecutionPolicy,
-        RunnerFeature::StructuredCargoTestLib,
-        RunnerFeature::StructuredScriptJavascript,
-        RunnerFeature::StructuredScriptTypescript,
+        RunnerFeature::ExplicitShellSelection,
+        RunnerFeature::BashLoginShell,
+        RunnerFeature::SkillRuntime,
+        RunnerFeature::SkillManagement,
     ] {
         assert!(!feature.is_v2_baseline());
         assert!(!baseline_only.supports(feature));
@@ -258,18 +236,19 @@ async fn current_protocol_generation_never_infers_registration_required_host_fea
     registry.register(registration).await.unwrap();
 
     for feature in [
-        RunnerFeature::SshShell,
         RunnerFeature::ManagedWorktree,
-        RunnerFeature::BrowserObserve,
-        RunnerFeature::BrowserControl,
-        RunnerFeature::BrowserLaunch,
-        RunnerFeature::ComputerObserve,
-        RunnerFeature::ComputerControl,
-        RunnerFeature::ComputerTextInput,
-        RunnerFeature::CodingAgentRuns,
-        RunnerFeature::StructuredScriptJavascript,
-        RunnerFeature::StructuredScriptTypescript,
-        RunnerFeature::StructuredCargoTestLib,
+        RunnerFeature::ExplicitShellSelection,
+        RunnerFeature::BashLoginShell,
+        RunnerFeature::JobStateReconciliation,
+        RunnerFeature::SkillRuntime,
+        RunnerFeature::SkillManagement,
+        RunnerFeature::StructuredValidationArgv,
+        RunnerFeature::StructuredCargoTestCountAssertion,
+        RunnerFeature::StructuredGoTestJson,
+        RunnerFeature::StructuredGoTestTool,
+        RunnerFeature::StructuredGoTestPackages,
+        RunnerFeature::LspReadOnlyNavigation,
+        RunnerFeature::LspCallHierarchy,
     ] {
         assert!(
             !registry
@@ -290,7 +269,7 @@ async fn current_protocol_generation_never_infers_registration_required_host_fea
 async fn shell_client_view_preserves_capability_wire_projection() {
     let registry = RunnerRegistry::default();
     let mut advertised = v2_baseline_capabilities();
-    advertised.computer_control = true;
+    advertised.git = true;
 
     let mut registration = runner_registration("projection", "inst-a", Vec::new());
     registration.capabilities = advertised.clone();
@@ -301,7 +280,7 @@ async fn shell_client_view_preserves_capability_wire_projection() {
     assert_eq!(serialized["shell"], false);
     assert_eq!(serialized["file_read"], true);
     assert_eq!(serialized["structured_process_argv"], true);
-    assert_eq!(serialized["computer_control"], true);
+    assert_eq!(serialized["git"], true);
     assert!(serialized.get("features").is_none());
     assert!(serialized.get("feature_classification").is_none());
 }
@@ -310,7 +289,7 @@ async fn shell_client_view_preserves_capability_wire_projection() {
 async fn top_level_generation_stays_separate_from_public_capability_projection() {
     let registry = RunnerRegistry::default();
     let mut capabilities = v2_baseline_capabilities();
-    capabilities.computer_control = true;
+    capabilities.git = true;
 
     let mut registration = runner_registration("v2-projection", "inst-v2", Vec::new());
     registration.capabilities = capabilities;
@@ -320,10 +299,10 @@ async fn top_level_generation_stays_separate_from_public_capability_projection()
         view.runner_protocol_generation,
         RUNNER_PROTOCOL_GENERATION_V2
     );
-    assert!(view.capabilities.computer_control);
+    assert!(view.capabilities.git);
     let serialized = serde_json::to_value(&view.capabilities).unwrap();
     assert!(serialized.get("agent_protocol_generation").is_none());
-    assert_eq!(serialized["computer_control"], true);
+    assert_eq!(serialized["git"], true);
 }
 
 #[tokio::test]
@@ -331,7 +310,7 @@ async fn semantic_snapshot_keeps_identity_state_and_features_atomic_across_repla
     let registry = RunnerRegistry::default();
 
     let mut first_capabilities = v2_baseline_capabilities();
-    first_capabilities.computer_observe = true;
+    first_capabilities.git = true;
     let mut first = runner_registration("semantic-snapshot", "inst-a", Vec::new());
     first.capabilities = first_capabilities;
     registry.register(first).await.unwrap();
@@ -344,10 +323,9 @@ async fn semantic_snapshot_keeps_identity_state_and_features_atomic_across_repla
     assert!(first_snapshot.view.connected);
     assert!(first_snapshot.supports(RunnerFeature::FileRead));
     assert!(first_snapshot.supports(RunnerFeature::StructuredProcessArgv));
-    assert!(first_snapshot.supports(RunnerFeature::LspReadOnlyNavigation));
-    assert!(first_snapshot.supports(RunnerFeature::ComputerObserve));
+    assert!(first_snapshot.supports(RunnerFeature::Git));
     assert!(first_snapshot.supports(RunnerFeature::FileWrite));
-    assert!(!first_snapshot.supports(RunnerFeature::ComputerTextInput));
+    assert!(!first_snapshot.supports(RunnerFeature::BashLoginShell));
 
     registry
         .set_last_seen_for_test(
@@ -356,7 +334,7 @@ async fn semantic_snapshot_keeps_identity_state_and_features_atomic_across_repla
         )
         .await;
     let mut replacement_capabilities = v2_baseline_capabilities();
-    replacement_capabilities.computer_text_input = true;
+    replacement_capabilities.bash_login_shell = true;
     let mut replacement = runner_registration("semantic-snapshot", "inst-b", Vec::new());
     replacement.capabilities = replacement_capabilities;
     registry.register(replacement).await.unwrap();
@@ -369,17 +347,15 @@ async fn semantic_snapshot_keeps_identity_state_and_features_atomic_across_repla
     assert!(replacement_snapshot.view.connected);
     assert!(replacement_snapshot.supports(RunnerFeature::FileRead));
     assert!(replacement_snapshot.supports(RunnerFeature::FileWrite));
-    assert!(replacement_snapshot.supports(RunnerFeature::StructuredScriptPayload));
-    assert!(replacement_snapshot.supports(RunnerFeature::LspCallHierarchy));
-    assert!(replacement_snapshot.supports(RunnerFeature::ComputerTextInput));
+    assert!(replacement_snapshot.supports(RunnerFeature::BashLoginShell));
 
     // The prior immutable observation remains internally coherent rather than
     // being paired with feature truth from the replacement process.
     assert_eq!(first_snapshot.view.runner_instance_id, "inst-a");
     assert!(first_snapshot.supports(RunnerFeature::FileRead));
     assert!(first_snapshot.supports(RunnerFeature::FileWrite));
-    assert!(first_snapshot.supports(RunnerFeature::ComputerObserve));
-    assert!(!first_snapshot.supports(RunnerFeature::ComputerTextInput));
+    assert!(first_snapshot.supports(RunnerFeature::Git));
+    assert!(!first_snapshot.supports(RunnerFeature::BashLoginShell));
 }
 
 #[tokio::test]
@@ -419,60 +395,6 @@ async fn generation_baseline_project_features_cannot_downgrade_on_reregistration
     assert!(preserved.supports(RunnerFeature::ProjectLifecycle));
 }
 
-#[tokio::test]
-async fn coding_agent_registration_consistency_uses_canonical_feature_semantics() {
-    let registry = RunnerRegistry::default();
-
-    let mut metadata_without_feature = runner_registration("coding-metadata", "inst-a", Vec::new());
-    metadata_without_feature.capabilities = v2_baseline_capabilities();
-    metadata_without_feature.coding_agent_providers =
-        Some(vec![webcodex_core::coding_agent::CodingAgentProvider {
-            provider_id: "codex".to_string(),
-            provider_instance_id: "provider-a".to_string(),
-            name: "Codex".to_string(),
-        }]);
-    metadata_without_feature.coding_agent_inventory =
-        Some(webcodex_core::coding_agent::CodingAgentRunInventory::default());
-    let error = registry
-        .register(metadata_without_feature)
-        .await
-        .unwrap_err();
-    assert!(
-        error.contains("requires coding_agent_runs capability"),
-        "{error}"
-    );
-
-    let mut feature_without_metadata = runner_registration("coding-feature", "inst-a", Vec::new());
-    feature_without_metadata.capabilities = with_wire_feature(
-        &v2_baseline_capabilities(),
-        RunnerFeature::CodingAgentRuns,
-        true,
-    );
-    let error = registry
-        .register(feature_without_metadata)
-        .await
-        .unwrap_err();
-    assert!(
-        error.contains("requires non-empty provider inventory and Run inventory"),
-        "{error}"
-    );
-}
-
-#[tokio::test]
-async fn old_runner_empty_provider_inventory_does_not_grant_coding_agent_capability() {
-    for providers in [None, Some(Vec::new())] {
-        let registry = RunnerRegistry::default();
-        let mut registration = runner_registration("old-runner", "old-instance", Vec::new());
-        registration.capabilities = v2_baseline_capabilities();
-        registration.coding_agent_providers = providers;
-        let view = registry.register(registration).await.unwrap();
-        assert_eq!(
-            serde_json::to_value(&view.capabilities).unwrap(),
-            serde_json::to_value(v2_baseline_capabilities()).unwrap()
-        );
-    }
-}
-
 async fn register_sticky_feature_state(
     registry: &RunnerRegistry,
     client_id: &str,
@@ -489,16 +411,6 @@ async fn register_sticky_feature_state(
             active_complete: true,
             jobs: Vec::new(),
         });
-    }
-    if feature == RunnerFeature::CodingAgentRuns && enabled {
-        registration.coding_agent_providers =
-            Some(vec![webcodex_core::coding_agent::CodingAgentProvider {
-                provider_id: "codex".to_string(),
-                provider_instance_id: "provider-sticky".to_string(),
-                name: "Codex".to_string(),
-            }]);
-        registration.coding_agent_inventory =
-            Some(webcodex_core::coding_agent::CodingAgentRunInventory::default());
     }
 
     registry.register(registration).await.map(|_| ())
@@ -538,32 +450,24 @@ async fn generation_baseline_features_reject_reregistration_downgrade() {
 
 #[tokio::test]
 async fn registration_required_sticky_features_reject_same_instance_downgrade() {
-    for feature in [
-        RunnerFeature::JobStateReconciliation,
-        RunnerFeature::CodingAgentRuns,
-        RunnerFeature::StructuredCargoTestExecutionPolicy,
-        RunnerFeature::StructuredCargoTestLib,
-        RunnerFeature::StructuredScriptJavascript,
-        RunnerFeature::StructuredScriptTypescript,
-    ] {
-        let registry = RunnerRegistry::default();
-        let client_id = format!("sticky-{}", feature.as_wire_name());
-        register_sticky_feature_state(&registry, &client_id, "inst-a", feature, true)
-            .await
-            .unwrap();
-        let error = register_sticky_feature_state(&registry, &client_id, "inst-a", feature, false)
-            .await
-            .unwrap_err();
-        assert!(
-            error.contains(&format!("cannot downgrade {}", feature.as_wire_name())),
-            "feature={} error={error}",
-            feature.as_wire_name()
-        );
-        assert!(registry
-            .runner_supports(&client_id, feature.as_wire_name())
-            .await
-            .unwrap());
-    }
+    let feature = RunnerFeature::JobStateReconciliation;
+    let registry = RunnerRegistry::default();
+    let client_id = format!("sticky-{}", feature.as_wire_name());
+    register_sticky_feature_state(&registry, &client_id, "inst-a", feature, true)
+        .await
+        .unwrap();
+    let error = register_sticky_feature_state(&registry, &client_id, "inst-a", feature, false)
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains(&format!("cannot downgrade {}", feature.as_wire_name())),
+        "feature={} error={error}",
+        feature.as_wire_name()
+    );
+    assert!(registry
+        .runner_supports(&client_id, feature.as_wire_name())
+        .await
+        .unwrap());
 }
 
 #[tokio::test]
@@ -625,7 +529,7 @@ async fn build_identity_never_substitutes_for_wire_or_optional_operation_capabil
     advertised = with_wire_feature(&advertised, RunnerFeature::Shell, true);
     advertised = with_wire_feature(&advertised, RunnerFeature::FileRead, true);
     advertised = with_wire_feature(&advertised, RunnerFeature::Git, true);
-    advertised = with_wire_feature(&advertised, RunnerFeature::ManagedSshResources, false);
+    advertised = with_wire_feature(&advertised, RunnerFeature::BashLoginShell, false);
 
     let mut registration = runner_registration("mixed-build", "inst-a", Vec::new());
     registration.capabilities = advertised;
@@ -655,8 +559,67 @@ async fn build_identity_never_substitutes_for_wire_or_optional_operation_capabil
     );
 
     let features = RunnerFeatureSet::from_wire_for_test(&view.capabilities);
-    assert!(!features.supports(RunnerFeature::ManagedSshResources));
+    assert!(!features.supports(RunnerFeature::BashLoginShell));
     assert!(features.supports(RunnerFeature::Shell));
     assert!(features.supports(RunnerFeature::FileRead));
     assert!(features.supports(RunnerFeature::Git));
+}
+
+#[tokio::test]
+async fn slimmed_runner_registration_accepts_current_runner_capabilities_without_retired_domains() {
+    let mut capabilities = v2_baseline_capabilities();
+    for retained in [
+        RunnerFeature::Shell,
+        RunnerFeature::Git,
+        RunnerFeature::ExplicitShellSelection,
+        RunnerFeature::BashLoginShell,
+        RunnerFeature::FileListPage,
+        RunnerFeature::ApplyTextEditLocalGuardWithoutSha,
+        RunnerFeature::ApplyTextEditLineScope,
+        RunnerFeature::ApplyTextEditRange,
+        RunnerFeature::ApplyFileWrite,
+        RunnerFeature::ApplyTextEditExpectedMatchCount,
+        RunnerFeature::ApplyPatch,
+        RunnerFeature::ApplyPatchMatchMetadata,
+        RunnerFeature::ApplyPatchMatchingMode,
+        RunnerFeature::StructuredScriptJavascript,
+        RunnerFeature::StructuredScriptTypescript,
+        RunnerFeature::StructuredScriptPython,
+        RunnerFeature::ProjectSettingsUpdate,
+        RunnerFeature::ManagedWorktree,
+        RunnerFeature::RunnerConfigControl,
+        RunnerFeature::InstructionRuntime,
+        RunnerFeature::JobStateReconciliation,
+    ] {
+        capabilities.set(retained, true);
+    }
+    for retired in [
+        RunnerFeature::StructuredValidationArgv,
+        RunnerFeature::StructuredCargoTestCountAssertion,
+        RunnerFeature::StructuredGoTestJson,
+        RunnerFeature::StructuredGoTestTool,
+        RunnerFeature::StructuredGoTestPackages,
+        RunnerFeature::LspReadOnlyNavigation,
+        RunnerFeature::LspCallHierarchy,
+    ] {
+        assert!(!retired.is_v2_baseline(), "{}", retired.as_wire_name());
+        capabilities.set(retired, false);
+    }
+
+    let features = RunnerFeatureSet::try_from_registration(&capabilities)
+        .expect("slimmed runner capabilities must satisfy v2 baseline");
+    assert!(!features.supports(RunnerFeature::StructuredValidationArgv));
+    assert!(!features.supports(RunnerFeature::LspReadOnlyNavigation));
+
+    let registry = RunnerRegistry::default();
+    let mut registration = runner_registration("slim-stage", "inst-slim", Vec::new());
+    registration.capabilities = capabilities;
+    registration.job_inventory = Some(webcodex_core::runner_protocol::ShellJobInventory {
+        active_complete: true,
+        jobs: Vec::new(),
+    });
+    let view = registry.register(registration).await.unwrap();
+    assert_eq!(view.client_id, "slim-stage");
+    assert!(!view.capabilities.structured_validation_argv);
+    assert!(!view.capabilities.lsp_read_only_navigation);
 }

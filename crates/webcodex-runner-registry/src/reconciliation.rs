@@ -88,18 +88,10 @@ fn validate_context(
     }) {
         return Err("job inventory shell is invalid".to_string());
     }
-    if !context.validation_steps_are_valid() {
-        return Err("job inventory validation_steps are invalid".to_string());
-    }
-    if !context.validation_metadata_is_valid() {
-        return Err("job inventory validation metadata is invalid".to_string());
-    }
     if context
         .structured_execution
         .as_ref()
         .is_some_and(|metadata| !metadata.is_valid())
-        || (context.structured_execution.is_some()
-            && (!context.validation_steps.is_empty() || context.validation.is_some()))
     {
         return Err("job inventory structured execution metadata is invalid".to_string());
     }
@@ -247,107 +239,9 @@ fn validate_snapshot(
             return Err("job inventory command_execution_state is inconsistent".to_string());
         }
     }
-    webcodex_core::project_build::validate_build_artifact_report(
-        snapshot
-            .context
-            .structured_execution
-            .as_ref()
-            .map(|m| m.execution_source.as_str())
-            .unwrap_or("shell"),
-        &snapshot.status,
-        snapshot.exit_code,
-        snapshot.command_execution_state,
-        snapshot.build_artifacts.as_deref(),
-    )
-    .map_err(str::to_string)?;
-    webcodex_core::project_format::validate_mutation_report(
-        snapshot
-            .context
-            .structured_execution
-            .as_ref()
-            .map(|m| m.execution_source.as_str())
-            .unwrap_or("shell"),
-        &snapshot.status,
-        snapshot.exit_code,
-        snapshot.command_execution_state,
-        snapshot.format_mutation,
-        snapshot.error.as_deref(),
-    )
-    .map_err(str::to_string)?;
     validate_context(client_id, projects, require_project_membership, snapshot)?;
     validate_stream_snapshot(&snapshot.stdout, "stdout")?;
     validate_stream_snapshot(&snapshot.stderr, "stderr")?;
-    if let Some(evidence) = snapshot.test_count_evidence.as_ref() {
-        let cargo_test = snapshot
-            .context
-            .validation
-            .as_ref()
-            .is_some_and(|metadata| {
-                matches!(
-                    metadata.adapter.as_str(),
-                    "cargo_test" | "node:vitest:test" | "node:jest:test"
-                ) && metadata.kind == "test"
-                    && metadata.no_run != Some(true)
-            });
-        if !cargo_test || !lifecycle.is_terminal() || !evidence.is_valid() {
-            return Err("job inventory test_count_evidence is inconsistent".to_string());
-        }
-    }
-    if snapshot.context.validation_steps.is_empty() && snapshot.validation_progress.is_some() {
-        return Err("job inventory validation_progress is unexpected".to_string());
-    }
-    if let Some(progress) = snapshot.validation_progress.as_ref() {
-        if progress.completed > snapshot.context.validation_steps.len()
-            || progress
-                .current_step
-                .as_ref()
-                .is_some_and(|step| !snapshot.context.validation_steps.contains(step))
-            || progress
-                .failed_step
-                .as_ref()
-                .is_some_and(|step| !snapshot.context.validation_steps.contains(step))
-            || (progress.current_step.is_some() && progress.failed_step.is_some())
-        {
-            return Err("job inventory validation_progress is inconsistent".to_string());
-        }
-    }
-    if !snapshot.context.validation_steps.is_empty() {
-        let steps = &snapshot.context.validation_steps;
-        let progress = snapshot.validation_progress.as_ref();
-        let structurally_valid = match lifecycle {
-            JobLifecycleState::RunnerQueued => progress.is_none(),
-            JobLifecycleState::Running | JobLifecycleState::StopRequested => {
-                progress.is_some_and(|progress| {
-                    progress.completed < steps.len()
-                        && progress.current_step.as_ref() == steps.get(progress.completed)
-                        && progress.failed_step.is_none()
-                })
-            }
-            JobLifecycleState::Completed => progress.is_some_and(|progress| {
-                progress.completed == steps.len()
-                    && progress.current_step.is_none()
-                    && progress.failed_step.is_none()
-            }),
-            JobLifecycleState::Failed => progress.is_none_or(|progress| {
-                progress.current_step.is_none()
-                    && progress.failed_step.as_ref().is_none_or(|failed| {
-                        progress.completed < steps.len()
-                            && steps.get(progress.completed) == Some(failed)
-                    })
-            }),
-            JobLifecycleState::Stopped
-            | JobLifecycleState::Timeout
-            | JobLifecycleState::TimedOut
-            | JobLifecycleState::Cancelled
-            | JobLifecycleState::Lost => progress.is_none_or(|progress| {
-                progress.current_step.is_none() && progress.failed_step.is_none()
-            }),
-            _ => false,
-        };
-        if !structurally_valid {
-            return Err("job inventory validation_progress does not match status".to_string());
-        }
-    }
     if let Some(activity) = snapshot.activity {
         if !activity.is_canonical()
             || !matches!(
@@ -357,59 +251,10 @@ fn validate_snapshot(
         {
             return Err("job inventory activity is invalid for status".to_string());
         }
-        match activity.source {
-            ShellJobActivitySource::RunnerExecution => {
-                if !snapshot.context.validation_steps.is_empty()
-                    || activity.phase != ShellJobActivityPhase::ProcessRunning
-                {
-                    return Err(
-                        "job inventory activity is inconsistent with execution kind".to_string()
-                    );
-                }
-            }
-            ShellJobActivitySource::ValidationPlan => {
-                let expected = match snapshot
-                    .validation_progress
-                    .as_ref()
-                    .and_then(|progress| progress.current_step.as_deref())
-                {
-                    Some("format") => Some(ShellJobActivityPhase::ValidationFormat),
-                    Some("check") => Some(ShellJobActivityPhase::ValidationCheck),
-                    Some("test") => Some(ShellJobActivityPhase::ValidationTest),
-                    _ => None,
-                };
-                if expected != Some(activity.phase) {
-                    return Err(
-                        "job inventory activity is inconsistent with validation progress"
-                            .to_string(),
-                    );
-                }
-            }
-            ShellJobActivitySource::CargoOutput => {
-                let Some(progress) = snapshot.validation_progress.as_ref() else {
-                    return Err(
-                        "job inventory Cargo activity requires validation progress".to_string()
-                    );
-                };
-                if progress.current_step.is_none() || snapshot.context.validation_steps.is_empty() {
-                    return Err(
-                        "job inventory Cargo activity requires an active validation step"
-                            .to_string(),
-                    );
-                }
-                if let Some(validation) = snapshot.context.validation.as_ref() {
-                    if validation.steps.get(progress.completed).is_none_or(|step| {
-                        step.program != "cargo"
-                            || !(step.is_canonical()
-                                || (validation.is_valid() && step.is_project_workspace_cargo()))
-                    }) {
-                        return Err(
-                            "job inventory Cargo activity is inconsistent with validation metadata"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
+        if activity.source != ShellJobActivitySource::RunnerExecution
+            || activity.phase != ShellJobActivityPhase::ProcessRunning
+        {
+            return Err("job inventory activity is inconsistent with execution kind".to_string());
         }
     }
     Ok(active)
@@ -505,63 +350,12 @@ fn same_context(job: &ShellJobRecord, snapshot: &ShellJobSnapshot) -> bool {
     job.request_id.as_deref() == Some(snapshot.request_id.as_str())
         && job.project_id == context.runtime_project_id
         && job.session_id == context.workflow_session_id
-        && job.ssh_resource == context.ssh_resource
         && job.cwd == context.cwd
         && job.project_cwd == context.project_cwd
         && job.purpose == context.purpose
         && job.shell == context.shell
         && job.command_preview == context.command_preview
-        && job.validation_steps == context.validation_steps
-        && job.validation == context.validation
         && job.structured_execution == context.structured_execution
-}
-
-fn receipt_terminal_validation_enrichment_matches(
-    job: &ShellJobRecord,
-    runner_instance_id: &str,
-    snapshot: &ShellJobSnapshot,
-) -> bool {
-    let context = &snapshot.context;
-    job.lifecycle.is_terminal()
-        && job.observation.receipt_expires_at.is_some()
-        && job.runner_instance_id == runner_instance_id
-        && parse_job_lifecycle(&snapshot.status).ok() == Some(job.lifecycle)
-        && snapshot.update_seq == job.last_update_seq
-        && job.request_id.as_deref() == Some(snapshot.request_id.as_str())
-        && job.project_id == context.runtime_project_id
-        && job.session_id == context.workflow_session_id
-        && job.ssh_resource == context.ssh_resource
-        && job.cwd == context.cwd
-        && job.project_cwd == context.project_cwd
-        && job.purpose == context.purpose
-        && job.shell == context.shell
-        && job.command_preview == context.command_preview
-        && job.validation_steps == context.validation_steps
-        && job.structured_execution == context.structured_execution
-        && job.started_at == snapshot.started_at
-        && job.ended_at == snapshot.ended_at
-        && job.exit_code == snapshot.exit_code
-        && job.duration_ms == snapshot.duration_ms
-        && job.error == snapshot.error
-        && job.command_execution_state == snapshot.command_execution_state
-        && job.validation_progress == snapshot.validation_progress
-        && job.validation.is_none()
-        && job.test_count_evidence.is_none()
-        && context.validation.is_some()
-}
-
-fn detached_instance_transfer_allowed(job: &ShellJobRecord, snapshot: &ShellJobSnapshot) -> bool {
-    job.kind == "run_detached_process"
-        && job
-            .structured_execution
-            .as_ref()
-            .is_some_and(|metadata| metadata.execution_source == "run_detached_process")
-        && snapshot
-            .context
-            .structured_execution
-            .as_ref()
-            .is_some_and(|metadata| metadata.execution_source == "run_detached_process")
-        && same_context(job, snapshot)
 }
 
 pub(super) fn preflight_inventory_locked(
@@ -591,15 +385,11 @@ pub(super) fn preflight_inventory_locked(
             ));
         }
         if existing.lifecycle.is_terminal() && existing.observation.receipt_expires_at.is_some() {
-            // Historical receipts have no live lease. Reconciliation may later
-            // enrich validation provenance only when the same Runner instance
-            // proves the exact retained terminal execution; otherwise inventory
-            // remains non-authoritative for this historical record.
+            // Historical receipts have no live lease; inventory remains
+            // non-authoritative for this historical record.
             continue;
         }
-        let detached_instance_transfer = existing.runner_instance_id != runner_instance_id
-            && detached_instance_transfer_allowed(existing, snapshot);
-        if existing.runner_instance_id != runner_instance_id && !detached_instance_transfer {
+        if existing.runner_instance_id != runner_instance_id {
             return Err(format!(
                 "job inventory job_id {} belongs to a replaced runner instance",
                 snapshot.job_id
@@ -611,42 +401,17 @@ pub(super) fn preflight_inventory_locked(
                 snapshot.job_id
             ));
         }
-        if detached_instance_transfer
-            && !existing.lifecycle.is_terminal()
-            && snapshot.update_seq < existing.last_update_seq
-        {
-            return Err(format!(
-                "job inventory job_id {} regresses update sequence across detached runner replacement",
-                snapshot.job_id
-            ));
-        }
         let would_apply = snapshot.update_seq > existing.last_update_seq
             || (snapshot.update_seq == existing.last_update_seq && existing.recovery_active());
-        if !existing.lifecycle.is_terminal() && would_apply {
-            let existing_progress = existing
-                .validation_progress
-                .as_ref()
-                .map(|progress| progress.completed)
-                .unwrap_or(0);
-            let snapshot_progress = snapshot
-                .validation_progress
-                .as_ref()
-                .map(|progress| progress.completed)
-                .unwrap_or(0);
-            if snapshot_progress < existing_progress {
-                return Err(format!(
-                    "job inventory job_id {} regresses validation progress",
-                    snapshot.job_id
-                ));
-            }
-            if snapshot.stdout.next_line < existing.stdout.next_line
-                || snapshot.stderr.next_line < existing.stderr.next_line
-            {
-                return Err(format!(
-                    "job inventory job_id {} regresses an absolute log cursor",
-                    snapshot.job_id
-                ));
-            }
+        if !existing.lifecycle.is_terminal()
+            && would_apply
+            && (snapshot.stdout.next_line < existing.stdout.next_line
+                || snapshot.stderr.next_line < existing.stderr.next_line)
+        {
+            return Err(format!(
+                "job inventory job_id {} regresses an absolute log cursor",
+                snapshot.job_id
+            ));
         }
     }
     Ok(())
@@ -661,7 +426,6 @@ fn remove_job_request_mapping(
         return;
     };
     retire_job_request_locked(inner, client_id, request_id);
-    inner.persistent_waiters.remove(request_id);
 }
 
 fn remove_job_control_requests(
@@ -711,16 +475,11 @@ pub(crate) fn record_from_snapshot(
             .unwrap_or_else(|| "shell".to_string()),
         project_id: context.runtime_project_id.clone(),
         session_id: context.workflow_session_id.clone(),
-        ssh_resource: context.ssh_resource.clone(),
         cwd: context.cwd.clone(),
         project_cwd: context.project_cwd.clone(),
         purpose: context.purpose.clone(),
         shell: context.shell.clone(),
         command_preview: context.command_preview.clone(),
-        // Exact replay intent is process-local only and never restored from
-        // Runner inventory. Same-key retries after Server restart recover this
-        // logical Job instead of guessing that a resent body matches.
-        detached_idempotency_intent: None,
         lifecycle: JobLifecycleState::from_wire(&snapshot.status)
             .expect("validated job inventory lifecycle"),
         created_at: snapshot.created_at,
@@ -734,12 +493,6 @@ pub(crate) fn record_from_snapshot(
         command_execution_state: snapshot.command_execution_state,
         structured_execution: context.structured_execution.clone(),
         codex: None,
-        validation_steps: context.validation_steps.clone(),
-        validation: context.validation.clone(),
-        validation_progress: snapshot.validation_progress.clone(),
-        test_count_evidence: snapshot.test_count_evidence.clone(),
-        format_mutation: snapshot.format_mutation,
-        build_artifacts: snapshot.build_artifacts.clone(),
         activity: snapshot.activity,
         visibility: super::state::ShellJobVisibility::Public,
         last_update_seq: snapshot.update_seq,
@@ -776,12 +529,7 @@ fn apply_snapshot(
     job.error = snapshot.error.clone();
     job.command_execution_state = snapshot.command_execution_state;
     job.structured_execution = snapshot.context.structured_execution.clone();
-    job.validation_progress = snapshot.validation_progress.clone();
-    job.test_count_evidence = snapshot.test_count_evidence.clone();
-    job.format_mutation = snapshot.format_mutation;
-    job.build_artifacts = snapshot.build_artifacts.clone();
     job.activity = snapshot.activity;
-    job.validation = snapshot.context.validation.clone();
     replace_log_from_snapshot(&mut job.stdout, &snapshot.stdout);
     replace_log_from_snapshot(&mut job.stderr, &snapshot.stderr);
     job.last_update_seq = snapshot.update_seq;
@@ -1089,43 +837,21 @@ pub(super) fn reconcile_inventory_locked(
         if let Some(existing) = inner.jobs_by_id.get_mut(&snapshot.job_id) {
             if existing.lifecycle.is_terminal() {
                 // A Server-authoritative terminal state never revives or changes
-                // terminal class. A receipt-restored record may, however, regain
-                // the validation provenance the receipt deliberately omitted when
-                // the exact same Runner terminal snapshot proves the same execution.
-                if receipt_terminal_validation_enrichment_matches(
-                    existing,
-                    runner_instance_id,
-                    snapshot,
-                ) {
-                    existing.validation = snapshot.context.validation.clone();
-                    existing.test_count_evidence = snapshot.test_count_evidence.clone();
-                    existing.format_mutation = snapshot.format_mutation;
-                    existing.build_artifacts = snapshot.build_artifacts.clone();
-                    notify_job_update(existing);
-                    summary.updated += 1;
-                }
+                // terminal class.
                 continue;
             }
-            let detached_instance_transfer = existing.runner_instance_id != runner_instance_id
-                && detached_instance_transfer_allowed(existing, snapshot);
             if snapshot.update_seq < existing.last_update_seq {
                 continue;
             }
-            if snapshot.update_seq == existing.last_update_seq
-                && !existing.recovery_active()
-                && !detached_instance_transfer
-            {
+            if snapshot.update_seq == existing.last_update_seq && !existing.recovery_active() {
                 continue;
             }
-            if detached_instance_transfer {
-                existing.runner_instance_id = runner_instance_id.to_string();
-            }
-            let recovery_reason = if detached_instance_transfer {
-                JobRecoveryReason::DetachedInstanceTransfer
-            } else {
-                JobRecoveryReason::SameInstanceReconciliation
-            };
-            apply_snapshot(existing, snapshot, now, recovery_reason);
+            apply_snapshot(
+                existing,
+                snapshot,
+                now,
+                JobRecoveryReason::SameInstanceReconciliation,
+            );
             summary.updated += 1;
         } else if suppress_unknown_terminal {
             summary.suppressed_terminal += 1;
@@ -1163,23 +889,15 @@ pub(super) fn terminate_instance_jobs_locked(
     inner: &mut RunnerRegistryInner,
     client_id: &str,
     runner_instance_id: &str,
-    replacement_inventory: Option<&ShellJobInventory>,
     now: i64,
 ) {
     let jobs = inner
         .jobs_by_id
         .iter()
         .filter(|(_, job)| {
-            let detached_instance_transfer = replacement_inventory.is_some_and(|inventory| {
-                inventory.jobs.iter().any(|snapshot| {
-                    snapshot.job_id == job.job_id
-                        && detached_instance_transfer_allowed(job, snapshot)
-                })
-            });
             job.client_id == client_id
                 && job.runner_instance_id == runner_instance_id
                 && (job.lifecycle == JobLifecycleState::Queued || job.lifecycle.is_runner_active())
-                && !detached_instance_transfer
         })
         .map(|(job_id, job)| (job_id.clone(), job.request_id.clone()))
         .collect::<Vec<_>>();

@@ -179,6 +179,7 @@ impl PreparedShellProfileCache {
         self.profiles.lock().unwrap().len()
     }
 
+    #[cfg(test)]
     pub(super) fn get_or_prepare(
         &self,
         generation: u64,
@@ -269,6 +270,7 @@ impl PreparedShellProfileCache {
     }
 }
 
+#[cfg(test)]
 impl PreparedExecutionEnvironment {
     pub(crate) fn prepare(
         generation: u64,
@@ -300,48 +302,6 @@ impl PreparedExecutionEnvironment {
             None => base_shell_env(shell, &ShellProfileConfig::default())?,
         };
         Ok(Self { env_snapshot })
-    }
-
-    pub(crate) fn native_command(
-        &self,
-        program: &str,
-        args: &[String],
-        cwd: &Path,
-    ) -> Result<Command, String> {
-        let requested = {
-            let path = Path::new(program);
-            if !path.is_absolute() && path.components().count() > 1 {
-                cwd.join(path).to_string_lossy().into_owned()
-            } else {
-                program.to_string()
-            }
-        };
-        let path = env_lookup(&self.env_snapshot, "PATH")
-            .map(OsString::from)
-            .unwrap_or_default();
-        let resolved = crate::webcodex_runner::util::resolve_program_in_path(&requested, &path)
-            .ok_or_else(|| {
-                format!("plugin executable is unavailable in prepared PATH: {program}")
-            })?;
-        #[cfg(windows)]
-        let native = match resolved {
-            crate::webcodex_runner::util::ResolvedProgram::Native(path) => path,
-            crate::webcodex_runner::util::ResolvedProgram::Batch(_) => {
-                return Err(
-                    "unsupported_executable_type: native Tool Plugins cannot launch Windows .cmd/.bat files; configure a native runtime executable instead"
-                        .to_string(),
-                )
-            }
-        };
-        #[cfg(not(windows))]
-        let native = match resolved {
-            crate::webcodex_runner::util::ResolvedProgram::Native(path) => path,
-        };
-        let mut command = Command::new(native);
-        command.args(args);
-        command.current_dir(cwd);
-        apply_env_snapshot(&mut command, &self.env_snapshot);
-        Ok(command)
     }
 }
 

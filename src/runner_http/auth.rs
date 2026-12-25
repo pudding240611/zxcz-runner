@@ -1,4 +1,4 @@
-use webcodex_runner_registry::{DetachedInitiatorIdentity, RunnerAccess, RunnerAccessGroup};
+use webcodex_runner_registry::{RunnerAccess, RunnerAccessGroup};
 
 pub(crate) fn runner_access_from_auth(
     auth: Option<&crate::auth::AuthContext>,
@@ -16,50 +16,10 @@ pub(crate) fn runner_access_from_auth(
                 .shared_key_hash
                 .clone()
                 .map(RunnerAccessGroup::SharedKey),
-            crate::auth::AuthKind::OAuth2Token if auth.is_oauth_project_subject() => auth
-                .project_grant_id
-                .clone()
-                .map(RunnerAccessGroup::ProjectGrant),
-            crate::auth::AuthKind::OAuth2Token if auth.is_oauth_shared_key_subject() => auth
-                .shared_key_hash
-                .clone()
-                .map(RunnerAccessGroup::SharedKey),
             crate::auth::AuthKind::OpenAnonymous => Some(RunnerAccessGroup::OpenAnonymous),
             _ => None,
         },
     })
-}
-
-pub(crate) fn detached_initiator_identity_from_auth(
-    auth: Option<&crate::auth::AuthContext>,
-) -> Result<DetachedInitiatorIdentity, String> {
-    let Some(auth) = auth else {
-        return Ok(DetachedInitiatorIdentity::internal());
-    };
-    if auth.is_bootstrap() {
-        return Ok(DetachedInitiatorIdentity::from_stable_principal(
-            "bootstrap".to_string(),
-        ));
-    }
-    if auth.is_oauth_token() && !auth.is_oauth_shared_key_subject() {
-        let user_id = auth.user_id.as_deref().ok_or_else(|| {
-            "detached idempotency requires a stable OAuth user identity".to_string()
-        })?;
-        let client_id = auth
-            .allowed_client_id
-            .as_deref()
-            .unwrap_or("unknown-client");
-        return Ok(DetachedInitiatorIdentity::from_stable_principal(format!(
-            "oauth2:{user_id}:{client_id}"
-        )));
-    }
-    if let Some(api_key_id) = auth.api_key_id.as_deref() {
-        return Ok(DetachedInitiatorIdentity::from_stable_principal(format!(
-            "{}:{api_key_id}",
-            auth.principal_kind()
-        )));
-    }
-    Err("detached idempotency requires a stable authenticated caller identity".to_string())
 }
 
 pub(crate) fn requested_by_from_auth(auth: Option<&crate::auth::AuthContext>) -> String {

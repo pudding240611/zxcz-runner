@@ -1,5 +1,3 @@
-#[cfg(feature = "workspace-checkpoints")]
-use super::auth::auth_context;
 use super::runtime::test_runtime;
 use crate::runner_http::RunnerRegistry;
 use crate::runner_protocol::{
@@ -8,18 +6,11 @@ use crate::runner_protocol::{
     RunnerResultRequest, ShellCommandExecutionState, ShellProfileSummaryEntry,
     EXTERNAL_SEARCH_REQUEST_PREFIX,
 };
-#[cfg(feature = "workspace-checkpoints")]
-use crate::tool_runtime::ToolResult;
-use crate::tool_runtime::{RuntimeInfo, ToolCall, ToolRuntime};
-#[cfg(feature = "workspace-checkpoints")]
-use crate::workspace_checkpoint::{create_workspace_checkpoint, restore_workspace_checkpoint};
+use crate::tool_runtime::{RuntimeInfo, ToolRuntime};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use webcodex_core::runner_skill::{
-    RunnerSkillExecutionRequest, RUNNER_SKILL_EXECUTION_REQUEST_KIND,
-};
 
 const RUNNER_TEST_COMMAND_TIMEOUT_SECS: u64 = 45;
 
@@ -170,130 +161,6 @@ pub(in crate::tool_runtime::tests) async fn register_runner_project_at_path_with
     crate::tool_runtime::runner_project_runtime_id(client_id, project_id)
 }
 
-pub(in crate::tool_runtime::tests) async fn register_runner_project_at_path_with_auth(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    project_id: &str,
-    root: &Path,
-    auth: &crate::auth::AuthContext,
-) -> String {
-    let project_path = root.to_string_lossy().to_string();
-    runtime
-        .runner_registry
-        .register_with_auth(
-            crate::test_support::runner_registration(
-                client_id,
-                "inst",
-                RunnerCapabilities {
-                    shell: true,
-                    git: true,
-                    file_read: true,
-                    file_write: true,
-                    internal_posix_script: true,
-                    ..Default::default()
-                },
-            ),
-            Some(&crate::test_support::runner_access(auth)),
-        )
-        .await
-        .unwrap();
-    crate::test_support::apply_project_inventory_snapshot(
-        &runtime.runner_registry,
-        client_id,
-        "inst",
-        vec![named_registered_project(
-            client_id,
-            project_id,
-            project_id,
-            &project_path,
-            1,
-        )],
-    )
-    .await;
-    crate::tool_runtime::runner_project_runtime_id(client_id, project_id)
-}
-
-fn usable_skill_test_python_command() -> std::process::Command {
-    let mut candidates = vec![("python3", Vec::<&str>::new()), ("python", Vec::new())];
-    if cfg!(windows) {
-        candidates.push(("py", vec!["-3"]));
-    }
-    for (program, prefix) in candidates {
-        let status = std::process::Command::new(program)
-            .args(&prefix)
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if status.is_ok_and(|status| status.success()) {
-            let mut command = std::process::Command::new(program);
-            command.args(prefix);
-            return command;
-        }
-    }
-    panic!("no usable Python interpreter is available for the Skill execution test fixture");
-}
-
-pub(in crate::tool_runtime::tests) fn run_runner_skill_resource_request_locally(
-    req: &RunnerRequest,
-    script: &str,
-) -> (i32, String, String) {
-    assert_eq!(req.kind, RUNNER_SKILL_EXECUTION_REQUEST_KIND);
-    let skill = serde_json::from_str::<RunnerSkillExecutionRequest>(
-        req.content
-            .as_deref()
-            .expect("Skill execution request must carry typed content"),
-    )
-    .expect("decode Skill execution request");
-    let target = skill.path.as_str();
-    let extension = std::path::Path::new(target)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut command = match extension.as_str() {
-        "py" => {
-            const WRAPPER: &str = concat!(
-                "import os, sys\n",
-                "p = sys.argv[1]\n",
-                "a = sys.argv[2:]\n",
-                "src = sys.stdin.read()\n",
-                "sys.argv = [p, *a]\n",
-                "sys.path[0] = os.path.dirname(p)\n",
-                "g = {'__name__': '__main__', '__file__': p, '__package__': None, '__spec__': None, '__builtins__': __builtins__}\n",
-                "exec(compile(src, p, 'exec'), g, g)\n",
-            );
-            let mut command = usable_skill_test_python_command();
-            command.args(["-B", "-c", WRAPPER, target]);
-            command.args(&skill.args);
-            command
-        }
-        "sh" => {
-            let mut command =
-                std::process::Command::new(crate::tool_runtime::helpers::test_shell());
-            command.args(["-c", "script=$(cat) || exit $?; eval \"$script\"", target]);
-            command.args(&skill.args);
-            command
-        }
-        other => panic!("unsupported Skill test interpreter: {other}"),
-    };
-    if let Some(cwd) = req.cwd.as_deref() {
-        command.current_dir(cwd);
-    }
-    let (exit_code, stdout, stderr, _elapsed_ms, timed_out) =
-        crate::tool_runtime::helpers::run_test_command_with_timeout(
-            command,
-            Some(script.as_bytes()),
-            RUNNER_TEST_COMMAND_TIMEOUT_SECS,
-        );
-    assert!(
-        !timed_out,
-        "Runner Skill fixture command exceeded {RUNNER_TEST_COMMAND_TIMEOUT_SECS}s: {stderr}"
-    );
-    (exit_code, stdout, stderr)
-}
-
 pub(in crate::tool_runtime::tests) fn run_runner_shell_request_locally(
     req: &RunnerRequest,
 ) -> (i32, String, String) {
@@ -347,8 +214,6 @@ pub(in crate::tool_runtime::tests) fn run_runner_shell_request_locally(
         let mut command = std::process::Command::new(&process.executable);
         command.args(&process.args);
         (command, req.stdin.clone())
-    } else if req.kind == RUNNER_SKILL_EXECUTION_REQUEST_KIND {
-        panic!("use run_runner_skill_resource_request_locally with the Runner-owned package source")
     } else if let Some(script) = internal_posix {
         let mut command = std::process::Command::new(crate::tool_runtime::helpers::test_shell());
         command.arg("-s");
@@ -437,6 +302,20 @@ fn run_runner_file_read_request_locally(req: &RunnerRequest) -> (i32, String, St
             (0, output.to_string(), String::new())
         }
         Err(error) => (-1, String::new(), error.to_string()),
+    }
+}
+
+fn request_root(req: &RunnerRequest) -> PathBuf {
+    let path = req.path.as_deref().unwrap_or(".");
+    let raw = PathBuf::from(path);
+    if raw.is_absolute() {
+        raw
+    } else {
+        req.cwd
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(raw)
     }
 }
 
@@ -650,104 +529,6 @@ pub(in crate::tool_runtime::tests) async fn complete_project_overview_agent_requ
     .await;
 }
 
-#[cfg(feature = "workspace-checkpoints")]
-pub(in crate::tool_runtime::tests) fn run_runner_checkpoint_request_locally(
-    req: &RunnerRequest,
-) -> (i32, String, String) {
-    let root = request_root(req);
-    let payload = req
-        .content
-        .as_deref()
-        .and_then(|content| serde_json::from_str::<Value>(content).ok())
-        .unwrap_or_else(|| json!({}));
-    let output = match req.kind.as_str() {
-        "file_checkpoint_create" => {
-            let include_untracked = payload
-                .get("include_untracked")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            create_workspace_checkpoint(&root, include_untracked)
-        }
-        "file_checkpoint_restore" => {
-            let checkpoint = payload.get("checkpoint").unwrap_or(&Value::Null);
-            restore_workspace_checkpoint(&root, checkpoint)
-        }
-        other => panic!("unexpected checkpoint request kind: {other}"),
-    };
-    (0, serde_json::to_string(&output).unwrap(), String::new())
-}
-
-fn request_root(req: &RunnerRequest) -> PathBuf {
-    let path = req.path.as_deref().unwrap_or(".");
-    let raw = PathBuf::from(path);
-    if raw.is_absolute() {
-        raw
-    } else {
-        req.cwd
-            .as_deref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(raw)
-    }
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-pub(in crate::tool_runtime::tests) async fn dispatch_checkpoint_with_local_agent(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    call: ToolCall,
-) -> ToolResult {
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        async move {
-            let bootstrap = auth_context(None, true);
-            runtime.dispatch_with_auth(call, Some(&bootstrap)).await
-        }
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let req = loop {
-        let request = probe_patch_agent_request(runtime, client_id).await;
-        if request.is_some() || task.is_finished() {
-            break request;
-        }
-        if Instant::now() >= deadline {
-            panic!("checkpoint Runner request readiness failed for client {client_id} within 10 seconds");
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    };
-    let req = match req {
-        Some(req) => req,
-        None => {
-            let result = task.await.unwrap();
-            panic!("checkpoint did not enqueue an agent file request: {result:?}");
-        }
-    };
-    assert!(
-        matches!(
-            req.kind.as_str(),
-            "file_checkpoint_create" | "file_checkpoint_restore"
-        ),
-        "unexpected checkpoint request kind: {}",
-        req.kind
-    );
-    assert!(
-        req.command.is_empty(),
-        "checkpoint native request must not use a shell command: {}",
-        req.command
-    );
-    let (exit_code, stdout, stderr) = run_runner_checkpoint_request_locally(&req);
-    complete_patch_agent_request(
-        runtime,
-        client_id,
-        &req.request_id,
-        exit_code,
-        &stdout,
-        &stderr,
-    )
-    .await;
-    task.await.unwrap()
-}
-
 pub(in crate::tool_runtime::tests) fn runtime_with_agent_project(client_id: &str) -> ToolRuntime {
     let _ = client_id;
     ToolRuntime::new(
@@ -763,25 +544,6 @@ pub(in crate::tool_runtime::tests) async fn register_agent(
     caps: RunnerCapabilities,
 ) {
     register_agent_with_instance(runtime, client_id, "inst", owner, caps).await;
-}
-
-/// Register the ordinary async structured-validation fixture without enabling
-/// optional validation languages or package-selection capabilities.
-pub(in crate::tool_runtime::tests) async fn register_async_validation_agent(
-    runtime: &ToolRuntime,
-    client_id: &str,
-) {
-    register_agent(
-        runtime,
-        client_id,
-        None,
-        RunnerCapabilities {
-            async_shell_jobs: true,
-            structured_validation_argv: true,
-            ..Default::default()
-        },
-    )
-    .await;
 }
 
 pub(in crate::tool_runtime::tests) fn agent_test_project_id(client_id: &str) -> String {
@@ -813,20 +575,6 @@ pub(in crate::tool_runtime::tests) async fn register_agent_with_instance(
         vec![registered_project("agent-proj", "/tmp/agent-proj")],
     )
     .await;
-}
-
-/// Build a ToolRuntime backed by a single server-configured (local) project
-/// rooted at `root`. Used to assert the runtime surface rejects
-/// server-configured projects in favor of agent-registered ones.
-pub(in crate::tool_runtime::tests) fn runtime_with_local_project(
-    root: &Path,
-    project_id: &str,
-) -> ToolRuntime {
-    let _ = (root, project_id);
-    ToolRuntime::new(
-        Arc::new(RunnerRegistry::default()),
-        Arc::new(RuntimeInfo::default()),
-    )
 }
 
 pub(in crate::tool_runtime::tests) fn registered_project(
@@ -1017,95 +765,6 @@ pub(in crate::tool_runtime::tests) async fn wait_for_runner_request_for_client(
 }
 
 /// Start one real Runner-owned session Job and drive it to the requested
-/// nonterminal projection state. This keeps handoff/finish projection tests on
-/// the current Runner Job topology instead of seeding the retired Server-local
-/// Job registry.
-pub(in crate::tool_runtime::tests) async fn seed_session_projection_job(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    project: &str,
-    session_id: &str,
-    status: &str,
-    stdout: &str,
-    auth: &crate::auth::AuthContext,
-) -> String {
-    assert!(matches!(status, "running" | "stop_requested"));
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.to_string(),
-                command: "echo projection-job".to_string(),
-                session_id: Some(session_id.to_string()),
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(crate::tool_runtime::tool_inputs::ExecutionPurpose::Test),
-                shell: None,
-            },
-            Some(auth),
-        )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
-    let request = wait_for_runner_request_for_instance(runtime, client_id, "inst").await;
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-    runtime
-        .runner_registry
-        .update_job(RunnerJobUpdateRequest {
-            request_id: Some(request.request_id),
-            stdout_chunk: (!stdout.is_empty()).then(|| stdout.to_string()),
-            ..runner_job_update(
-                client_id.to_string(),
-                "inst".to_string(),
-                job_id.clone(),
-                "running".to_string(),
-                false,
-            )
-        })
-        .await
-        .unwrap();
-    if status == "stop_requested" {
-        let stopped = runtime
-            .runner_registry
-            .stop_job(&job_id, "projection-test".to_string())
-            .await
-            .unwrap();
-        assert_eq!(stopped.status, "stop_requested");
-        let stop_request = wait_for_runner_request_for_instance(runtime, client_id, "inst").await;
-        assert_eq!(stop_request.kind, "stop_job");
-        assert_eq!(stop_request.job_id.as_deref(), Some(job_id.as_str()));
-    }
-    job_id
-}
-
-pub(in crate::tool_runtime::tests) async fn finish_session_projection_job(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    job_id: &str,
-    status: &str,
-) {
-    assert!(matches!(
-        status,
-        "completed" | "failed" | "stopped" | "timeout" | "cancelled"
-    ));
-    let current = runtime.runner_registry.get_job(job_id).await.unwrap();
-    runtime
-        .runner_registry
-        .update_job(RunnerJobUpdateRequest {
-            request_id: current.request_id,
-            exit_code: (status == "completed").then_some(0),
-            duration_ms: Some(1),
-            ..runner_job_update(
-                client_id.to_string(),
-                "inst".to_string(),
-                job_id.to_string(),
-                status.to_string(),
-                true,
-            )
-        })
-        .await
-        .unwrap();
-}
-
 pub(in crate::tool_runtime::tests) async fn runtime_with_resolver_projects() -> ToolRuntime {
     let runtime = test_runtime();
     let file_caps = RunnerCapabilities {
@@ -1179,29 +838,6 @@ pub(in crate::tool_runtime::tests) async fn wait_for_patch_agent_request(
     client_id: &str,
 ) -> RunnerRequest {
     wait_for_runner_request_for_instance(runtime, client_id, "inst").await
-}
-
-pub(in crate::tool_runtime::tests) fn assert_internal_posix_script_contains(
-    request: &RunnerRequest,
-    needle: &str,
-) {
-    assert_eq!(request.kind, "run_internal_posix_script");
-    assert!(request.command.is_empty());
-    assert!(request.stdin.is_none());
-    let payload = request
-        .script
-        .as_ref()
-        .expect("internal POSIX request must carry a typed script payload");
-    assert_eq!(
-        payload.language,
-        crate::runner_protocol::ShellScriptLanguage::Sh
-    );
-    assert!(payload.args.is_empty());
-    assert!(
-        payload.script.contains(needle),
-        "internal POSIX script did not contain {needle:?}: {}",
-        payload.script
-    );
 }
 
 pub(in crate::tool_runtime::tests) async fn complete_patch_agent_request(

@@ -13,8 +13,6 @@ fn write_candidate(root: &Path) -> UpgradeCandidate {
     let mut hashes = BTreeMap::new();
     let desktop_relative = if cfg!(target_os = "macos") {
         "artifacts/Desktop.app/Contents/MacOS/webcodex-desktop"
-    } else if cfg!(windows) {
-        "artifacts/WebCodex.exe"
     } else {
         "artifacts/webcodex-desktop"
     };
@@ -31,8 +29,6 @@ fn write_candidate(root: &Path) -> UpgradeCandidate {
         // platform-specific ACL mutation on every intermediate directory.
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("disposable {name} bytes")).unwrap();
-        #[cfg(windows)]
-        crate::storage::secure_windows_path(&path).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -75,20 +71,12 @@ fn write_candidate(root: &Path) -> UpgradeCandidate {
     let desktop_hash = desktop_installed_hash(&root.join(desktop_path)).unwrap();
     #[cfg(not(unix))]
     let desktop_hash = hashes["webcodex-desktop"].clone();
-    let mut desktop = json!({
+    let desktop = json!({
         "path": desktop_path, "sha256": desktop_hash,
         "executable": if cfg!(target_os = "macos") {
             "Contents/MacOS/webcodex-desktop"
-        } else if cfg!(windows) { "WebCodex.exe" } else { "webcodex-desktop" }
+        } else { "webcodex-desktop" }
     });
-    if cfg!(windows) {
-        desktop["managed_files"] = json!([
-            {"path":"WebCodex.exe", "sha256":hashes["webcodex-desktop"]},
-            {"path":"webcodex-runtime/webcodex.exe", "sha256":hashes["webcodex"]},
-            {"path":"webcodex-runtime/webcodex-server.exe", "sha256":hashes["webcodex-server"]},
-            {"path":"webcodex-runtime/webcodex-runner.exe", "sha256":hashes["webcodex-runner"]}
-        ]);
-    }
     let manifest = json!({
         "schema_version": 1, "version": "1.2.3", "source_sha": "a".repeat(40),
         "source_workflow_run_id": 123,

@@ -2,11 +2,6 @@ use super::*;
 use crate::mcp::request_policy::{resolve_surface, McpSurface, SURFACE_HEADER};
 use salvo::http::{HeaderMap, HeaderValue};
 
-#[path = "cli/collaboration.rs"]
-mod collaboration;
-#[path = "cli/peer_clients.rs"]
-mod peer_clients;
-
 fn project(tool: &str, success: bool, output: Value) -> Value {
     let mut body = json!({"result": {
         "structuredContent": {"success":success, "output":output, "error": if success {Value::Null} else {json!("failed")}},
@@ -226,13 +221,7 @@ fn cli_reads_keep_raw_source_revision_partial_failures_and_fenced_continuation()
 
 #[test]
 fn cli_execution_projection_keeps_facts_without_workflow_fields_on_every_outcome() {
-    for tool in [
-        "run_job",
-        "run_process",
-        "run_shell",
-        "run_script",
-        "observe_jobs",
-    ] {
+    for tool in ["run_process", "run_shell", "observe_jobs"] {
         for outcome in [
             "completed",
             "pending",
@@ -566,15 +555,6 @@ fn cli_default_project_is_explicit_bounded_and_preserves_other_selectors() {
         crate::mcp::cli::apply_default_project("read_files", &mut args, Some("~p17"));
         assert_eq!(args, before);
     }
-    for mut args in [
-        json!({"session_id":"wc_sess_exact"}),
-        json!({"client_id":"r","path":"/p"}),
-        json!({"path":"/invalid"}),
-    ] {
-        let before = args.clone();
-        crate::mcp::cli::apply_default_project("work_on_project", &mut args, Some("~p17"));
-        assert_eq!(args, before);
-    }
     for name in ["list_projects", "list_jobs", "unknown_tool"] {
         let mut args = json!({});
         crate::mcp::cli::apply_default_project(name, &mut args, Some("~p17"));
@@ -637,7 +617,6 @@ async fn cli_default_project_discovery_and_direct_gateway_calls_agree() {
     for tool in [
         "list_projects",
         "list_project_files",
-        "list_project_tracked_files",
         "read_workspace_changes",
     ] {
         let mut response = TestClient::post("http://localhost/mcp")
@@ -659,8 +638,10 @@ async fn cli_default_project_discovery_and_direct_gateway_calls_agree() {
 #[tokio::test]
 async fn cli_scope_and_protocol_capability_checks_still_apply() {
     let runtime = test_runtime();
-    let mut auth = mcp_export_api_auth("cli-scope", "alice");
-    auth.kind = crate::auth::AuthKind::OAuth2Token;
+    let mut auth = crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken);
+    auth.username = Some("alice".to_string());
+    auth.api_key_id = Some("cli-scope".to_string());
+    auth.token_kind = Some("user".to_string());
     auth.scopes = vec![crate::auth::SCOPE_RUNTIME_READ.into()];
     let listed = crate::mcp::cli::tools_list(Some(&auth), false);
     assert!(!listed["tools"]
@@ -673,7 +654,6 @@ async fn cli_scope_and_protocol_capability_checks_still_apply() {
             ("read_files", false),
             ("read_files", true),
             ("list_project_files", true),
-            ("list_project_tracked_files", true),
             ("read_workspace_changes", true),
         ] {
             let arguments = if tool == "read_files" {
@@ -695,7 +675,6 @@ async fn cli_scope_and_protocol_capability_checks_still_apply() {
                 } else {
                     McpProtocolEra::Legacy
                 },
-                HostFileImportTrust::Untrusted,
                 None,
                 None,
                 None,
@@ -707,9 +686,15 @@ async fn cli_scope_and_protocol_capability_checks_still_apply() {
                 runtime.runtime_info.mcp_text_json_compat_enabled,
             )
             .await;
-            assert!(
-                matches!(outcome, McpOutcome::Forbidden { .. }),
-                "{outcome:?}"
+            let McpOutcome::Ok(body) = outcome else {
+                panic!(
+                    "fixed-scope ApiToken denial must return structured tool error: {outcome:?}"
+                );
+            };
+            assert_eq!(body["result"]["isError"], true, "{body}");
+            assert_eq!(
+                body["result"]["structuredContent"]["output"]["error_kind"], "insufficient_scope",
+                "{body}"
             );
         }
     }
@@ -718,12 +703,9 @@ async fn cli_scope_and_protocol_capability_checks_still_apply() {
 #[test]
 fn cli_manifest_routes_match_the_advertised_surface() {
     for (name, mode) in [
-        ("find_definition", "gateway"),
-        ("list_project_tracked_files", "gateway"),
         ("list_project_files", "gateway"),
         ("read_workspace_changes", "gateway"),
         ("get_runtime_status", "gateway"),
-        ("present_work_result", "unavailable"),
     ] {
         let mut result = ToolResult::ok(
             json!({"name":name,"route":{"mode":"wrong"},"input_schema":webcodex_tool_contracts::input_schema_for_tool(name)}),
@@ -758,14 +740,13 @@ async fn cli_manifest_text_is_bounded_and_exact_schema_remains_complete() {
         rendered.contains("[gateway via call_runtime_tool]"),
         "{rendered}"
     );
-    assert!(rendered.contains("truncated: true"), "{rendered}");
     assert!(!rendered.contains("present_work_result"));
     assert!(!rendered.lines().any(|line| line.trim() == "[0]"));
     assert!(rendered.len() < 12000, "{}", rendered.len());
     let (_, exact) = post_cli(
         &service,
         "tools/call",
-        json!({"name":"read_tool_manifest","arguments":{"tool_name":"search_file_context"}}),
+        json!({"name":"read_tool_manifest","arguments":{"tool_name":"search_project_texts"}}),
         true,
     )
     .await;
@@ -779,7 +760,6 @@ async fn cli_manifest_text_is_bounded_and_exact_schema_remains_complete() {
     assert!(schema["properties"]["queries"]["items"]["properties"]["pattern"].is_object());
     assert!(rendered.contains("authority:"));
     assert!(rendered.contains("route:"));
-    assert!(rendered.contains("preserving per-query batch failures"));
 }
 
 #[tokio::test]
@@ -896,13 +876,27 @@ async fn cli_manifest_omitted_and_null_options_keep_the_catalog_bound() {
     ] {
         let (_, body) = post_cli(&service, "tools/call", params, true).await;
         assert_eq!(body["result"]["isError"], false, "{body}");
+        assert!(!text(&body).contains("truncated: true"), "{}", text(&body));
         assert!(
-            text(&body).contains("returned_count: 20"),
+            text(&body).contains("edit_project_files"),
             "{}",
             text(&body)
         );
-        assert!(text(&body).contains("truncated: true"));
     }
+    let (_, bounded) = post_cli(
+        &service,
+        "tools/call",
+        json!({"name":"read_tool_manifest","arguments":{"limit":5}}),
+        true,
+    )
+    .await;
+    assert_eq!(bounded["result"]["isError"], false, "{bounded}");
+    assert!(
+        text(&bounded).contains("returned_count: 5"),
+        "{}",
+        text(&bounded)
+    );
+    assert!(text(&bounded).contains("truncated: true"));
 }
 #[path = "cli/text_projection.rs"]
 mod text_projection;

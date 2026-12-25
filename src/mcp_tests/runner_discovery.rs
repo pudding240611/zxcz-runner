@@ -81,7 +81,6 @@ async fn runner_request(
         ),
         None,
         McpProtocolEra::Stateless2026,
-        HostFileImportTrust::Untrusted,
         None,
         None,
         None,

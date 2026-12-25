@@ -24,98 +24,10 @@ use crate::RunnerAccessGroup;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{watch, Notify};
-use webcodex_core::coding_agent::{
-    validate_coding_agent_run_snapshot, validate_provider_id as validate_coding_agent_provider_id,
-    validate_provider_instance_id as validate_coding_agent_provider_instance_id,
-    CodingAgentProvider, CodingAgentRunInventory, CodingAgentRunSnapshot,
-    CODING_AGENT_MAX_INVENTORY_RUNS, CODING_AGENT_MAX_PROVIDERS,
-    CODING_AGENT_MAX_PROVIDER_NAME_BYTES,
-};
-use webcodex_core::mcp_gateway::validate_providers;
 use webcodex_core::runner_protocol::{
     RunnerFileAccessPolicy, RunnerRegisterRequest, RunnerView, RUNNER_JOB_CONCURRENCY_MAX,
     RUNNER_JOB_CONCURRENCY_MIN,
 };
-
-use webcodex_core::runner_operation::valid_computer_control_epoch;
-
-fn validate_coding_agent_registration(
-    client_id: &str,
-    capability: bool,
-    providers: Option<&[CodingAgentProvider]>,
-    inventory: Option<&CodingAgentRunInventory>,
-) -> Result<(), String> {
-    match (capability, providers, inventory) {
-        // Older/no-ACP Runners may serialize the optional provider list as []
-        // instead of null/absent. Empty discovery grants no execution capability.
-        (false, providers, None) if providers.is_none_or(|providers| providers.is_empty()) => {
-            return Ok(())
-        }
-        (false, _, _) => {
-            return Err(
-                "coding-agent provider/inventory metadata requires coding_agent_runs capability"
-                    .to_string(),
-            )
-        }
-        (true, Some(providers), Some(inventory)) if !providers.is_empty() => {
-            if providers.len() > CODING_AGENT_MAX_PROVIDERS {
-                return Err("coding-agent provider inventory exceeds bounded limit".to_string());
-            }
-            if inventory.runs.len() > CODING_AGENT_MAX_INVENTORY_RUNS {
-                return Err("coding-agent Run inventory exceeds bounded limit".to_string());
-            }
-            let mut provider_ids = HashSet::new();
-            let mut provider_instances = HashSet::new();
-            for provider in providers {
-                validate_coding_agent_provider_id(&provider.provider_id)
-                    .map_err(|error| format!("invalid coding-agent provider id: {error}"))?;
-                validate_coding_agent_provider_instance_id(&provider.provider_instance_id)
-                    .map_err(|error| format!("invalid coding-agent provider instance: {error}"))?;
-                if provider.name.trim().is_empty()
-                    || provider.name.len() > CODING_AGENT_MAX_PROVIDER_NAME_BYTES
-                    || provider.name.chars().any(char::is_control)
-                {
-                    return Err("invalid coding-agent provider name".to_string());
-                }
-                if !provider_ids.insert(provider.provider_id.as_str())
-                    || !provider_instances.insert(provider.provider_instance_id.as_str())
-                {
-                    return Err("duplicate coding-agent provider identity".to_string());
-                }
-            }
-            let expected_project_prefix = format!("agent:{client_id}:");
-            let mut run_ids = HashSet::new();
-            for run in &inventory.runs {
-                validate_coding_agent_run_snapshot(run)
-                    .map_err(|error| format!("invalid coding-agent Run snapshot: {error}"))?;
-                if !run_ids.insert(run.run_id.as_str()) {
-                    return Err("duplicate coding-agent Run id in inventory".to_string());
-                }
-                if !run.runtime_project_id.starts_with(&expected_project_prefix) {
-                    return Err(
-                        "coding-agent Run inventory references another Runner project namespace"
-                            .to_string(),
-                    );
-                }
-                if !run.state.terminal()
-                    && !providers.iter().any(|provider| {
-                        provider.provider_id == run.provider_id
-                            && provider.provider_instance_id == run.provider_instance_id
-                    })
-                {
-                    return Err(
-                        "active coding-agent Run references a stale provider instance".to_string(),
-                    );
-                }
-            }
-            Ok(())
-        }
-        (true, _, _) => Err(
-            "coding_agent_runs capability requires non-empty provider inventory and Run inventory"
-                .to_string(),
-        ),
-    }
-}
 
 fn reject_same_instance_feature_downgrade(
     existing: Option<&RunnerRecord>,
@@ -236,16 +148,6 @@ impl RunnerRegistry {
         auth: Option<&crate::RunnerAccess>,
         streaming: Option<StreamingSessionRegistration>,
     ) -> Result<RunnerView, String> {
-        if body
-            .computer_control_epoch
-            .as_deref()
-            .is_some_and(|epoch| !valid_computer_control_epoch(epoch))
-        {
-            return Err("invalid Computer control epoch".into());
-        }
-        if body.computer_control_epoch.is_some() && !body.capabilities.computer_local_control {
-            return Err("Computer control epoch requires computer_local_control support".into());
-        }
         validate_id(&body.client_id, "client_id")?;
         validate_runner_instance_id(&body.runner_instance_id)?;
         validate_optional_field(&body.display_name, "display_name")?;
@@ -280,16 +182,6 @@ impl RunnerRegistry {
             );
         }
         let job_inventory = body.job_inventory.clone();
-        let coding_agent_providers = body.coding_agent_providers.clone();
-        let coding_agent_inventory = body.coding_agent_inventory.clone();
-        validate_coding_agent_registration(
-            &client_id,
-            runner_features.supports(RunnerFeature::CodingAgentRuns),
-            coding_agent_providers.as_deref(),
-            coding_agent_inventory.as_ref(),
-        )?;
-        let coding_agent_providers = coding_agent_providers.unwrap_or_default();
-        let coding_agent_inventory = coding_agent_inventory.unwrap_or_default();
         let host_context = body
             .host_context
             .clone()
@@ -298,13 +190,6 @@ impl RunnerRegistry {
         let mut policy = body.policy;
         if let Some(policy) = policy.as_mut() {
             policy.tool_providers = normalize_tool_providers(policy.tool_providers.take());
-        }
-        if let Some(providers) = policy
-            .as_ref()
-            .and_then(|policy| policy.mcp_gateway_providers.as_ref())
-        {
-            validate_providers(providers)
-                .map_err(|error| format!("invalid MCP gateway provider inventory: {error}"))?;
         }
         let now = now_ts();
         // Registration establishes liveness only. Project routing becomes authoritative
@@ -325,8 +210,6 @@ impl RunnerRegistry {
             hostname: trim_string(body.hostname),
             host_context,
             runner_features: runner_features.clone(),
-            computer_session_availability: body.computer_session_availability,
-            computer_control_epoch: body.computer_control_epoch.clone(),
             projects,
             project_inventory,
             last_seen: now,
@@ -347,8 +230,6 @@ impl RunnerRegistry {
             build: body.build,
             job_concurrency_limit: body.job_concurrency_limit,
             job_capacity_generation,
-            coding_agent_providers: coding_agent_providers.clone(),
-            coding_agent_inventory,
             projected_structured_terminal_suppressions: VecDeque::new(),
         };
         match (
@@ -443,51 +324,6 @@ impl RunnerRegistry {
             &runner_features,
             RunnerFeature::JobStateReconciliation,
         )?;
-        reject_same_instance_feature_downgrade(
-            inner.runners.get(&client_id),
-            &runner_instance_id,
-            &runner_features,
-            RunnerFeature::CodingAgentRuns,
-        )?;
-        reject_same_instance_feature_downgrade(
-            inner.runners.get(&client_id),
-            &runner_instance_id,
-            &runner_features,
-            RunnerFeature::StructuredCargoTestExecutionPolicy,
-        )?;
-        reject_same_instance_feature_downgrade(
-            inner.runners.get(&client_id),
-            &runner_instance_id,
-            &runner_features,
-            RunnerFeature::StructuredCargoTestLib,
-        )?;
-        reject_same_instance_feature_downgrade(
-            inner.runners.get(&client_id),
-            &runner_instance_id,
-            &runner_features,
-            RunnerFeature::StructuredScriptJavascript,
-        )?;
-        reject_same_instance_feature_downgrade(
-            inner.runners.get(&client_id),
-            &runner_instance_id,
-            &runner_features,
-            RunnerFeature::StructuredScriptTypescript,
-        )?;
-        reject_same_instance_feature_downgrade(
-            inner.runners.get(&client_id),
-            &runner_instance_id,
-            &runner_features,
-            RunnerFeature::NativeToolPlugins,
-        )?;
-        if inner.runners.get(&client_id).is_some_and(|existing| {
-            existing.runner_instance_id == runner_instance_id
-                && existing.coding_agent_providers != coding_agent_providers
-        }) {
-            return Err(
-                "same runner instance cannot change ACP coding-agent provider inventory"
-                    .to_string(),
-            );
-        }
         // A successful different-instance registration is an explicit lease
         // takeover. `last_seen` remains a passive liveness grace for temporary
         // network gaps; it must not turn a deliberate process restart into a
@@ -521,13 +357,7 @@ impl RunnerRegistry {
             let replaced_instance_id = replaced_instance_id
                 .as_deref()
                 .expect("replacement id captured");
-            terminate_instance_jobs_locked(
-                &mut inner,
-                &client_id,
-                replaced_instance_id,
-                job_inventory.as_ref(),
-                now,
-            );
+            terminate_instance_jobs_locked(&mut inner, &client_id, replaced_instance_id, now);
             // A different `agent_instance_id` is a new Runner process; pending
             // synchronous requests were admitted for the process that existed
             // when they were queued, so they must not be inherited by or
@@ -739,9 +569,6 @@ impl RunnerRegistry {
     }
 
     /// Atomically apply changed-only runtime metadata to the exact active Runner.
-    /// MCP inventory is routing authority, so an invalid inventory rejects the
-    /// entire metadata update before the registry record is touched. `None`
-    /// preserves that metadata family while `Some([])` explicitly clears it.
     pub async fn update_runtime_metadata(
         &self,
         client_id: &str,
@@ -749,19 +576,14 @@ impl RunnerRegistry {
         expected_connection_id: Option<&str>,
         file_access: Option<RunnerFileAccessPolicy>,
         tool_providers: Option<webcodex_core::runner_protocol::ToolProvidersStatus>,
-        mcp_gateway_providers: Option<Vec<webcodex_core::mcp_gateway::McpGatewayProvider>>,
     ) -> Result<(), String> {
         let tool_providers = normalize_tool_providers(tool_providers);
-        if let Some(providers) = mcp_gateway_providers.as_ref() {
-            validate_providers(providers)
-                .map_err(|error| format!("invalid MCP gateway provider inventory: {error}"))?;
-        }
         if file_access.is_some() && tool_providers.is_none() {
             return Err("Runner file access update requires a config generation".into());
         }
-        if tool_providers.is_none() && mcp_gateway_providers.is_none() {
+        let Some(status) = tool_providers else {
             return Ok(());
-        }
+        };
         validate_runner_instance_id(runner_instance_id)?;
         let mut inner = self.inner.lock().await;
         let Some(runner) = inner.runners.get_mut(client_id) else {
@@ -783,26 +605,21 @@ impl RunnerRegistry {
             ));
         }
         if let Some(policy) = runner.policy.as_mut() {
-            if let Some(status) = tool_providers {
-                let generation = status.config_reload.generation;
-                if let Some(active) = policy.tool_providers.as_ref() {
-                    if generation < active.config_reload.generation
-                        || (generation == active.config_reload.generation
-                            && file_access
-                                .as_ref()
-                                .is_some_and(|access| access != &policy.file_access))
-                    {
-                        return Err("stale or conflicting Runner policy generation".into());
-                    }
+            let generation = status.config_reload.generation;
+            if let Some(active) = policy.tool_providers.as_ref() {
+                if generation < active.config_reload.generation
+                    || (generation == active.config_reload.generation
+                        && file_access
+                            .as_ref()
+                            .is_some_and(|access| access != &policy.file_access))
+                {
+                    return Err("stale or conflicting Runner policy generation".into());
                 }
-                if let Some(access) = file_access {
-                    policy.file_access = access;
-                }
-                policy.tool_providers = Some(status);
             }
-            if let Some(providers) = mcp_gateway_providers {
-                policy.mcp_gateway_providers = Some(providers);
+            if let Some(access) = file_access {
+                policy.file_access = access;
             }
+            policy.tool_providers = Some(status);
         }
         runner.last_seen = now_ts();
         Ok(())
@@ -849,64 +666,6 @@ impl RunnerRegistry {
         Ok(())
     }
 
-    /// Update only brokered Computer availability for the exact active lease.
-    /// A missing field leaves legacy/transient behavior unchanged.
-    pub async fn update_computer_session_availability(
-        &self,
-        client_id: &str,
-        runner_instance_id: &str,
-        connection_id: Option<&str>,
-        availability: Option<bool>,
-    ) -> Result<(), String> {
-        let Some(availability) = availability else {
-            return Ok(());
-        };
-        validate_runner_instance_id(runner_instance_id)?;
-        let mut inner = self.inner.lock().await;
-        let runner = inner
-            .runners
-            .get_mut(client_id)
-            .ok_or_else(|| format!("unknown shell client: {client_id}"))?;
-        if runner.runner_instance_id != runner_instance_id
-            || connection_id.is_some_and(|id| runner.connection_id.as_deref() != Some(id))
-        {
-            return Err("computer session availability has a stale Runner lease".to_string());
-        }
-        if runner.computer_session_availability.is_none() {
-            return Err("computer session availability requires registration opt-in".to_string());
-        }
-        runner.computer_session_availability = Some(availability);
-        runner.last_seen = now_ts();
-        Ok(())
-    }
-
-    pub async fn update_computer_control_epoch(
-        &self,
-        client_id: &str,
-        runner_instance_id: &str,
-        connection_id: Option<&str>,
-        epoch: Option<String>,
-    ) -> Result<(), String> {
-        let Some(epoch) = epoch else {
-            return Ok(());
-        };
-        if !valid_computer_control_epoch(&epoch) {
-            return Err("invalid Computer control epoch".into());
-        }
-        let mut inner = self.inner.lock().await;
-        let runner = inner.runners.get_mut(client_id).ok_or("unknown Runner")?;
-        if runner.runner_instance_id != runner_instance_id
-            || runner.connection_id.as_deref() != connection_id
-            || !runner
-                .runner_features
-                .supports(RunnerFeature::ComputerLocalControl)
-        {
-            return Err("Computer control epoch requires the active opted-in Runner lease".into());
-        }
-        runner.computer_control_epoch = Some(epoch);
-        Ok(())
-    }
-
     /// Apply sanitized provider metadata to the active Runner record. Optional
     /// metadata is best-effort: malformed/unknown state is ignored by the
     /// normalizer and never changes transport or tool completion semantics.
@@ -917,7 +676,7 @@ impl RunnerRegistry {
         runner_instance_id: &str,
         status: Option<webcodex_core::runner_protocol::ToolProvidersStatus>,
     ) -> Result<(), String> {
-        self.update_runtime_metadata(client_id, runner_instance_id, None, None, status, None)
+        self.update_runtime_metadata(client_id, runner_instance_id, None, None, status)
             .await
     }
 
@@ -938,7 +697,6 @@ impl RunnerRegistry {
             Some(connection_id),
             None,
             status,
-            None,
         )
         .await
     }
@@ -1013,7 +771,6 @@ impl RunnerRegistry {
         }
         for request_id in &request_ids {
             inner.pending_by_id.remove(request_id);
-            inner.persistent_waiters.remove(request_id);
         }
         inner.request_to_job.retain(|request_id, job_id| {
             !request_ids.contains(request_id) && !job_ids.contains(job_id)
@@ -1534,67 +1291,6 @@ impl RunnerRegistry {
             .ok_or_else(|| format!("unknown shell client: {client_id}"))
     }
 
-    pub async fn coding_agent_run_for_runner_for_auth(
-        &self,
-        auth: Option<&crate::RunnerAccess>,
-        client_id: &str,
-        run_id: &str,
-    ) -> Option<(RunnerView, CodingAgentRunSnapshot)> {
-        let mut inner = self.inner.lock().await;
-        self.prune_expired_shared_key_runners_locked(&mut inner, now_ts());
-        let runner = inner.runners.get(client_id)?;
-        if !runner_visible_to_access(auth, runner) {
-            return None;
-        }
-        let run = runner
-            .coding_agent_inventory
-            .runs
-            .iter()
-            .find(|run| run.run_id == run_id)
-            .cloned()?;
-        let view = Self::runner_view_locked(&inner, client_id)?;
-        Some((view, run))
-    }
-
-    pub async fn coding_agent_run_for_auth(
-        &self,
-        auth: Option<&crate::RunnerAccess>,
-        run_id: &str,
-    ) -> Option<(RunnerView, CodingAgentRunSnapshot)> {
-        let now = now_ts();
-        let mut inner = self.inner.lock().await;
-        self.prune_expired_shared_key_runners_locked(&mut inner, now);
-        let mut ids = inner.runners.keys().cloned().collect::<Vec<_>>();
-        ids.sort();
-        let mut matched = None;
-        for client_id in ids {
-            let Some(runner) = inner.runners.get(&client_id) else {
-                continue;
-            };
-            if !runner_visible_to_access(auth, runner) {
-                continue;
-            }
-            let Some(run) = runner
-                .coding_agent_inventory
-                .runs
-                .iter()
-                .find(|run| run.run_id == run_id)
-                .cloned()
-            else {
-                continue;
-            };
-            if matched.is_some() {
-                // A Server restart has no process-local binding to disambiguate
-                // duplicate run ids. Fail closed instead of choosing a Runner by
-                // registry iteration order and silently retargeting provenance.
-                return None;
-            }
-            let view = Self::runner_view_locked(&inner, &client_id)?;
-            matched = Some((view, run));
-        }
-        matched
-    }
-
     pub async fn assert_runner_access(
         &self,
         auth: Option<&crate::RunnerAccess>,
@@ -1680,9 +1376,8 @@ impl RunnerRegistry {
             connected,
             last_seen: runner.last_seen,
             capabilities: runner.runner_features.wire_capabilities().clone(),
-            computer_session_availability: runner.computer_session_availability,
-            coding_agent_providers: (!runner.coding_agent_providers.is_empty())
-                .then(|| runner.coding_agent_providers.clone()),
+            computer_session_availability: None,
+            coding_agent_providers: None,
             pending_requests,
             projects: if include_projects {
                 runner.projects.clone()

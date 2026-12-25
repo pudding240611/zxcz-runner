@@ -2,17 +2,22 @@
 //! This is selection metadata only: no aliases, schema expansion, or authority.
 use webcodex_tool_contracts::registry::ToolDescriptor;
 
+#[cfg(test)]
 const TASK_QUERY_MAX_CHARS: usize = 2048;
+#[cfg(test)]
 const TASK_QUERY_MAX_ASCII_TERMS: usize = 64;
+#[cfg(test)]
 const TASK_MAX_CHINESE_HITS: usize = 64;
 
 /// Bounded lexical evidence for ordering already-admitted startup catalog rows.
 /// Names take precedence over descriptions at the caller; neither grants authority.
+#[cfg(test)]
 pub(crate) struct TaskRelevance {
     query: String,
     ascii_terms: Vec<String>,
 }
 
+#[cfg(test)]
 impl TaskRelevance {
     pub(crate) fn new(instruction: &str) -> Self {
         let query = instruction
@@ -32,49 +37,6 @@ impl TaskRelevance {
     /// The tuple's ordinary ordering makes a name hit dominate description hits.
     pub(crate) fn score(&self, names: &[&str], description: &str) -> (usize, usize) {
         (self.hits(names), self.hits(&[description]))
-    }
-
-    /// Locate lexical evidence in the original UTF-8 text, not its lowercase
-    /// copy: Unicode case conversion can change byte offsets. Skill metadata
-    /// remains bounded by its discovery contract, and query terms stay capped.
-    pub(crate) fn first_description_hit(&self, text: &str) -> Option<usize> {
-        let lowercase = text.to_lowercase();
-        let mut offset = 0;
-        let mut first = None;
-        for chunk in lowercase.split_inclusive(|ch: char| !ch.is_ascii_alphanumeric()) {
-            let word = chunk.trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric());
-            if !word.is_empty()
-                && self
-                    .ascii_terms
-                    .binary_search_by(|term| term.as_str().cmp(singular(word)))
-                    .is_ok()
-            {
-                first = Some(offset);
-                break;
-            }
-            offset += chunk.len();
-        }
-        offset = 0;
-        for chunk in lowercase.split_inclusive(|ch| !is_han(ch)) {
-            if first.is_some_and(|start| offset >= start) {
-                break;
-            }
-            let phrase = chunk.trim_end_matches(|ch| !is_han(ch));
-            if phrase.chars().count() >= 2 && self.query.contains(phrase) {
-                first = Some(offset);
-                break;
-            }
-            offset += chunk.len();
-        }
-        let first = first?;
-        let mut normalized_offset = 0;
-        for (source_offset, ch) in text.char_indices() {
-            normalized_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-            if first < normalized_offset {
-                return Some(source_offset);
-            }
-        }
-        None
     }
 
     fn hits(&self, texts: &[&str]) -> usize {
@@ -104,6 +66,7 @@ impl TaskRelevance {
     }
 }
 
+#[cfg(test)]
 fn is_han(ch: char) -> bool {
     matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
 }

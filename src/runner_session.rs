@@ -448,42 +448,11 @@ async fn dispatch_inbound(
                 outcome,
             );
         }
-        RunnerEnvelope::PersistentShellResult { payload } => {
-            let processing_started = Instant::now();
-            if payload.client_id != client_id || payload.runner_instance_id != runner_instance_id {
-                crate::runner_http::observe_server_stream_ingress_processing(
-                    transport,
-                    "persistent_shell_result",
-                    processing_started.elapsed(),
-                    RunnerStreamMetricOutcome::Rejected,
-                );
-                tracing::warn!(
-                    client_id = client_id,
-                    "runner {} persistent shell result rejected: envelope identity does not match registered connection",
-                    transport_label
-                );
-                return;
-            }
-            let outcome = match registry
-                .complete_persistent_shell_for_connection(payload, connection_id)
-                .await
-            {
-                Ok(()) => RunnerStreamMetricOutcome::Success,
-                Err(e) => {
-                    tracing::warn!(
-                        client_id = client_id,
-                        error = %e,
-                        "runner {} persistent shell result rejected",
-                        transport_label
-                    );
-                    RunnerStreamMetricOutcome::Rejected
-                }
-            };
-            crate::runner_http::observe_server_stream_ingress_processing(
-                transport,
-                "persistent_shell_result",
-                processing_started.elapsed(),
-                outcome,
+        RunnerEnvelope::PersistentShellResult { .. } => {
+            tracing::debug!(
+                client_id = client_id,
+                "runner {} persistent shell result ignored (retired)",
+                transport_label
             );
         }
         RunnerEnvelope::JobUpdate { payload } => {
@@ -605,18 +574,8 @@ async fn dispatch_inbound(
             file_access,
             job_capacity,
             tool_providers,
-            mcp_gateway_providers,
-            computer_session_availability,
-            computer_control_epoch,
+            ..
         } => {
-            let _ = registry
-                .update_computer_control_epoch(
-                    client_id,
-                    runner_instance_id,
-                    Some(connection_id),
-                    computer_control_epoch,
-                )
-                .await;
             let _ = registry
                 .update_job_capacity(
                     client_id,
@@ -632,20 +591,11 @@ async fn dispatch_inbound(
                     Some(connection_id),
                     file_access,
                     Some(tool_providers),
-                    mcp_gateway_providers,
                 )
                 .await
             {
                 tracing::warn!(%client_id, %error, "Runner runtime metadata update rejected");
             }
-            let _ = registry
-                .update_computer_session_availability(
-                    client_id,
-                    runner_instance_id,
-                    Some(connection_id),
-                    computer_session_availability,
-                )
-                .await;
         }
         RunnerEnvelope::ProjectInventoryPage { page } => {
             match registry

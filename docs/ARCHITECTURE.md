@@ -10,8 +10,7 @@ and [Authentication](AUTH_MODEL.md) guides cover the operational details.
 For a short definition of the terms, see the terminology sections in
 [CLI](CLI.md#terminology) and [Runner](RUNNER.md#core-terms).
 
-Read the [architecture path](INDEX.md#architecture-reading-path) before selecting
-individual contracts. Historical experiment counts and proposed directions are
+Historical experiment counts and proposed directions are
 identified separately; source behavior on `main` is not a promise that every
 published release or Host exposes the same capability.
 
@@ -64,8 +63,6 @@ The browser Console deliberately separates cheap navigation state from detailed 
 - A Session record opened from a Window appears as a tab inside that Window's workbench. The Window list, exact selection, activity DOM, filters and scroll positions remain available when returning to Window activity. The embedded Session has its own exact Project/Session/Window/credential owner and authorization; opening it does not request a full Overview or Project Git summary. The global Session surface remains available for entries outside a Window.
 
 These are Console client/server behavior contracts, not a claim that Runner transport uses browser WebSockets. Runner connectivity and registration remain Server-owned; the browser observes bounded Server projections over the runtime HTTP API.
-
-The [WebUI performance continuation](implementation/webui-end-to-end-performance.md) records the observation lifecycle, Project selector/storage changes, controlled before/after measurements and browser validation, with production observations kept separate.
 
 ## Project registration
 
@@ -185,7 +182,7 @@ does not define a second schema or lifecycle.
 | Tool contracts | Declare visibility, capabilities, scopes, audit/evidence policy and typed request schemas. Discovery never creates authority. | [ToolDefinition](../crates/webcodex-tool-contracts/src/tool_definition.rs), [request schemas](../crates/webcodex-tool-contracts/src/request_schema.rs) |
 | Runtime kernel and domains | Preserve caller/recorder identity, admit requests, resolve authorized targets and route to domain owners. | [Kernel](../src/tool_runtime/kernel.rs), [governance](../src/tool_runtime/dispatch/governance.rs), [domain convergence](architecture/tool-runtime-domains.md) |
 | Runner and Registry | Execute on the selected device; fence replacement instances, own process trees, reconcile the same Job. | [Runner source](../crates/webcodex-runner/src/webcodex_runner), [Registry reconciliation](../crates/webcodex-runner-registry/src/reconciliation.rs) |
-| Workflow Session and Store | Persist bounded evidence and domain-owned lifecycle facts; presentation does not create execution truth. | [Session residency](../crates/webcodex-workflow-session/src/store/residency.rs), [Store](../crates/webcodex-store/src) |
+| Store | Persist bounded execution admissions, job receipts, credentials, and Action Audit; presentation does not create execution truth. | [Store](../crates/webcodex-store/src) |
 | Result adapters | Capture canonical evidence first, then project bounded model/UI results with independent privacy and retention rules. | [Post-record response](../src/tool_runtime/kernel/postprocess.rs), [result projection](../src/tool_runtime/result_projection.rs) |
 
 For an ordinary project tool such as `read_files` or `run_process`, the request
@@ -217,26 +214,25 @@ Host or deployed build was tested.
 
 ### Why one generic dispatcher is insufficient
 
-Action-dependent Plugin and SSH gateways enter
-[`try_dispatch_specialized_gateway`](../src/tool_runtime/specialized.rs) before
-the generic static Session/permission lifecycle. The closed boundary uses the
-same typed parser, but the gateway owns its exact action policy, process/protocol
+Action-dependent gateways historically entered
+`src/tool_runtime/specialized.rs` (retired in `zxcz-runner` slimming) before
+the generic static lifecycle. The closed boundary used the
+same typed parser, while the gateway owned its exact action policy, process/protocol
 lifecycle and uncertain-result handling. Shared specialized governance and finish
-helpers run once; discovery metadata keeps the worst-case policy.
+helpers ran once; discovery metadata kept the worst-case policy.
 
-This avoids classifying a heterogeneous gateway's read and effectful actions by
-one static permission decision. It does not bypass canonical authorization or
-create a second set of ordinary tools. See
-[specialized-dispatch tests](../src/tool_runtime/tests/specialized_dispatch.rs)
+This avoided classifying a heterogeneous gateway's read and effectful actions by
+one static permission decision. It did not bypass canonical authorization or
+create a second set of ordinary tools. See the historical
+`src/tool_runtime/tests/specialized_dispatch.rs` regression notes
 and the [Plugin contract](architecture/native-tool-plugins.md).
 
 ### Typed facts, bounded reads and presentation
 
 [Job queries](../src/tool_runtime/job_query.rs) select authorized Registry records
 and apply filters/order/limits before projection. The internal
-`JobInventoryPage` is deliberately not serializable: `list_jobs` and
-[Console Job projection](../src/runtime_console_http/job_projection.rs) consume
-the same typed facts, while passive Work Result/attention snapshots retain their
+`JobInventoryPage` is deliberately not serializable: `list_jobs` consumes
+the typed facts directly, while passive Work Result/attention snapshots retain their
 separate non-refreshing read path. See [query tests](../src/tool_runtime/tests/job_query.rs).
 
 Presentation snapshots are owned by a `ToolRuntime`, shared by its clones and
@@ -244,18 +240,14 @@ isolated from independent runtimes. Review, Changes and workspace observations
 retain distinct authority fences, quotas and lifetimes. File-read revisions are
 a different correctness boundary: cached range bytes still require fresh Runner
 SHA evidence and edits recheck the original target and source. Their current
-design and tests live in [ToolRuntime domains](architecture/tool-runtime-domains.md)
-and [file-read snapshot ownership](implementation/read-snapshot-service.md).
+design and tests live in [ToolRuntime domains](architecture/tool-runtime-domains.md).
 
 Validation consumes its typed evidence rather than reparsing model JSON. Historical
 validator success does not prove current source stability; an unproven current
-source must not be projected as `passed`. See
-[typed closeout facts](implementation/typed-closeout-facts.md) and
-[validation evidence](implementation/validation-success-evidence.md).
+source must not be projected as `passed`.
 
 Frontend read cancellation/coalescing cannot cancel mutations, replace delivery
 keys or renew Agent Endpoints. These are separate lifecycles, explained in
-[Window polling consistency](implementation/window-polling-consistency.md) and
 [Work Result read lifetimes](architecture/work-result-read-lifetimes.md).
 
 ### Tool contracts, audit and Session evidence
@@ -330,25 +322,23 @@ that provider directly; domain crates never depend on it. There is no runtime
 Git lookup, mutable global identity, copied collector, or new external dependency.
 Identity-only changes therefore invalidate composition rather than core's domain
 consumers. Release overrides, linked-worktree handling and dirty-state truth stay
-in the existing collector. See [the experiment and regression contract](implementation/build-identity-isolation.md).
+in the existing collector.
 
 ## Further reading
 
-The [documentation index](INDEX.md#architecture-reading-path) gives the ordered
-reading path. For design study, follow each current contract to its source and
+For design study, follow each current contract to its source and
 negative/recovery tests before treating a diagram or benchmark as a guarantee:
 
 - [Durable Agent runtime](architecture/durable-agent-runtime.md) and
   [Conversation/Wake contract](architecture/durable-agent-conversation.md) separate
   Goal, Agent Task/TaskAttempt, communication, Workflow Session and execution.
-- [Browser/CDP](architecture/browser-cdp-runtime.md) and [Computer Use](COMPUTER_USE.md)
-  explain target identity, stale snapshots, human handoff and platform boundaries.
+- [Browser/CDP](architecture/browser-cdp-runtime.md)
+  explains target identity, stale snapshots, human handoff and platform boundaries.
 - [Resource model review](architecture/resource-model-and-quality-review.md) separates
   the existing Memory/Skill/Plugin owners from research directions. Memory and tool
   discovery are not a built-in vector RAG pipeline.
-- [Code Mode experiment](experiments/code-mode.md) separates Host orchestration
-  from WebCodex's feature-gated V8 experiment. Its measured conditions and the
-  [composition research record](architecture/tool-composition-research.md) do not
-  promise automatic Host continuation or production adoption.
+- The [composition research record](architecture/tool-composition-research.md)
+  separates Host orchestration from WebCodex's feature-gated V8 experiment and
+  does not promise automatic Host continuation or production adoption.
 - [Authentication](AUTH_MODEL.md), [SECURITY.md](../SECURITY.md),
   [Runner](RUNNER.md) and [Deployment](DEPLOYMENT.md) own operational boundaries.

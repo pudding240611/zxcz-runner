@@ -28,16 +28,6 @@ fn register_project_rejects_dangerous_subpaths_without_explicit_root() {
         ..RunnerPolicy::default()
     };
 
-    // Dangerous system roots are platform-specific: the well-known Unix trees,
-    // or the Windows OS trees (which must still be local-disk paths to reach
-    // the dangerous-root check at all).
-    #[cfg(windows)]
-    let dangerous_paths: &[&str] = &[
-        r"C:\Windows\System32\drivers\etc",
-        r"C:\Program Files\WebCodex",
-        r"C:\Program Files (x86)\something",
-    ];
-    #[cfg(not(windows))]
     let dangerous_paths: &[&str] = &[
         "/etc/nginx",
         "/usr/local",
@@ -50,9 +40,6 @@ fn register_project_rejects_dangerous_subpaths_without_explicit_root() {
         assert!(err.contains("dangerous system root"), "{path}: {err}");
     }
 
-    #[cfg(windows)]
-    let safe_path = r"C:\Users\alice\projects";
-    #[cfg(not(windows))]
     let safe_path = "/usr2/local";
     validate_project_path_policy(&policy, Path::new(safe_path)).unwrap();
 }
@@ -145,35 +132,6 @@ fn existing_runtime_project_cwd_never_expands_or_restores_removed_root_authority
     };
     let error = resolve_requested_path(&after, Some(project_root.to_str().unwrap()), "history.txt")
         .expect_err("Project identity/history must not re-grant a removed allowed root");
-    assert!(error.contains("outside allowed_roots"), "{error}");
-}
-
-#[test]
-fn configured_skill_storage_does_not_expand_generic_file_authority() {
-    let project = tempfile::tempdir().unwrap();
-    let skills = tempfile::tempdir().unwrap();
-    let project_root = project.path().canonicalize().unwrap();
-    let skill_root = skills.path().canonicalize().unwrap();
-    let outside_file = skill_root.join("outside.txt");
-    std::fs::write(&outside_file, "must stay outside project authority").unwrap();
-
-    let config = RunnerConfig {
-        policy: RunnerPolicy {
-            allowed_roots: vec![project_root.clone()],
-            ..RunnerPolicy::default()
-        },
-        skills: crate::webcodex_runner::config::SkillsConfig {
-            roots: vec![skill_root.clone()],
-        },
-        ..test_config(project_root)
-    };
-    assert_eq!(config.skills.roots, vec![skill_root]);
-    let error = resolve_requested_path(
-        &config.policy,
-        None,
-        outside_file.to_string_lossy().as_ref(),
-    )
-    .expect_err("configured Skill roots must not grant generic file authority");
     assert!(error.contains("outside allowed_roots"), "{error}");
 }
 

@@ -2,7 +2,7 @@
 
 [English](runtime-installation.md)
 
-Linux **Runtime** 软件包包含 CLI、Server 和 Runner；**Full** 还包含 Desktop。软件包内容与电脑角色是两回事：安装 Runtime 不会创建环境或启动 Server，加入主节点只会启动本机 Runner。Runtime 软件包及此更新路径仍在开发中；此处的源代码与聚焦测试不能证明原生安装、重启或回滚已通过验收。使用软件包流程前，必须已有对应系统和架构的已发布文件。参见[统一安装](unified-installation.zh-CN.md)与[部署验收](unified-deployment-validation.md)。
+Linux **Runtime** 软件包包含 CLI、Server 和 Runner；**Full** 还包含 Desktop。软件包内容与电脑角色是两回事：安装 Runtime 不会创建环境或启动 Server，加入主节点只会启动本机 Runner。Runtime 软件包及此更新路径仍在开发中；此处的源代码与聚焦测试不能证明原生安装、重启或回滚已通过验收。使用软件包流程前，必须已有对应系统和架构的已发布文件。
 
 ## 加入已有主节点
 

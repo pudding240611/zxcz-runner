@@ -1,5 +1,4 @@
 use crate::runner_protocol::{RAW_SHELL_COMMAND_MAX_BYTES, RAW_SHELL_WIRE_MAX_BYTES};
-use serde_json::json;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::time::{Duration, Instant};
@@ -22,14 +21,8 @@ fn run_command_sync_with_shell(
     shell: &Path,
 ) -> (i32, String, String, u64) {
     let mut command = std::process::Command::new(shell);
-    #[cfg(windows)]
-    command.arg("-s");
-    #[cfg(not(windows))]
     command.arg("-c").arg(cmd);
     command.current_dir(cwd);
-    #[cfg(windows)]
-    let stdin_payload = Some(cmd.as_bytes());
-    #[cfg(not(windows))]
     let stdin_payload: Option<&[u8]> = None;
     let (exit_code, stdout, stderr, elapsed_ms, _timed_out) =
         run_test_command_with_timeout(command, stdin_payload, timeout_secs);
@@ -240,31 +233,9 @@ pub(crate) fn run_test_command_with_timeout(
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 pub(crate) fn test_shell() -> PathBuf {
     PathBuf::from("sh")
-}
-
-#[cfg(all(test, windows))]
-pub(crate) fn test_shell() -> PathBuf {
-    git_for_windows_shell().unwrap_or_else(|| PathBuf::from("sh"))
-}
-
-#[cfg(all(test, windows))]
-fn git_for_windows_shell() -> Option<PathBuf> {
-    let output = std::process::Command::new("git")
-        .arg("--exec-path")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let exec_path = String::from_utf8_lossy(&output.stdout);
-    let exec_path = PathBuf::from(exec_path.trim());
-    exec_path.ancestors().find_map(|ancestor| {
-        let candidate = ancestor.join("bin").join("sh.exe");
-        candidate.is_file().then_some(candidate)
-    })
 }
 
 /// Best-effort SIGKILL of an entire process group (`kill(-pgid, SIGKILL)`; a
@@ -745,23 +716,11 @@ pub(crate) fn bounded_head_tail(text: &str, max_chars: usize) -> (String, bool) 
 pub(crate) const MIN_SYNC_TIMEOUT_SECS: u64 = 1;
 pub(crate) const MAX_SYNC_TIMEOUT_SECS: u64 = 120;
 
-/// Read-only structured validation tools (`cargo_check`, `cargo_test`,
-/// `cargo_fmt(check=true)`) define `timeout_secs` as the total runtime budget
-/// of the command, independent of how long the tool call itself blocks. The
-/// command runs once; a long validation continues as a Job and returns a
-/// `job_id` instead of being killed at the sync wait boundary.
-pub(crate) const MIN_VALIDATION_TIMEOUT_SECS: u64 = 1;
-pub(crate) const MAX_VALIDATION_TIMEOUT_SECS: u64 = 3600;
-/// Default total runtime budget per structured validation tool when the caller
-/// omits `timeout_secs`.
-pub(crate) const DEFAULT_CARGO_CHECK_TIMEOUT_SECS: u64 = 600;
-pub(crate) const DEFAULT_CARGO_TEST_TIMEOUT_SECS: u64 = 1800;
-pub(crate) const DEFAULT_CARGO_FMT_TIMEOUT_SECS: u64 = 120;
-
 /// Resolve a synchronous command timeout. Zero remains invalid, while an
 /// oversized caller preference is clamped to the largest wait this path can
 /// actually honor so the model does not need a second decision just to retry
 /// with the documented ceiling.
+#[cfg(test)]
 pub(crate) fn resolve_sync_timeout_secs(
     timeout_secs: Option<u64>,
     default: u64,
@@ -774,34 +733,6 @@ pub(crate) fn resolve_sync_timeout_secs(
         ));
     }
     Ok(value.min(MAX_SYNC_TIMEOUT_SECS))
-}
-
-/// Structured pre-execution rejection for an out-of-range synchronous timeout.
-/// Messages name the calling tool and never leak the underlying shell request
-/// implementation (`runShell` / `run_shell`).
-pub(crate) fn sync_timeout_out_of_range_result(
-    tool_name: &str,
-    default: u64,
-) -> super::tool_result::ToolResult {
-    super::tool_result::ToolResult::err_with_output(
-        command_rejected_message(
-            format!(
-                "{tool_name} timeout_secs must be between {MIN_SYNC_TIMEOUT_SECS} and {MAX_SYNC_TIMEOUT_SECS}"
-            ),
-            format!(
-                "pass timeout_secs between {MIN_SYNC_TIMEOUT_SECS} and {MAX_SYNC_TIMEOUT_SECS}, or omit it for the default of {default} seconds. Duration alone does not select run_job or run_detached_process: ordinary long work should keep the canonical tool/Job handoff; use run_job only for intentional asynchronous shell start, and run_detached_process only for a native child that must survive Runner restart/replacement."
-            ),
-        ),
-        json!({
-            "command_started": false,
-            "command_completed": false,
-            "command_ok": false,
-            "exit_code": null,
-            "execution_state": "not_started",
-            "failure_kind": "invalid_arguments",
-            "tool_failure": true,
-        }),
-    )
 }
 
 pub(crate) fn command_rejected_message(

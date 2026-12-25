@@ -49,7 +49,7 @@ fn runner_fixture_unborn_baseline_ignores_parent_stdin() {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args([
         "--exact",
-        "tool_runtime::tests::coding_task::work_on_project_captures_repository_native_unborn_empty_tree_baseline",
+        "tool_runtime::tests::git::review_unborn_and_staged_reversal_have_explicit_net_semantics",
         "--test-threads=1",
         "--nocapture",
     ]);

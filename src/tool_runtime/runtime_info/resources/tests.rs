@@ -31,7 +31,7 @@ async fn resource_diagnostics_only_attach_to_successful_explicit_full_status() {
         .await;
     assert!(full.success);
     assert_eq!(full.output["resources"]["scope"], "server_process");
-    assert_eq!(full.output["session_persistence"]["mode"], "memory");
+    assert!(full.output.get("session_persistence").is_none());
     let failed = runtime
         .runtime_status_with_options(None, false, false, Some("missing-runner".into()))
         .await;
@@ -82,5 +82,5 @@ async fn resource_diagnostics_public_focused_status_never_claims_remote_measurem
     assert_eq!(result.output["resources"]["scope"], "server_process");
     assert_eq!(result.output["resources"]["pid"], std::process::id());
     assert!(result.output["focus"].get("resources").is_none());
-    assert_eq!(result.output["session_persistence"]["mode"], "memory");
+    assert!(result.output.get("session_persistence").is_none());
 }

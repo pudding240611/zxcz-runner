@@ -4,9 +4,6 @@ use crate::runner_protocol::RunnerCapabilities;
 use tokio::time::Instant;
 use webcodex_runner_registry::JobStartRequest;
 
-#[path = "runner_session_tests/computer_cancellation.rs"]
-mod computer_cancellation;
-
 const SESSION_TEST_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct PendingReader;
@@ -87,12 +84,7 @@ async fn writer_failure_terminates_session_and_reconciles_active_job() {
     let registry = Arc::new(RunnerRegistry::default());
     let (notify, cancel) = register_streaming(&registry, "writer-fail", "inst-a", "conn-a").await;
     let job = registry
-        .start_job(
-            start_job_request("writer-fail"),
-            "test".to_string(),
-            None,
-            None,
-        )
+        .start_job(start_job_request("writer-fail"), "test".to_string(), None)
         .await
         .unwrap();
     let (out_tx, _out_rx) = mpsc::channel(OUTGOING_CHANNEL_CAPACITY);
@@ -245,7 +237,6 @@ async fn same_instance_replacement_actively_terminates_old_session_without_losin
         .start_job(
             start_job_request("replace-active"),
             "test".to_string(),
-            None,
             None,
         )
         .await

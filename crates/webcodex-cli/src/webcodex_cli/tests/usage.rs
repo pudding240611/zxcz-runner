@@ -19,45 +19,6 @@ fn controller_tui_help_describes_read_only_overview_without_stage_labels() {
 }
 
 #[test]
-fn bare_interactive_repo_defaults_to_share_only_on_supported_desktop_unix() {
-    let temp = tempfile::tempdir().unwrap();
-    let repo = temp.path().join("repo");
-    let nested = repo.join("src/nested");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
-    std::fs::create_dir_all(&nested).unwrap();
-
-    assert_eq!(
-        first_run_default_args(Vec::new(), Some(&nested), "linux", true),
-        vec!["share".to_string()]
-    );
-    assert_eq!(
-        first_run_default_args(Vec::new(), Some(&nested), "macos", true),
-        vec!["share".to_string()]
-    );
-    assert!(first_run_default_args(Vec::new(), Some(&nested), "windows", true).is_empty());
-    assert!(first_run_default_args(Vec::new(), Some(&nested), "linux", false).is_empty());
-    assert!(first_run_default_args(Vec::new(), Some(temp.path()), "linux", true).is_empty());
-
-    let explicit = vec!["--help".to_string()];
-    assert_eq!(
-        first_run_default_args(explicit.clone(), Some(&nested), "linux", true),
-        explicit
-    );
-}
-
-#[test]
-fn bare_interactive_linked_worktree_marker_also_defaults_to_share() {
-    let temp = tempfile::tempdir().unwrap();
-    let repo = temp.path().join("worktree");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::write(repo.join(".git"), "gitdir: /tmp/example\n").unwrap();
-    assert_eq!(
-        first_run_default_args(Vec::new(), Some(&repo), "linux", true),
-        vec!["share".to_string()]
-    );
-}
-
-#[test]
 fn cli_help_and_version_exit_before_dispatch() {
     match cli_action(["--help"]) {
         CliAction::Exit { code, stdout, .. } => {
@@ -95,7 +56,7 @@ fn cli_version_output_includes_build_metadata() {
 }
 
 #[test]
-fn project_doctor_and_hosted_connect_dispatch() {
+fn project_register_and_activate_dispatch() {
     assert!(matches!(
         cli_action(["project", "register", "--config", "/tmp/runner.toml", "/tmp/repo"]),
         CliAction::ProjectRegister(opts)
@@ -120,28 +81,14 @@ fn project_doctor_and_hosted_connect_dispatch() {
                 && opts.project == std::path::PathBuf::from("/tmp/repo-b")
                 && opts.json
     ));
-    assert!(matches!(
-        cli_action(["doctor"]),
-        CliAction::Project(args) if args == ["doctor"]
-    ));
-    assert!(matches!(
-        cli_action(["share", "--tunnel", "none"]),
-        CliAction::Project(args) if args == ["share", "--tunnel", "none"]
-    ));
-    assert!(matches!(
-        cli_action(["connect", "https://example.test", "--key", "shared-secret"]),
-        CliAction::Connect(_)
-    ));
 }
 
 #[test]
 fn webcodex_cli_help_presents_primary_mental_model() {
     let stdout = cli_exit(["--help"]).unwrap();
     for section in [
-        "Quick trial:",
         "Daily self-hosted setup:",
-        "Existing Server:",
-        "Project / diagnostics:",
+        "Advanced component commands:",
         "Account:",
         "Advanced / operator:",
     ] {
@@ -236,10 +183,9 @@ fn common_help_entrypoints_smoke() {
             &["--help"],
             &[
                 "Usage: webcodex [COMMAND]",
-                "Quick trial:",
                 "Daily self-hosted setup:",
-                "Existing Server:",
-                "Project / diagnostics:",
+                "Advanced component commands:",
+                "Account:",
                 "Advanced / operator:",
             ],
         ),
@@ -280,17 +226,11 @@ fn common_help_entrypoints_smoke() {
 #[test]
 fn top_level_help_prioritizes_primary_paths_without_hiding_operator_surface() {
     let out = cli_exit(["--help"]).unwrap();
-    let quick = out.find("Quick trial:").unwrap();
     let daily = out.find("Daily self-hosted setup:").unwrap();
-    let existing = out.find("Existing Server:").unwrap();
-    let project = out.find("Project / diagnostics:").unwrap();
+    let components = out.find("Advanced component commands:").unwrap();
     let account = out.find("Account:").unwrap();
     let advanced = out.find("Advanced / operator:").unwrap();
-    assert!(quick < daily && daily < existing && existing < project);
-    assert!(project < account && account < advanced);
-    assert!(out.contains("(no command)"));
-    assert!(out.contains("Interactive Git repo shortcut for `share` on Linux/macOS"));
-    assert!(out.contains("Temporarily share one project; ends when the command exits"));
+    assert!(daily < components && components < account && account < advanced);
     assert!(out
         .lines()
         .any(|line| line.trim_start().starts_with("tokens ")));
@@ -306,19 +246,7 @@ fn top_level_help_prioritizes_primary_paths_without_hiding_operator_surface() {
 }
 
 #[test]
-fn unified_project_and_auth_commands_dispatch() {
-    for args in [
-        &["setup", "--help"][..],
-        &["status", "--help"][..],
-        &["doctor", "--help"][..],
-        &["run", "--help"][..],
-        &["share", "--help"][..],
-    ] {
-        assert!(matches!(
-            cli_action(args.iter().copied()),
-            CliAction::Project(_)
-        ));
-    }
+fn auth_status_dispatches_and_retired_namespaces_fail_closed() {
     match cli_action(["task", "list"]) {
         CliAction::Exit { code, stderr, .. } => {
             assert_eq!(code, 2);
@@ -356,7 +284,6 @@ fn webcodex_cli_runner_help_mentions_lifecycle_subcommands() {
                     "runner help missing {command}: {stdout}"
                 );
             }
-            assert!(stdout.contains("webcodex run"));
         }
         other => panic!("expected help exit, got {other:?}"),
     }
@@ -387,9 +314,7 @@ fn webcodex_cli_runner_help_mentions_lifecycle_subcommands() {
     match cli_action(["runner", "restart", "--help"]) {
         CliAction::Exit { code, stdout, .. } => {
             assert_eq!(code, 0);
-            assert!(stdout.contains("--bin PATH"));
-            assert!(stdout.contains("hosted profile"));
-            assert!(stdout.contains("does not accept --bin"));
+            assert!(stdout.contains("Usage: webcodex runner restart"));
         }
         other => panic!("expected help exit, got {other:?}"),
     }
@@ -673,18 +598,13 @@ fn removed_local_credential_flag_aliases_are_rejected() {
 
 #[test]
 fn removed_user_selection_aliases_are_rejected() {
-    for args in [
-        vec!["connect", "https://example.test", "--username", "alice"],
-        vec!["logout", "https://example.test", "--username", "alice"],
-    ] {
-        match cli_action(args) {
-            CliAction::Exit { code, stderr, .. } => {
-                assert_eq!(code, 2);
-                assert!(stderr.contains("--username"), "{stderr}");
-                assert!(stderr.contains("unknown"), "{stderr}");
-            }
-            other => panic!("removed --username alias still dispatched: {other:?}"),
+    match cli_action(["logout", "https://example.test", "--username", "alice"]) {
+        CliAction::Exit { code, stderr, .. } => {
+            assert_eq!(code, 2);
+            assert!(stderr.contains("--username"), "{stderr}");
+            assert!(stderr.contains("unknown"), "{stderr}");
         }
+        other => panic!("removed --username alias still dispatched: {other:?}"),
     }
 }
 
@@ -770,24 +690,7 @@ fn login_print_mcp_config_and_json_are_mutually_exclusive() {
 }
 
 #[test]
-fn guarded_windows_build_info_attestation_is_additive_and_other_platform_bytes_unchanged() {
-    let info = build_info::machine_build_info("webcodex");
+fn build_info_json_matches_machine_build_info() {
     let legacy = build_info::build_info_json("webcodex");
-    assert_eq!(
-        management_build_info_json_for_platform(&info, false),
-        legacy
-    );
-    let current = management_build_info_json_for_platform(&info, true);
-    let raw: Value = serde_json::from_str(&current).unwrap();
-    assert_eq!(
-        raw[webcodex_environment::unified_update::WINDOWS_GUARDED_BOOTSTRAP_BUILD_INFO_FIELD],
-        json!(1)
-    );
-    let old: webcodex_core::desktop_runtime_contract::MachineBuildInfo =
-        serde_json::from_str(&current).unwrap();
-    assert_eq!(old, info);
-    assert_eq!(
-        management_build_info_json(),
-        management_build_info_json_for_platform(&info, cfg!(windows))
-    );
+    assert_eq!(management_build_info_json(), legacy);
 }

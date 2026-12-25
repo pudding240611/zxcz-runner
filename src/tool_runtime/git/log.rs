@@ -8,8 +8,8 @@ use super::shared::is_git_object_hex;
 const DEFAULT_GIT_LOG_LIMIT: usize = 20;
 const MAX_GIT_LOG_LIMIT: usize = 100;
 const MAX_GIT_LOG_SKIP: usize = 10_000;
-const GIT_LOG_RECORD_SEP: char = '\u{1e}';
-const GIT_LOG_UNIT_SEP: char = '\u{1f}';
+const GIT_LOG_FIELD_SEP: char = '\0';
+const GIT_LOG_FIELD_COUNT: usize = 8;
 const GIT_LOG_SNAPSHOT_MARKER: &str = "__WEBCODEX_GIT_LOG_HEAD__=";
 const GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT: i32 = 42;
 
@@ -36,29 +36,39 @@ pub(crate) fn git_log_next_skip(
         .filter(|next| *next > skip && *next <= MAX_GIT_LOG_SKIP)
 }
 
-fn git_log_invocation(head: &str, limit: usize, skip: usize) -> String {
+fn git_log_invocation(head: &str, limit: usize, skip: usize, first_parent: bool) -> String {
     let limit_plus_one = limit.saturating_add(1);
+    let first_parent_flag = if first_parent { " --first-parent" } else { "" };
     format!(
-        "git log --decorate=short --date=iso-strict --pretty=format:'%H%x1f%h%x1f%D%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e' -n {limit_plus_one} --skip {skip} {head}",
+        "git log{first_parent_flag} -z --decorate=short --date=iso-strict --pretty=tformat:'%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%aI%x00%s' -n {limit_plus_one} --skip {skip} {head}",
     )
 }
 
 /// First-page command: resolve movable HEAD exactly once, then traverse only
 /// that exact commit. The snapshot marker is emitted last so retained-tail
 /// truncation cannot silently substitute a different snapshot identity.
+#[cfg(test)]
 pub(crate) fn git_log_command(limit: usize, skip: usize) -> String {
-    let log = git_log_invocation("\"$wclog_head\"", limit, skip);
+    git_log_command_with_options(limit, skip, false)
+}
+
+pub(crate) fn git_log_command_with_options(
+    limit: usize,
+    skip: usize,
+    first_parent: bool,
+) -> String {
+    let log = git_log_invocation("\"$wclog_head\"", limit, skip, first_parent);
     format!(
         concat!(
             "wclog_head=$(git rev-parse --verify 'HEAD^{{commit}}' 2>/dev/null) || {{ ",
             "wclog_ref=$(git symbolic-ref -q HEAD 2>/dev/null || true); ",
             "if [ -n \"$wclog_ref\" ] && ! git show-ref --verify --quiet \"$wclog_ref\"; then ",
-            "printf '{marker}unborn\\036'; exit 0; fi; ",
+            "printf '{marker}unborn\\0'; exit 0; fi; ",
             "printf 'git log HEAD snapshot unavailable\\n' >&2; exit {snapshot_exit}; ",
             "}}; ",
             "{log}; wclog_status=$?; ",
             "if [ \"$wclog_status\" -ne 0 ]; then exit \"$wclog_status\"; fi; ",
-            "printf '{marker}%s\\036' \"$wclog_head\""
+            "printf '{marker}%s\\0' \"$wclog_head\""
         ),
         marker = GIT_LOG_SNAPSHOT_MARKER,
         snapshot_exit = GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT,
@@ -66,9 +76,14 @@ pub(crate) fn git_log_command(limit: usize, skip: usize) -> String {
     )
 }
 
-pub(crate) fn git_log_command_at_head(head_commit: &str, limit: usize, skip: usize) -> String {
+pub(crate) fn git_log_command_at_head_with_options(
+    head_commit: &str,
+    limit: usize,
+    skip: usize,
+    first_parent: bool,
+) -> String {
     debug_assert!(normalize_exact_commit_id(head_commit).is_ok());
-    let log = git_log_invocation(head_commit, limit, skip);
+    let log = git_log_invocation(head_commit, limit, skip, first_parent);
     format!(
         concat!(
             "wclog_type=$(git cat-file -t {head} 2>/dev/null || true); ",
@@ -76,7 +91,7 @@ pub(crate) fn git_log_command_at_head(head_commit: &str, limit: usize, skip: usi
             "printf 'git log snapshot unavailable\\n' >&2; exit {snapshot_exit}; fi; ",
             "{log}; wclog_status=$?; ",
             "if [ \"$wclog_status\" -ne 0 ]; then exit \"$wclog_status\"; fi; ",
-            "printf '{marker}{head}\\036'"
+            "printf '{marker}{head}\\0'"
         ),
         head = head_commit,
         snapshot_exit = GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT,
@@ -107,24 +122,36 @@ pub(crate) fn parse_git_log_commits(
     stdout: &str,
     limit: usize,
 ) -> Result<(Vec<Value>, bool), &'static str> {
-    if !stdout.trim_end_matches(['\n', '\r']).is_empty()
-        && !stdout
-            .trim_end_matches(['\n', '\r'])
-            .ends_with(GIT_LOG_RECORD_SEP)
-    {
-        return Err("git log source ended inside a record; retry with a smaller limit");
+    if stdout.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let body = stdout
+        .strip_suffix(GIT_LOG_FIELD_SEP)
+        .ok_or("git log source ended inside a record; retry with a smaller limit")?;
+    let tokens: Vec<&str> = body.split(GIT_LOG_FIELD_SEP).collect();
+    if tokens.is_empty() || tokens.len() % GIT_LOG_FIELD_COUNT != 0 {
+        return Err("git log source is incomplete or malformed; retry with a smaller limit");
     }
     let mut commits = Vec::new();
     let mut truncated = false;
-    for record in stdout.split(GIT_LOG_RECORD_SEP) {
-        let record = record.trim_matches(['\n', '\r']);
-        if record.is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = record.splitn(7, GIT_LOG_UNIT_SEP).collect();
-        if fields.len() != 7 || !is_git_object_hex(fields[0]) {
+    for fields in tokens.chunks_exact(GIT_LOG_FIELD_COUNT) {
+        if !is_git_object_hex(fields[0])
+            || fields[1].is_empty()
+            || !fields[1].bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err("git log source is incomplete or malformed; retry with a smaller limit");
         }
+        let parents = fields[2]
+            .split_whitespace()
+            .filter(|parent| !parent.is_empty())
+            .map(|parent| {
+                if is_git_object_hex(parent) {
+                    Ok(parent.to_string())
+                } else {
+                    Err("git log source is incomplete or malformed; retry with a smaller limit")
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         if commits.len() >= limit {
             truncated = true;
             break;
@@ -132,11 +159,12 @@ pub(crate) fn parse_git_log_commits(
         commits.push(json!({
             "hash": fields[0],
             "short_hash": fields[1],
-            "subject": fields[6],
-            "author_name": fields[3],
-            "author_email": fields[4],
-            "author_date": fields[5],
-            "refs": parse_git_log_refs(fields[2]),
+            "parents": parents,
+            "subject": fields[7],
+            "author_name": fields[4],
+            "author_email": fields[5],
+            "author_date": fields[6],
+            "refs": parse_git_log_refs(fields[3]),
         }));
     }
     Ok((commits, truncated))
@@ -146,18 +174,17 @@ fn parse_git_log_page(
     stdout: &str,
     limit: usize,
 ) -> Result<(Option<String>, Vec<Value>, bool), &'static str> {
-    let source = stdout.trim_end_matches(['\n', '\r']);
-    let source = source
-        .strip_suffix(GIT_LOG_RECORD_SEP)
+    let source = stdout
+        .strip_suffix(GIT_LOG_FIELD_SEP)
         .ok_or("git log snapshot marker is incomplete or missing")?;
     let (commit_source, marker) = source
-        .rsplit_once(GIT_LOG_RECORD_SEP)
+        .rsplit_once(GIT_LOG_FIELD_SEP)
         .map_or(("", source), |(commits, marker)| (commits, marker));
     let snapshot = marker
         .strip_prefix(GIT_LOG_SNAPSHOT_MARKER)
         .ok_or("git log snapshot marker is incomplete or missing")?;
     if snapshot == "unborn" {
-        if !commit_source.trim_matches(['\n', '\r']).is_empty() {
+        if !commit_source.is_empty() {
             return Err("unborn git log snapshot unexpectedly contained commits");
         }
         return Ok((None, Vec::new(), false));
@@ -167,7 +194,7 @@ fn parse_git_log_page(
     let commit_source = if commit_source.is_empty() {
         String::new()
     } else {
-        format!("{commit_source}{GIT_LOG_RECORD_SEP}")
+        format!("{commit_source}{GIT_LOG_FIELD_SEP}")
     };
     let (commits, truncated) = parse_git_log_commits(&commit_source, limit)?;
     Ok((Some(head_commit), commits, truncated))
@@ -178,6 +205,7 @@ fn git_log_suggested_call(
     head_commit: &str,
     limit: usize,
     next_skip: usize,
+    first_parent: bool,
     session_id: Option<&str>,
 ) -> Value {
     let mut arguments = Map::new();
@@ -185,6 +213,9 @@ fn git_log_suggested_call(
     arguments.insert("head_commit".to_string(), json!(head_commit));
     arguments.insert("limit".to_string(), json!(limit));
     arguments.insert("skip".to_string(), json!(next_skip));
+    if first_parent {
+        arguments.insert("first_parent".to_string(), json!(true));
+    }
     if let Some(session_id) = session_id {
         arguments.insert("session_id".to_string(), json!(session_id));
     }
@@ -198,8 +229,10 @@ impl ToolRuntime {
         head_commit: Option<String>,
         limit: Option<usize>,
         skip: Option<usize>,
+        first_parent: Option<bool>,
         session_id: Option<String>,
     ) -> ToolResult {
+        let first_parent = first_parent.unwrap_or(false);
         let head_commit = match head_commit {
             Some(value) => match normalize_exact_commit_id(&value) {
                 Ok(value) => Some(value),
@@ -223,8 +256,8 @@ impl ToolRuntime {
         let limit = normalize_git_log_limit(limit);
         let skip = normalize_git_log_skip(skip);
         let command = head_commit.as_deref().map_or_else(
-            || git_log_command(limit, skip),
-            |head| git_log_command_at_head(head, limit, skip),
+            || git_log_command_with_options(limit, skip, first_parent),
+            |head| git_log_command_at_head_with_options(head, limit, skip, first_parent),
         );
         let output = match self
             .run_project_command_capture(&resolved_project, command, 30, None)
@@ -288,6 +321,7 @@ impl ToolRuntime {
                 head_commit,
                 limit,
                 next_skip,
+                first_parent,
                 session_id.as_deref(),
             );
         }

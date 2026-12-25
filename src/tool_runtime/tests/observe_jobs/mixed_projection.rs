@@ -14,7 +14,7 @@ fn missing_item(index: usize) -> Value {
 
 fn validate_projection(result: &ToolResult) {
     let schema = super::super::super::registry::output_schema_for_tool("observe_jobs");
-    super::super::super::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(result).unwrap(),
         &schema,
     )
@@ -267,11 +267,8 @@ async fn observe_jobs_mixed_projection_kernel_preserves_canonical_semantics() {
             },
             ToolCallContext {
                 transport: ToolTransport::Api,
-                session_id: None,
                 auth: Some(&auth),
                 window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: HostFileImportTrust::Untrusted,
             },
         )
         .await;
@@ -326,14 +323,8 @@ fn observe_jobs_mixed_projection_schema_keeps_failure_recovery_closed() {
     let schema = super::super::super::registry::output_schema_for_tool("observe_jobs");
     let mut invalid = serde_json::to_value(&projected).unwrap();
     invalid["output"]["items"][1]["recovery_kind"] = json!("reobserve");
-    assert!(
-        super::super::super::startup_brief::validate_schema_instance_for_test(&invalid, &schema,)
-            .is_err()
-    );
+    assert!(crate::test_support::validate_schema_instance_for_test(&invalid, &schema,).is_err());
     invalid = serde_json::to_value(&projected).unwrap();
     invalid["output"]["items"][1]["suggested_call"]["tool"] = json!("run_job");
-    assert!(
-        super::super::super::startup_brief::validate_schema_instance_for_test(&invalid, &schema,)
-            .is_err()
-    );
+    assert!(crate::test_support::validate_schema_instance_for_test(&invalid, &schema,).is_err());
 }

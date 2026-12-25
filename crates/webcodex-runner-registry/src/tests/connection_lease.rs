@@ -195,7 +195,6 @@ async fn stale_connection_poll_cannot_steal_new_request() {
             shell_job_start_request("oe", "sleep 1", Some(1)),
             "tester".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -381,16 +380,8 @@ async fn stale_connection_runtime_metadata_does_not_overwrite_current() {
         config_reload: Default::default(),
     };
 
-    let mcp_inventory = |instance: &str| {
-        vec![webcodex_core::mcp_gateway::McpGatewayProvider {
-            provider_id: "blender".to_string(),
-            provider_instance_id: instance.to_string(),
-            name: "Blender".to_string(),
-        }]
-    };
-
-    // Current connection B reports both observational provider status and the
-    // authoritative MCP routing inventory in one lease-fenced metadata update.
+    // Current connection B reports observational provider status in one
+    // lease-fenced metadata update.
     let access = webcodex_core::runner_protocol::RunnerFileAccessPolicy {
         allowed_roots: vec!["/new".into()],
         allow_cwd_anywhere: false,
@@ -404,7 +395,6 @@ async fn stale_connection_runtime_metadata_does_not_overwrite_current() {
             Some("conn-b"),
             Some(access.clone()),
             Some(current.clone()),
-            Some(mcp_inventory("mcp-b")),
         )
         .await
         .unwrap();
@@ -421,17 +411,6 @@ async fn stale_connection_runtime_metadata_does_not_overwrite_current() {
                 .unwrap()
                 .strategy,
             "claude_code"
-        );
-        assert_eq!(
-            client
-                .policy
-                .as_ref()
-                .unwrap()
-                .mcp_gateway_providers
-                .as_ref()
-                .unwrap()[0]
-                .provider_instance_id,
-            "mcp-b"
         );
     }
 
@@ -450,7 +429,6 @@ async fn stale_connection_runtime_metadata_does_not_overwrite_current() {
                 lease,
                 Some(Default::default()),
                 Some(delayed),
-                None
             )
             .await
             .is_err());
@@ -465,8 +443,8 @@ async fn stale_connection_runtime_metadata_does_not_overwrite_current() {
             .file_access,
         access
     );
-    // Stale connection A tries to overwrite both metadata families. The exact
-    // connection lease rejects the whole update, including MCP routing authority.
+    // Stale connection A tries to overwrite provider metadata. The exact
+    // connection lease rejects the update.
     let err = registry
         .update_runtime_metadata(
             "oe",
@@ -474,7 +452,6 @@ async fn stale_connection_runtime_metadata_does_not_overwrite_current() {
             Some("conn-a"),
             None,
             Some(provider_status("native")),
-            Some(mcp_inventory("mcp-stale")),
         )
         .await
         .unwrap_err();
@@ -497,38 +474,7 @@ async fn stale_connection_runtime_metadata_does_not_overwrite_current() {
             "claude_code",
             "stale connection must not overwrite current metadata"
         );
-        assert_eq!(
-            client
-                .policy
-                .as_ref()
-                .unwrap()
-                .mcp_gateway_providers
-                .as_ref()
-                .unwrap()[0]
-                .provider_instance_id,
-            "mcp-b",
-            "stale connection must not overwrite MCP routing authority"
-        );
     }
-
-    // The active connection can explicitly clear the MCP inventory. `None`
-    // means no update, while `Some([])` is an authoritative empty inventory.
-    registry
-        .update_runtime_metadata("oe", "inst-x", Some("conn-b"), None, None, Some(Vec::new()))
-        .await
-        .unwrap();
-    let inner = registry.inner.lock().await;
-    assert!(inner
-        .runners
-        .get("oe")
-        .unwrap()
-        .policy
-        .as_ref()
-        .unwrap()
-        .mcp_gateway_providers
-        .as_ref()
-        .unwrap()
-        .is_empty());
 }
 
 #[tokio::test]
@@ -542,7 +488,6 @@ async fn stale_connection_disconnect_cleanup_is_noop_for_current_lease() {
         .start_job(
             shell_job_start_request("oe", "sleep 10", Some(10)),
             "tester".to_string(),
-            None,
             None,
         )
         .await
@@ -727,7 +672,6 @@ async fn late_job_update_on_stale_connection_is_accepted_without_refreshing_live
         .start_job(
             shell_job_start_request("oe", "sleep 10", Some(10)),
             "tester".to_string(),
-            None,
             None,
         )
         .await

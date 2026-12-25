@@ -10,16 +10,10 @@ pub(crate) const ORDINARY_RESULT_STREAM_RETENTION_BYTES: usize = 256 * 1024;
 /// separate from ordinary results because Job cursors/truncation semantics are
 /// independently owned even though the current value is the same.
 pub(crate) const LIVE_JOB_STREAM_RETENTION_BYTES: usize = 256 * 1024;
-/// Server-side retained bytes for one stdout or stderr stream returned by a
-/// persistent-shell operation. This is an observation-retention bound, not a
-/// transport envelope limit.
-pub(crate) const PERSISTENT_SHELL_STREAM_RETENTION_BYTES: usize = 256 * 1024;
 pub const RUNNER_ONLINE_WINDOW_SECS: i64 = 60;
 pub(crate) const MAX_SHARED_KEY_RUNNERS_PER_GROUP: usize = 16;
 pub(crate) const MAX_SHARED_KEY_RUNNERS_GLOBAL: usize = 1024;
 pub(crate) const SHARED_KEY_OFFLINE_TTL_SECS: i64 = 24 * 60 * 60;
-pub const DETACHED_IDEMPOTENCY_CONFLICT: &str = "detached_idempotency_conflict";
-pub const DETACHED_IDEMPOTENCY_RECOVERY_PREFIX: &str = "detached_idempotency_recovery_required:";
 pub const JOB_RECOVERY_GRACE_SECS: i64 = 120;
 pub const JOB_RECOVERY_GRACE_MIN_SECS: i64 = 5;
 pub const JOB_RECOVERY_GRACE_MAX_SECS: i64 = 3600;

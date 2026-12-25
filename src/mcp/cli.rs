@@ -6,7 +6,7 @@ use crate::tool_runtime::tool_definition::is_model_visible_tool_name;
 use serde_json::{json, Value};
 
 mod text;
-pub(super) use text::project_response;
+pub(super) use text::{project_response, project_response_for_zxcz_v1};
 
 // A small coding surface; other admitted tools retain exact-manifest + gateway
 // discovery. Every entry must be an ordinary model-visible canonical tool.
@@ -20,19 +20,62 @@ pub(super) const DIRECT_TOOLS: &[&str] = &[
     "read_tool_manifest",
 ];
 
+// Additional direct tools exposed on the zxcz-v1 structured protocol surface so
+// zxcz-code calls them directly without call_runtime_tool wrapping.
+pub(super) const ZXCZ_V1_EXTRA_DIRECT_TOOLS: &[&str] = &[
+    "list_project_files",
+    "read_project_overview",
+    "get_git_status",
+    "write_project_file",
+    "apply_patch",
+    "run_process",
+    "list_jobs",
+    "fence_execution_requests",
+    "review_changes",
+    "read_workspace_changes",
+    "read_git_log",
+    "read_git_blob",
+];
+
 pub(super) const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 600;
 
-pub(super) const INSTRUCTIONS: &str = "Tools execute on the Project's owning Runner, not necessarily your local machine. Read the remote repository's AGENTS.md / CLAUDE.md before editing; local instructions may describe a different repository. run_shell waits up to 50 seconds by default; sync_wait_secs requests earlier return. Commands continue until completion or timeout_secs (default 600 seconds, subject to Runner limits), then their process tree is terminated. Pending or uncertain execution retains one Job: observe_jobs waits/reads it, stop_job cancels it. Never replay uncertain effects. Edits use a read revision or a unique exact old-text guard; whole-file writes require a revision. Find filenames and Git status with run_shell (git ls-files; git status --short). Discover specialized tools and advanced parameters with read_tool_manifest, then call_runtime_tool. The client owns planning; no Workflow Session is used.";
+pub(super) const INSTRUCTIONS: &str = "Tools execute on the Project's owning Runner, not necessarily your local machine. Read the remote repository's AGENTS.md / CLAUDE.md before editing; local instructions may describe a different repository. run_shell and run_process wait up to 50 seconds by default (sync_wait_secs requests earlier return) and continue until completion or timeout_secs (default 600s for run_shell, subject to Runner limits), then their process tree is terminated. Pending or uncertain execution retains one Job: observe_jobs waits/reads it, list_jobs inventories Jobs, stop_job cancels it, and fence_execution_requests fences stale execution requests. Never replay uncertain effects. Edits use a read revision or a unique exact old-text guard; whole-file writes require a revision. Inspect workspace changes and history with review_changes, read_workspace_changes, read_git_log, and read_git_blob. Discover full schemas and non-direct admitted tools with read_tool_manifest, then call_runtime_tool. The client owns planning; no Workflow Session is used.";
 
-pub(super) fn initialize_instructions(default_project: Option<&str>) -> Value {
+pub(super) const ZXCZ_V1_INSTRUCTIONS: &str = "Tools execute on the Project's owning Runner, not necessarily your local machine. Read the remote repository's AGENTS.md / CLAUDE.md before editing; local instructions may describe a different repository. run_shell and run_process wait up to 50 seconds by default (sync_wait_secs requests earlier return) and continue until completion or timeout_secs (default 600s for run_shell, subject to Runner limits), then their process tree is terminated. Pending or uncertain execution retains one Job: observe_jobs waits/reads it, list_jobs inventories Jobs, stop_job cancels it, and fence_execution_requests fences stale execution requests. Never replay uncertain effects. Edits use a read revision or a unique exact old-text guard; whole-file writes require a revision. Inspect workspace changes and history with review_changes, read_workspace_changes, read_git_log, and read_git_blob. The client owns planning; no Workflow Session is used.";
+
+pub(super) fn initialize_instructions_for_surface(
+    surface: super::request_policy::McpSurface,
+    default_project: Option<&str>,
+) -> Value {
+    let base = if surface == super::request_policy::McpSurface::ZxczV1 {
+        ZXCZ_V1_INSTRUCTIONS
+    } else {
+        INSTRUCTIONS
+    };
     json!(match default_project {
-        Some(project) => format!("{INSTRUCTIONS}\nConfigured default Project: {project}. It supplies omitted required Project selectors; explicit selectors win. This is a target preference, not authorization."),
-        None => format!("{INSTRUCTIONS}\nNo default Project is configured; use list_projects to select one."),
+        Some(project) => format!("{base}\nConfigured default Project: {project}. It supplies omitted required Project selectors; explicit selectors win. This is a target preference, not authorization."),
+        None => format!("{base}\nNo default Project is configured; use list_projects to select one."),
     })
 }
 
 pub(super) fn is_direct(name: &str) -> bool {
     (DIRECT_TOOLS.contains(&name) || name == "list_projects") && is_model_visible_tool_name(name)
+}
+
+pub(super) fn is_direct_for_surface(
+    surface: super::request_policy::McpSurface,
+    name: &str,
+) -> bool {
+    match surface {
+        super::request_policy::McpSurface::ZxczV1 => {
+            name != "read_tool_manifest"
+                && (DIRECT_TOOLS.contains(&name)
+                    || ZXCZ_V1_EXTRA_DIRECT_TOOLS.contains(&name)
+                    || name == "list_projects")
+                && is_model_visible_tool_name(name)
+        }
+        _ => is_direct(name),
+    }
 }
 
 pub(super) fn is_app_tool(name: &str) -> bool {
@@ -44,14 +87,6 @@ pub(super) fn is_app_tool(name: &str) -> bool {
 /// recovery routes. Categories belong to the canonical registry; no new authority.
 pub(super) fn admits(name: &str) -> bool {
     use webcodex_tool_contracts::tool_definition::*;
-    // These named protocol adapters own action-dependent schemas/authority and
-    // are deliberately outside the ToolDefinition registry.
-    if matches!(
-        name,
-        crate::mcp_gateway::MCP_TOOL_NAME | crate::ssh_resource_gateway::SSH_RESOURCE_TOOL_NAME
-    ) {
-        return true;
-    }
     let Some(definition) = webcodex_tool_contracts::lookup_tool_definition(name) else {
         return false;
     };
@@ -93,10 +128,19 @@ pub(super) fn coding_catalog_entry(name: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 pub(super) fn suggested_route(name: &str, stateless: bool) -> SuggestedToolCallRoute {
+    suggested_route_for_surface(super::request_policy::McpSurface::Cli, name, stateless)
+}
+
+pub(super) fn suggested_route_for_surface(
+    surface: super::request_policy::McpSurface,
+    name: &str,
+    stateless: bool,
+) -> SuggestedToolCallRoute {
     if !admits(name) || crate::model_surface::tool_requires_individual_host_review(name) {
         SuggestedToolCallRoute::Unavailable
-    } else if is_direct(name) {
+    } else if is_direct_for_surface(surface, name) {
         SuggestedToolCallRoute::Direct
     } else {
         match super::tools::mcp_suggested_tool_call_route(name, stateless) {
@@ -127,27 +171,45 @@ pub(super) fn tools_list(auth: Option<&AuthContext>, default_project: bool) -> V
     tools_list_with_exposure(auth, default_project, Default::default())
 }
 
+#[cfg(test)]
 pub(super) fn tools_list_with_exposure(
     auth: Option<&AuthContext>,
     default_project: bool,
     exposure: super::tool_exposure::ToolExposure,
 ) -> Value {
+    tools_list_with_exposure_for_surface(
+        auth,
+        default_project,
+        exposure,
+        super::request_policy::McpSurface::Cli,
+    )
+}
+
+pub(super) fn tools_list_with_exposure_for_surface(
+    auth: Option<&AuthContext>,
+    default_project: bool,
+    exposure: super::tool_exposure::ToolExposure,
+    surface: super::request_policy::McpSurface,
+) -> Value {
     let specs = webcodex_tool_contracts::registry::registered_tool_descriptors()
         .into_iter()
-        .filter(|spec| exposure.is_direct(super::request_policy::McpSurface::Cli, &spec.name))
+        .filter(|spec| exposure.is_direct(surface, &spec.name))
         .filter(|spec| !default_project || spec.name != "list_projects")
         .collect();
+    let is_zxcz_v1 = surface == super::request_policy::McpSurface::ZxczV1;
     let mut tools: Vec<Value> = super::tools::filter_descriptors_for_oauth(specs, auth)
         .into_iter()
         .map(|spec| super::tools::mcp_tool_descriptor_json(spec, true, false))
         .collect();
-    tools.push(super::tools::adaptive_runtime_gateway_tool_json(true));
+    if !is_zxcz_v1 {
+        tools.push(super::tools::adaptive_runtime_gateway_tool_json(true));
+    }
     for tool in &mut tools {
         super::discovery::compact_tool(tool);
         let name = tool["name"].as_str().unwrap().to_owned();
         project_cli_schema(&name, &mut tool["inputSchema"]);
         project_direct_schema(&name, &mut tool["inputSchema"]);
-        if let Some(description) = description(&name) {
+        if let Some(description) = description_for_surface(surface, &name) {
             tool["description"] = json!(description);
         }
         if default_project {
@@ -155,25 +217,35 @@ pub(super) fn tools_list_with_exposure(
             project_default_schema(&name, &mut tool["inputSchema"]);
         }
         tool.as_object_mut().unwrap().remove("outputSchema");
-        tool["_meta"] = json!({"anthropic/alwaysLoad": true});
-        if matches!(
-            name.as_str(),
-            "read_files" | "search_project_texts" | "read_workspace_changes"
-        ) {
-            tool["_meta"]["anthropic/maxResultSizeChars"] = json!(70000);
-        }
-        if auth.is_some_and(AuthContext::is_oauth_token) {
-            if let Some(scopes) = crate::auth::oauth_mcp_security_scheme_scopes(
-                tool["name"].as_str().unwrap_or_default(),
+        if !is_zxcz_v1 {
+            tool["_meta"] = json!({"anthropic/alwaysLoad": true});
+            if matches!(
+                name.as_str(),
+                "read_files" | "search_project_texts" | "read_workspace_changes"
             ) {
-                tool["securitySchemes"] = json!(scopes
-                    .into_iter()
-                    .map(|scopes| json!({"type":"oauth2", "scopes":scopes}))
-                    .collect::<Vec<_>>());
+                tool["_meta"]["anthropic/maxResultSizeChars"] = json!(70000);
             }
         }
     }
     json!({"tools": tools})
+}
+
+fn description_for_surface(
+    surface: super::request_policy::McpSurface,
+    name: &str,
+) -> Option<&'static str> {
+    if surface == super::request_policy::McpSurface::ZxczV1 {
+        match name {
+            "edit_project_files" => {
+                return Some("Transactional file changes within the Project; one change per file. Default edit uses exact old_text/new_text. Unique matches may omit revision; write/delete/rename and advanced positional/bulk edits require expected_read_revision from read_files. Supplied revisions always fence stale content. Ambiguity writes nothing; stale: reread. Unknown effects: inspect before writing.");
+            }
+            "search_project_texts" => {
+                return Some("Search text within the Project; regex by default, literal for exact text. Returns bounded matches/context, filenames or counts. Protected paths stay excluded. Follow returned continuations; partial/failed searches do not prove absence.");
+            }
+            _ => {}
+        }
+    }
+    description(name)
 }
 
 /// Adapter-only timing, cancellation and workflow differences; reused by exact discovery.

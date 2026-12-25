@@ -12,27 +12,15 @@ pub(super) fn resolve_dialect(program: &str, explicit: Option<ShellDialect>) -> 
         .unwrap_or_else(platform_default_dialect)
 }
 
-pub(super) const SENSITIVE_ENV_KEYS: [&str; 5] = [
-    "WEBCODEX_TOKEN",
-    "WEBCODEX_PAT",
-    "WEBCODEX_AGENT_TOKEN",
-    "WEBCODEX_USER_TOKEN",
-    "AUTHORIZATION",
-];
+pub(super) const SENSITIVE_ENV_KEYS: [&str; 7] =
+    webcodex_core::server_environment::SENSITIVE_CHILD_ENV_KEYS;
 
-/// Compare environment variable names with the host platform's semantics.
-/// Windows names are case-insensitive; Unix names remain case-sensitive.
+/// Compare environment variable names (case-sensitive on Unix).
 pub(crate) fn env_keys_equal(left: &str, right: &str) -> bool {
-    if cfg!(windows) {
-        left.eq_ignore_ascii_case(right)
-    } else {
-        left == right
-    }
+    left == right
 }
 
-/// Sensitive environment keys must never reach child processes. Windows
-/// environment names are case-insensitive, so mixed-case spellings such as
-/// `WebCodex_Token` and `WebCodex_Pat` must be filtered too; Unix stays case-sensitive.
+/// Sensitive environment keys must never reach child processes.
 pub(crate) fn is_sensitive_env_key(key: &str) -> bool {
     SENSITIVE_ENV_KEYS
         .iter()
@@ -40,39 +28,19 @@ pub(crate) fn is_sensitive_env_key(key: &str) -> bool {
 }
 
 pub(super) fn should_inherit_env_key(key: &str) -> bool {
-    // Windows command processors may add drive-current-directory pseudo
-    // entries such as `=E:=E:\\git\\webcodex` to the native environment
-    // block. They are not ordinary environment variables and cannot be
-    // reconstructed through `Command::env`; detached execution carries its
-    // working directory explicitly, so dropping them preserves the intended
-    // child environment without weakening launch-envelope validation.
     !is_sensitive_env_key(key)
         && !key
             .to_ascii_uppercase()
             .starts_with(webcodex_runner_config::DESKTOP_MCP_ENV_PREFIX)
-        && !(cfg!(windows) && key.starts_with('='))
 }
 
-/// Case-insensitive lookup on Windows (where environment names are
-/// case-insensitive), exact match on Unix.
+/// Exact environment variable lookup on Unix.
 pub(super) fn env_lookup<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a String> {
-    if cfg!(windows) {
-        env.iter()
-            .find(|(candidate, _)| env_keys_equal(candidate, key))
-            .map(|(_, value)| value)
-    } else {
-        env.get(key)
-    }
+    env.get(key)
 }
 
-/// Insert `key=value`, replacing any existing entry that names the same
-/// environment variable. On Windows the replacement is case-insensitive so a
-/// snapshot never carries both `Path` and `PATH` (which would make the final
-/// child environment depend on HashMap iteration order); on Unix it is exact.
+/// Insert `key=value` into the environment snapshot.
 pub(super) fn env_insert(env: &mut HashMap<String, String>, key: &str, value: String) {
-    if cfg!(windows) {
-        env.retain(|candidate, _| !env_keys_equal(candidate, key));
-    }
     env.insert(key.to_string(), value);
 }
 
@@ -98,12 +66,7 @@ pub(super) fn apply_shell_environment(
         apply_env_snapshot(cmd, &env);
         return Ok(());
     }
-    // Rust's Windows env handling is case-insensitive (like the OS itself), so
-    // removing the canonical spellings also removes mixed-case variants such
-    // as `WebCodex_Token`.
-    for key in SENSITIVE_ENV_KEYS {
-        cmd.env_remove(key);
-    }
+    webcodex_core::server_environment::scrub_sensitive_child_command_env(cmd);
     if !shell.path_prepend.is_empty() {
         let mut paths = shell.path_prepend.clone();
         if let Some(current) = std::env::var_os("PATH") {
@@ -128,28 +91,7 @@ pub(super) fn apply_env_snapshot(cmd: &mut Command, env_snapshot: &HashMap<Strin
     }
 }
 
-/// On Windows, resolve a bare shell program name through the platform rules
-/// so an extensionless POSIX shim shadowing the real executable is never
-/// selected (CreateProcess would fail with error 193). Path-qualified values
-/// are used verbatim; an unresolvable bare name falls back to the configured
-/// value so the spawn surfaces the real error.
 pub(super) fn resolved_shell_program(program: &str) -> String {
-    #[cfg(windows)]
-    {
-        let path = Path::new(program);
-        if path.components().count() <= 1 && !path.is_absolute() {
-            if let Some(resolved) = crate::webcodex_runner::util::resolve_program_in_path(
-                program,
-                std::env::var_os("PATH")
-                    .as_deref()
-                    .unwrap_or(OsStr::new("")),
-            ) {
-                return resolved.path().to_string_lossy().into_owned();
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = program;
     program.to_string()
 }
 
@@ -170,14 +112,7 @@ pub(crate) fn base_shell_env(
             .collect(),
         ShellEnvironmentMode::Isolated => {
             let mut env = HashMap::new();
-            #[cfg(not(windows))]
             env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
-            #[cfg(windows)]
-            if let Ok(root) = std::env::var("SystemRoot") {
-                let path = Path::new(&root).join("System32");
-                env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
-                env.insert("SystemRoot".to_string(), root);
-            }
             env
         }
     };

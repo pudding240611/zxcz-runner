@@ -43,6 +43,7 @@ fn runner_concurrency_counts_jobs_across_projects_for_one_client() {
             shell: None,
             command_preview: "test".to_string(),
             status: status.to_string(),
+            underlying_lifecycle: None,
             created_at: 0,
             started_at: None,
             ended_at: None,

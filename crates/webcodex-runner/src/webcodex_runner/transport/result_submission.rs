@@ -10,8 +10,7 @@ use crate::webcodex_runner::dispatch::runner_tool_trace_enabled;
 use crate::webcodex_runner::output::CommandResult;
 use crate::webcodex_runner::ShellCommandResult;
 use webcodex_core::runner_protocol::{
-    RunnerEnvelope, RunnerJobUpdateRequest, RunnerJobUpdateResponse,
-    RunnerPersistentShellResultRequest, RunnerPersistentShellResultResponse, RunnerResultPayload,
+    RunnerEnvelope, RunnerJobUpdateRequest, RunnerJobUpdateResponse, RunnerResultPayload,
     RunnerResultRequest, RunnerResultResponse,
 };
 
@@ -22,7 +21,6 @@ use super::{
 
 /// Result submission endpoint used by the polling transport sink.
 pub(super) const RUNNER_RESULT_PATH: &str = "/api/shell/agent/result";
-const RUNNER_PERSISTENT_SHELL_RESULT_PATH: &str = "/api/shell/agent/persistent_shell_result";
 /// Bounded same-payload retry backoff for transient result submission
 /// failures over the polling transport. After the last step the payload is
 /// released with an explicit dropped outcome, so a single result can never
@@ -321,88 +319,6 @@ impl RunnerSink {
         })
     }
 
-    /// Submit one closed MCP gateway response. The response is typed separately
-    /// from stdout/stderr so provider data cannot become a shell-result tunnel.
-    pub(crate) fn submit_mcp_gateway_result(
-        &self,
-        request_id: String,
-        response: webcodex_core::mcp_gateway::McpGatewayResponse,
-    ) -> Result<ResultSubmission, SubmitResultError> {
-        self.submit_result_payload(RunnerResultPayload {
-            result: RunnerResultRequest {
-                client_id: self.client_id().to_string(),
-                runner_instance_id: self.runner_instance_id().to_string(),
-                request_id,
-                exit_code: None,
-                stdout: None,
-                stderr: None,
-                stdout_truncated: false,
-                stderr_truncated: false,
-                duration_ms: None,
-                error: None,
-            },
-            command_execution_state: None,
-            mcp_gateway: Some(response),
-            plugin_gateway: None,
-            coding_agent: None,
-        })
-    }
-
-    /// Submit one closed native Tool Plugin response. Plugin protocol traffic
-    /// remains Runner-local; only the bounded typed WebCodex response crosses
-    /// the Server transport.
-    pub(crate) fn submit_plugin_gateway_result(
-        &self,
-        request_id: String,
-        response: webcodex_core::plugin::PluginGatewayResponse,
-    ) -> Result<ResultSubmission, SubmitResultError> {
-        self.submit_result_payload(RunnerResultPayload {
-            result: RunnerResultRequest {
-                client_id: self.client_id().to_string(),
-                runner_instance_id: self.runner_instance_id().to_string(),
-                request_id,
-                exit_code: None,
-                stdout: None,
-                stderr: None,
-                stdout_truncated: false,
-                stderr_truncated: false,
-                duration_ms: None,
-                error: None,
-            },
-            command_execution_state: None,
-            mcp_gateway: None,
-            plugin_gateway: Some(response),
-            coding_agent: None,
-        })
-    }
-
-    /// Submit one closed CodingAgentRun response. ACP JSON-RPC remains local to
-    /// the Runner and never crosses this typed transport result boundary.
-    pub(crate) fn submit_coding_agent_result(
-        &self,
-        request_id: String,
-        response: webcodex_core::coding_agent::CodingAgentResponse,
-    ) -> Result<ResultSubmission, SubmitResultError> {
-        self.submit_result_payload(RunnerResultPayload {
-            result: RunnerResultRequest {
-                client_id: self.client_id().to_string(),
-                runner_instance_id: self.runner_instance_id().to_string(),
-                request_id,
-                exit_code: None,
-                stdout: None,
-                stderr: None,
-                stdout_truncated: false,
-                stderr_truncated: false,
-                duration_ms: None,
-                error: None,
-            },
-            command_execution_state: None,
-            mcp_gateway: None,
-            plugin_gateway: None,
-            coding_agent: Some(response),
-        })
-    }
-
     fn submit_result_payload(
         &self,
         body: RunnerResultPayload,
@@ -526,56 +442,6 @@ impl RunnerSink {
             self.send_provider_metadata_best_effort(config.generation, runtime);
         }
         submitted
-    }
-
-    /// Submit one Runner-authoritative persistent-shell lifecycle result. It
-    /// has its own envelope and HTTP endpoint because PersistentShell is not a
-    /// synchronous one-shot shell result and is never represented as a Job.
-    pub(crate) fn submit_persistent_shell_result(
-        &self,
-        request_id: String,
-        result: webcodex_core::runner_protocol::PersistentShellResult,
-    ) -> Result<ResultSubmission, SubmitResultError> {
-        let body = RunnerPersistentShellResultRequest {
-            client_id: self.client_id().to_string(),
-            runner_instance_id: self.runner_instance_id().to_string(),
-            request_id,
-            result,
-        };
-        match self {
-            RunnerSink::Http(h) => submit_persistent_shell_result_http(h, &body),
-            RunnerSink::WebSocket { tx, .. } | RunnerSink::Quic { tx, .. } => {
-                let transport = self
-                    .stream_transport()
-                    .expect("push RunnerSink must have stream transport");
-                let queue_started = Instant::now();
-                let env = RunnerEnvelope::PersistentShellResult { payload: body };
-                match tx.blocking_send(env) {
-                    Ok(()) => {
-                        observe_runner_stream_outgoing_channel(
-                            transport,
-                            "persistent_shell_result",
-                            Some(queue_started.elapsed()),
-                            false,
-                            RunnerStreamMetricOutcome::Success,
-                        );
-                        Ok(ResultSubmission::Accepted)
-                    }
-                    Err(_) => {
-                        observe_runner_stream_outgoing_channel(
-                            transport,
-                            "persistent_shell_result",
-                            None,
-                            false,
-                            RunnerStreamMetricOutcome::Closed,
-                        );
-                        Err(SubmitResultError::TransportClosed(
-                            "agent transport persistent shell result channel closed".to_string(),
-                        ))
-                    }
-                }
-            }
-        }
     }
 
     fn send_provider_metadata_best_effort(
@@ -728,77 +594,6 @@ impl RunnerSink {
                         );
                         Err("agent transport send failed".to_string())
                     }
-                }
-            }
-        }
-    }
-}
-
-fn submit_persistent_shell_result_http(
-    h: &HttpSendConfig,
-    body: &RunnerPersistentShellResultRequest,
-) -> Result<ResultSubmission, SubmitResultError> {
-    let mut attempt = 0usize;
-    loop {
-        let error = match post_json_raw::<_, RunnerPersistentShellResultResponse>(
-            &h.client,
-            &h.server_url,
-            &h.token,
-            RUNNER_PERSISTENT_SHELL_RESULT_PATH,
-            body,
-        ) {
-            Ok(response) if response.success => return Ok(ResultSubmission::Accepted),
-            Ok(response) => {
-                let reason = response.error.unwrap_or_else(|| {
-                    "persistent shell result submission failed without error".to_string()
-                });
-                eprintln!(
-                    "{}",
-                    permanent_result_rejection_log_line(&body.request_id, &reason, &h.token)
-                );
-                return Ok(ResultSubmission::RejectedPermanent);
-            }
-            Err(error) => error,
-        };
-        match result_http_error_disposition(&error.kind) {
-            ResultHttpErrorDisposition::RejectPermanent => {
-                eprintln!(
-                    "{}",
-                    permanent_result_rejection_log_line(
-                        &body.request_id,
-                        &error.to_string(),
-                        &h.token,
-                    )
-                );
-                return Ok(ResultSubmission::RejectedPermanent);
-            }
-            ResultHttpErrorDisposition::FatalAuth => {
-                return Err(SubmitResultError::FatalAuth(error.to_string()));
-            }
-            ResultHttpErrorDisposition::FatalProtocol => {
-                return Err(SubmitResultError::FatalProtocol(error.to_string()));
-            }
-            ResultHttpErrorDisposition::FatalConfig => {
-                return Err(SubmitResultError::FatalConfig(error.to_string()));
-            }
-            ResultHttpErrorDisposition::RetryTransient => {
-                let Some(delay) = RESULT_SUBMIT_RETRY_BACKOFF.get(attempt).copied() else {
-                    eprintln!(
-                        "{}",
-                        dropped_result_log_line(
-                            &body.request_id,
-                            attempt + 1,
-                            &error.to_string(),
-                            &h.token,
-                        )
-                    );
-                    return Ok(ResultSubmission::DroppedAfterRetryExhaustion);
-                };
-                attempt += 1;
-                if sleep_or_shutdown(delay, h.shutdown.as_ref()) {
-                    return Err(SubmitResultError::Shutdown(
-                        "persistent shell result retry interrupted by process shutdown".to_string(),
-                    ));
                 }
             }
         }

@@ -8,19 +8,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Bind a manually seeded Session fixture to the Project root already
-/// registered by its Runner. This models the real Session creation boundary;
-/// an unknown Project stays unbound rather than guessing an identity.
-pub(crate) async fn registered_session_project_identity(
-    runtime: &crate::tool_runtime::ToolRuntime,
-    project: &str,
-    auth: Option<&crate::auth::AuthContext>,
-) -> Option<String> {
-    let resolved = runtime
-        .resolve_project_input_for_auth(project, auth)
-        .await
-        .ok()?;
-    resolved.workflow_project_identity()
+pub(crate) fn validate_schema_instance_for_test(
+    instance: &serde_json::Value,
+    schema: &serde_json::Value,
+) -> Result<(), String> {
+    webcodex_tool_contracts::test_support::validate_schema_instance(instance, schema)
 }
 
 /// Create a test temp directory on the Cargo build filesystem.
@@ -136,24 +128,6 @@ pub(crate) fn test_config(token: Option<&str>) -> Arc<crate::Config> {
         data_dir: PathBuf::from("./data"),
         token: token.map(str::to_string),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
-    })
-}
-
-/// Like [`test_config`] but with OAuth2 enabled (1h access-token TTL,
-/// 30d refresh-token TTL).
-pub(crate) fn test_config_oauth2(token: Option<&str>) -> Arc<crate::Config> {
-    Arc::new(crate::Config {
-        addr: "127.0.0.1:0".to_string(),
-        data_dir: PathBuf::from("./data"),
-        token: token.map(str::to_string),
-        max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config {
-            enabled: true,
-            access_token_ttl_secs: 3600,
-            refresh_token_ttl_secs: 2_592_000,
-            ..crate::OAuth2Config::default()
-        },
     })
 }
 
@@ -310,59 +284,6 @@ pub(crate) fn seed_user_with_role(
 /// [`seed_user_with_role`] with the default `"user"` role.
 pub(crate) fn seed_user(db: &crate::Database, username: &str) -> crate::models::UserRecord {
     seed_user_with_role(db, username, "user")
-}
-
-/// Shared body for the two `seed_oauth_client*` shapes below.
-fn seed_oauth_client_record(
-    db: &crate::Database,
-    user: &crate::models::UserRecord,
-    name: &str,
-    allowed_scopes: &str,
-) -> (crate::models::OAuthClientRecord, String) {
-    let now = chrono::Utc::now().timestamp();
-    let plaintext_secret = crate::auth::generate_oauth_client_secret();
-    let record = crate::models::OAuthClientRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        client_id: crate::auth::generate_oauth_client_id(),
-        dynamic_registration: None,
-        client_secret_hash: crate::auth::hash_token(&plaintext_secret),
-        name: name.to_string(),
-        owner_user_id: Some(user.id.clone()),
-        owner_project_grant_id: None,
-        owner_shared_key_hash: None,
-        redirect_uris: "https://example.com/callback".to_string(),
-        allowed_scopes: allowed_scopes.to_string(),
-        created_at: now,
-        revoked_at: None,
-    };
-    db.insert_oauth_client(&record).unwrap();
-    (record, plaintext_secret)
-}
-
-/// Seed an OAuth2 client ("Test App") owned by `user` with the broad scope
-/// set used by the mcp/runtime_http HTTP tests. The plaintext secret is
-/// discarded.
-pub(crate) fn seed_oauth_client(
-    db: &crate::Database,
-    user: &crate::models::UserRecord,
-) -> crate::models::OAuthClientRecord {
-    seed_oauth_client_record(
-        db,
-        user,
-        "Test App",
-        "runtime:read project:read project:write job:run account:manage",
-    )
-    .0
-}
-
-/// Seed a named OAuth2 client with the narrow `runtime:read project:read`
-/// scope set and return `(record, plaintext_secret)`.
-pub(crate) fn seed_oauth_client_named(
-    db: &crate::Database,
-    user: &crate::models::UserRecord,
-    name: &str,
-) -> (crate::models::OAuthClientRecord, String) {
-    seed_oauth_client_record(db, user, name, "runtime:read project:read")
 }
 
 pub(crate) fn seed_user_token_with_scopes(

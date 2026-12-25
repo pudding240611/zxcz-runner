@@ -34,7 +34,7 @@ authority are unchanged.
 
 MCP failure messages omit exact duplicate stdout/stderr tail blocks while preserving their canonical output fields, diagnostics and recovery guidance. HTTP results and retained logs remain available. MCP `observe_jobs` defaults to `summary_only=true`, compacting proven successful validation logs; failures, unknown results and ordinary commands retain evidence. Explicit `summary_only=false` expands from the original observation cursor.
 
-`read_tool_manifest` describes the deployed canonical contract and admitted routes; it does not install Host callables. If ChatGPT has cached older direct definitions, use an admitted gateway fallback where the manifest allows it. MCP App presentation must retain its direct route. New Work Result cards use the resource URI advertised by the current descriptor from the [canonical App registry](../../src/mcp/app_registry/builtin.rs); retired resource URIs fail closed, so cached readers must be reopened.
+`read_tool_manifest` describes the deployed canonical contract and admitted routes; it does not install Host callables. If ChatGPT has cached older direct definitions, use an admitted gateway fallback where the manifest allows it. MCP App presentation must retain its direct route. New Work Result cards use the resource URI advertised by the current descriptor from the canonical App registry (`src/mcp/app_registry/builtin.rs`, removed in Phase 1C); retired resource URIs fail closed, so cached readers must be reopened.
 
 The thread panel uses one continuous page for Changed files and Final changes.
 Each section has a sticky file selector and previous/next controls for its shown
@@ -74,7 +74,7 @@ Refreshing that file view invalidates an unconfirmed quote. Cancel returns to
 the file's reading position and control.
 
 Add to chat context uses the same `ui/update-model-context` mechanism as the
-[resource workbench](../implementation/workbench-resource-references.md), gated
+resource workbench, gated
 by `hostCapabilities.updateModelContext.text`. It adds bounded text excerpts,
 not fabricated latest-content resource locators, and never calls `ui/message`
 or the collaboration send tool. Hosts without text-context support get explicit
@@ -102,6 +102,4 @@ Reports distinguish comparable task calls/bytes/wall time from setup and extra c
 For comparison between two current runtimes that both support outputs, use
 `--profile upgraded` for both, the same harness source and fresh identical inputs.
 The historical `baseline` profile omits output receipts and is not interchangeable
-with this current-contract comparison. General ChatGPT replay prompts are in
-`scripts/agent_loop_cases.json`; the research and local comparison are recorded in
-[General Agent experience](../experiments/general-agent-experience.md).
+with this current-contract comparison.

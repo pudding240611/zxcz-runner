@@ -11,123 +11,6 @@ use webcodex_runner_registry::{MaintenanceStore, SavedMaintenanceLease};
 const FILE: &str = "upgrade-maintenance.secret";
 const MAX_BYTES: usize = 4096;
 
-#[cfg(windows)]
-fn windows_owner_sid(path: &Path) -> Result<String, String> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut owner = null_mut();
-    let mut descriptor = null_mut();
-    if unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor,
-        )
-    } != 0
-        || owner.is_null()
-    {
-        return Err("maintenance owner unavailable".into());
-    }
-    let mut wide = null_mut();
-    let ok = unsafe { ConvertSidToStringSidW(owner, &mut wide) } != 0;
-    let result = if ok && !wide.is_null() {
-        let mut len = 0;
-        unsafe {
-            while *wide.add(len) != 0 {
-                len += 1;
-            }
-        }
-        Some(String::from_utf16_lossy(unsafe {
-            std::slice::from_raw_parts(wide, len)
-        }))
-    } else {
-        None
-    };
-    unsafe {
-        if !wide.is_null() {
-            LocalFree(wide.cast());
-        }
-        LocalFree(descriptor);
-    }
-    result.ok_or_else(|| "maintenance owner unavailable".into())
-}
-
-#[cfg(windows)]
-fn restrict_windows_file(path: &Path, parent: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    };
-    let owner = windows_owner_sid(parent)?;
-    let service = webcodex_environment::service::current_account()
-        .map_err(|_| "maintenance service identity unavailable")?
-        .identity;
-    let sddl: Vec<u16> =
-        format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{owner})(A;;FA;;;{service})\0")
-            .encode_utf16()
-            .collect();
-    let mut descriptor = null_mut();
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            1,
-            &mut descriptor,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err("maintenance ACL creation failed".into());
-    }
-    let mut dacl = null_mut();
-    let mut present = 0;
-    let mut defaulted = 0;
-    let valid =
-        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) }
-            != 0
-            && present != 0
-            && !dacl.is_null();
-    let mut name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let status = if valid {
-        unsafe {
-            SetNamedSecurityInfoW(
-                name.as_mut_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                dacl,
-                null_mut(),
-            )
-        }
-    } else {
-        1
-    };
-    unsafe {
-        LocalFree(descriptor);
-    }
-    if status == 0 {
-        Ok(())
-    } else {
-        Err("maintenance ACL installation failed".into())
-    }
-}
-
 pub(crate) struct FileMaintenanceStore {
     path: PathBuf,
 }
@@ -145,13 +28,6 @@ impl FileMaintenanceStore {
             fs::symlink_metadata(data_dir).map_err(|_| "maintenance data directory unavailable")?;
         if !metadata.is_dir() || metadata.is_symlink() {
             return Err("unsafe maintenance data directory".into());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err("unsafe maintenance data directory".into());
-            }
         }
         Ok(Self {
             path: data_dir.join(FILE),
@@ -174,15 +50,6 @@ impl FileMaintenanceStore {
             if metadata.uid() != parent.uid() {
                 return Err("maintenance file owner mismatch".into());
             }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err("unsafe maintenance file".into());
-            }
-            webcodex_environment::runtime_entry::validate_windows_env_acl(path)
-                .map_err(|_| "unsafe maintenance file ACL")?;
         }
         Ok(())
     }
@@ -251,8 +118,6 @@ impl MaintenanceStore for FileMaintenanceStore {
         let mut file = options
             .open(&temporary)
             .map_err(|_| "maintenance temporary file unavailable")?;
-        #[cfg(windows)]
-        restrict_windows_file(&temporary, parent)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -274,27 +139,7 @@ impl MaintenanceStore for FileMaintenanceStore {
             .map_err(|_| "maintenance file write failed")?;
         drop(file);
         Self::check_file(&temporary)?;
-        #[cfg(not(windows))]
         fs::rename(&temporary, &self.path).map_err(|_| "maintenance file replace failed")?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-            };
-            let source: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
-            let target: Vec<u16> = self.path.as_os_str().encode_wide().chain(Some(0)).collect();
-            if unsafe {
-                MoveFileExW(
-                    source.as_ptr(),
-                    target.as_ptr(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-                )
-            } == 0
-            {
-                return Err("maintenance file replace failed".into());
-            }
-        }
         self.sync_parent()
     }
 

@@ -182,68 +182,6 @@ async fn api_batch_call_records_one_generic_outer_invocation() {
 }
 
 #[tokio::test]
-async fn api_work_on_project_preferences_persist_as_privacy_bounded_action_audit_facts() {
-    let config = super::test_config(Some("secret"));
-    let (_db_tmp, db) = super::test_db();
-    let project_tmp = tempfile::tempdir().unwrap();
-    let (runtime, registry) = super::register_import_agent(project_tmp.path()).await;
-    let executor = super::spawn_startup_agent_executor(registry);
-    let service = Service::new(super::build_projects_router(config, db.clone(), runtime));
-    let private_instruction = "PRIVATE_API_WORK_ON_PROJECT_INSTRUCTION";
-    let project = "agent:importer:demo";
-
-    let mut response = TestClient::post("http://localhost/api/tools/call")
-        .bearer_auth("secret")
-        .add_header("x-action-session-id", "ergonomics-work-on-project", true)
-        .json(&json!({
-            "tool": "work_on_project",
-            "params": {
-                "project": project,
-                "instruction": private_instruction,
-                "guidance_profile": "host_code_mode",
-                "include_extension_catalog": false
-            }
-        }))
-        .send(&service)
-        .await;
-    let status = super::effective_status(&response);
-    let body: Value = response.take_json().await.unwrap();
-    executor.abort();
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["success"], true, "{body}");
-
-    let telemetry = single_model_ergonomics(&db, "ergonomics-work-on-project", "work_on_project");
-    assert_eq!(telemetry["schema_version"], 13);
-    let facts = &telemetry["work_on_project"];
-    assert_eq!(facts["resume_requested"], false);
-    assert_eq!(facts["source"], "project");
-    assert_eq!(facts["mode"], "checkout");
-    assert_eq!(facts["mode_explicit"], false);
-    assert_eq!(facts["base_ref_present"], false);
-    assert_eq!(facts["guidance_profile"], "host_code_mode");
-    assert_eq!(facts["guidance_profile_explicit"], true);
-    assert_eq!(facts["include_extension_catalog"], false);
-    assert_eq!(facts["include_extension_catalog_explicit"], true);
-    let invocation = &telemetry["invocation"];
-    assert_eq!(invocation["context_present"], false);
-    assert_eq!(invocation["control_present"], false);
-    let bootstrap = &telemetry["bootstrap"];
-    assert!(bootstrap.is_object());
-    assert!(bootstrap["instructions_available"].is_null());
-    assert!(bootstrap["workflow_available"].is_null());
-    assert!(bootstrap["instruction_observation_status"].is_string());
-    assert!(bootstrap["workspace_status"].is_string());
-    assert!(bootstrap["semantic_supported"].is_boolean());
-    let serialized = serde_json::to_string(&telemetry).unwrap();
-    for forbidden in [private_instruction, project] {
-        assert!(
-            !serialized.contains(forbidden),
-            "persisted API model ergonomics leaked {forbidden}: {serialized}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn action_audit_sink_failure_never_changes_success_or_failure_tool_result() {
     let config = super::test_config(Some("secret"));
     let (_db_tmp, db) = super::test_db();
@@ -351,7 +289,7 @@ async fn api_edit_compaction_preserves_canonical_action_audit_and_telemetry() {
         summary["model_ergonomics"]["serialized_result_bytes"],
         serde_json::to_vec(&body).unwrap().len()
     );
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &body,
         &crate::tool_runtime::registry::output_schema_for_tool("edit_project_files"),
     )
@@ -449,7 +387,7 @@ async fn api_execution_compaction_preserves_canonical_action_audit_and_telemetry
             summary["model_ergonomics"]["serialized_result_bytes"],
             serde_json::to_vec(&body).unwrap().len()
         );
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             &body,
             &crate::tool_runtime::registry::output_schema_for_tool(tool),
         )

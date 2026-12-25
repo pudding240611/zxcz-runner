@@ -1,21 +1,5 @@
 use super::*;
-#[cfg(windows)]
-use crate::webcodex_runner::config::default_windows_shell_program_for_path;
 
-/// Write a shell init script for this platform's default shell into `dir`
-/// that exports `name=value`, and return its path.
-#[cfg(windows)]
-fn write_init_script(dir: &Path, name: &str, value: &str) -> PathBuf {
-    let init = dir.join("init.ps1");
-    // PowerShell 5.1 decodes .ps1 files with the system ANSI code page unless
-    // a UTF-8 BOM is present; the BOM keeps non-ASCII script bodies intact.
-    let mut content = "\u{FEFF}".to_string();
-    content.push_str(&format!("$env:{name} = '{}'\n", value.replace('\'', "''")));
-    std::fs::write(&init, content).unwrap();
-    init
-}
-
-#[cfg(not(windows))]
 fn write_init_script(dir: &Path, name: &str, value: &str) -> PathBuf {
     let init = dir.join("init.sh");
     std::fs::write(&init, format!("export {name}={value}\n")).unwrap();
@@ -43,56 +27,8 @@ fn shell_config_default_preserves_sh_c_behavior() {
 #[test]
 fn shell_config_default_shell_is_platform_native() {
     let shell = ShellConfig::default();
-    #[cfg(windows)]
-    {
-        // Prefer PowerShell 7 when it is discoverable, while preserving the
-        // native Windows PowerShell fallback and avoiding any sh/Git Bash/WSL
-        // dependency for ordinary configured-shell work.
-        assert_eq!(
-            shell.program,
-            default_windows_shell_program_for_path(std::env::var_os("PATH").as_deref())
-        );
-        assert!(shell.args.iter().any(|arg| arg == "-Command"));
-        assert!(
-            shell.args.iter().any(|arg| arg == "-NoProfile"),
-            "default must not load the user's interactive profile"
-        );
-        let result = run_shell(
-            &unrestricted_test_policy(),
-            &shell,
-            None,
-            &shell_echo("power-default-ok"),
-            None,
-            10,
-            None,
-        );
-        assert_eq!(result.exit_code, Some(0), "{result:?}");
-        assert_eq!(result.stdout.as_deref(), Some("power-default-ok"));
-    }
-    #[cfg(not(windows))]
-    {
-        assert_eq!(shell.program, "sh");
-        assert_eq!(shell.args, vec!["-c".to_string()]);
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn shell_config_windows_default_prefers_pwsh_and_falls_back() {
-    let pwsh_dir = tempfile::tempdir().unwrap();
-    std::fs::write(pwsh_dir.path().join("pwsh.exe"), b"").unwrap();
-    let pwsh_path = std::env::join_paths([pwsh_dir.path()]).unwrap();
-    assert_eq!(
-        default_windows_shell_program_for_path(Some(pwsh_path.as_os_str())),
-        "pwsh.exe"
-    );
-
-    let fallback_dir = tempfile::tempdir().unwrap();
-    let fallback_path = std::env::join_paths([fallback_dir.path()]).unwrap();
-    assert_eq!(
-        default_windows_shell_program_for_path(Some(fallback_path.as_os_str())),
-        "powershell.exe"
-    );
+    assert_eq!(shell.program, "sh");
+    assert_eq!(shell.args, vec!["-c".to_string()]);
 }
 
 #[cfg(unix)]
@@ -125,77 +61,6 @@ fn shell_config_path_prepend_discovers_fake_executable() {
     );
     assert_eq!(result.exit_code, Some(0));
     assert_eq!(result.stdout.as_deref(), Some("fake-tool-ok"));
-}
-
-#[cfg(windows)]
-#[test]
-fn shell_config_path_prepend_discovers_fake_executable_and_keeps_windows_path() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cfg = test_config(tmp.path().join("config/project-registry"));
-    let bin_dir = tmp.path().join("bin dir");
-    std::fs::create_dir(&bin_dir).unwrap();
-    // PowerShell executes .cmd files from PATH through cmd.exe; `<nul
-    // set /p` writes exactly the payload with no trailing newline, and the
-    // explicit `exit /b 0` keeps cmd's errorlevel (set /p with an empty
-    // variable name leaves it 1) from leaking into $LASTEXITCODE.
-    let exe = bin_dir.join("webcodex-fake-tool.cmd");
-    std::fs::write(
-        &exe,
-        "@echo off\r\n<nul set /p \"=fake-tool-ok\"\r\nexit /b 0\r\n",
-    )
-    .unwrap();
-    let shell = ShellConfig {
-        path_prepend: vec![bin_dir.clone()],
-        ..ShellConfig::default()
-    };
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let result = run_shell(
-        &cfg.policy,
-        &shell,
-        Some(&cwd),
-        "webcodex-fake-tool.cmd",
-        None,
-        10,
-        None,
-    );
-    assert_eq!(result.exit_code, Some(0), "{result:?}");
-    assert_eq!(result.stdout.as_deref(), Some("fake-tool-ok"), "{result:?}");
-
-    // path_prepend must extend the inherited Windows PATH (spelled `Path` in
-    // the process block), not replace it. PowerShell itself may put its own
-    // installation directory before the supplied PATH when it starts, so the
-    // stable contract is that our directory remains ahead of inherited entries
-    // such as System32. The successful fake-tool lookup above independently
-    // proves that the configured prepend is effective.
-    let result = run_shell(
-        &cfg.policy,
-        &shell,
-        Some(&cwd),
-        &shell_env_var("PATH"),
-        None,
-        10,
-        None,
-    );
-    assert_eq!(result.exit_code, Some(0), "{result:?}");
-    let path = result.stdout.unwrap();
-    let entries = std::env::split_paths(&std::ffi::OsString::from(&path)).collect::<Vec<_>>();
-    let prepend_index = entries
-        .iter()
-        .position(|entry| webcodex_runner_config::paths::paths_equal(entry, &bin_dir))
-        .unwrap_or_else(|| panic!("configured path_prepend entry is missing from PATH: {path}"));
-    let system32_index = entries
-        .iter()
-        .position(|entry| {
-            entry
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .contains("\\windows\\system32")
-        })
-        .unwrap_or_else(|| panic!("inherited Windows System32 PATH entry is missing: {path}"));
-    assert!(
-        prepend_index < system32_index,
-        "configured path_prepend no longer precedes inherited System32: {path}"
-    );
 }
 
 #[test]
@@ -352,18 +217,8 @@ fn shell_config_init_script_awkward_path_is_sourced() {
 fn shell_job_init_script_failure_blocks_command_and_reports_exit() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = test_config(tmp.path().join("config/project-registry"));
-    // Windows: `exit 3` inside the dot-sourced script terminates the process
-    // with 3. Unix: `false` fails the sourced script so `&&` short-circuits
-    // with exit 1. Either way the requested command must never run.
-    #[cfg(windows)]
-    let (init_content, expected_exit) = ("exit 3\n", Some(3));
-    #[cfg(not(windows))]
     let (init_content, expected_exit) = ("false\n", Some(1));
-    let init = if cfg!(windows) {
-        tmp.path().join("fail.ps1")
-    } else {
-        tmp.path().join("fail.sh")
-    };
+    let init = tmp.path().join("fail.sh");
     std::fs::write(&init, init_content).unwrap();
     let shell = ShellConfig {
         init_script: Some(init),

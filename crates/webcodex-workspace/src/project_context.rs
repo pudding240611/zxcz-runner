@@ -580,6 +580,22 @@ impl BoundedGitOutput {
     }
 }
 
+fn sanitized_git_command<I, S>(root: &Path, args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new("git");
+    webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut command);
+    command
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
 fn bounded_git_output<I, S>(
     root: &Path,
     args: I,
@@ -590,12 +606,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = sanitized_git_command(root, args).spawn()?;
     let mut stdout = child
         .stdout
         .take()
@@ -1506,5 +1517,18 @@ mod tests {
             .manifests
             .iter()
             .all(|file| file.hash_kind == "full"));
+    }
+
+    #[test]
+    fn sanitized_git_command_removes_sensitive_env_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let command = sanitized_git_command(temp.path(), ["status"]);
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.map(|val| val.to_os_string()))))
+            .collect();
+        for key in webcodex_core::server_environment::SENSITIVE_CHILD_ENV_KEYS {
+            assert_eq!(envs.get(key), Some(&None), "expected {key} removed");
+        }
     }
 }

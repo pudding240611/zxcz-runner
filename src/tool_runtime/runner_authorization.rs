@@ -2,7 +2,7 @@ use super::project_resolution::ResolvedProject;
 use super::tool_definition::{runtime_tool_runner_capability, RunnerCapabilityRequirement};
 use super::{ProjectResolverError, RecoveryKind, ToolCall, ToolResult, ToolRuntime};
 use crate::auth::AuthContext;
-use crate::runner_protocol::{RUNNER_CAPABILITY_SSH_PERSISTENT_SHELL, RUNNER_CAPABILITY_SSH_SHELL};
+use crate::runner_protocol::RUNNER_CAPABILITY_SSH_SHELL;
 use serde_json::json;
 
 /// The Runner capability or owner-boundary requirement a Runner-backed tool
@@ -56,27 +56,9 @@ impl ToolRuntime {
                 &resolved
             }
         };
-        if matches!(
-            call,
-            ToolCall::RunProcess { .. }
-                | ToolCall::RunSkillResource { .. }
-                | ToolCall::RunDetachedProcess { .. }
-                | ToolCall::RunScript { .. }
-        ) && ssh_resource.is_some()
-        {
-            let (tool, representation) = if matches!(call, ToolCall::RunScript { .. }) {
-                ("run_script", "typed script payloads")
-            } else if matches!(call, ToolCall::RunSkillResource { .. }) {
-                ("run_skill_resource", "trusted Skill resource execution")
-            } else if matches!(call, ToolCall::RunDetachedProcess { .. }) {
-                ("run_detached_process", "detached native argv ownership")
-            } else {
-                ("run_process", "native argv boundaries")
-            };
+        if matches!(call, ToolCall::RunProcess { .. }) && ssh_resource.is_some() {
             return Err(ToolResult::err_with_output(
-                format!(
-                    "{tool} is unavailable for named Session SSH resources because the current SSH transport cannot preserve {representation}; execution was not started. Use run_shell explicitly for remote shell semantics."
-                ),
+                "run_process is unavailable for named Session SSH resources because the current SSH transport cannot preserve native argv boundaries; execution was not started. Use run_shell explicitly for remote shell semantics.",
                 json!({
                     "error_kind": "unsupported_resource",
                     "command_started": false,
@@ -198,47 +180,16 @@ impl ToolRuntime {
             }
         }
         if ssh_resource.is_some() {
-            if matches!(call, ToolCall::OpenSessionShell { .. }) {
-                // `OpenSessionShell` already requires `persistent_shell` through
-                // the tool definition. A named persistent SSH shell has its own
-                // additive capability and deliberately does not require the
-                // one-shot/background `ssh_shell` capability. Later
-                // exec/status/close route by the resource saved in the shell
-                // record rather than inheriting Session context here.
-                if !self
-                    .runner_registry
-                    .runner_supports_for_auth(
-                        &client_id,
-                        RUNNER_CAPABILITY_SSH_PERSISTENT_SHELL,
-                        access.as_ref(),
-                    )
-                    .await
-                    .map_err(ToolResult::err)?
-                {
-                    return Err(runner_capability_unavailable_result(format!(
-                        "agent_capability_unavailable: Runner {} does not support {}",
-                        client_id, RUNNER_CAPABILITY_SSH_PERSISTENT_SHELL
-                    )));
-                }
-            } else {
-                // Accepted one-shot/background SSH-resource execution still
-                // requires the historical `ssh_shell` capability. Structured
-                // process/script resource calls have already failed closed above.
-                if !self
-                    .runner_registry
-                    .runner_supports_for_auth(
-                        &client_id,
-                        RUNNER_CAPABILITY_SSH_SHELL,
-                        access.as_ref(),
-                    )
-                    .await
-                    .map_err(ToolResult::err)?
-                {
-                    return Err(runner_capability_unavailable_result(format!(
-                        "agent_capability_unavailable: Runner {} does not support {}",
-                        client_id, RUNNER_CAPABILITY_SSH_SHELL
-                    )));
-                }
+            if !self
+                .runner_registry
+                .runner_supports_for_auth(&client_id, RUNNER_CAPABILITY_SSH_SHELL, access.as_ref())
+                .await
+                .map_err(ToolResult::err)?
+            {
+                return Err(runner_capability_unavailable_result(format!(
+                    "agent_capability_unavailable: Runner {} does not support {}",
+                    client_id, RUNNER_CAPABILITY_SSH_SHELL
+                )));
             }
         }
         Ok(())

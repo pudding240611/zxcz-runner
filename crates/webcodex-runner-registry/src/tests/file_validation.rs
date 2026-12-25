@@ -91,36 +91,6 @@ fn validate_file_request_allows_structured_edit_payload_ops() {
 }
 
 #[test]
-fn validate_file_request_accepts_only_bounded_skill_internal_shapes() {
-    let mut list = file_request("skill_list_packages");
-    list.path = ".agents/skills".to_string();
-    list.content = Some(r#"{"limit":257}"#.to_string());
-    validate_file_request(&list).unwrap();
-
-    let mut read = file_request("skill_read_file");
-    read.path = ".agents/skills/foo/SKILL.md".to_string();
-    read.content =
-        Some(r#"{"package_root":".agents/skills/foo","max_file_bytes":65536}"#.to_string());
-    read.start_line = Some(1);
-    read.end_line = Some(20);
-    read.max_bytes = Some(48 * 1024);
-    validate_file_request(&read).unwrap();
-
-    let mut missing_range = read.clone();
-    missing_range.end_line = None;
-    assert!(validate_file_request(&missing_range)
-        .unwrap_err()
-        .contains("start_line/end_line"));
-
-    let mut list_with_range = list.clone();
-    list_with_range.start_line = Some(1);
-    list_with_range.end_line = Some(2);
-    assert!(validate_file_request(&list_with_range)
-        .unwrap_err()
-        .contains("only accepts path/cwd/content"));
-}
-
-#[test]
 fn validate_file_request_rejects_structured_edit_extra_fields() {
     let mut req = file_request("write_project_file");
     req.content = Some(r#"{"path":"src/lib.rs"}"#.to_string());

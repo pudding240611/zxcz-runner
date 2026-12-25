@@ -91,8 +91,6 @@ impl EnvironmentStore {
                 return Err(SetupDiagnostic::io());
             }
         }
-        #[cfg(windows)]
-        validate_windows_private(&root)?;
         Ok(Some(Self { root }))
     }
     /// Observe using the setup fence already installed by a mutation. Missing
@@ -123,27 +121,6 @@ impl EnvironmentStore {
             )
         })?;
         Ok(EnvironmentLock { _file: file })
-    }
-    /// A user task may first start before setup commits environment.json.
-    #[cfg(windows)]
-    pub fn desktop_user_task_environment(&self) -> SetupResultValue<Option<EnvironmentRecord>> {
-        match self.load_environment()? {
-            Some(record) => Ok(Some(record)),
-            None => Ok(self.load_journal()?.map(|journal| journal.environment)),
-        }
-    }
-    /// Non-secret locator for a packaged Windows user task. The Desktop host
-    /// must verify that the located Desktop state selects this exact Runner.
-    #[cfg(windows)]
-    pub fn desktop_data_dir(&self) -> SetupResultValue<Option<PathBuf>> {
-        self.read_json("desktop-data-dir.json")
-    }
-    #[cfg(windows)]
-    pub fn save_desktop_data_dir(&self, path: &Path) -> SetupResultValue<()> {
-        if self.desktop_data_dir()?.as_deref() != Some(path) {
-            self.write_json("desktop-data-dir.json", &path)?;
-        }
-        Ok(())
     }
     pub fn load_journal(&self) -> SetupResultValue<Option<SetupJournal>> {
         self.read_json("setup.json")
@@ -193,10 +170,6 @@ pub(crate) fn ensure_private_directory(path: &Path) -> SetupResultValue<()> {
         }
         builder.create(path).map_err(|_| SetupDiagnostic::io())?;
     }
-    #[cfg(windows)]
-    if created {
-        secure_windows_path(path)?;
-    }
     validate_existing_private_directory(path)
 }
 
@@ -237,10 +210,6 @@ pub(crate) fn validate_existing_private_directory(path: &Path) -> SetupResultVal
             ));
         }
     }
-    #[cfg(windows)]
-    {
-        validate_windows_private(path)?;
-    }
     Ok(())
 }
 
@@ -267,15 +236,7 @@ mod tests {
 }
 
 pub(crate) fn is_link(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.is_symlink() || metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.is_symlink()
-    }
+    metadata.is_symlink()
 }
 
 fn validate_private_file(file: &File) -> SetupResultValue<()> {
@@ -301,8 +262,6 @@ pub(crate) fn open_existing_private(path: &Path, writable: bool) -> SetupResultV
     if is_link(&metadata) || !metadata.is_file() {
         return Err(SetupDiagnostic::io());
     }
-    #[cfg(windows)]
-    validate_windows_private(path)?;
     let mut options = OpenOptions::new();
     options.read(true).write(writable);
     #[cfg(unix)]
@@ -329,12 +288,6 @@ pub(crate) fn open_private(path: &Path, create_new: bool) -> SetupResultValue<Fi
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let file = options.open(path).map_err(|_| SetupDiagnostic::io())?;
-    // No credential bytes are written until the restrictive ACL is installed.
-    #[cfg(windows)]
-    {
-        secure_windows_path(path)?;
-        validate_windows_private(path)?;
-    }
     validate_private_file(&file)?;
     Ok(file)
 }
@@ -364,15 +317,6 @@ pub(crate) fn read_legacy_source(path: &Path) -> SetupResultValue<Vec<u8>> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| SetupDiagnostic::io())?;
     if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_STATE_BYTES {
         return Err(SetupDiagnostic::io());
-    }
-    #[cfg(windows)]
-    {
-        let expected = crate::service::current_account()
-            .map_err(crate::native::service_error)?
-            .identity;
-        if windows_path_owner(path)? != expected {
-            return Err(SetupDiagnostic::io());
-        }
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -421,170 +365,10 @@ pub(crate) fn atomic_private_write(path: &Path, bytes: &[u8]) -> SetupResultValu
         .and_then(|()| file.sync_all())
         .map_err(|_| SetupDiagnostic::io())?;
     drop(file);
-    #[cfg(not(windows))]
     std::fs::rename(&temporary, path).map_err(|_| SetupDiagnostic::io())?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        };
-        let source: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
-        let target: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        if unsafe {
-            MoveFileExW(
-                source.as_ptr(),
-                target.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
-        {
-            return Err(SetupDiagnostic::io());
-        }
-    }
     #[cfg(unix)]
     File::open(parent)
         .and_then(|file| file.sync_all())
         .map_err(|_| SetupDiagnostic::io())?;
     Ok(())
-}
-
-#[cfg(windows)]
-pub(crate) fn secure_windows_path(path: &Path) -> SetupResultValue<()> {
-    // The native ACL implementation is shared with service identity validation.
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
-    };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    };
-    let sid = crate::service::current_account()
-        .map_err(crate::native::service_error)?
-        .identity;
-    // Current-user installations may live below an administrator-owned folder
-    // with an inherited Modify ACL but no WRITE_OWNER grant. Resetting an
-    // already-correct owner along with the DACL fails with ACCESS_DENIED (5),
-    // whereas setting only the protected DACL succeeds. Never skip the DACL.
-    let owner_is_current = windows_path_owner(path)? == sid;
-    let sddl: Vec<u16> = format!("O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})\0")
-        .encode_utf16()
-        .collect();
-    let mut descriptor = std::ptr::null_mut();
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(SetupDiagnostic::io());
-    }
-    let mut dacl = std::ptr::null_mut();
-    let mut owner = std::ptr::null_mut();
-    let mut present = 0;
-    let mut defaulted = 0;
-    let ok = unsafe {
-        GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) != 0
-            && GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) != 0
-    };
-    let mut name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let result = if ok {
-        unsafe {
-            SetNamedSecurityInfoW(
-                name.as_mut_ptr(),
-                1,
-                DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION
-                    | if owner_is_current {
-                        0
-                    } else {
-                        OWNER_SECURITY_INFORMATION
-                    },
-                if owner_is_current {
-                    std::ptr::null_mut()
-                } else {
-                    owner
-                },
-                std::ptr::null_mut(),
-                dacl,
-                std::ptr::null_mut(),
-            )
-        }
-    } else {
-        1
-    };
-    unsafe {
-        windows_sys::Win32::Foundation::LocalFree(descriptor);
-    }
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(SetupDiagnostic::io())
-    }
-}
-
-#[cfg(windows)]
-fn validate_windows_private(path: &Path) -> SetupResultValue<()> {
-    crate::runtime_entry::validate_windows_env_acl(path).map_err(|_| SetupDiagnostic::io())?;
-    let expected = crate::service::current_account()
-        .map_err(crate::native::service_error)?
-        .identity;
-    if windows_path_owner(path)? != expected {
-        return Err(SetupDiagnostic::io());
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub(crate) fn windows_path_owner(path: &Path) -> SetupResultValue<String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut owner = std::ptr::null_mut();
-    let mut descriptor = std::ptr::null_mut();
-    let status = unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if status != 0 || owner.is_null() {
-        return Err(SetupDiagnostic::io());
-    }
-    let mut text = std::ptr::null_mut();
-    let valid = unsafe { ConvertSidToStringSidW(owner, &mut text) } != 0;
-    let value = if valid {
-        let mut length = 0;
-        unsafe {
-            while *text.add(length) != 0 {
-                length += 1;
-            }
-        }
-        Some(String::from_utf16_lossy(unsafe {
-            std::slice::from_raw_parts(text, length)
-        }))
-    } else {
-        None
-    };
-    unsafe {
-        if !text.is_null() {
-            LocalFree(text.cast());
-        }
-        LocalFree(descriptor);
-    }
-    value.ok_or_else(SetupDiagnostic::io)
 }

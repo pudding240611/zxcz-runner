@@ -1,6 +1,6 @@
 use crate::tool_runtime::git::{
-    collect_show_changes_untracked_previews_for_root, git_log_command, git_log_command_at_head,
-    parse_show_changes_output, show_changes_command, split_show_changes_stdout,
+    collect_show_changes_untracked_previews_for_root, git_log_command, parse_show_changes_output,
+    show_changes_command, split_show_changes_stdout,
 };
 use crate::tool_runtime::helpers::run_command_sync;
 use crate::tool_runtime::{
@@ -77,21 +77,6 @@ pub(in crate::tool_runtime::tests) fn git_log_stdout(
     stdout
 }
 
-pub(in crate::tool_runtime::tests) fn git_log_stdout_at_head(
-    root: &Path,
-    head_commit: &str,
-    limit: usize,
-    skip: usize,
-) -> String {
-    let command = git_log_command_at_head(head_commit, limit, skip);
-    let (exit_code, stdout, stderr, _) = run_command_sync(&command, root, 30);
-    assert_eq!(
-        exit_code, 0,
-        "snapshot git log helper command failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    stdout
-}
-
 pub(in crate::tool_runtime::tests) fn show_changes_output_from_command(
     root: &Path,
     include_diff: bool,
@@ -128,34 +113,6 @@ pub(in crate::tool_runtime::tests) fn show_changes_output_from_command(
         output["untracked_previews_truncated"] = json!(truncated);
     }
     output
-}
-
-/// A small patch carrying a distinctive marker line so tests can prove the
-/// patch body never leaks into the shell `command` string.
-pub(in crate::tool_runtime::tests) fn marker_patch(filename: &str, marker: &str) -> String {
-    format!(
-        "diff --git a/{f} b/{f}\nnew file mode 100644\n--- /dev/null\n+++ b/{f}\n\
-             @@ -0,0 +1 @@\n+{m}\n",
-        f = filename,
-        m = marker,
-    )
-}
-
-/// A patch deliberately larger than the model-authored raw shell command
-/// limit so tests can prove the patch still validates/applies via `stdin`
-/// rather than the command string.
-pub(in crate::tool_runtime::tests) fn large_marker_patch(filename: &str, marker: &str) -> String {
-    let mut s = String::new();
-    s.push_str(&format!(
-        "diff --git a/{f} b/{f}\nnew file mode 100644\n--- /dev/null\n+++ b/{f}\n\
-             @@ -0,0 +1,1200 @@\n",
-        f = filename,
-    ));
-    s.push_str(&format!("+{m}\n", m = marker));
-    for i in 0..1199 {
-        s.push_str(&format!("+line-{:04}-{}\n", i, "x".repeat(64)));
-    }
-    s
 }
 
 pub(in crate::tool_runtime::tests) fn text_edit(

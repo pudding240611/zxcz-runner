@@ -14,39 +14,23 @@ mod action_audit;
 mod action_audit_sessions;
 mod admin_http;
 mod admin_project_lifecycle;
-#[cfg(test)]
-mod agent_continuation_tests;
-mod agent_wake;
 mod audit_http;
 mod auth;
 mod client_window;
 mod config;
-mod project_quality_policy;
 
-mod console_web;
 mod db;
 pub(crate) use webcodex_core::job_observation;
 mod job_receipts;
-mod job_terminal_attention;
 mod json_digest;
 mod json_measurement;
 mod management_http;
 mod mcp;
-mod mcp_gateway;
 mod mcp_host;
 mod model_surface;
-mod model_workflow;
 pub(crate) use webcodex_store::models;
-mod cloudflare_host;
-mod cloudflare_ingress;
-mod oauth_http;
-mod public_ingress_auth;
-pub use cloudflare_host::run_cloudflare_tunnel_with_stop;
-pub use project_entry::cloudflare_transport::prepare_user_cloudflare_component;
 
 mod pairing_http;
-mod plugin_gateway;
-mod project_entry;
 mod projects;
 mod route_metadata;
 mod runner_http;
@@ -54,16 +38,12 @@ mod runner_quic;
 mod runner_session;
 mod runner_tokens_http;
 mod runner_ws;
-mod runtime_console_http;
 mod runtime_http;
 mod upgrade_http;
 mod upgrade_maintenance_store;
 pub(crate) use webcodex_store::ServerInstanceGuard;
 mod server_listener;
 mod server_shutdown;
-mod server_tunnels;
-mod ssh_resource_gateway;
-mod startup;
 #[cfg(test)]
 mod test_support;
 mod tool_request_trace;
@@ -75,44 +55,19 @@ mod workspace_activity_store;
 pub(crate) use webcodex_admin as admin_cli;
 pub(crate) use webcodex_build_info as build_info;
 pub(crate) use webcodex_core::{
-    apply_edits_shared, apply_patch_shared, artifact_policy, lsp_bridge, runner_protocol,
-    sensitive_paths,
+    apply_edits_shared, apply_patch_shared, lsp_bridge, runner_protocol, sensitive_paths,
 };
-pub(crate) use webcodex_runner_config as runner_config;
 pub(crate) use webcodex_workspace::project_overview;
-#[cfg(all(test, feature = "workspace-checkpoints"))]
-pub(crate) use webcodex_workspace::workspace_checkpoint;
 
 pub(crate) use auth::{get_db, json_error, AuthMiddleware};
 pub(crate) use config::load_startup_env_files;
 #[cfg(test)]
 pub(crate) use config::parse_env_file_line;
 pub use config::Config;
-pub use config::OAuth2Config;
-pub use db::{Database, RotateResult};
+pub use db::Database;
 
+#[cfg(test)]
 pub(crate) use runner_http::RunnerRegistry;
-pub use startup::{
-    is_project_command, run_project_command, run_regular_server_tunnel, CliCommandOutput,
-    RegularServerTunnelOptions,
-};
-pub async fn run_regular_server_tunnel_with_stop(
-    options: RegularServerTunnelOptions,
-    stop: impl std::future::Future<Output = ()>,
-) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let mut service_log = webcodex_environment::service::ServiceLogGuard::from_managed_env(
-        webcodex_environment::service::Component::Tunnel,
-    )?;
-    let result = startup::run_regular_server_tunnel_with_stop(options, stop).await;
-    #[cfg(target_os = "macos")]
-    if result.is_ok() {
-        if let Some(log) = service_log.as_mut() {
-            log.stopped()?;
-        }
-    }
-    result
-}
 pub use webcodex_store::models::{ActionEventRecord, ActionSessionRecord};
 
 #[handler]
@@ -228,16 +183,26 @@ static PREPARED_SERVER_ENV_LOADS: std::sync::OnceLock<Vec<config::EnvFileLoad>> 
 /// single-threaded. In particular this consumes systemd `LISTEN_*` metadata
 /// before the Tokio runtime exists, so neither the metadata nor the activation
 /// listener can leak into later child processes.
-#[doc(hidden)]
-pub fn prepare_server_process_environment() -> Result<(), String> {
-    if PREPARED_SERVER_ENV_LOADS.get().is_some() {
+pub(crate) fn prepare_server_process_environment_with_slot(
+    slot: &std::sync::OnceLock<Vec<config::EnvFileLoad>>,
+    init: impl FnOnce() -> Result<Vec<config::EnvFileLoad>, String>,
+) -> Result<(), String> {
+    config::scrub_retired_tunnel_env();
+    if slot.get().is_some() {
         return Ok(());
     }
-    let env_loads = load_startup_env_files()?;
-    server_listener::prepare_activation_from_env()?;
-    PREPARED_SERVER_ENV_LOADS
-        .set(env_loads)
+    let env_loads = init()?;
+    slot.set(env_loads)
         .map_err(|_| "Server process environment was prepared concurrently".to_string())
+}
+
+#[doc(hidden)]
+pub fn prepare_server_process_environment() -> Result<(), String> {
+    prepare_server_process_environment_with_slot(&PREPARED_SERVER_ENV_LOADS, || {
+        let env_loads = load_startup_env_files()?;
+        server_listener::prepare_activation_from_env()?;
+        Ok(env_loads)
+    })
 }
 
 /// Loads one validated service-owned environment at process startup. Tunnel
@@ -268,6 +233,7 @@ pub async fn run_server_with_shutdown(
         webcodex_environment::service::Component::Server,
     )
     .map_err(std::io::Error::other)?;
+    config::scrub_retired_tunnel_env();
     let env_loads = match PREPARED_SERVER_ENV_LOADS.get() {
         Some(prepared) => prepared.clone(),
         None => load_startup_env_files().map_err(std::io::Error::other)?,
@@ -292,18 +258,10 @@ pub async fn run_server_with_shutdown(
     let mcp_host_policy = mcp_host::McpHostConfig::from_env()
         .runtime_policy()
         .with_timing_overrides(mcp_host_timing);
-    let model_workflow_policy =
-        model_workflow::ModelWorkflowPolicy::from_env().map_err(std::io::Error::other)?;
-    let project_quality_policies = project_quality_policy::ProjectQualityPolicies::from_env()
-        .map_err(std::io::Error::other)?;
 
     let (acceptor, listener_mode, listener_addr) = server_listener::server_acceptor(&config.addr)
         .await
         .map_err(std::io::Error::other)?;
-    let mut tunnels = server_tunnels::TunnelSupervisor::from_env(listener_addr)?;
-    let console_asset_source = Arc::new(
-        console_web::ConsoleAssetSource::from_env(&config.addr).map_err(std::io::Error::other)?,
-    );
     if auth::shared_key_enabled() && auth::shared_key_requires_remote_opt_in(&config) {
         if auth::shared_key_remote_enabled() {
             tracing::warn!(
@@ -334,22 +292,9 @@ explicitly allow remote shared-key auth."
         listener_addr,
         listener_mode
     );
-    tracing::info!("Console assets: {}", console_asset_source.mode_label());
-    if let Some(directory) = console_asset_source.directory() {
-        tracing::info!("Console assets directory: {}", directory.display());
-    }
     std::fs::create_dir_all(&config.data_dir)?;
     let db = Database::open(&config.db_path())?;
-    let server_instance_guard = ServerInstanceGuard::acquire(&db)?;
-    db.recover_agent_wakes_for_server_takeover(
-        &server_instance_guard,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .map_err(anyhow::Error::from)?;
-    // Any E3 delivery that crossed its durable dispatch fence in the old
-    // process has an unknowable Host outcome; never retry it silently.
-    db.recover_job_terminal_deliveries_after_restart(chrono::Utc::now().timestamp())
-        .map_err(anyhow::Error::from)?;
+    let _server_instance_guard = ServerInstanceGuard::acquire(&db)?;
     tracing::info!("Database initialized at {:?}", config.db_path());
 
     // Set max payload size to 2MB for text messages
@@ -358,18 +303,7 @@ explicitly allow remote shared-key auth."
     let cors = Cors::permissive();
     let config = Arc::new(config);
     let db = Arc::new(db);
-    // First-party authorize browser session store (in-memory, short-lived).
-    // Holds the opaque session id -> user mapping bridging the authorize
-    // login form to the consent decision. PAT/bootstrap plaintext is never
-    // stored here — only the resolved user identity.
-    let authorize_session_store = Arc::new(oauth_http::AuthorizeSessionStore::new());
-    let job_terminal_continuations =
-        job_terminal_attention::JobTerminalContinuationController::new(db.clone());
-    let mut registry = job_receipts::production_registry_with_terminal_attention(
-        db.clone(),
-        job_terminal_continuations.clone(),
-    )
-    .await;
+    let mut registry = job_receipts::production_registry(db.clone()).await;
     registry
         .attach_maintenance_store(Arc::new(
             upgrade_maintenance_store::FileMaintenanceStore::new(&config.data_dir)
@@ -386,28 +320,12 @@ explicitly allow remote shared-key auth."
     let project_auth = Arc::new(auth::ProjectAuthState::from_env().map_err(std::io::Error::other)?);
     let mut runtime_info =
         tool_runtime::RuntimeInfo::from_config_with_quic_config(&config, &quic_cfg);
-    runtime_info.tunnels = tunnels.status();
     runtime_info.mcp_tool_exposure = mcp_tool_exposure;
     let runtime_info = Arc::new(runtime_info);
-    let runtime_state_dir = config.runtime_state_dir();
     let mut tool_runtime_builder =
         tool_runtime::ToolRuntime::new(runner_registry.clone(), runtime_info.clone())
             .with_mcp_host_policy(mcp_host_policy)
-            .with_model_workflow_policy(model_workflow_policy)
-            .with_project_quality_policies(project_quality_policies)
-            .with_window_activity_database(db.clone())
-            .with_memory_database(db.clone())
-            .with_project_reference_database(db.clone())
-            .with_communication_database(db.clone())
-            .with_job_terminal_attention(db.clone(), job_terminal_continuations)
-            .with_session_database(config.db_path(), &config.session_ledger_path())?
-            .with_persistent_coding_agent_observation_state(&runtime_state_dir)
-            .map_err(std::io::Error::other)?;
-    #[cfg(feature = "workspace-checkpoints")]
-    {
-        tool_runtime_builder =
-            tool_runtime_builder.with_checkpoint_state_dir(runtime_state_dir.clone());
-    }
+            .with_project_reference_database(db.clone());
     if let Some(activity_store) = db::WorkspaceActivityStore::from_env(db.clone()) {
         tool_runtime_builder =
             tool_runtime_builder.with_activity_recorder(Arc::new(activity_store));
@@ -465,25 +383,8 @@ explicitly allow remote shared-key auth."
         }
     }
 
-    let cloudflare_owner = cloudflare_ingress::CloudflareOwner::from_env(
-        config.clone(),
-        db.clone(),
-        runner_registry.clone(),
-        tool_runtime.clone(),
-        authorize_session_store.clone(),
-        shutdown_coordinator.clone(),
-    )
-    .await?;
-    let cloudflare_control = cloudflare_owner.as_ref().map(|owner| owner.control());
-    tunnels.attach_cloudflare(cloudflare_owner);
-
     let authed_api_router = Router::new()
         .hoop(AuthMiddleware)
-        .push(
-            Router::with_path(route_metadata::api_path(RouteId::CloudflareControl))
-                .post(cloudflare_ingress::cloudflare_control_handler),
-        )
-        .push(runtime_console_http::routes())
         .push(admin_http::routes())
         .push(
             Router::with_path(route_metadata::api_path(RouteId::ToolsList))
@@ -504,43 +405,6 @@ explicitly allow remote shared-key auth."
         .push(
             Router::with_path(route_metadata::api_path(RouteId::RuntimeUpgradeMaintenance))
                 .post(upgrade_http::maintenance),
-        )
-        // Phase 2e-3: first-party OAuth client management API. Behind
-        // AuthMiddleware; route policy is FirstPartyOnly so OAuth2 access
-        // tokens are rejected even with account:manage.
-        .push(
-            Router::with_path(route_metadata::api_path(RouteId::OAuthClientsCreate))
-                .post(oauth_http::oauth_clients_create),
-        )
-        .push(
-            Router::with_path(route_metadata::api_path(RouteId::OAuthClientsList))
-                .post(oauth_http::oauth_clients_list),
-        )
-        .push(
-            Router::with_path(route_metadata::api_path(RouteId::OAuthClientsUpdateScopes))
-                .post(oauth_http::oauth_clients_update_scopes),
-        )
-        .push(
-            Router::with_path(route_metadata::api_path(
-                RouteId::OAuthClientsAddRedirectUri,
-            ))
-            .post(oauth_http::oauth_clients_add_redirect_uri),
-        )
-        .push(
-            Router::with_path(route_metadata::api_path(
-                RouteId::OAuthClientsRemoveRedirectUri,
-            ))
-            .post(oauth_http::oauth_clients_remove_redirect_uri),
-        )
-        .push(
-            Router::with_path(route_metadata::api_path(RouteId::OAuthClientsRevoke))
-                .post(oauth_http::oauth_clients_revoke),
-        )
-        .push(
-            Router::with_path(route_metadata::api_path(
-                RouteId::OAuthSharedKeyClientProvision,
-            ))
-            .post(oauth_http::oauth_shared_key_client_provision),
         )
         // Phase 2 multi-user auth: user + personal API token management.
         // REST-only admin/self-management surface; intentionally NOT
@@ -630,42 +494,6 @@ explicitly allow remote shared-key auth."
 
     let health_router = Router::with_path(route_metadata::root_path(RouteId::Healthz)).get(healthz);
 
-    let runtime_root = RouteId::RuntimeWebRoot;
-    let runtime_console_router = Router::with_path(route_metadata::root_path(runtime_root))
-        .get(console_web::runtime_html)
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                runtime_root,
-                RouteId::RuntimeWebAppJs,
-            ))
-            .get(console_web::runtime_app_js),
-        )
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                runtime_root,
-                RouteId::RuntimeWebStylesCss,
-            ))
-            .get(console_web::runtime_styles_css),
-        );
-
-    let admin_root = RouteId::AdminWebRoot;
-    let admin_router = Router::with_path(route_metadata::root_path(admin_root))
-        .get(console_web::admin_html)
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                admin_root,
-                RouteId::AdminWebAppJs,
-            ))
-            .get(console_web::admin_app_js),
-        )
-        .push(
-            Router::with_path(route_metadata::direct_child_path(
-                admin_root,
-                RouteId::AdminWebStylesCss,
-            ))
-            .get(console_web::admin_styles_css),
-        );
-
     let mut router = Router::new()
         .hoop(server_shutdown::DrainAdmission::new(
             shutdown_coordinator.clone(),
@@ -682,73 +510,12 @@ explicitly allow remote shared-key auth."
         ))
         .hoop(affix_state::inject(config.clone()))
         .hoop(affix_state::inject(db.clone()))
-        .hoop(affix_state::inject(authorize_session_store.clone()))
         .hoop(affix_state::inject(runner_registry.clone()))
         .hoop(affix_state::inject(tool_runtime.clone()))
-        .hoop(affix_state::inject(cloudflare_control))
         .hoop(affix_state::inject(project_auth.clone()))
-        .hoop(affix_state::inject(console_asset_source))
         .hoop(cors.into_handler())
         .push(api_router)
         .push(health_router)
-        .push(runtime_console_router)
-        .push(admin_router)
-        // Public OAuth endpoints enforce their own registration and client authentication policies.
-        .push(
-            Router::with_path(route_metadata::root_path(RouteId::OAuthRegister))
-                .post(oauth_http::oauth_register),
-        )
-        .push(
-            Router::with_path(route_metadata::root_path(RouteId::OAuthToken))
-                .post(oauth_http::oauth_token),
-        )
-        .push(
-            Router::with_path(route_metadata::root_path(RouteId::OAuthRevoke))
-                .post(oauth_http::oauth_revoke),
-        )
-        // /oauth/authorize is NOT behind AuthMiddleware: the handler accepts
-        // either a first-party Bearer token (Bootstrap / PAT, backward
-        // compatible direct code issuance) or a short-lived authorize
-        // session cookie set by the login form. login/consent do their own
-        // token/session validation.
-        .push(
-            Router::new()
-                .push(
-                    Router::with_path(route_metadata::root_path(RouteId::OAuthAuthorize))
-                        .hoop(public_ingress_auth::ClientIngressGate::ClientId)
-                        .get(oauth_http::oauth_authorize),
-                )
-                .push(
-                    Router::with_path(route_metadata::root_path(RouteId::OAuthAuthorizeLogin))
-                        .hoop(public_ingress_auth::ClientIngressGate::LoginReturnTo)
-                        .post(oauth_http::oauth_authorize_login),
-                )
-                .push(
-                    Router::with_path(route_metadata::root_path(RouteId::OAuthAuthorizeConsent))
-                        .hoop(public_ingress_auth::ClientIngressGate::ClientId)
-                        .post(oauth_http::oauth_authorize_consent),
-                )
-                .push(
-                    Router::with_path(route_metadata::root_path(RouteId::OAuthAuthorizeBridge))
-                        .post(oauth_http::oauth_authorize_bridge),
-                )
-                .push(
-                    Router::with_path(route_metadata::root_path(RouteId::OAuthAuthorizeProject))
-                        .post(oauth_http::oauth_authorize_project),
-                ),
-        )
-        .push(
-            Router::with_path(route_metadata::root_path(
-                RouteId::WellKnownProtectedResource,
-            ))
-            .get(oauth_http::oauth_metadata),
-        )
-        .push(
-            Router::with_path(route_metadata::root_path(
-                RouteId::WellKnownAuthorizationServer,
-            ))
-            .get(oauth_http::oauth_authorization_server_metadata),
-        )
         .push(
             Router::with_path(route_metadata::shared_root_path(
                 RouteId::McpGet,
@@ -795,7 +562,6 @@ explicitly allow remote shared-key auth."
     );
     tracing::info!("Health: {}/healthz", base);
 
-    tracing::info!("Runtime console: {}/runtime", base);
     tracing::info!("Runtime status: {}/api/runtime/status", base);
     tracing::info!("Runner WebSocket: {}/api/agents/ws", base);
     tracing::info!("Runner polling (fallback): {}/api/shell/agent/poll", base);
@@ -860,16 +626,6 @@ explicitly allow remote shared-key auth."
     if let Some(log) = service_log.as_ref() {
         log.ready().map_err(std::io::Error::other)?;
     }
-    #[cfg(windows)]
-    if let Some(log) = webcodex_environment::service::ServiceLog::from_managed_env()
-        .map_err(std::io::Error::other)?
-    {
-        log.record(
-            webcodex_environment::service::Component::Server,
-            webcodex_environment::service::ServiceLogEvent::Ready,
-        )
-        .map_err(std::io::Error::other)?;
-    }
     server_shutdown::serve_until_termination(
         Server::new(acceptor),
         router,
@@ -877,7 +633,6 @@ explicitly allow remote shared-key auth."
         std::time::Duration::from_secs(SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_SECS),
         stop_on_stdin_eof,
         service_stop,
-        tunnels,
     )
     .await?;
     #[cfg(target_os = "macos")]
@@ -1012,7 +767,6 @@ mod tests {
             data_dir: PathBuf::from("./data"),
             token: Some("secret123".to_string()),
             max_text_size: 2 * 1024 * 1024,
-            oauth2: crate::OAuth2Config::default(),
         };
         assert!(config.is_auth_enabled());
         assert!(config.validate_token("secret123"));
@@ -1027,7 +781,6 @@ mod tests {
             data_dir: PathBuf::from("./data"),
             token: None,
             max_text_size: 2 * 1024 * 1024,
-            oauth2: crate::OAuth2Config::default(),
         };
         assert!(!config.is_auth_enabled());
         // When no token is set, validation always returns false

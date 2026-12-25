@@ -35,7 +35,7 @@ fn assert_outcome_unknown(result: &ToolResult) {
     assert!(!error.contains("No files were modified"), "{error}");
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("write_project_file");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(result).unwrap(),
         &schema,
     )
@@ -141,7 +141,7 @@ async fn write_project_file_translates_read_revision_to_wire_sha_and_sanitizes_s
     assert!(!error.contains("read revision"));
 
     let schema = crate::tool_runtime::registry::output_schema_for_tool("write_project_file");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &serde_json::to_value(&result).unwrap(),
         &schema,
     )

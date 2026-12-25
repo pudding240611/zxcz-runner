@@ -1,8 +1,6 @@
 use super::*;
 #[cfg(unix)]
 use crate::webcodex_runner::file_access::open_regular_file_unix;
-#[cfg(windows)]
-use crate::webcodex_runner::file_access::open_regular_file_windows;
 use crate::webcodex_runner::file_access::unsupported_regular_file_open;
 use std::path::Path;
 
@@ -95,79 +93,6 @@ fn instruction_open_supports_search_only_parent_directories() {
     assert_eq!(content, "search-only guidance");
 }
 
-#[cfg(windows)]
-#[test]
-fn instruction_secure_open_reads_ordinary_windows_file() {
-    use std::io::Read as _;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("AGENTS.md");
-    std::fs::write(&path, "ordinary guidance").unwrap();
-    let mut file = open_regular_file_windows(&path, || {})
-        .unwrap_or_else(|error| panic!("ordinary Windows instruction open failed: {error:?}"));
-    let mut content = String::new();
-    file.read_to_string(&mut content).unwrap();
-    assert_eq!(content, "ordinary guidance");
-}
-
-#[cfg(windows)]
-#[test]
-fn instruction_snapshot_reads_unicode_crlf_and_canonical_windows_paths() {
-    let tmp = tempfile::tempdir().unwrap();
-    let directory = tmp.path().join("规则 with spaces");
-    std::fs::create_dir(&directory).unwrap();
-    let path = directory.join("AGENTS.md");
-    std::fs::write(&path, "# 全局规则\r\n保留用户修改。\r\n").unwrap();
-    let plain = observe(&path);
-    let canonical = observe(&path.canonicalize().unwrap());
-    assert!(plain.scan_complete && canonical.scan_complete);
-    assert_eq!(plain.files[0].content, "# 全局规则\n保留用户修改。");
-    assert_eq!(plain.files[0].fingerprint, canonical.files[0].fingerprint);
-    assert_eq!(plain.files[0].path, "runner/0/AGENTS.md");
-}
-
-#[cfg(windows)]
-#[test]
-fn instruction_snapshot_rejects_parent_junction_redirection() {
-    use std::process::{Command, Stdio};
-    let tmp = tempfile::tempdir().unwrap();
-    let target = tmp.path().join("unconfigured");
-    let junction = tmp.path().join("configured-directory");
-    std::fs::create_dir(&target).unwrap();
-    std::fs::write(
-        target.join("AGENTS.md"),
-        "unconfigured target must stay private",
-    )
-    .unwrap();
-    let created = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command",
-            "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:WC_JUNCTION_PATH -Target $env:WC_JUNCTION_TARGET | Out-Null"])
-        .env("WC_JUNCTION_PATH", &junction)
-        .env("WC_JUNCTION_TARGET", &target)
-        .stdin(Stdio::null())
-        .output()
-        .expect("create isolated junction fixture");
-    assert!(created.status.success(), "junction fixture creation failed");
-    let result = observe(&junction.join("AGENTS.md"));
-    std::fs::remove_file(target.join("AGENTS.md")).unwrap();
-    let missing_leaf = observe(&junction.join("AGENTS.md"));
-    assert!(!missing_leaf.scan_complete);
-    assert!(missing_leaf.files.is_empty());
-    std::fs::remove_dir(&target).unwrap();
-    let dangling_parent = observe(&junction.join("AGENTS.md"));
-    assert!(!dangling_parent.scan_complete);
-    assert!(dangling_parent.files.is_empty());
-    std::fs::remove_dir(&junction).unwrap();
-    assert!(
-        !result.scan_complete,
-        "a parent reparse point must not widen instruction authority"
-    );
-    assert!(
-        result.files.is_empty(),
-        "unconfigured target content must not be returned"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn instruction_snapshot_rejects_parent_symlink_redirection() {
@@ -247,45 +172,6 @@ fn missing_leaf_during_parent_swap_is_not_confirmed_removal() {
     let error = open_regular_file_unix(&path, || {
         std::fs::rename(&configured, &moved).unwrap();
         std::os::unix::fs::symlink(&outside, &configured).unwrap();
-    })
-    .unwrap_err();
-
-    assert_ne!(error.kind(), io::ErrorKind::NotFound);
-}
-
-#[cfg(windows)]
-#[test]
-fn instruction_open_rejects_parent_replacement_after_parent_open() {
-    let tmp = tempfile::tempdir().unwrap();
-    let configured = tmp.path().join("configured");
-    let moved = tmp.path().join("configured-before-swap");
-    std::fs::create_dir(&configured).unwrap();
-    let path = configured.join("AGENTS.md");
-    std::fs::write(&path, "configured guidance").unwrap();
-
-    let error = open_regular_file_windows(&path, || {
-        std::fs::rename(&configured, &moved).unwrap();
-        std::fs::create_dir(&configured).unwrap();
-        std::fs::write(configured.join("AGENTS.md"), "replacement guidance").unwrap();
-    })
-    .unwrap_err();
-
-    assert_ne!(error.kind(), io::ErrorKind::NotFound);
-}
-
-#[cfg(windows)]
-#[test]
-fn missing_leaf_during_parent_swap_is_not_confirmed_removal_on_windows() {
-    let tmp = tempfile::tempdir().unwrap();
-    let configured = tmp.path().join("configured");
-    let moved = tmp.path().join("configured-before-swap");
-    std::fs::create_dir(&configured).unwrap();
-    let path = configured.join("AGENTS.md");
-
-    let error = open_regular_file_windows(&path, || {
-        std::fs::rename(&configured, &moved).unwrap();
-        std::fs::create_dir(&configured).unwrap();
-        std::fs::write(configured.join("AGENTS.md"), "replacement guidance").unwrap();
     })
     .unwrap_err();
 

@@ -1,6 +1,6 @@
-//! Login-session Computer helper autostart, separate from the SCM/launchd
+//! Login-session Computer helper autostart, separate from the launchd
 //! Runner service. The helper receives only a protected rendezvous directory.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use crate::process::CommandOutputExt;
 use crate::service::{
     Component, Ownership, ServiceAccount, ServiceError, ServiceErrorCode, ServiceSpec,
@@ -10,14 +10,12 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct HelperPlan {
     id: String,
     marker: String,
     program: PathBuf,
     session_dir: PathBuf,
-    #[cfg(windows)]
-    account_name: String,
     account_identity: String,
     #[cfg(target_os = "macos")]
     home: Option<PathBuf>,
@@ -52,15 +50,7 @@ fn plan(spec: &ServiceSpec, session_dir: &Path) -> Result<HelperPlan, ServiceErr
             "Computer helper account or owner identity is missing",
         ));
     }
-    let expected_args = if cfg!(windows) {
-        vec![
-            "--windows-service".to_string(),
-            spec.id.clone(),
-            "--config".to_string(),
-        ]
-    } else {
-        vec!["--config".to_string()]
-    };
+    let expected_args = vec!["--config".to_string()];
     if spec.args.len() != expected_args.len() + 3
         || spec.args[..expected_args.len()] != expected_args
         || spec.args[expected_args.len()].is_empty()
@@ -91,15 +81,13 @@ fn plan(spec: &ServiceSpec, session_dir: &Path) -> Result<HelperPlan, ServiceErr
         marker: format!("webcodex-computer-helper:v1:{}", &suffix[..32]),
         program: spec.program.clone(),
         session_dir: session_dir.to_path_buf(),
-        #[cfg(windows)]
-        account_name: name.clone(),
         account_identity: expected_identity.clone(),
         #[cfg(target_os = "macos")]
         home: home.clone(),
     })
 }
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn status(plan: &HelperPlan, ownership: Ownership) -> ServiceStatus {
     ServiceStatus {
         id: plan.id.clone(),
@@ -115,7 +103,7 @@ fn status(plan: &HelperPlan, ownership: Ownership) -> ServiceStatus {
     }
 }
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn xml(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -152,476 +140,6 @@ pub fn remove_session_helper(
 ) -> Result<ServiceStatus, ServiceError> {
     let plan = plan(spec, session_dir)?;
     platform::remove(&plan)
-}
-
-#[cfg(any(windows, test))]
-use quick_xml::{events::Event, Reader};
-
-#[cfg(any(windows, test))]
-fn quote_arg(value: &str) -> String {
-    let mut out = String::from("\"");
-    let mut slashes = 0;
-    for ch in value.chars() {
-        match ch {
-            '\\' => slashes += 1,
-            '"' => {
-                out.push_str(&"\\".repeat(slashes * 2 + 1));
-                out.push('"');
-                slashes = 0;
-            }
-            _ => {
-                out.push_str(&"\\".repeat(slashes));
-                slashes = 0;
-                out.push(ch);
-            }
-        }
-    }
-    out.push_str(&"\\".repeat(slashes * 2));
-    out.push('"');
-    out
-}
-#[cfg(any(windows, test))]
-fn arguments(plan: &HelperPlan) -> String {
-    format!(
-        "--computer-session-helper --session-state-dir {}",
-        quote_arg(plan.session_dir.to_str().unwrap_or(""))
-    )
-}
-#[cfg(any(windows, test))]
-fn render_task(plan: &HelperPlan) -> Result<String, ServiceError> {
-    let command = plan.program.to_str().ok_or_else(|| {
-        ServiceError::new(
-            ServiceErrorCode::InvalidSpec,
-            "Computer helper program path is not UTF-8",
-        )
-    })?;
-    let dir = plan.session_dir.to_str().ok_or_else(|| {
-        ServiceError::new(
-            ServiceErrorCode::InvalidSpec,
-            "Computer session path is not UTF-8",
-        )
-    })?;
-    if dir.is_empty() {
-        return Err(ServiceError::new(
-            ServiceErrorCode::InvalidSpec,
-            "Computer session path is empty",
-        ));
-    }
-    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo><Description>{}</Description></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger></Triggers><Principals><Principal id=\"Owner\"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Enabled>true</Enabled></Settings><Actions Context=\"Owner\"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions></Task>", xml(&plan.marker), xml(&plan.account_identity), xml(&plan.account_identity), xml(command), xml(&arguments(plan))))
-}
-#[cfg(any(windows, test))]
-fn task_fields(
-    source: &str,
-) -> Result<std::collections::BTreeMap<String, Vec<String>>, ServiceError> {
-    let mut reader = Reader::from_str(source);
-    let mut fields = std::collections::BTreeMap::<String, Vec<String>>::new();
-    let mut current = None;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(tag)) => {
-                let name = String::from_utf8_lossy(tag.local_name().as_ref()).into_owned();
-                fields.entry(name.clone()).or_default().push(String::new());
-                current = Some(name);
-            }
-            Ok(Event::Empty(tag)) => {
-                let name = String::from_utf8_lossy(tag.local_name().as_ref()).into_owned();
-                fields.entry(name).or_default().push(String::new());
-            }
-            Ok(Event::Text(value)) => {
-                if let Some(name) = &current {
-                    let text = value.decode().map_err(|_| {
-                        ServiceError::new(
-                            ServiceErrorCode::OwnershipUnknown,
-                            "Computer task XML is invalid",
-                        )
-                    })?;
-                    fields
-                        .get_mut(name)
-                        .unwrap()
-                        .last_mut()
-                        .unwrap()
-                        .push_str(&text);
-                }
-            }
-            Ok(Event::GeneralRef(reference)) => {
-                if let Some(name) = &current {
-                    let value = reference.decode().map_err(|_| {
-                        ServiceError::new(
-                            ServiceErrorCode::OwnershipUnknown,
-                            "Computer task XML entity is invalid",
-                        )
-                    })?;
-                    let ch = match value.as_ref() {
-                        "amp" => '&',
-                        "lt" => '<',
-                        "gt" => '>',
-                        "quot" => '"',
-                        "apos" => '\'',
-                        _ => reference
-                            .resolve_char_ref()
-                            .map_err(|_| {
-                                ServiceError::new(
-                                    ServiceErrorCode::OwnershipUnknown,
-                                    "Computer task XML entity is invalid",
-                                )
-                            })?
-                            .ok_or_else(|| {
-                                ServiceError::new(
-                                    ServiceErrorCode::OwnershipUnknown,
-                                    "Computer task XML entity is unknown",
-                                )
-                            })?,
-                    };
-                    fields.get_mut(name).unwrap().last_mut().unwrap().push(ch);
-                }
-            }
-            Ok(Event::End(_)) => current = None,
-            Ok(Event::Eof) => break,
-            Err(_) => {
-                return Err(ServiceError::new(
-                    ServiceErrorCode::OwnershipUnknown,
-                    "Computer task XML is invalid",
-                ))
-            }
-            _ => {}
-        }
-    }
-    Ok(fields)
-}
-#[cfg(any(windows, test))]
-fn same_task_owner(value: &str, expected_sid: &str) -> bool {
-    if value.eq_ignore_ascii_case(expected_sid) {
-        return true;
-    }
-    #[cfg(windows)]
-    if !value.is_empty() && !value.starts_with("S-1-") {
-        return platform::resolved_sid(value)
-            .is_ok_and(|sid| sid.eq_ignore_ascii_case(expected_sid));
-    }
-    false
-}
-
-#[cfg(any(windows, test))]
-fn owned_task(plan: &HelperPlan, source: &str) -> bool {
-    let Ok(fields) = task_fields(source) else {
-        return false;
-    };
-    let only = |name: &str, expected: &str| {
-        fields
-            .get(name)
-            .is_some_and(|values| values.len() == 1 && values[0] == expected)
-    };
-    only("Description", &plan.marker)
-        && fields.get("UserId").is_some_and(|values| {
-            values.len() == 2
-                && values
-                    .iter()
-                    .all(|value| same_task_owner(value, &plan.account_identity))
-        })
-        && only("LogonType", "InteractiveToken")
-        // Task Scheduler omits its default lowest-privilege RunLevel on export.
-        // Explicit empty, duplicate, elevated and unknown values remain rejected.
-        && (!fields.contains_key("RunLevel") || only("RunLevel", "LeastPrivilege"))
-        && only("Command", plan.program.to_str().unwrap_or(""))
-        && only("Arguments", &arguments(plan))
-}
-
-#[cfg(windows)]
-mod platform {
-    use super::*;
-    use std::ffi::c_void;
-    use std::os::windows::fs::MetadataExt;
-    use std::process::Command;
-    use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-
-    fn wide(value: &str) -> Vec<u16> {
-        value.encode_utf16().chain(Some(0)).collect()
-    }
-    pub(super) fn resolved_sid(name: &str) -> Result<String, ServiceError> {
-        let name = wide(name);
-        let mut sid_size = 0;
-        let mut domain_size = 0;
-        let mut kind: SID_NAME_USE = 0;
-        unsafe {
-            LookupAccountNameW(
-                std::ptr::null(),
-                name.as_ptr(),
-                std::ptr::null_mut(),
-                &mut sid_size,
-                std::ptr::null_mut(),
-                &mut domain_size,
-                &mut kind,
-            );
-        }
-        if sid_size == 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
-            return Err(ServiceError::new(
-                ServiceErrorCode::MissingPrerequisite,
-                "Computer helper account SID is unavailable",
-            ));
-        }
-        let mut sid = vec![0_u64; sid_size.div_ceil(8) as usize];
-        let mut domain = vec![0_u16; domain_size as usize];
-        if unsafe {
-            LookupAccountNameW(
-                std::ptr::null(),
-                name.as_ptr(),
-                sid.as_mut_ptr().cast::<c_void>(),
-                &mut sid_size,
-                domain.as_mut_ptr(),
-                &mut domain_size,
-                &mut kind,
-            )
-        } == 0
-        {
-            return Err(ServiceError::new(
-                ServiceErrorCode::MissingPrerequisite,
-                "Computer helper account SID is unavailable",
-            ));
-        }
-        let mut string = std::ptr::null_mut();
-        if unsafe { ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &mut string) } == 0 {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OperationFailed,
-                "Computer helper SID conversion failed",
-            ));
-        }
-        let length = unsafe { (0..).find(|&i| *string.add(i) == 0).unwrap_or(0) };
-        let value = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(string, length) });
-        unsafe {
-            LocalFree(string.cast());
-        }
-        Ok(value)
-    }
-
-    fn validate(plan: &HelperPlan) -> Result<(), ServiceError> {
-        if !plan.account_identity.starts_with("S-1-")
-            || !resolved_sid(&plan.account_name)?.eq_ignore_ascii_case(&plan.account_identity)
-        {
-            return Err(ServiceError::new(
-                ServiceErrorCode::PermissionDenied,
-                "Computer helper account no longer matches selected SID",
-            ));
-        }
-        let meta = std::fs::symlink_metadata(&plan.session_dir).map_err(|_| {
-            ServiceError::new(
-                ServiceErrorCode::MissingPrerequisite,
-                "Computer session directory disappeared",
-            )
-        })?;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(ServiceError::new(
-                ServiceErrorCode::InvalidSpec,
-                "Computer session directory is a reparse point",
-            ));
-        }
-        Ok(())
-    }
-
-    fn schtasks(args: &[&str]) -> Result<std::process::Output, ServiceError> {
-        Command::new("schtasks.exe")
-            .args(args)
-            .bounded_output()
-            .map_err(|_| {
-                ServiceError::new(
-                    ServiceErrorCode::OperationFailed,
-                    "Task Scheduler command is unavailable",
-                )
-            })
-    }
-    fn decode_xml(bytes: &[u8]) -> Result<String, ServiceError> {
-        if bytes.starts_with(&[0xff, 0xfe]) {
-            if bytes.len() % 2 != 0 {
-                return Err(ServiceError::new(
-                    ServiceErrorCode::OwnershipUnknown,
-                    "Task Scheduler XML is invalid",
-                ));
-            }
-            let units = bytes[2..]
-                .chunks_exact(2)
-                .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-                .collect::<Vec<_>>();
-            return String::from_utf16(&units).map_err(|_| {
-                ServiceError::new(
-                    ServiceErrorCode::OwnershipUnknown,
-                    "Task Scheduler XML is invalid",
-                )
-            });
-        }
-        if bytes.starts_with(&[0xfe, 0xff]) {
-            if bytes.len() % 2 != 0 {
-                return Err(ServiceError::new(
-                    ServiceErrorCode::OwnershipUnknown,
-                    "Task Scheduler XML is invalid",
-                ));
-            }
-            let units = bytes[2..]
-                .chunks_exact(2)
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-                .collect::<Vec<_>>();
-            return String::from_utf16(&units).map_err(|_| {
-                ServiceError::new(
-                    ServiceErrorCode::OwnershipUnknown,
-                    "Task Scheduler XML is invalid",
-                )
-            });
-        }
-        String::from_utf8(
-            bytes
-                .strip_prefix(&[0xef, 0xbb, 0xbf])
-                .unwrap_or(bytes)
-                .to_vec(),
-        )
-        .map_err(|_| {
-            ServiceError::new(
-                ServiceErrorCode::OwnershipUnknown,
-                "Task Scheduler XML is invalid",
-            )
-        })
-    }
-    fn query(plan: &HelperPlan) -> Result<Option<String>, ServiceError> {
-        let result = schtasks(&["/Query", "/TN", &plan.id, "/XML"])?;
-        if result.status.success() {
-            return decode_xml(&result.stdout).map(Some);
-        }
-        // schtasks uses the same generic exit code for an absent task and an
-        // inaccessible task. A successful enumeration proves absence; otherwise
-        // installation must not overwrite or adopt an unknown task.
-        let all = schtasks(&["/Query", "/FO", "CSV", "/NH"])?;
-        if !all.status.success() {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OwnershipUnknown,
-                "Cannot determine Computer helper task ownership",
-            ));
-        }
-        let all = String::from_utf8_lossy(&all.stdout);
-        let expected = format!("\\{}", plan.id);
-        if all
-            .lines()
-            .any(|line| line.trim_start().starts_with(&format!("\"{}\",", expected)))
-        {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OwnershipUnknown,
-                "Computer helper task exists but cannot be inspected",
-            ));
-        }
-        Ok(None)
-    }
-    pub(super) fn inspect(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
-        validate(plan)?;
-        match query(plan)? {
-            None => Ok(status(plan, Ownership::Absent)),
-            Some(source) if owned_task(plan, &source) => Ok(status(plan, Ownership::Owned)),
-            Some(_) => Ok(status(plan, Ownership::Foreign)),
-        }
-    }
-    pub(super) fn preflight(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
-        let current = inspect(plan)?;
-        if current.ownership == Ownership::Foreign {
-            return Err(ServiceError::new(
-                ServiceErrorCode::ForeignService,
-                "Computer helper task belongs to another owner",
-            ));
-        }
-        Ok(current)
-    }
-    pub(super) fn install(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
-        validate(plan)?;
-        if let Some(source) = query(plan)? {
-            if owned_task(plan, &source) {
-                return Ok(start_current_login(plan, status(plan, Ownership::Owned)));
-            }
-            return Err(ServiceError::new(
-                ServiceErrorCode::ForeignService,
-                "Computer helper task belongs to another owner",
-            ));
-        }
-        let xml = render_task(plan)?;
-        let path = plan.session_dir.join(format!(".{}-task.xml", plan.id));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|_| {
-                ServiceError::new(
-                    ServiceErrorCode::Busy,
-                    "Computer helper task staging file already exists",
-                )
-            })?;
-        use std::io::Write;
-        // schtasks accepts UTF-16 XML reliably even when paths contain Unicode.
-        let utf16: Vec<u8> = std::iter::once(0xFEFF_u16)
-            .chain(xml.encode_utf16())
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        let write = file.write_all(&utf16).and_then(|()| file.sync_all());
-        drop(file);
-        if write.is_err() {
-            let _ = std::fs::remove_file(&path);
-            return Err(ServiceError::new(
-                ServiceErrorCode::OperationFailed,
-                "Computer helper task XML could not be staged",
-            ));
-        }
-        let path_text = path.to_str().ok_or_else(|| {
-            ServiceError::new(
-                ServiceErrorCode::InvalidSpec,
-                "Computer helper task path is not UTF-8",
-            )
-        })?;
-        let result = schtasks(&["/Create", "/TN", &plan.id, "/XML", path_text]);
-        let _ = std::fs::remove_file(&path);
-        let result = result?;
-        if !result.status.success() {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OutcomeUnknown,
-                "Computer helper task creation failed; inspect before retrying",
-            ));
-        }
-        let confirmed = inspect(plan)?;
-        if confirmed.ownership != Ownership::Owned {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OutcomeUnknown,
-                "Computer helper task creation was not confirmed",
-            ));
-        }
-        Ok(start_current_login(plan, confirmed))
-    }
-    fn start_current_login(plan: &HelperPlan, mut installed: ServiceStatus) -> ServiceStatus {
-        // The task principal is the verified project-user SID with
-        // InteractiveToken. /Run works for an already signed-in owner without
-        // Desktop, while the helper/Runner handshake decides which unlocked
-        // OS session (if any) may offer Computer Use.
-        if schtasks(&["/Run", "/TN", &plan.id]).is_ok_and(|result| result.status.success()) {
-            installed.detail = Some("Start requested for the selected user's interactive task; Runner must verify the exact unlocked session".into());
-        } else {
-            installed.detail = Some("Current-session helper start was not confirmed; the selected user's login task remains installed".into());
-        }
-        installed
-    }
-    pub(super) fn remove(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
-        match preflight(plan)? {
-            current if current.ownership == Ownership::Absent => return Ok(current),
-            _ => {}
-        }
-        let result = schtasks(&["/Delete", "/TN", &plan.id, "/F"])?;
-        if !result.status.success() {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OutcomeUnknown,
-                "Computer helper task removal failed",
-            ));
-        }
-        let remaining = inspect(plan)?;
-        if remaining.ownership != Ownership::Absent {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OutcomeUnknown,
-                "Computer helper task remains after removal",
-            ));
-        }
-        Ok(remaining)
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -941,13 +459,13 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
     fn unsupported() -> ServiceError {
         ServiceError::new(
             ServiceErrorCode::Unsupported,
-            "Computer session helper autostart requires Windows or macOS",
+            "Computer session helper autostart requires macOS",
         )
     }
     pub(super) fn preflight(_: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
@@ -968,34 +486,19 @@ mod platform {
 mod tests {
     use super::*;
     pub(super) fn spec(dir: &Path) -> ServiceSpec {
-        let program = dir.join(if cfg!(windows) {
-            "webcodex-runner.exe"
-        } else {
-            "webcodex-runner"
-        });
+        let program = dir.join("webcodex-runner");
         let config = dir.join("runner.toml").to_string_lossy().into_owned();
         ServiceSpec {
             scope: crate::service::ServiceScope::System,
             id: "WebCodexRunner-test".into(),
             component: Component::Runner,
             program,
-            args: if cfg!(windows) {
-                vec![
-                    "--windows-service".into(),
-                    "WebCodexRunner-test".into(),
-                    "--config".into(),
-                    config.clone(),
-                    "--computer-session-dir".into(),
-                    dir.to_string_lossy().into_owned(),
-                ]
-            } else {
-                vec![
-                    "--config".into(),
-                    config,
-                    "--computer-session-dir".into(),
-                    dir.to_string_lossy().into_owned(),
-                ]
-            },
+            args: vec![
+                "--config".into(),
+                config,
+                "--computer-session-dir".into(),
+                dir.to_string_lossy().into_owned(),
+            ],
             working_directory: dir.to_path_buf(),
             account: ServiceAccount::SystemUser {
                 name: "owner".into(),
@@ -1030,47 +533,4 @@ mod tests {
         assert_ne!(a.id, b.id);
         assert_ne!(a.marker, b.marker);
     }
-    #[test]
-    fn windows_task_contract_is_interactive_limited_and_owned_exactly() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut helper = plan(&spec(dir.path()), dir.path()).unwrap();
-        helper.account_identity = "S-1-5-21-100".into();
-        helper.program = PathBuf::from("C:/Program Files/WebCodex/runner.exe");
-        let xml = render_task(&helper).unwrap();
-        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
-        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
-        assert!(xml.contains("<LogonTrigger>"));
-        assert!(xml.contains("--computer-session-helper"));
-        assert!(!xml.contains("--config"));
-        assert!(!xml.contains("--token"));
-        assert!(owned_task(&helper, &xml), "{:?}", task_fields(&xml));
-        assert!(owned_task(
-            &helper,
-            &xml.replace("<RunLevel>LeastPrivilege</RunLevel>", "")
-        ));
-        for (from, to) in [
-            ("InteractiveToken", "Password"),
-            ("LeastPrivilege", "HighestAvailable"),
-            ("S-1-5-21-100", "S-1-5-21-101"),
-            ("--computer-session-helper", "--other-mode"),
-            ("<RunLevel>LeastPrivilege</RunLevel>", "<RunLevel/>"),
-            (
-                "<RunLevel>LeastPrivilege</RunLevel>",
-                "<RunLevel>unknown</RunLevel>",
-            ),
-            (
-                "<RunLevel>LeastPrivilege</RunLevel>",
-                "<RunLevel>LeastPrivilege</RunLevel><RunLevel>LeastPrivilege</RunLevel>",
-            ),
-        ] {
-            assert!(
-                !owned_task(&helper, &xml.replace(from, to)),
-                "accepted altered task: {from}"
-            );
-        }
-    }
 }
-
-#[cfg(all(test, windows))]
-#[path = "session_service/windows_tests.rs"]
-mod windows_tests;

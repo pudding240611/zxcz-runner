@@ -9,12 +9,10 @@ use crate::runner_protocol::{
 use crate::tool_runtime::dispatch::DispatchContext;
 use crate::tool_runtime::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
 fn process_call(project: String, session_id: Option<String>) -> ToolCall {
     ToolCall::RunProcess {
-        interactive: false,
         project,
         executable: "argv-helper".to_string(),
         args: vec![
@@ -28,6 +26,8 @@ fn process_call(project: String, session_id: Option<String>) -> ToolCall {
         sync_wait_secs: None,
         cwd: None,
         purpose: Some(ExecutionPurpose::Diagnostic),
+        client_request_id: None,
+        sent_after_seq: None,
     }
 }
 
@@ -37,7 +37,7 @@ fn structured_execution_calls(
     project: &str,
     timeout_secs: u64,
     sync_wait_secs: Option<u64>,
-) -> [(&'static str, ToolCall); 3] {
+) -> [(&'static str, ToolCall); 2] {
     let mut process = process_call(project.to_string(), None);
     if let ToolCall::RunProcess {
         timeout_secs: timeout,
@@ -48,18 +48,6 @@ fn structured_execution_calls(
         *timeout = Some(timeout_secs);
         *wait = sync_wait_secs;
     }
-    let script = ToolCall::RunScript {
-        project: project.to_string(),
-        language: crate::runner_protocol::ShellScriptLanguage::Sh,
-        script: "printf lifecycle".to_string(),
-        args: Vec::new(),
-        stdin: None,
-        session_id: None,
-        timeout_secs: Some(timeout_secs),
-        sync_wait_secs,
-        cwd: None,
-        purpose: Some(ExecutionPurpose::Diagnostic),
-    };
     let shell = ToolCall::RunShell {
         project: project.to_string(),
         command: "printf lifecycle".to_string(),
@@ -70,65 +58,46 @@ fn structured_execution_calls(
         cwd: None,
         purpose: Some(ExecutionPurpose::Diagnostic),
         shell: None,
+        client_request_id: None,
+        sent_after_seq: None,
     };
-    [("process", process), ("script", script), ("shell", shell)]
+    [("process", process), ("shell", shell)]
 }
 
-/// Exercise the four public execution entries against one in-memory Runner per
-/// policy case. The Runner request is Runtime-generated; no Server/process fixture
-/// is needed to observe admission budgets and the same-Job recovery contract.
 fn execution_timeout_calls(project: &str, timeout: Option<u64>) -> Vec<(&'static str, ToolCall)> {
     let mut calls = structured_execution_calls(project, timeout.unwrap_or(60), None)
         .into_iter()
         .collect::<Vec<_>>();
     for (_, call) in &mut calls {
         match call {
-            ToolCall::RunProcess { timeout_secs, .. }
-            | ToolCall::RunScript { timeout_secs, .. }
-            | ToolCall::RunShell { timeout_secs, .. } => *timeout_secs = timeout,
+            ToolCall::RunProcess { timeout_secs, .. } | ToolCall::RunShell { timeout_secs, .. } => {
+                *timeout_secs = timeout
+            }
             _ => unreachable!(),
         }
     }
-    calls.push((
-        "job",
-        ToolCall::RunJob {
-            project: project.to_string(),
-            command: "printf lifecycle".to_string(),
-            session_id: None,
-            timeout_secs: timeout.map(|seconds| seconds as i64),
-            cwd: None,
-            purpose: Some(ExecutionPurpose::Diagnostic),
-            shell: None,
-        },
-    ));
     calls
 }
 
 #[tokio::test]
 async fn execution_timeout_matrix_preserves_form_limits_and_runner_caps() {
     let temp = tempfile::tempdir().unwrap();
-    let cases: [(&str, Option<u64>, Option<u64>, [u64; 4], &str); 5] = [
-        (
-            "default",
-            None,
-            Some(999_999),
-            [60, 60, 60, 3_600],
-            "request",
-        ),
-        ("normal", Some(30), Some(999_999), [30; 4], "request"),
+    let cases: [(&str, Option<u64>, Option<u64>, [u64; 2], &str); 5] = [
+        ("default", None, Some(999_999), [60, 60], "request"),
+        ("normal", Some(30), Some(999_999), [30; 2], "request"),
         (
             "tool",
             Some(999_999),
             Some(999_999),
-            [604_800, 604_800, 3_600, 86_400],
+            [604_800, 3_600],
             "tool_limit",
         ),
-        ("runner", Some(99_999), Some(120), [120; 4], "runner_policy"),
+        ("runner", Some(99_999), Some(120), [120; 2], "runner_policy"),
         (
             "unknown",
             Some(7_200),
             None,
-            [7_200, 7_200, 3_600, 7_200],
+            [7_200, 3_600],
             "runner_policy_unknown",
         ),
     ];
@@ -215,7 +184,7 @@ async fn execution_timeout_matrix_preserves_form_limits_and_runner_caps() {
                     "tool limit"
                 }));
             }
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+            crate::test_support::validate_schema_instance_for_test(
                 &serde_json::to_value(&result).unwrap(),
                 &crate::tool_runtime::registry::output_schema_for_tool(tool_name),
             )
@@ -249,19 +218,7 @@ async fn execution_timeout_matrix_rejects_zero_before_dispatch() {
     )
     .await;
     let auth = auth_context(None, true);
-    let mut calls = execution_timeout_calls(&project, Some(0));
-    calls.push((
-        "negative_job",
-        ToolCall::RunJob {
-            project: project.clone(),
-            command: "printf lifecycle".to_string(),
-            session_id: None,
-            timeout_secs: Some(-1),
-            cwd: None,
-            purpose: None,
-            shell: None,
-        },
-    ));
+    let calls = execution_timeout_calls(&project, Some(0));
     for (entry, call) in calls {
         let result = runtime.dispatch_with_auth(call, Some(&auth)).await;
         assert!(!result.success, "{entry}: {result:?}");
@@ -383,7 +340,7 @@ async fn execution_timeout_matrix_observes_same_job_after_start_failure_timeout_
                     "{entry}/{status}: missing {evidence}: {text}"
                 );
             }
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+            crate::test_support::validate_schema_instance_for_test(
                 &serde_json::to_value(&observation).unwrap(),
                 &crate::tool_runtime::registry::output_schema_for_tool("observe_jobs"),
             )
@@ -394,46 +351,6 @@ async fn execution_timeout_matrix_observes_same_job_after_start_failure_timeout_
                 "{entry}/{status} redispatched"
             );
         }
-    }
-}
-
-#[tokio::test]
-async fn execution_timeout_matrix_admission_errors_remain_typed_without_connection_hints() {
-    let temp = tempfile::tempdir().unwrap();
-    for client in ["job-admission", "offline-permission-denied-job-admission"] {
-        let runtime = test_runtime();
-        let project = register_detached_process_job_agent_with_policy(
-            &runtime,
-            client,
-            temp.path(),
-            RunnerPolicySummary::default(),
-        )
-        .await;
-        let result = runtime
-            .dispatch_with_auth(
-                ToolCall::RunJob {
-                    project,
-                    command: " ".to_string(),
-                    session_id: None,
-                    timeout_secs: Some(30),
-                    cwd: None,
-                    purpose: None,
-                    shell: None,
-                },
-                Some(&auth_context(None, true)),
-            )
-            .await;
-        assert!(!result.success, "{result:?}");
-        assert_eq!(result.output["execution_state"], "not_started");
-        assert_eq!(result.output["command_started"], false);
-        assert_eq!(result.output["failure_kind"], "invalid_arguments");
-        assert!(result
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("correct the rejected execution arguments"));
-        assert!(!result.error.as_deref().unwrap().contains("connection"));
-        assert!(probe_patch_agent_request(&runtime, client).await.is_none());
     }
 }
 
@@ -503,33 +420,6 @@ async fn register_process_job_agent(
     crate::tool_runtime::runner_project_runtime_id(client_id, "demo")
 }
 
-async fn register_detached_process_job_agent(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    root: &std::path::Path,
-    detached_process_jobs: bool,
-) -> String {
-    let capabilities = RunnerCapabilities {
-        shell: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        structured_validation_argv: true,
-        structured_process_argv: true,
-        structured_execution_jobs: true,
-        detached_process_jobs,
-        ..Default::default()
-    };
-    register_agent_with_projects(
-        runtime,
-        client_id,
-        None,
-        capabilities,
-        vec![registered_project("demo", &root.to_string_lossy())],
-    )
-    .await;
-    crate::tool_runtime::runner_project_runtime_id(client_id, "demo")
-}
-
 async fn register_detached_process_job_agent_with_policy(
     runtime: &ToolRuntime,
     client_id: &str,
@@ -567,36 +457,6 @@ async fn register_detached_process_job_agent_with_optional_policy(
     )
     .await;
     crate::tool_runtime::runner_project_runtime_id(client_id, "demo")
-}
-
-fn detached_process_call_with(
-    project: String,
-    idempotency_key: &str,
-    executable: &str,
-    args: Vec<String>,
-    stdin: Option<String>,
-) -> ToolCall {
-    ToolCall::RunDetachedProcess {
-        project,
-        idempotency_key: idempotency_key.to_string(),
-        executable: executable.to_string(),
-        args,
-        stdin,
-        session_id: None,
-        timeout_secs: Some(30),
-        cwd: None,
-        purpose: Some(ExecutionPurpose::Operation),
-    }
-}
-
-fn detached_process_call(project: String) -> ToolCall {
-    detached_process_call_with(
-        project,
-        "detached-process-test-key",
-        "argv-helper",
-        vec!["detached".to_string()],
-        None,
-    )
 }
 
 async fn update_process_job(
@@ -682,9 +542,11 @@ async fn dispatch_typed_process_until_request(
     tokio::task::JoinHandle<ToolResult>,
     crate::runner_protocol::RunnerRequest,
 ) {
-    let (call, metadata) =
-        crate::tool_runtime::parse_tool_call_with_recorder_metadata("run_process", arguments)
-            .unwrap();
+    let expectation = crate::tool_runtime::process::RunProcessExpectation::from_arguments(
+        "run_process",
+        &arguments,
+    );
+    let call = ToolCall::from_tool_name("run_process", arguments).unwrap();
     let task = tokio::spawn({
         let runtime = runtime.clone();
         async move {
@@ -692,12 +554,8 @@ async fn dispatch_typed_process_until_request(
                 .dispatch_with_context(
                     call,
                     DispatchContext {
-                        recorder: metadata,
-                        ..DispatchContext::internal(
-                            Some(&auth),
-                            crate::tool_runtime::sessions::SessionTransport::Mcp,
-                            None,
-                        )
+                        expectation,
+                        ..DispatchContext::internal(Some(&auth), ToolTransport::Api, None)
                     },
                 )
                 .await
@@ -737,12 +595,8 @@ async fn model_argv_alias_executes_canonical_process_and_returns_success_hint() 
                 },
                 ToolCallContext {
                     transport: ToolTransport::Api,
-                    session_id: None,
                     auth: Some(&auth),
                     window: None,
-                    record_oauth_scope_denials: true,
-                    host_file_import_trust:
-                        crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
                 },
             )
             .await
@@ -854,7 +708,7 @@ async fn run_process_projects_explicit_expectation_truth_without_changing_execut
             "output": result.output.clone(),
             "error": result.error.clone(),
         });
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&instance, &schema)
+        crate::test_support::validate_schema_instance_for_test(&instance, &schema)
             .unwrap_or_else(|error| panic!("{label} immediate result schema mismatch: {error}"));
         if exit_code != 0 {
             assert_eq!(result.output["execution_state"], "completed", "{label}");
@@ -1077,519 +931,6 @@ async fn run_process_preserves_remote_windows_cwd_syntax_before_dispatch() {
 }
 
 #[tokio::test]
-async fn detached_process_requires_job_run_and_detach_scopes_before_any_admission() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let capabilities = RunnerCapabilities {
-        shell: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        structured_validation_argv: true,
-        structured_process_argv: true,
-        structured_execution_jobs: true,
-        detached_process_jobs: true,
-        ..Default::default()
-    };
-    register_agent_with_projects(
-        &runtime,
-        "detached-scope-gate",
-        Some("alice"),
-        capabilities,
-        vec![registered_project("demo", &temp.path().to_string_lossy())],
-    )
-    .await;
-    let project = crate::tool_runtime::runner_project_runtime_id("detached-scope-gate", "demo");
-
-    for (label, mut auth, key) in [
-        (
-            "job-run-only",
-            auth_context(Some("alice"), false),
-            "scope-run",
-        ),
-        (
-            "shared-key-default",
-            shared_key_auth_context("detached-scope"),
-            "scope-shared",
-        ),
-        ("open-default", open_auth_context(), "scope-open"),
-        (
-            "managed-oauth-default",
-            managed_oauth_auth_context("alice", None),
-            "scope-oauth-default",
-        ),
-    ] {
-        if label == "job-run-only" {
-            auth.scopes = vec![crate::auth::SCOPE_JOB_RUN.to_string()];
-        }
-        let outcome = runtime
-            .call_tool_with_context(
-                ToolCallRequest {
-                    tool_name: "run_detached_process".to_string(),
-                    arguments: json!({
-                        "project": project,
-                        "idempotency_key": key,
-                        "executable": "argv-helper",
-                        "args": ["detached"]
-                    }),
-                },
-                ToolCallContext {
-                    transport: ToolTransport::Api,
-                    session_id: None,
-                    auth: Some(&auth),
-                    window: None,
-                    record_oauth_scope_denials: true,
-                    host_file_import_trust:
-                        crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-                },
-            )
-            .await;
-        assert!(
-            !outcome.success,
-            "{label} unexpectedly admitted detached execution"
-        );
-        assert!(
-            outcome.error_status.is_some(),
-            "{label} should fail at scope gate"
-        );
-        assert!(runtime.runner_registry.list_jobs(Some(10)).await.is_empty());
-        assert!(probe_patch_agent_request(&runtime, "detached-scope-gate")
-            .await
-            .is_none());
-    }
-
-    let mut detach_only = auth_context(Some("alice"), false);
-    detach_only.scopes = vec![crate::auth::SCOPE_JOB_DETACH.to_string()];
-    let denied = runtime
-        .call_tool_with_context(
-            ToolCallRequest {
-                tool_name: "run_detached_process".to_string(),
-                arguments: json!({
-                    "project": project,
-                    "idempotency_key": "scope-detach-only",
-                    "executable": "argv-helper",
-                    "args": ["detached"]
-                }),
-            },
-            ToolCallContext {
-                transport: ToolTransport::Api,
-                session_id: None,
-                auth: Some(&detach_only),
-                window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-            },
-        )
-        .await;
-    assert!(!denied.success);
-    assert!(denied.error_status.is_some());
-    assert!(runtime.runner_registry.list_jobs(Some(10)).await.is_empty());
-    assert!(probe_patch_agent_request(&runtime, "detached-scope-gate")
-        .await
-        .is_none());
-
-    let mut both = auth_context(Some("alice"), false);
-    both.scopes = vec![
-        crate::auth::SCOPE_JOB_RUN.to_string(),
-        crate::auth::SCOPE_JOB_DETACH.to_string(),
-    ];
-    let admitted = runtime
-        .call_tool_with_context(
-            ToolCallRequest {
-                tool_name: "run_detached_process".to_string(),
-                arguments: json!({
-                    "project": project,
-                    "idempotency_key": "scope-both",
-                    "executable": "argv-helper",
-                    "args": ["detached"]
-                }),
-            },
-            ToolCallContext {
-                transport: ToolTransport::Api,
-                session_id: None,
-                auth: Some(&both),
-                window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-            },
-        )
-        .await;
-    assert!(
-        admitted.success,
-        "both scopes should reach admission: {admitted:?}"
-    );
-    let result = admitted.result.expect("admitted detached tool result");
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(runtime.runner_registry.list_jobs(Some(10)).await.len(), 1);
-    assert_eq!(
-        wait_for_patch_agent_request(&runtime, "detached-scope-gate")
-            .await
-            .kind,
-        "start_detached_process_job"
-    );
-    assert!(probe_patch_agent_request(&runtime, "detached-scope-gate")
-        .await
-        .is_none());
-}
-
-#[test]
-fn detached_process_audit_is_body_free_for_arbitrary_sentinel_and_digest() {
-    let sentinel = "wc-detached-private-sentinel-4d7a9e";
-    let digest = format!("{:x}", Sha256::digest(sentinel.as_bytes()));
-    let raw = json!({
-        "project": "agent:test:demo",
-        "idempotency_key": "privacy-key",
-        "executable": format!("/tmp/{sentinel}"),
-        "args": [format!("arg-{sentinel}")],
-        "stdin": format!("stdin-{sentinel}"),
-        "timeout_secs": 30,
-        "purpose": "operation"
-    });
-    let log = super::super::tool_audit::session_log_arguments_for_tool_request(
-        "run_detached_process",
-        &raw,
-    );
-    let retained =
-        super::super::sessions::session_input_summary_for_tool("run_detached_process", &raw);
-    let text = format!("{}\n{}", log, retained);
-    assert!(
-        !text.contains(sentinel),
-        "detached audit leaked raw body: {text}"
-    );
-    assert!(
-        !text.contains(&digest),
-        "detached audit leaked body digest: {text}"
-    );
-    assert!(
-        !text.contains("privacy-key"),
-        "detached audit leaked idempotency key: {text}"
-    );
-    assert_eq!(log["process_summary"], "detached process (1 args)");
-}
-
-#[tokio::test]
-async fn detached_process_idempotency_replays_same_intent_and_rejects_conflict() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project =
-        register_detached_process_job_agent(&runtime, "detached-idempotency", temp.path(), true)
-            .await;
-    let auth = auth_context(None, true);
-    let key = "same-public-initiation";
-    let first = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project.clone(),
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(first.success, "{:?}", first.error);
-    let job_id = observe_job_continuation_job_id(&first.output).to_string();
-    let request = wait_for_patch_agent_request(&runtime, "detached-idempotency").await;
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-
-    let replay = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project.clone(),
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(replay.success, "{:?}", replay.error);
-    assert_eq!(observe_job_continuation_job_id(&replay.output), job_id);
-    assert!(
-        probe_patch_agent_request(&runtime, "detached-idempotency")
-            .await
-            .is_none(),
-        "same-key same-intent replay must not redispatch"
-    );
-    assert_eq!(runtime.runner_registry.list_jobs(Some(10)).await.len(), 1);
-
-    // Same-key replay must not disguise already-terminal Job truth as a new
-    // pending handoff. The original execution is still never redispatched.
-    update_process_job(
-        &runtime,
-        "detached-idempotency",
-        &request,
-        "completed",
-        Some(ShellCommandExecutionState::Completed),
-        Some(0),
-        None,
-        None,
-        None,
-    )
-    .await;
-    let completed_replay = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project.clone(),
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(completed_replay.success, "{:?}", completed_replay.error);
-    assert_eq!(completed_replay.output["job_id"], job_id);
-    assert_eq!(completed_replay.output["status"], "completed");
-    assert_eq!(completed_replay.output["execution_state"], "completed");
-    assert_eq!(completed_replay.output["terminal"], true);
-    assert_eq!(completed_replay.output["command_started"], true);
-    assert_eq!(completed_replay.output["command_completed"], true);
-    assert!(
-        probe_patch_agent_request(&runtime, "detached-idempotency")
-            .await
-            .is_none(),
-        "terminal same-key replay must not redispatch"
-    );
-
-    let conflict = runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project,
-                key,
-                "argv-helper",
-                vec!["different-intent".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(!conflict.success);
-    assert_eq!(conflict.output["failure_kind"], "idempotency_conflict");
-    assert_eq!(conflict.output["execution_state"], "not_started");
-    assert!(
-        probe_patch_agent_request(&runtime, "detached-idempotency")
-            .await
-            .is_none(),
-        "conflicting key must fail before redispatch"
-    );
-    assert_eq!(runtime.runner_registry.list_jobs(Some(10)).await.len(), 1);
-}
-
-#[tokio::test]
-async fn detached_process_lost_initiation_after_server_restart_recovers_same_job_without_redispatch(
-) {
-    let temp = tempfile::tempdir().unwrap();
-    let first_runtime = test_runtime();
-    let project = register_detached_process_job_agent(
-        &first_runtime,
-        "detached-restart-recovery",
-        temp.path(),
-        true,
-    )
-    .await;
-    let auth = auth_context(None, true);
-    let key = "lost-response-restart-key";
-    let first = first_runtime
-        .dispatch_with_auth(
-            detached_process_call_with(
-                project,
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(first.success, "{:?}", first.error);
-    let job_id = observe_job_continuation_job_id(&first.output).to_string();
-    let request = wait_for_patch_agent_request(&first_runtime, "detached-restart-recovery").await;
-    let context = request
-        .job_context
-        .clone()
-        .expect("durable detached context");
-    assert_eq!(context.command_preview, "detached process (1 args)");
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-
-    let restarted = test_runtime();
-    let capabilities = RunnerCapabilities {
-        shell: true,
-        async_jobs: true,
-        async_shell_jobs: true,
-        structured_validation_argv: true,
-        structured_process_argv: true,
-        structured_execution_jobs: true,
-        detached_process_jobs: true,
-        job_state_reconciliation: true,
-        coding_agent_runs: false,
-        ..Default::default()
-    };
-    restarted
-        .runner_registry
-        .register(crate::runner_protocol::RunnerRegisterRequest {
-            job_inventory: Some(crate::runner_protocol::ShellJobInventory {
-                active_complete: true,
-                jobs: vec![crate::runner_protocol::ShellJobSnapshot {
-                    job_id: job_id.clone(),
-                    request_id: request.request_id.clone(),
-                    status: "running".to_string(),
-                    update_seq: 1,
-                    created_at: request.created_at,
-                    started_at: Some(request.created_at),
-                    ended_at: None,
-                    exit_code: None,
-                    duration_ms: None,
-                    error: None,
-                    command_execution_state: None,
-                    context,
-                    stdout: Default::default(),
-                    stderr: Default::default(),
-                    validation_progress: None,
-                    test_count_evidence: None,
-                    format_mutation: None,
-                    build_artifacts: None,
-                    activity: Some(ShellJobActivity {
-                        state: ShellJobActivityState::Working,
-                        phase: ShellJobActivityPhase::ProcessRunning,
-                        source: ShellJobActivitySource::RunnerExecution,
-                    }),
-                }],
-            }),
-            ..crate::test_support::runner_registration(
-                "detached-restart-recovery",
-                "inst",
-                capabilities,
-            )
-        })
-        .await
-        .unwrap();
-    crate::test_support::apply_project_inventory_snapshot(
-        &restarted.runner_registry,
-        "detached-restart-recovery",
-        "inst",
-        vec![registered_project("demo", &temp.path().to_string_lossy())],
-    )
-    .await;
-    let restarted_project =
-        crate::tool_runtime::runner_project_runtime_id("detached-restart-recovery", "demo");
-    let retry = restarted
-        .dispatch_with_auth(
-            detached_process_call_with(
-                restarted_project,
-                key,
-                "argv-helper",
-                vec!["detached".to_string()],
-                None,
-            ),
-            Some(&auth),
-        )
-        .await;
-    assert!(
-        !retry.success,
-        "restart replay must require observation, not redispatch"
-    );
-    assert_eq!(
-        retry.output["failure_kind"],
-        "idempotency_recovery_required"
-    );
-    assert_eq!(retry.output["job_id"], job_id);
-    assert_eq!(retry.output["redispatched"], false);
-    assert!(
-        probe_patch_agent_request(&restarted, "detached-restart-recovery")
-            .await
-            .is_none(),
-        "lost-response recovery must not enqueue a second payload"
-    );
-    let status = restarted
-        .query_job_status_for_auth(&job_id, Some(&auth))
-        .await
-        .unwrap();
-    assert_eq!(status.job.job_id, job_id);
-    assert_eq!(status.job.status, "running");
-}
-
-#[tokio::test]
-async fn detached_process_requires_explicit_runner_authority_before_admission() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project =
-        register_detached_process_job_agent(&runtime, "detached-no-authority", temp.path(), false)
-            .await;
-    let auth = auth_context(None, true);
-    let result = runtime
-        .dispatch_with_auth(detached_process_call(project), Some(&auth))
-        .await;
-    assert!(!result.success);
-    assert_eq!(result.output["execution_state"], "not_started");
-    assert_eq!(result.output["failure_kind"], "capability_unavailable");
-    assert!(probe_patch_agent_request(&runtime, "detached-no-authority")
-        .await
-        .is_none());
-}
-
-#[tokio::test]
-async fn detached_process_uses_existing_job_identity_and_typed_runner_request() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project =
-        register_detached_process_job_agent(&runtime, "detached-product-path", temp.path(), true)
-            .await;
-    let auth = auth_context(None, true);
-    let result = runtime
-        .dispatch_with_auth(detached_process_call(project), Some(&auth))
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    let job_id =
-        assert_sparse_pending_job_handoff_with_unreported_policy(&result.output, 30).to_string();
-    assert_observe_job_continuation(&result.output);
-
-    let request = wait_for_patch_agent_request(&runtime, "detached-product-path").await;
-    assert_eq!(request.kind, "start_detached_process_job");
-    assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
-    assert!(request.process.is_some());
-    assert!(request.script.is_none());
-    assert!(probe_patch_agent_request(&runtime, "detached-product-path")
-        .await
-        .is_none());
-}
-
-#[tokio::test]
-async fn detached_process_reports_runner_policy_timeout_clamp_at_admission() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project = register_detached_process_job_agent_with_policy(
-        &runtime,
-        "detached-policy-clamp",
-        temp.path(),
-        RunnerPolicySummary {
-            max_timeout_secs: 3_600,
-            ..Default::default()
-        },
-    )
-    .await;
-    let auth = auth_context(None, true);
-    let mut call = detached_process_call(project);
-    let ToolCall::RunDetachedProcess { timeout_secs, .. } = &mut call else {
-        unreachable!("detached_process_call must return RunDetachedProcess");
-    };
-    *timeout_secs = Some(18_000);
-
-    let result = runtime.dispatch_with_auth(call, Some(&auth)).await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(
-        result.output["timeout"],
-        "3600s (requested 18000; capped by runner policy)"
-    );
-    assert_observe_job_continuation(&result.output);
-
-    let request = wait_for_patch_agent_request(&runtime, "detached-policy-clamp").await;
-    assert_eq!(request.timeout_secs, 18_000);
-}
-
-#[tokio::test]
 async fn structured_execution_fast_terminal_jobs_project_back_without_visible_duplicates() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = test_runtime().with_structured_execution_sync_wait(Duration::from_millis(250));
@@ -1734,7 +1075,9 @@ async fn structured_execution_fast_outcome_unknown_preserves_visible_recovery_jo
         assert_eq!(result.output["command_started"], true);
         assert_eq!(result.output["command_completed"], false);
         assert_eq!(result.output["promoted_to_job"], true);
-        assert_eq!(result.output["terminal"], false);
+        assert_eq!(result.output["terminal"], true);
+        assert_eq!(result.output["lifecycle"], "lost");
+        assert_eq!(result.output["server_recovery_state"], "none");
         assert_eq!(result.output["job_id"], job_id);
         assert_eq!(result.output["job_status"], "lost");
         assert_eq!(
@@ -1747,10 +1090,9 @@ async fn structured_execution_fast_outcome_unknown_preserves_visible_recovery_jo
             "output": result.output.clone(),
             "error": result.error.clone(),
         });
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&instance, &schema)
-            .unwrap_or_else(|error| {
-                panic!("uncertain run_{entry} result schema mismatch: {error}")
-            });
+        crate::test_support::validate_schema_instance_for_test(&instance, &schema).unwrap_or_else(
+            |error| panic!("uncertain run_{entry} result schema mismatch: {error}"),
+        );
 
         let visible = runtime
             .runner_registry
@@ -1775,148 +1117,6 @@ async fn structured_execution_fast_outcome_unknown_preserves_visible_recovery_jo
             "uncertainty must not redispatch the admitted execution"
         );
     }
-}
-
-#[tokio::test]
-async fn run_process_terminal_success_is_sparse_after_full_session_effect_recording() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime().with_structured_execution_sync_wait(Duration::from_millis(250));
-    let project = register_process_job_agent(&runtime, "process-sparse-ledger", temp.path()).await;
-    let session = runtime.sessions.start_session(Some(project.clone()), None);
-    let session_id = session.session_id.clone();
-    let auth = auth_context(None, true);
-
-    let call = process_call(project.clone(), Some(session_id.clone()));
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        async move {
-            runtime
-                .dispatch_canonical(
-                    call,
-                    DispatchContext::internal(Some(&auth), sessions::SessionTransport::Api, None),
-                )
-                .await
-        }
-    });
-    let request = wait_for_patch_agent_request(&runtime, "process-sparse-ledger").await;
-    update_process_job(
-        &runtime,
-        "process-sparse-ledger",
-        &request,
-        "running",
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await;
-    update_process_job(
-        &runtime,
-        "process-sparse-ledger",
-        &request,
-        "completed",
-        Some(ShellCommandExecutionState::Completed),
-        Some(0),
-        None,
-        None,
-        None,
-    )
-    .await;
-
-    let (mut result, projection, _) = task.await.unwrap();
-    assert_eq!(result.output["execution_state"], "completed");
-    assert_eq!(result.output["command_started"], true);
-    assert_eq!(result.output["command_completed"], true);
-    assert_eq!(result.output["command_ok"], true);
-    let audit = super::super::tool_audit::canonical_execution_audit_result_for_tool(
-        "run_process",
-        &result.output,
-    );
-    assert_eq!(audit["command_ok"], true);
-    assert_eq!(audit["execution_state"], "completed");
-    let mut timer =
-        super::super::model_ergonomics_telemetry::ModelErgonomicsTimer::start_with_arguments(
-            "run_process",
-            &json!({}),
-        )
-        .unwrap();
-    timer.capture_canonical_result(&result);
-    projection.project(&mut result);
-    let metrics = timer.finish().record_for_tool_result(&result).unwrap();
-    assert_eq!(metrics.execution_state.as_deref(), Some("completed"));
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(
-        result.output["cwd"], ".",
-        "explicit Session context must remain visible"
-    );
-    for omitted in [
-        "execution_state",
-        "command_started",
-        "command_completed",
-        "command_ok",
-        "exit_code",
-        "duration_ms",
-        "purpose",
-        "executor",
-        "promoted_to_job",
-        "terminal",
-        "job_id",
-        "job_status",
-        "effective_timeout_secs",
-        "sync_wait_secs",
-        "async_handoff_available",
-        "failure_kind",
-        "tool_failure",
-        "stdout_tail",
-        "stderr_tail",
-        "stdout_lines",
-        "stderr_lines",
-        "stdout_truncated",
-        "stderr_truncated",
-        "process_summary",
-        "execution_source",
-    ] {
-        assert!(
-            result.output.get(omitted).is_none(),
-            "model-facing boring success field {omitted} should be omitted: {}",
-            result.output
-        );
-    }
-
-    let sparse_bytes = serde_json::to_vec(&result.output).unwrap().len();
-    assert!(
-        sparse_bytes <= 420,
-        "boring run_process success regressed above the model-facing context budget: {sparse_bytes} bytes"
-    );
-    eprintln!("run_process_sparse_terminal_success_bytes={sparse_bytes}");
-
-    let summary = runtime.sessions.summary(&session_id, Some(20)).unwrap();
-    let finished = summary
-        .events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "tool_call_finished" && event.tool_name == "run_process")
-        .expect("recorded run_process completion");
-    assert_eq!(finished.exit_code, Some(0));
-    let effect = finished
-        .effect_evidence
-        .as_ref()
-        .expect("full lifecycle evidence must be recorded before model sparsification");
-    assert_eq!(effect.execution_state.as_deref(), Some("completed"));
-    assert_eq!(effect.command_started, Some(true));
-    assert_eq!(effect.command_completed, Some(true));
-
-    let schema = crate::tool_runtime::registry::output_schema_for_tool("run_process");
-    let instance = json!({
-        "success": true,
-        "output": result.output,
-        "error": null,
-    });
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&instance, &schema)
-        .unwrap_or_else(|error| {
-            panic!("sparse terminal success must match run_process schema: {error}")
-        });
 }
 
 #[tokio::test]
@@ -2097,7 +1297,6 @@ async fn run_process_six_hour_handoff_is_queryable_once_and_keeps_the_original_b
         &runtime,
         "process-slow-job",
         ToolCall::RunProcess {
-            interactive: false,
             project: project.clone(),
             executable: "argv-helper".to_string(),
             args: vec![
@@ -2111,6 +1310,8 @@ async fn run_process_six_hour_handoff_is_queryable_once_and_keeps_the_original_b
             sync_wait_secs: Some(45),
             cwd: None,
             purpose: Some(ExecutionPurpose::Diagnostic),
+            client_request_id: None,
+            sent_after_seq: None,
         },
         auth.clone(),
     )
@@ -2226,7 +1427,6 @@ async fn run_process_zero_sync_wait_fails_before_execution_start() {
         let result = runtime
             .dispatch_with_auth(
                 ToolCall::RunProcess {
-                    interactive: false,
                     project: project.clone(),
                     executable: "argv-helper".to_string(),
                     args: Vec::new(),
@@ -2236,6 +1436,8 @@ async fn run_process_zero_sync_wait_fails_before_execution_start() {
                     sync_wait_secs: Some(sync_wait_secs),
                     cwd: None,
                     purpose: None,
+                    client_request_id: None,
+                    sent_after_seq: None,
                 },
                 Some(&auth_context(None, true)),
             )
@@ -2266,7 +1468,6 @@ async fn run_process_short_timeout_stays_direct_without_job_headroom() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::RunProcess {
-                        interactive: false,
                         project,
                         executable: "argv-helper".to_string(),
                         args: Vec::new(),
@@ -2276,6 +1477,8 @@ async fn run_process_short_timeout_stays_direct_without_job_headroom() {
                         sync_wait_secs: None,
                         cwd: None,
                         purpose: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -2379,72 +1582,6 @@ async fn structured_execution_stop_job_preserves_handoff_identity_without_replac
 }
 
 #[tokio::test]
-async fn promoted_process_inherits_the_initiating_session_without_a_second_tool_execution() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime().with_structured_execution_sync_wait(Duration::from_millis(30));
-    let project = register_process_job_agent(&runtime, "process-session-job", temp.path()).await;
-    let session = runtime.sessions.start_session_with_guards(
-        Some(project.clone()),
-        Some("structured process continuation".to_string()),
-        SessionMode::Normal,
-        sessions::SessionGuards::default(),
-    );
-    let auth = auth_context(None, true);
-    let (task, request) = dispatch_process_until_request(
-        &runtime,
-        "process-session-job",
-        process_call(project.clone(), Some(session.session_id.clone())),
-        auth.clone(),
-    )
-    .await;
-    update_process_job(
-        &runtime,
-        "process-session-job",
-        &request,
-        "running",
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await;
-    let handoff = task.await.unwrap();
-    let job_id = assert_sparse_pending_job_handoff_with_unreported_policy(&handoff.output, 30);
-    let job = runtime.runner_registry.get_job(job_id).await.unwrap();
-    assert_eq!(job.session_id.as_deref(), Some(session.session_id.as_str()));
-    assert_eq!(job.project_id.as_deref(), Some(project.as_str()));
-    assert_eq!(job.purpose.as_deref(), Some("diagnostic"));
-    assert_eq!(job.kind, "run_process");
-
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(100))
-        .unwrap();
-    assert_eq!(
-        summary
-            .events
-            .iter()
-            .filter(|event| event.tool_name == "run_process" && event.kind == "tool_call_started")
-            .count(),
-        1,
-        "handoff must not record a fake second model tool execution"
-    );
-    update_process_job(
-        &runtime,
-        "process-session-job",
-        &request,
-        "completed",
-        Some(ShellCommandExecutionState::Completed),
-        Some(0),
-        None,
-        None,
-        None,
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn run_process_preserves_large_typed_argv_without_shell_parsing() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = test_runtime();
@@ -2458,7 +1595,6 @@ async fn run_process_preserves_large_typed_argv_without_shell_parsing() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::RunProcess {
-                        interactive: false,
                         project,
                         executable: "argv-helper".to_string(),
                         args: large_args,
@@ -2468,6 +1604,8 @@ async fn run_process_preserves_large_typed_argv_without_shell_parsing() {
                         sync_wait_secs: Some(30),
                         cwd: None,
                         purpose: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth_context(None, true)),
                 )
@@ -2793,585 +1931,6 @@ async fn run_process_transport_uncertainty_and_timeout_preserve_phase_a_truth() 
 }
 
 #[tokio::test]
-async fn run_process_session_default_cwd_applies_without_default_shell() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    let frontend = root.join("frontend");
-    std::fs::create_dir_all(&frontend).unwrap();
-    let runtime = test_runtime();
-    let project = register_process_agent(&runtime, "process-context", &root, true).await;
-    let session = runtime
-        .sessions
-        .start_session_with_options(
-            sessions::SessionCreateOptions::new(
-                Some(project.clone()),
-                Some("process context".to_string()),
-                SessionMode::Normal,
-                sessions::SessionGuards::default(),
-            )
-            .with_execution_context(sessions::SessionExecutionContext {
-                default_cwd: Some("frontend".to_string()),
-                default_shell: Some(ExecutionShell::Bash),
-                resource: None,
-            }),
-        )
-        .unwrap();
-    let task = tokio::spawn({
-        let runtime = runtime.clone();
-        let project = project.clone();
-        let session_id = session.session_id.clone();
-        async move {
-            runtime
-                .dispatch_with_auth(
-                    process_sync_call(project, Some(session_id)),
-                    Some(&auth_context(None, true)),
-                )
-                .await
-        }
-    });
-
-    let request = wait_for_patch_agent_request(&runtime, "process-context").await;
-    assert_eq!(
-        request.cwd.as_deref(),
-        Some(frontend.to_string_lossy().as_ref())
-    );
-    assert_eq!(request.command, "");
-    assert_eq!(request.process.as_ref().unwrap().executable, "argv-helper");
-    complete_process_lifecycle(
-        &runtime,
-        "process-context",
-        request.request_id,
-        ShellCommandExecutionState::Completed,
-        Some(0),
-        "",
-        "",
-        None,
-    )
-    .await;
-    let result = task.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["cwd"], "frontend");
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(20))
-        .unwrap();
-    let event = finished_event(&summary, "run_process");
-    assert_eq!(event.risk_class, "job_run");
-    assert!(event.shell_like);
-    let started = summary
-        .events
-        .iter()
-        .find(|event| event.kind == "tool_call_started" && event.tool_name == "run_process")
-        .expect("run_process start event");
-    let input = started
-        .input_summary
-        .as_ref()
-        .expect("process input summary");
-    assert_eq!(input["executable_present"], true);
-    assert_eq!(input["arg_count"], 3);
-    assert_eq!(input["stdin_present"], true);
-    assert!(input.get("executable").is_none());
-    assert!(input.get("args").is_none());
-    assert!(input.get("stdin").is_none());
-    assert!(input.get("process_summary").is_none());
-}
-
-#[tokio::test]
-async fn run_process_named_ssh_resource_fails_before_enqueue() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project = register_process_agent(&runtime, "process-ssh", temp.path(), true).await;
-    let session = runtime
-        .sessions
-        .start_session_with_options(
-            sessions::SessionCreateOptions::new(
-                Some(project.clone()),
-                Some("remote process".to_string()),
-                SessionMode::Normal,
-                sessions::SessionGuards::default(),
-            )
-            .with_execution_context(sessions::SessionExecutionContext {
-                default_cwd: Some("/srv/app".to_string()),
-                default_shell: None,
-                resource: Some("production".to_string()),
-            }),
-        )
-        .unwrap();
-
-    let result = runtime
-        .dispatch_with_auth(
-            process_call(project, Some(session.session_id.clone())),
-            Some(&auth_context(None, true)),
-        )
-        .await;
-
-    assert!(!result.success);
-    assert_eq!(result.output["execution_state"], "not_started");
-    assert_eq!(result.output["command_started"], false);
-    assert_eq!(result.output["command_completed"], false);
-    assert_eq!(result.output["failure_kind"], "unsupported_resource");
-    assert_eq!(result.output["error_kind"], "unsupported_resource");
-    assert_eq!(result.output["recovery_kind"], "fix_input");
-    assert!(result.output.get("recovery_tool").is_none());
-    assert!(probe_patch_agent_request(&runtime, "process-ssh")
-        .await
-        .is_none());
-
-    let shell_form = ToolCall::RunProcess {
-        interactive: false,
-        project: runner_project_runtime_id("process-ssh", "demo"),
-        executable: "bash".to_string(),
-        args: vec!["-c".to_string(), "printf unsafe".to_string()],
-        stdin: None,
-        session_id: Some(session.session_id),
-        timeout_secs: Some(30),
-        sync_wait_secs: Some(30),
-        cwd: None,
-        purpose: None,
-    };
-    let denied = runtime
-        .dispatch_with_auth(shell_form, Some(&auth_context(None, true)))
-        .await;
-    assert!(!denied.success);
-    assert_eq!(denied.output["execution_state"], "not_started");
-    assert!(probe_patch_agent_request(&runtime, "process-ssh")
-        .await
-        .is_none());
-}
-
-#[tokio::test]
-async fn run_process_validation_and_inspect_permission_boundaries_fail_closed() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir_all(&root).unwrap();
-    let runtime = test_runtime();
-    let project = register_process_agent(&runtime, "process-guards", &root, true).await;
-
-    for invalid in [
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: String::new(),
-            args: Vec::new(),
-            stdin: None,
-            session_id: None,
-            timeout_secs: Some(30),
-            sync_wait_secs: None,
-            cwd: None,
-            purpose: None,
-        },
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: "sh".to_string(),
-            args: vec!["-c".to_string(), "touch marker".to_string()],
-            stdin: None,
-            session_id: None,
-            timeout_secs: Some(30),
-            sync_wait_secs: None,
-            cwd: None,
-            purpose: None,
-        },
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: "argv-helper".to_string(),
-            args: vec!["bad\0arg".to_string()],
-            stdin: None,
-            session_id: None,
-            timeout_secs: Some(30),
-            sync_wait_secs: None,
-            cwd: None,
-            purpose: None,
-        },
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: "argv-helper".to_string(),
-            args: vec![String::new(); 257],
-            stdin: None,
-            session_id: None,
-            timeout_secs: Some(30),
-            sync_wait_secs: None,
-            cwd: None,
-            purpose: None,
-        },
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: "argv-helper".to_string(),
-            args: vec!["x".repeat(8_193)],
-            stdin: None,
-            session_id: None,
-            timeout_secs: Some(30),
-            sync_wait_secs: None,
-            cwd: None,
-            purpose: None,
-        },
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: "argv-helper".to_string(),
-            args: Vec::new(),
-            stdin: None,
-            session_id: None,
-            timeout_secs: Some(0),
-            sync_wait_secs: None,
-            cwd: None,
-            purpose: None,
-        },
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: "argv-helper".to_string(),
-            args: Vec::new(),
-            stdin: None,
-            session_id: None,
-            timeout_secs: Some(30),
-            sync_wait_secs: None,
-            cwd: Some("bad\0cwd".to_string()),
-            purpose: None,
-        },
-        ToolCall::RunProcess {
-            interactive: false,
-            project: project.clone(),
-            executable: "argv-helper".to_string(),
-            args: Vec::new(),
-            stdin: Some("x".repeat(65_537)),
-            session_id: None,
-            timeout_secs: Some(30),
-            sync_wait_secs: None,
-            cwd: None,
-            purpose: None,
-        },
-    ] {
-        let result = runtime
-            .dispatch_with_auth(invalid, Some(&auth_context(None, true)))
-            .await;
-        assert!(!result.success);
-        assert_eq!(result.output["execution_state"], "not_started");
-        assert_eq!(result.output["command_started"], false);
-        assert_eq!(result.output["command_completed"], false);
-        assert_eq!(result.output["failure_kind"], "invalid_arguments");
-    }
-    let read_only = runtime.sessions.start_session_with_guards(
-        Some(project.clone()),
-        Some("read-only process".to_string()),
-        SessionMode::ReadOnly,
-        sessions::SessionGuards::default(),
-    );
-    let denied = runtime
-        .dispatch_with_auth(
-            process_call(project, Some(read_only.session_id)),
-            Some(&auth_context(None, true)),
-        )
-        .await;
-    assert!(!denied.success);
-    assert_eq!(denied.output["guard"], "deny_shell_tools");
-    assert_eq!(denied.output["execution_state"], "not_started");
-    assert_eq!(denied.output["command_started"], false);
-    assert_eq!(denied.output["command_completed"], false);
-    assert_eq!(denied.output["failure_kind"], "session_guard_denied");
-    assert!(probe_patch_agent_request(&runtime, "process-guards")
-        .await
-        .is_none());
-}
-
-#[tokio::test]
-async fn closed_session_run_process_has_prestart_lifecycle() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project = register_process_agent(&runtime, "process-closed", temp.path(), true).await;
-    let session = runtime.sessions.start_session_with_guards(
-        Some(project.clone()),
-        Some("closed process".to_string()),
-        SessionMode::Normal,
-        sessions::SessionGuards::default(),
-    );
-    runtime.sessions.close_session(&session.session_id).unwrap();
-
-    let result = runtime
-        .dispatch_with_auth(
-            process_call(project, Some(session.session_id)),
-            Some(&auth_context(None, true)),
-        )
-        .await;
-
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "session_closed");
-    assert_eq!(result.output["execution_state"], "not_started");
-    assert_eq!(result.output["command_started"], false);
-    assert_eq!(result.output["command_completed"], false);
-    assert_eq!(result.output["failure_kind"], "session_closed");
-    assert!(probe_patch_agent_request(&runtime, "process-closed")
-        .await
-        .is_none());
-}
-
-#[tokio::test]
-async fn model_facing_session_denials_keep_run_process_prestart_lifecycle() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project =
-        register_process_agent(&runtime, "process-kernel-guards", temp.path(), true).await;
-    let read_only = runtime.sessions.start_session_with_guards(
-        Some(project.clone()),
-        Some("read-only model process".to_string()),
-        SessionMode::ReadOnly,
-        sessions::SessionGuards::default(),
-    );
-    let closed = runtime.sessions.start_session_with_guards(
-        Some(project.clone()),
-        Some("closed model process".to_string()),
-        SessionMode::Normal,
-        sessions::SessionGuards::default(),
-    );
-    runtime.sessions.close_session(&closed.session_id).unwrap();
-    let auth = auth_context(None, true);
-
-    for (session_id, failure_kind) in [
-        (read_only.session_id.as_str(), "session_guard_denied"),
-        (closed.session_id.as_str(), "session_closed"),
-    ] {
-        let outcome = runtime
-            .call_tool_with_context(
-                ToolCallRequest {
-                    tool_name: "run_process".to_string(),
-                    arguments: json!({
-                        "project": project.clone(),
-                        "executable": "argv-helper",
-                        "args": [],
-                        "session_id": session_id
-                    }),
-                },
-                ToolCallContext {
-                    transport: ToolTransport::Api,
-                    session_id: None,
-                    auth: Some(&auth),
-                    window: None,
-                    record_oauth_scope_denials: true,
-                    host_file_import_trust:
-                        crate::tool_runtime::kernel::HostFileImportTrust::Untrusted,
-                },
-            )
-            .await;
-        let result = outcome.result.expect("structured Session denial");
-        assert!(!result.success);
-        assert_eq!(result.output["execution_state"], "not_started");
-        assert_eq!(result.output["command_started"], false);
-        assert_eq!(result.output["command_completed"], false);
-        assert_eq!(result.output["failure_kind"], failure_kind);
-    }
-    assert!(
-        probe_patch_agent_request(&runtime, "process-kernel-guards")
-            .await
-            .is_none(),
-        "model-facing Session denials must happen before Runner enqueue"
-    );
-}
-
-#[tokio::test]
-async fn run_process_shell_command_mode_recovery_is_lossless_parser_ready_and_prestart() {
-    use crate::runner_protocol::{RunnerPolicySummary, ShellProfilesSummary};
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let client = "shell-recovery";
-    let project = runner_project_runtime_id(client, "demo");
-    let auth = bootstrap_auth_context();
-    for (dialect, available_dialects) in [
-        (
-            Some("powershell"),
-            Some(vec!["sh".to_string(), "bash".to_string()]),
-        ),
-        (Some("custom"), Some(vec!["sh".to_string()])),
-        (Some("bash"), None),
-    ] {
-        let expected_available_dialects = available_dialects.clone();
-        register_agent_with_shell_profiles(
-            &runtime,
-            client,
-            Some(RunnerPolicySummary {
-                shell_profiles: Some(ShellProfilesSummary {
-                    default_profile: None,
-                    configured_count: 0,
-                    prepared_cache_count: 0,
-                    profiles: vec![],
-                    default_dialect: dialect.map(str::to_string),
-                    available_dialects,
-                }),
-                ..Default::default()
-            }),
-            vec![registered_project("demo", &temp.path().to_string_lossy())],
-        )
-        .await;
-        for (shell, args, extra, convertible) in [
-            (
-                "sh",
-                json!(["-c", "printf '%s' '雪 $HOME'\nprintf done"]),
-                json!({}),
-                true,
-            ),
-            (
-                "bash",
-                json!(["-c", "printf '%s' 'a b'"]),
-                json!({"result_expectation":"success"}),
-                true,
-            ),
-            ("bash", json!(["-lc", "echo login"]), json!({}), true),
-            (
-                "bash",
-                json!(["-c", "echo $0", "custom-zero"]),
-                json!({}),
-                false,
-            ),
-            ("bash", json!(["-c", "cat"]), json!({"stdin":""}), false),
-            (
-                "bash",
-                json!(["-c", "echo hello"]),
-                json!({"cwd":"bad\0cwd"}),
-                false,
-            ),
-            (
-                "bash",
-                json!(["-c", "exit 1"]),
-                json!({"accepted_exit_codes":[0,1]}),
-                false,
-            ),
-            (
-                "bash",
-                json!(["-c", "exit 1"]),
-                json!({"result_expectation":"failure"}),
-                false,
-            ),
-            (
-                "bash",
-                json!(["-c", "exit 1"]),
-                json!({"result_expectation":"observe"}),
-                false,
-            ),
-            (
-                "powershell",
-                json!(["-Command", "echo hello"]),
-                json!({}),
-                false,
-            ),
-            ("cmd", json!(["/c", "echo hello"]), json!({}), false),
-            ("/bin/bash", json!(["-c", "echo hello"]), json!({}), false),
-            (
-                "bash",
-                json!([
-                    "-c",
-                    "x".repeat(crate::runner_protocol::RAW_SHELL_COMMAND_MAX_BYTES + 1)
-                ]),
-                json!({}),
-                false,
-            ),
-        ] {
-            let session = runtime.sessions.start_session(Some(project.clone()), None);
-            let mut arguments = json!({"project":project, "executable":shell, "args":args,
-                "session_id":session.session_id, "cwd":".", "timeout_secs":30, "sync_wait_secs":30,
-                "purpose":"test", "assertion_name":"shell recovery"});
-            arguments
-                .as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            let (call, metadata) = crate::tool_runtime::parse_tool_call_with_recorder_metadata(
-                "run_process",
-                arguments.clone(),
-            )
-            .unwrap();
-            let recovery_available = convertible
-                && expected_available_dialects
-                    .as_ref()
-                    .is_some_and(|dialects| dialects.iter().any(|dialect| dialect == shell));
-            let runtime_copy = runtime.clone();
-            let auth_copy = auth.clone();
-            let task = tokio::spawn(async move {
-                runtime_copy
-                    .dispatch_with_context(
-                        call,
-                        DispatchContext {
-                            recorder: metadata,
-                            ..DispatchContext::internal(
-                                Some(&auth_copy),
-                                sessions::SessionTransport::Mcp,
-                                None,
-                            )
-                        },
-                    )
-                    .await
-            });
-            if recovery_available {
-                let request = wait_for_patch_agent_request(&runtime, client).await;
-                assert_eq!(request.kind, "run_shell");
-                assert!(
-                    request.process.is_none(),
-                    "native RunProcess must not start"
-                );
-                assert_eq!(request.shell.unwrap().as_str(), shell);
-                assert_eq!(request.login, args[0] == "-lc");
-                assert_eq!(request.command, args[1]);
-                complete_process_lifecycle(
-                    &runtime,
-                    client,
-                    request.request_id,
-                    ShellCommandExecutionState::Completed,
-                    Some(0),
-                    "ok",
-                    "",
-                    None,
-                )
-                .await;
-            }
-            let result = task.await.unwrap();
-            if recovery_available {
-                assert!(result.success, "{result:?}");
-                assert_eq!(result.output["requested_surface"], "run_process");
-                assert_eq!(result.output["execution_source"], "run_shell");
-                if args[0] == "-lc" {
-                    assert_eq!(result.output["shell"], "bash_login");
-                }
-                let expected_code = if args[0] == "-lc" {
-                    "run_process_bash_lc_to_login_run_shell"
-                } else if shell == "sh" {
-                    "run_process_sh_c_to_run_shell"
-                } else {
-                    "run_process_bash_c_to_run_shell"
-                };
-                assert_eq!(result.output["input_normalization"]["code"], expected_code);
-                assert!(result.output["input_normalization"]["hint"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("normalized run_process"));
-            } else {
-                assert!(!result.success, "{result:?}");
-                assert_eq!(result.output["command_started"], false, "{result:?}");
-                assert_eq!(result.output["execution_state"], "not_started");
-                assert_eq!(result.output["failure_kind"], "invalid_arguments");
-            }
-            assert!(result.output.get("suggested_call").is_none());
-            let schema = crate::tool_runtime::registry::output_schema_for_tool("run_process");
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-                &json!({
-                "success":result.success, "output":result.output, "error":result.error}),
-                &schema,
-            )
-            .unwrap();
-            assert!(probe_patch_agent_request(&runtime, client).await.is_none());
-            assert!(
-                runtime.runner_registry.list_jobs(None).await.is_empty(),
-                "no Job admitted"
-            );
-            assert_eq!(
-                std::fs::read_dir(temp.path()).unwrap().count(),
-                0,
-                "workspace state unchanged"
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn shell_recovery_requires_raw_shell_policy_and_explicit_selection_capability() {
     use crate::runner_protocol::{RunnerPolicySummary, ShellProfilesSummary};
     let temp = tempfile::tempdir().unwrap();
@@ -3416,7 +1975,6 @@ async fn shell_recovery_requires_raw_shell_policy_and_explicit_selection_capabil
         )
         .await;
         let call = ToolCall::RunProcess {
-            interactive: false,
             project: runner_project_runtime_id(client, "demo"),
             executable: "bash".to_string(),
             args: vec!["-c".to_string(), "printf unsafe".to_string()],
@@ -3426,6 +1984,8 @@ async fn shell_recovery_requires_raw_shell_policy_and_explicit_selection_capabil
             sync_wait_secs: Some(30),
             cwd: None,
             purpose: None,
+            client_request_id: None,
+            sent_after_seq: None,
         };
         let result = runtime
             .dispatch_with_auth(call, Some(&bootstrap_auth_context()))
@@ -3538,7 +2098,7 @@ async fn structured_entries_apply_runner_ceiling_and_only_explain_background_cap
                 )
                 .await;
             }
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+            crate::test_support::validate_schema_instance_for_test(
                 &serde_json::to_value(&result).unwrap(),
                 &crate::tool_runtime::registry::output_schema_for_tool(match entry {
                     "process" => "run_process",

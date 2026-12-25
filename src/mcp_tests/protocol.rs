@@ -83,7 +83,7 @@ async fn mcp_info_advertised_methods_match_dispatch() {
     for method in MCP_INFO_METHODS {
         let params = match *method {
             "server/discover" | "resources/list" => mcp_2026_ui_params(json!({})),
-            "resources/read" => mcp_2026_ui_params(json!({ "uri": MCP_COMPUTER_UI_RESOURCE_URI })),
+            "resources/read" => mcp_2026_ui_params(json!({ "uri": "ui://webcodex/computer/v12" })),
             _ => json!({}),
         };
         let outcome = handle_mcp_request(&runtime, rpc(method, Some(json!(1)), params), None).await;
@@ -218,38 +218,26 @@ async fn mcp_stateless_tools_list_uses_2026_result_shape() {
                 .iter()
                 .find(|tool| tool["name"] == "read_files")
                 .expect("read_files stateless schema");
-            let envelope = &read_files["inputSchema"]["properties"]["_wc"];
-            assert_eq!(envelope["type"], "object");
-            assert_eq!(envelope["additionalProperties"], false);
-            let ack = &envelope["properties"]["ack"];
-            assert_eq!(ack["type"], "array");
-            assert_eq!(ack["maxItems"], 8);
             assert!(
-                ack["items"].get("pattern").is_none(),
-                "compact Stateless discovery intentionally omits the opaque wc_msg_* regex"
+                read_files["inputSchema"]["properties"].get("_wc").is_none(),
+                "read_files has no supported _wc fields"
             );
-            let resolution = &envelope["properties"]["resolve"];
-            assert_eq!(resolution["type"], "object");
-            assert!(
-                resolution["properties"]["message_id"]
-                    .get("pattern")
-                    .is_none(),
-                "compact Stateless discovery intentionally omits the opaque wc_msg_* regex"
-            );
-            assert_eq!(resolution["properties"]["resolution"]["minLength"], 1);
-            assert_eq!(
-                resolution["properties"]["resolution"]["maxLength"],
-                crate::tool_runtime::sessions::MAX_MESSAGE_RESOLUTION_CHARS
-            );
-            let context = &envelope["properties"]["context"];
-            assert_eq!(context["type"], "array");
-            assert_eq!(context["maxItems"], 8);
-            assert_eq!(context["items"]["type"], "string");
-            assert!(context["items"].get("enum").is_none());
-            assert_eq!(context["items"]["maxLength"], 64);
             assert!(read_files["inputSchema"]["properties"]
                 .get("ack_session_context_revision")
                 .is_none());
+            let run_shell = value["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "run_shell")
+                .expect("run_shell stateless schema");
+            let envelope = &run_shell["inputSchema"]["properties"]["_wc"];
+            assert_eq!(envelope["type"], "object");
+            assert_eq!(envelope["additionalProperties"], false);
+            assert_eq!(
+                envelope["properties"]["compact_execution"]["type"],
+                "boolean"
+            );
         }
         other => panic!("expected Ok for stateless tools/list, got {:?}", other),
     }

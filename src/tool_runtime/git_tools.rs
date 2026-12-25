@@ -20,63 +20,38 @@ impl ToolRuntime {
                 paths,
                 session_id: _,
             } => self.discard_untracked(project, paths).await,
-            ToolCall::GitCommitPaths {
-                project,
-                expected_head,
-                paths,
-                message,
-                session_id: _,
-            } => {
-                self.git_commit_paths(project, expected_head, paths, message)
-                    .await
-            }
             ToolCall::GitStatus {
                 project,
                 session_id: _,
             } => self.git_status(project).await,
-            ToolCall::GitDiffHunks {
-                project,
-                session_id: _,
-                paths,
-                max_hunks,
-                max_hunk_lines,
-                max_page_bytes,
-                cached,
-                base_commit,
-                head_commit,
-                continuation,
-            } => {
-                self.git_diff_hunks_continued_with_range_and_page_bytes(
-                    project,
-                    paths,
-                    max_hunks,
-                    max_hunk_lines,
-                    max_page_bytes,
-                    cached,
-                    base_commit,
-                    head_commit,
-                    continuation,
-                )
-                .await
-            }
             ToolCall::GitLog {
                 project,
                 head_commit,
                 limit,
                 skip,
+                first_parent,
                 session_id,
             } => {
-                self.git_log(project, head_commit, limit, skip, session_id)
+                self.git_log(project, head_commit, limit, skip, first_parent, session_id)
                     .await
             }
-            ToolCall::GitReviewSummary {
+            ToolCall::ReadGitBlob {
                 project,
-                base_commit,
-                head_commit,
-                session_id: _,
+                commit,
+                path,
+                start_line,
+                end_line,
+                max_result_bytes,
             } => {
-                self.git_review_summary(project, base_commit, head_commit)
-                    .await
+                self.read_git_blob(
+                    project,
+                    commit,
+                    path,
+                    start_line,
+                    end_line,
+                    max_result_bytes,
+                )
+                .await
             }
             ToolCall::ReviewChanges {
                 project,

@@ -119,19 +119,6 @@ pub(super) fn bounded_runner_error(error: Option<String>) -> Option<String> {
     error.map(|error| error.chars().take(4_096).collect())
 }
 
-/// Retain enough SSH diagnostic output to classify an uncertain transport
-/// failure without allowing a chatty remote command to grow worker memory.
-pub(super) fn append_bounded_tail(target: &mut String, next: &str, max_bytes: usize) {
-    target.push_str(next);
-    if target.len() <= max_bytes {
-        return;
-    }
-    let mut start = target.len().saturating_sub(max_bytes);
-    while start < target.len() && !target.is_char_boundary(start) {
-        start += 1;
-    }
-    target.drain(..start);
-}
 impl JobManager {
     pub(super) fn record_update(
         &self,
@@ -148,7 +135,6 @@ impl JobManager {
                 return None;
             }
             let previous_status = job.snapshot.status.clone();
-            let previous_progress = job.snapshot.validation_progress.clone();
             let explicit_semantic =
                 delta.finished || delta.command_execution_state.is_some() || delta.error.is_some();
             // created_at belongs to the Server clock; later timestamps belong
@@ -203,26 +189,11 @@ impl JobManager {
             {
                 job.snapshot.started_at = Some(now);
             }
-            if delta.validation_progress.is_some() {
-                job.snapshot.validation_progress = delta.validation_progress.clone();
-            }
-            if delta.format_mutation.is_some() {
-                job.snapshot.format_mutation = delta.format_mutation;
-            }
-            if delta.build_artifacts.is_some() {
-                job.snapshot.build_artifacts = delta.build_artifacts.clone();
-            }
-            if delta.test_count_evidence.is_some() {
-                job.snapshot.test_count_evidence = delta.test_count_evidence.clone();
-            }
             if let Some(activity) = delta.activity {
                 debug_assert!(activity.is_canonical());
                 job.snapshot.activity = Some(activity);
             }
             if runner_job_is_terminal(&job.snapshot.status) || delta.finished {
-                if let Some(input) = &job.input {
-                    input.finish();
-                }
                 job.snapshot.activity = None;
                 job.snapshot.ended_at.get_or_insert(now);
                 job.snapshot.exit_code = delta.exit_code;
@@ -233,9 +204,7 @@ impl JobManager {
             } else if delta.error.is_some() {
                 job.snapshot.error = bounded_runner_error(delta.error.take());
             }
-            let semantic = explicit_semantic
-                || job.snapshot.status != previous_status
-                || job.snapshot.validation_progress != previous_progress;
+            let semantic = explicit_semantic || job.snapshot.status != previous_status;
             // Each sequenced update carries the current authoritative bounded
             // tails and activity. Delivery may coalesce output/activity-only
             // attempts, but required semantic markers preserve their sequence
@@ -257,12 +226,7 @@ impl JobManager {
         }
     }
 
-    pub(super) fn fail_job(
-        &self,
-        operation: &RunnerJobOperation,
-        error: String,
-        validation_progress: Option<ShellJobValidationProgress>,
-    ) {
+    pub(super) fn fail_job(&self, operation: &RunnerJobOperation, error: String) {
         let job_id = operation.job_id();
         self.update_and_send(
             job_id,
@@ -271,7 +235,6 @@ impl JobManager {
                 duration_ms: Some(0),
                 error: Some(error),
                 command_execution_state: job_prestart_lifecycle(operation),
-                validation_progress,
                 finished: true,
                 ..Default::default()
             },
@@ -318,10 +281,8 @@ impl JobManager {
         };
         if !removed.is_empty() {
             let mut pending = lock_unpoison(&self.pending_job_updates);
-            let mut detached = lock_unpoison(&self.detached_jobs);
             for job_id in removed {
                 pending.remove(&job_id);
-                detached.remove(&job_id);
             }
         }
     }

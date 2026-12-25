@@ -19,15 +19,6 @@ fn app_presentation_is_derived_without_granting_execution_or_host_review() {
             );
         }
     }
-    assert!(lookup_tool_definition("present_pdf")
-        .unwrap()
-        .presents_app());
-    assert!(lookup_tool_definition("present_agent_continuation")
-        .unwrap()
-        .presents_app());
-    assert!(lookup_tool_definition("open_webcodex_workbench")
-        .unwrap()
-        .presents_app());
     assert!(!lookup_tool_definition("run_process")
         .unwrap()
         .presents_app());
@@ -43,7 +34,12 @@ fn object_tool_arguments_keep_null_normalization_and_required_fields() {
             serde_json::to_value(empty).unwrap()
         );
     }
-    for name in ["run_process", "run_job", "read_files", "edit_project_files"] {
+    for name in [
+        "run_process",
+        "run_shell",
+        "read_files",
+        "edit_project_files",
+    ] {
         assert!(
             ToolCall::from_tool_name(name, Value::Null).is_err(),
             "{name}"
@@ -55,11 +51,10 @@ fn object_tool_arguments_keep_null_normalization_and_required_fields() {
 #[test]
 fn tool_definitions_are_session_evidence_policy_ssot() {
     use crate::tool_definition::{
-        exploration_tool_names, runtime_tool_session_evidence_policy,
-        PersistentShellEvidenceAction, ToolChangedPathEvidence, ToolDiffReviewEvidence,
-        ToolExplorationEvidence, ToolFailureEvidence, ToolNavigationEvidenceKind,
-        ToolReviewEvidence, ToolSessionEvidencePolicy, ToolSessionLifecycleEffect,
-        ToolValidationIdentityKind, TOOL_CATEGORY_FILE, TOOL_CATEGORY_LSP,
+        exploration_tool_names, runtime_tool_session_evidence_policy, ToolChangedPathEvidence,
+        ToolDiffReviewEvidence, ToolExplorationEvidence, ToolFailureEvidence, ToolReviewEvidence,
+        ToolSessionEvidencePolicy, ToolSessionLifecycleEffect, ToolValidationIdentityKind,
+        TOOL_CATEGORY_FILE, TOOL_CATEGORY_LSP,
     };
 
     let exploration_names = exploration_tool_names().collect::<Vec<_>>();
@@ -146,14 +141,6 @@ fn tool_definitions_are_session_evidence_policy_ssot() {
         runtime_tool_session_evidence_policy("__unknown_session_evidence_tool__"),
         ToolSessionEvidencePolicy::NONE
     );
-    #[cfg(feature = "workspace-checkpoints")]
-    assert_eq!(
-        lookup_tool_definition("create_workspace_checkpoint")
-            .unwrap()
-            .session_evidence
-            .failure,
-        ToolFailureEvidence::ProvenNoStateChangeNonActionable
-    );
     assert_eq!(
         lookup_tool_definition("read_files")
             .unwrap()
@@ -162,25 +149,11 @@ fn tool_definitions_are_session_evidence_policy_ssot() {
         ToolExplorationEvidence::ReadBatch
     );
     assert_eq!(
-        lookup_tool_definition("find_definition")
-            .unwrap()
-            .session_evidence
-            .exploration,
-        ToolExplorationEvidence::Navigation(ToolNavigationEvidenceKind::Locations)
-    );
-    assert_eq!(
-        lookup_tool_definition("apply_unified_diff")
+        lookup_tool_definition("apply_patch")
             .unwrap()
             .session_evidence
             .changed_paths,
-        ToolChangedPathEvidence::ResultField("affected_files")
-    );
-    assert_eq!(
-        lookup_tool_definition("execute_session_shell")
-            .unwrap()
-            .session_evidence
-            .persistent_shell,
-        Some(PersistentShellEvidenceAction::Exec)
+        ToolChangedPathEvidence::ResultField("changed_paths")
     );
     assert_eq!(
         lookup_tool_definition("read_workspace_changes")
@@ -203,13 +176,6 @@ fn tool_definitions_are_session_evidence_policy_ssot() {
             .review,
         ToolReviewEvidence::HygieneReview
     );
-    assert_eq!(
-        lookup_tool_definition("cargo_test")
-            .unwrap()
-            .session_evidence
-            .validation_identity,
-        ToolValidationIdentityKind::CargoTest
-    );
 }
 
 #[test]
@@ -223,18 +189,11 @@ fn tool_definitions_drive_session_and_permission_policy() {
         runtime_tool_is_change_summary_like, runtime_tool_is_git_like, runtime_tool_is_read_like,
         runtime_tool_is_shell_like, runtime_tool_is_write_like, runtime_tool_permission_risk,
         runtime_tool_requires_explicit_business_session, runtime_tool_requires_permission,
-        runtime_tool_session_risk_class, tool_definitions, PERMISSION_RISK_ARTIFACT_WRITE,
-        PERMISSION_RISK_DESTRUCTIVE, PERMISSION_RISK_JOB, PERMISSION_RISK_PATCH,
-        PERMISSION_RISK_SHELL, PERMISSION_RISK_VALIDATION, PERMISSION_RISK_WRITE,
+        runtime_tool_session_risk_class, tool_definitions, PERMISSION_RISK_DESTRUCTIVE,
+        PERMISSION_RISK_JOB, PERMISSION_RISK_PATCH, PERMISSION_RISK_SHELL, PERMISSION_RISK_WRITE,
         TOOL_CATEGORY_GIT,
     };
     use crate::tool_policy::lookup_tool_definition;
-
-    let computer_control =
-        lookup_tool_definition("control_computer").expect("computer control gateway");
-    assert!(computer_control.is_write_like());
-    assert!(computer_control.requires_permission());
-    assert_eq!(computer_control.metadata().risk, ToolRisk::ComputerControl);
 
     for (name, effect, risk) in [
         ("apply_patch", ToolEffect::Mutate, ToolRisk::ProjectWrite),
@@ -249,17 +208,6 @@ fn tool_definitions_drive_session_and_permission_policy() {
             ToolRisk::ProjectWrite,
         ),
         ("run_shell", ToolEffect::Execute, ToolRisk::JobRun),
-        ("cargo_check", ToolEffect::Execute, ToolRisk::JobRun),
-        (
-            "control_computer",
-            ToolEffect::Execute,
-            ToolRisk::ComputerControl,
-        ),
-        (
-            "post_conversation_message",
-            ToolEffect::Mutate,
-            ToolRisk::CommunicationManage,
-        ),
     ] {
         let metadata = lookup_tool_definition(name)
             .unwrap_or_else(|| panic!("{name} definition"))
@@ -463,143 +411,39 @@ fn tool_definitions_drive_session_and_permission_policy() {
         .collect::<Vec<_>>();
     assert_eq!(
         change_summary_tools,
-        vec![
-            "read_git_review_summary",
-            "review_changes",
-            "read_workspace_changes",
-            "read_git_diff_hunks",
-        ]
+        vec!["review_changes", "read_workspace_changes"]
     );
 
     let validation_output_tools = tool_definitions()
         .filter(|definition| definition.captures_validation_output())
         .map(|definition| definition.name)
         .collect::<Vec<_>>();
-    assert_eq!(
-        validation_output_tools,
-        vec![
-            "cargo_fmt",
-            "cargo_check",
-            "cargo_test",
-            "project_validate",
-            "go_test",
-        ]
-    );
+    assert!(validation_output_tools.is_empty());
 
     let explicit_business_session_tools = tool_definitions()
         .filter(|definition| definition.requires_explicit_business_session())
         .map(|definition| definition.name)
         .collect::<Vec<_>>();
-    assert_eq!(
-        explicit_business_session_tools,
-        vec![
-            "record_external_observation",
-            "list_external_observations",
-            "finish_coding_task",
-            "read_session_summary",
-            "update_session_context",
-            "close_session",
-            "read_validation_summary",
-            "post_session_message",
-            "list_session_messages",
-            "get_session_assignment",
-            "observe_session_messages",
-            "resolve_session_message",
-            "complete_session_message",
-            "read_session_discussion_summary",
-            "read_session_handoff",
-            "get_session_handoff_state",
-            #[cfg(feature = "experimental-code-mode")]
-            "execute_code_mode",
-            #[cfg(feature = "experimental-code-mode")]
-            "execute_effectful_code_mode",
-            #[cfg(feature = "experimental-code-mode")]
-            "execute_mutating_code_mode",
-            "open_session_shell",
-            "execute_session_shell",
-            "get_session_shell_status",
-            "close_session_shell"
-        ]
-    );
+    assert!(explicit_business_session_tools.is_empty());
 
     let artifact_upload_path_binding_tools = tool_definitions()
         .filter(|definition| definition.requires_artifact_upload_path_binding())
         .map(|definition| definition.name)
         .collect::<Vec<_>>();
-    assert_eq!(
-        artifact_upload_path_binding_tools,
-        vec![
-            "upload_artifact_chunk",
-            "finish_artifact_upload",
-            "abort_artifact_upload"
-        ]
-    );
+    assert!(artifact_upload_path_binding_tools.is_empty());
 
     for (tool, risk) in [
-        ("cargo_fmt", PERMISSION_RISK_VALIDATION),
-        ("cargo_check", PERMISSION_RISK_VALIDATION),
         ("run_process", PERMISSION_RISK_SHELL),
-        ("run_script", PERMISSION_RISK_SHELL),
         ("run_shell", PERMISSION_RISK_SHELL),
-        ("run_job", PERMISSION_RISK_JOB),
         ("stop_job", PERMISSION_RISK_JOB),
-        ("close_session_shell", PERMISSION_RISK_JOB),
         ("delete_project_files", PERMISSION_RISK_DESTRUCTIVE),
-        ("save_project_artifact", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("import_host_files", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("transfer_project_artifact", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("import_artifact_handoff", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("finish_artifact_upload", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("abort_artifact_upload", PERMISSION_RISK_ARTIFACT_WRITE),
-        ("save_computer_snapshot", PERMISSION_RISK_ARTIFACT_WRITE),
         ("apply_patch", PERMISSION_RISK_PATCH),
-        ("apply_unified_diff", PERMISSION_RISK_PATCH),
-        #[cfg(feature = "workspace-checkpoints")]
-        ("restore_workspace_checkpoint", PERMISSION_RISK_PATCH),
         ("write_project_file", PERMISSION_RISK_WRITE),
         ("edit_project_files", PERMISSION_RISK_WRITE),
-        ("assign_agent_task", PERMISSION_RISK_WRITE),
-        ("reconcile_agent_task_coding_run", PERMISSION_RISK_WRITE),
-        ("heartbeat_agent_task_attempt", PERMISSION_RISK_WRITE),
-        ("complete_agent_task_attempt", PERMISSION_RISK_WRITE),
-        ("update_agent_identity", PERMISSION_RISK_WRITE),
-        ("rotate_agent_continuation_endpoint", PERMISSION_RISK_WRITE),
-        ("detach_agent_endpoint", PERMISSION_RISK_WRITE),
-        ("consume_agent_deliveries", PERMISSION_RISK_WRITE),
-        ("consume_agent_wake", PERMISSION_RISK_WRITE),
-        ("cancel_coding_agent", PERMISSION_RISK_WRITE),
-        ("control_computer", PERMISSION_RISK_WRITE),
-        ("computer_key_input", PERMISSION_RISK_WRITE),
-        ("update_session_context", PERMISSION_RISK_WRITE),
-        ("close_session", PERMISSION_RISK_WRITE),
-        ("resolve_session_message", PERMISSION_RISK_WRITE),
-        ("complete_session_message", PERMISSION_RISK_WRITE),
+        ("reload_runner_config", PERMISSION_RISK_WRITE),
     ] {
         assert_eq!(runtime_tool_permission_risk(tool), risk, "{tool}");
     }
-
-    let close_session = lookup_tool_definition("close_session").unwrap().metadata();
-    assert_eq!(close_session.effect, ToolEffect::Mutate);
-    assert_eq!(close_session.approval, ToolApprovalPolicy::None);
-    assert!(!runtime_tool_requires_permission("close_session"));
-
-    let cancel = lookup_tool_definition("cancel_coding_agent")
-        .unwrap()
-        .metadata();
-    assert_eq!(cancel.effect, ToolEffect::Mutate);
-    assert_eq!(cancel.risk, ToolRisk::RunControl);
-    assert_eq!(cancel.approval, ToolApprovalPolicy::InheritFromStart);
-    assert_eq!(cancel.idempotency, ToolIdempotency::DesiredState);
-    assert!(!runtime_tool_requires_permission("cancel_coding_agent"));
-
-    let diagnose = lookup_tool_definition("diagnose_coding_agent")
-        .unwrap()
-        .metadata();
-    assert_eq!(diagnose.effect, ToolEffect::Observe);
-    assert_eq!(diagnose.risk, ToolRisk::Read);
-    assert_eq!(diagnose.approval, ToolApprovalPolicy::None);
-    assert_eq!(diagnose.idempotency, ToolIdempotency::PureRead);
-    assert!(!runtime_tool_requires_permission("diagnose_coding_agent"));
 
     assert_eq!(
         runtime_tool_session_risk_class("__unknown__"),
@@ -720,9 +564,8 @@ fn assert_agent_capability_lookup_rejects_non_runtime_name(name: &str) {
     );
 }
 
-#[cfg(not(feature = "workspace-checkpoints"))]
 #[test]
-fn workspace_checkpoints_disabled_registry_and_discovery() {
+fn workspace_checkpoints_are_absent_from_registry_and_discovery() {
     assert!(registered_tool_specs()
         .iter()
         .all(|spec| crate::lookup_tool_definition(&spec.name)

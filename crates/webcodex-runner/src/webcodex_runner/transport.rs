@@ -5,20 +5,13 @@ use super::config::{
     RunnerConfig,
 };
 use super::contains_any;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-use super::detached_job::DetachedJobStore;
-#[cfg(windows)]
-use super::exit_diagnostics::RunnerExitDiagnostics;
 use super::job_manager::JobManager;
-use super::lsp::LspSupervisor;
 use super::projects::RunnerProjectCache;
 use super::shutdown::{
     ActivityTracker, BackgroundThreads, ShutdownCoordinator, ShutdownDeadline, ShutdownPhaseResult,
-    ShutdownReport, BACKGROUND_JOIN_BUDGET, BROWSER_SHUTDOWN_BUDGET, DEFAULT_SHUTDOWN_BUDGET,
-    JOB_DRAIN_BUDGET, LSP_SHUTDOWN_BUDGET, PROVIDER_SHUTDOWN_BUDGET,
+    ShutdownReport, BACKGROUND_JOIN_BUDGET, DEFAULT_SHUTDOWN_BUDGET, JOB_DRAIN_BUDGET,
+    PROVIDER_SHUTDOWN_BUDGET,
 };
-use super::PersistentShellManager;
-use webcodex_browser::BrowserSupervisor;
 use webcodex_core::runner_protocol::{
     read_quic_frame, write_quic_frame, write_quic_register_frame, QuicFrameError,
     QuicRegisterFrame, RunnerEnvelope, RunnerOfflineRequest, RunnerProjectSummary,
@@ -59,13 +52,13 @@ use project_inventory::{
 use registration::{build_register_request_with_provider_status, register, RegisterRecoveryAction};
 use reqwest::blocking::Client;
 #[cfg(test)]
+pub(crate) use result_submission::ResultSubmission;
+#[cfg(test)]
 use result_submission::{
     dropped_result_log_line, permanent_result_rejection_log_line, result_http_error_disposition,
     ResultHttpErrorDisposition, RESULT_SUBMIT_RETRY_BACKOFF, RUNNER_RESULT_PATH,
 };
-pub(crate) use result_submission::{
-    HttpSendConfig, ResultSubmission, RunnerSink, SubmitResultError,
-};
+pub(crate) use result_submission::{HttpSendConfig, RunnerSink, SubmitResultError};
 use std::fmt;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -152,18 +145,13 @@ const RUNNER_OFFLINE_PATH: &str = "/api/shell/agent/offline";
 
 #[derive(Clone)]
 pub(crate) struct RunnerRuntimeState {
-    lsp: LspSupervisor,
-    browser: BrowserSupervisor,
     config: Arc<ReloadableRunnerConfig>,
     jobs: JobManager,
-    persistent_shells: PersistentShellManager,
     coordinator: Arc<ShutdownCoordinator>,
     reload_threads: Arc<BackgroundThreads>,
     background_threads: Arc<BackgroundThreads>,
     initial_project_scan: Arc<std::sync::Mutex<InitialProjectScanState>>,
     dispatches: ActivityTracker,
-    #[cfg(windows)]
-    exit_diagnostics: Option<Arc<RunnerExitDiagnostics>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,15 +213,10 @@ use diagnostics::{
 };
 #[cfg(unix)]
 pub(crate) use listeners::install_reload_listener;
-#[cfg(windows)]
-use listeners::install_service_stop_listener;
 use listeners::{
     async_sleep_or_shutdown, future_or_shutdown, install_parent_liveness_listener,
     install_shutdown_listener,
 };
-#[cfg(windows)]
-#[cfg(test)]
-use listeners::{spawn_windows_pipe_parent_liveness_listener, PARENT_PIPE_POLL_INTERVAL};
 #[cfg(test)]
 use metrics::{
     bounded_stream_envelope_kind, observe_runtime_metric_fail_open, successful_stream_duration,

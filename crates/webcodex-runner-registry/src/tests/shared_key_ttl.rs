@@ -56,7 +56,6 @@ async fn shared_key_offline_ttl_prunes_only_expired_clients_and_all_associated_s
             shell_job_start_request("ttl-expired", "sleep 10", Some(10)),
             "test".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -279,7 +278,6 @@ async fn shared_key_offline_ttl_prunes_only_expired_clients_and_all_associated_s
             .pending_by_id
             .values()
             .all(|pending| { pending.job_id.as_deref() != Some(job.job_id.as_str()) }));
-        assert!(inner.persistent_waiters.is_empty());
         assert!(inner
             .queues_by_runner
             .values()

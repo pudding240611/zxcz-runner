@@ -13,35 +13,26 @@ use super::requests::{
     retire_job_request_locked,
 };
 use super::state::{
-    DetachedIdempotencyIntent, JobLifecycleState, JobObservationState, JobRecoveryPhase,
-    JobRecoveryReason, JobRecoveryState, ShellJobRecord, ShellJobVisibility,
+    JobLifecycleState, JobObservationState, JobRecoveryPhase, JobRecoveryReason, JobRecoveryState,
+    ShellJobRecord, ShellJobVisibility,
 };
 use super::validation::{validate_id, validate_runner_instance_id};
 use super::{now_ts, RunnerFeature, RunnerRegistry};
-use crate::DetachedInitiatorIdentity;
-use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use webcodex_core::runner_operation::{
     RunnerInvocationMetadata, RunnerJobOperation, RunnerOperation,
 };
 use webcodex_core::runner_protocol::{
-    validation_infrastructure_failure_code, RunnerJobUpdateRequest, RunnerRequest,
-    ShellCommandExecutionState, ShellJobActivity, ShellJobActivityPhase, ShellJobActivitySource,
-    ShellJobInfo, ShellJobValidationMetadata, ShellJobValidationStep, ShellProcessArgv,
-    ShellScriptPayload, DETACHED_IDEMPOTENCY_KEY_MAX_BYTES,
+    RunnerJobUpdateRequest, RunnerRequest, ShellCommandExecutionState, ShellJobActivity,
+    ShellJobActivityPhase, ShellJobActivitySource, ShellJobInfo, ShellProcessArgv,
 };
-use webcodex_core::runner_skill::RunnerSkillExecutionRequest;
 use webcodex_core::workflow_session_contract::ExecutionShell;
 
 mod start;
 pub use start::{
     JobShellTarget, JobStartContext, JobStartExecution, JobStartRequest, JobValidationCorrelation,
-    JobValidationPlan,
 };
-
-#[derive(Clone, Copy)]
-struct ValidationProtocolError(&'static str);
 
 /// Minimal typed facts for Runtime compact status. No Job DTO, command
 /// preview, validation payload, stream cursor or terminal history is retained.
@@ -401,10 +392,6 @@ struct JobPublicMutationSignature {
     exit_code: Option<i32>,
     duration_ms: Option<u64>,
     command_execution_state: Option<ShellCommandExecutionState>,
-    validation_progress: Option<webcodex_core::runner_protocol::ShellJobValidationProgress>,
-    test_count_evidence: Option<webcodex_core::runner_protocol::ShellJobTestCountEvidence>,
-    format_mutation: Option<webcodex_core::project_format::ProjectFormatMutationReport>,
-    build_artifacts: Option<Vec<webcodex_core::project_build::ProjectBuildArtifact>>,
     activity: Option<ShellJobActivity>,
     recovered_after_server_restart: bool,
     reconciled_at: Option<i64>,
@@ -423,146 +410,16 @@ fn public_mutation_signature(job: &ShellJobRecord) -> JobPublicMutationSignature
         exit_code: job.exit_code,
         duration_ms: job.duration_ms,
         command_execution_state: job.command_execution_state,
-        validation_progress: job.validation_progress.clone(),
-        test_count_evidence: job.test_count_evidence.clone(),
-        format_mutation: job.format_mutation,
-        build_artifacts: job.build_artifacts.clone(),
         activity: job.activity,
         recovered_after_server_restart: job.recovery.recovered_after_server_restart,
         reconciled_at: job.recovery.reconciled_at,
     }
 }
 
-fn invalid_progress(code: &'static str) -> Result<(), ValidationProtocolError> {
-    Err(ValidationProtocolError(code))
-}
-
-fn validate_validation_progress(
-    job: &ShellJobRecord,
-    update: &RunnerJobUpdateRequest,
-    lifecycle: JobLifecycleState,
-) -> Result<(), ValidationProtocolError> {
-    if job.validation_steps.is_empty() {
-        return if update.validation_progress.is_none() {
-            Ok(())
-        } else {
-            invalid_progress("validation_progress_unexpected")
-        };
-    }
-    if job.validation_steps.iter().collect::<HashSet<_>>().len() != job.validation_steps.len() {
-        return invalid_progress("validation_plan_invalid");
-    }
-    if update.finished && !lifecycle.is_terminal() {
-        return invalid_progress("validation_progress_invalid");
-    }
-    let cancelling = matches!(
-        lifecycle,
-        JobLifecycleState::Stopped
-            | JobLifecycleState::Cancelled
-            | JobLifecycleState::Timeout
-            | JobLifecycleState::TimedOut
-            | JobLifecycleState::Lost
-    );
-    let Some(progress) = update.validation_progress.as_ref() else {
-        if matches!(
-            lifecycle,
-            JobLifecycleState::Queued | JobLifecycleState::RunnerQueued
-        ) || cancelling
-        {
-            return Ok(());
-        }
-        return invalid_progress("validation_progress_missing");
-    };
-    if matches!(
-        lifecycle,
-        JobLifecycleState::Queued | JobLifecycleState::RunnerQueued
-    ) || progress.completed > job.validation_steps.len()
-    {
-        return invalid_progress("validation_progress_invalid");
-    }
-    let previous = job
-        .validation_progress
-        .as_ref()
-        .map(|progress| progress.completed)
-        .unwrap_or(0);
-    // The `completed` cursor advances at most one step per update: an equal
-    // value is an idempotent replay, `previous + 1` is the legitimate single
-    // advance, and anything else is a protocol violation. Skipping ahead past
-    // unreported steps (or regressing) corrupts the fail-fast validation plan,
-    // so reject both directions rather than only the regression.
-    if progress.completed < previous || progress.completed > previous.saturating_add(1) {
-        return invalid_progress("validation_progress_invalid");
-    }
-    let no_active_step = progress.current_step.is_none() && progress.failed_step.is_none();
-    let infrastructure_failure = lifecycle == JobLifecycleState::Failed
-        && update.finished
-        && update.exit_code.is_none()
-        && update
-            .error
-            .as_deref()
-            .and_then(validation_infrastructure_failure_code)
-            .is_some();
-    let valid = if cancelling {
-        no_active_step
-    } else if infrastructure_failure {
-        progress.completed < job.validation_steps.len() && no_active_step
-    } else if !lifecycle.is_terminal() {
-        let expected = job.validation_steps.get(progress.completed);
-        expected.map(String::as_str) == progress.current_step.as_deref()
-            && progress.failed_step.is_none()
-    } else if lifecycle == JobLifecycleState::Completed && update.exit_code == Some(0) {
-        progress.completed == job.validation_steps.len() && no_active_step
-    } else if lifecycle == JobLifecycleState::Failed {
-        let expected = job.validation_steps.get(progress.completed);
-        expected.map(String::as_str) == progress.failed_step.as_deref()
-            && progress.current_step.is_none()
-    } else {
-        false
-    };
-    if valid {
-        Ok(())
-    } else if lifecycle == JobLifecycleState::Completed && update.exit_code == Some(0) {
-        invalid_progress("validation_progress_incomplete")
-    } else {
-        invalid_progress("validation_progress_invalid")
-    }
-}
-
-fn validate_test_count_evidence(
-    job: &ShellJobRecord,
-    update: &RunnerJobUpdateRequest,
-    lifecycle: JobLifecycleState,
-) -> Result<(), ValidationProtocolError> {
-    let Some(evidence) = update.test_count_evidence.as_ref() else {
-        return Ok(());
-    };
-    let cargo_test = job.validation.as_ref().is_some_and(|metadata| {
-        matches!(
-            metadata.adapter.as_str(),
-            "cargo_test" | "node:vitest:test" | "node:jest:test"
-        ) && metadata.kind == "test"
-            && metadata.no_run != Some(true)
-    });
-    if !cargo_test || !lifecycle.is_terminal() || !update.finished || !evidence.is_valid() {
-        return invalid_progress("test_count_evidence_invalid");
-    }
-    Ok(())
-}
-
-fn validation_activity_phase(step: &str) -> Option<ShellJobActivityPhase> {
-    match step {
-        "format" => Some(ShellJobActivityPhase::ValidationFormat),
-        "check" | "lint" => Some(ShellJobActivityPhase::ValidationCheck),
-        "test" => Some(ShellJobActivityPhase::ValidationTest),
-        _ => None,
-    }
-}
-
 fn validate_job_activity(
-    job: &ShellJobRecord,
     update: &RunnerJobUpdateRequest,
     lifecycle: JobLifecycleState,
-) -> Result<(), ValidationProtocolError> {
+) -> Result<(), &'static str> {
     let Some(activity) = update.activity else {
         // Activity was added as an optional protocol field. Older Runners may
         // omit it without changing canonical Job lifecycle semantics.
@@ -574,64 +431,29 @@ fn validate_job_activity(
             JobLifecycleState::Running | JobLifecycleState::StopRequested
         )
     {
-        return invalid_progress("job_activity_invalid");
+        return Err("job_activity_invalid");
     }
     match activity.source {
-        ShellJobActivitySource::RunnerExecution => {
-            if !job.validation_steps.is_empty()
-                || activity.phase != ShellJobActivityPhase::ProcessRunning
-            {
-                return invalid_progress("job_activity_invalid");
-            }
+        ShellJobActivitySource::RunnerExecution
+            if activity.phase == ShellJobActivityPhase::ProcessRunning =>
+        {
+            Ok(())
         }
-        ShellJobActivitySource::ValidationPlan => {
-            let Some(current_step) = update
-                .validation_progress
-                .as_ref()
-                .and_then(|progress| progress.current_step.as_deref())
-            else {
-                return invalid_progress("job_activity_invalid");
-            };
-            if validation_activity_phase(current_step) != Some(activity.phase) {
-                return invalid_progress("job_activity_invalid");
-            }
-        }
-        ShellJobActivitySource::CargoOutput => {
-            let Some(progress) = update.validation_progress.as_ref() else {
-                return invalid_progress("job_activity_invalid");
-            };
-            if progress.current_step.is_none() || job.validation_steps.is_empty() {
-                return invalid_progress("job_activity_invalid");
-            }
-            // First-class validation metadata retains exact canonical argv, so
-            // verify Cargo provenance when that stronger evidence is available.
-            // Multi-step checks_run plans retain only step names server-side;
-            // there the trusted Runner remains the bounded provenance boundary.
-            if let Some(validation) = job.validation.as_ref() {
-                if validation.steps.get(progress.completed).is_none_or(|step| {
-                    step.program != "cargo"
-                        || !(step.is_canonical()
-                            || (validation.is_valid() && step.is_project_workspace_cargo()))
-                }) {
-                    return invalid_progress("job_activity_invalid");
-                }
-            }
-        }
+        _ => Err("job_activity_invalid"),
     }
-    Ok(())
 }
 
 fn validate_command_execution_state(
     job: &ShellJobRecord,
     update: &RunnerJobUpdateRequest,
     lifecycle: JobLifecycleState,
-) -> Result<(), ValidationProtocolError> {
+) -> Result<(), &'static str> {
     let terminal = lifecycle.is_terminal();
     if !terminal && update.command_execution_state.is_some() {
-        return invalid_progress("command_execution_state_on_active_job");
+        return Err("command_execution_state_on_active_job");
     }
     if job.structured_execution.is_some() && terminal && update.command_execution_state.is_none() {
-        return invalid_progress("structured_job_lifecycle_missing");
+        return Err("structured_job_lifecycle_missing");
     }
     let Some(state) = update.command_execution_state else {
         return Ok(());
@@ -662,36 +484,8 @@ fn validate_command_execution_state(
     if valid {
         Ok(())
     } else {
-        invalid_progress("structured_job_lifecycle_invalid")
+        Err("structured_job_lifecycle_invalid")
     }
-}
-
-fn validate_detached_idempotency_key(key: &str) -> Result<(), String> {
-    if key.is_empty()
-        || key.len() > DETACHED_IDEMPOTENCY_KEY_MAX_BYTES
-        || key.contains(['\0', '\r', '\n'])
-    {
-        return Err(format!(
-            "detached idempotency_key must be 1..={DETACHED_IDEMPOTENCY_KEY_MAX_BYTES} bytes and contain no NUL/CR/LF"
-        ));
-    }
-    Ok(())
-}
-
-fn detached_job_id_for_key(
-    initiator: &DetachedInitiatorIdentity,
-    key: &str,
-) -> Result<String, String> {
-    validate_detached_idempotency_key(key)?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"webcodex-detached-initiation-v1\0");
-    hasher.update(initiator.as_stable_principal().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(key.as_bytes());
-    Ok(format!(
-        "detached_{}",
-        webcodex_core::compact::encode(hasher.finalize())
-    ))
 }
 
 // Caller holds the owning registry lock until insertion; never replace an
@@ -717,29 +511,15 @@ impl RunnerRegistry {
         request: JobStartRequest,
         requested_by: String,
         access: Option<&crate::RunnerAccess>,
-        detached_initiator: Option<&DetachedInitiatorIdentity>,
     ) -> Result<ShellJobInfo, ExecutionAdmissionError> {
         let codex = request.codex.clone();
         let plan = start::JobStartPlan::new(request)?;
         let requirements = plan.admission_requirements();
-        let detached_intent = plan.detached_intent();
         let mut inner = self.inner.lock().await;
-        let job_id = match plan.idempotency_key() {
-            Some(key) => detached_job_id_for_key(
-                detached_initiator
-                    .ok_or_else(|| {
-                        "detached idempotency requires a stable authenticated caller identity"
-                            .to_string()
-                    })
-                    .map_err(ExecutionAdmissionError::permission_denied)?,
-                key,
-            )
-            .map_err(ExecutionAdmissionError::invalid_request)?,
-            None => allocate_job_id(&inner.jobs_by_id, || {
-                format!("wc_job_{}", webcodex_core::compact::random_suffix::<12>())
-            })
-            .map_err(ExecutionAdmissionError::unavailable)?,
-        };
+        let job_id = allocate_job_id(&inner.jobs_by_id, || {
+            format!("wc_job_{}", webcodex_core::compact::random_suffix::<12>())
+        })
+        .map_err(ExecutionAdmissionError::unavailable)?;
         let job_kind = plan.job_kind();
         let client_id = plan.client_id.clone();
         let request_id = plan.request_id.clone();
@@ -766,12 +546,7 @@ impl RunnerRegistry {
         if access.is_some() {
             assert_runner_access_typed(access, runner)?;
         }
-        requirements.check(
-            &client_id,
-            &runner.runner_features,
-            &runner.runner_instance_id,
-            self.inner.has_receipt_store(),
-        )?;
+        requirements.check(&client_id, &runner.runner_features)?;
         if context
             .runtime_project_id
             .as_deref()
@@ -784,26 +559,6 @@ impl RunnerRegistry {
         let runner_instance_id = runner.runner_instance_id.clone();
         let auth_group = runner.auth_group.clone();
         let owner_at_admission = runner.owner.clone();
-        if let Some(intent) = detached_intent.as_ref() {
-            if let Some(existing) = inner.jobs_by_id.get(&job_id) {
-                if existing.kind != "run_detached_process" {
-                    return Err(ExecutionAdmissionError::idempotency_conflict(
-                        "idempotency key resolves to a non-detached Job",
-                    ));
-                }
-                match existing.detached_idempotency_intent.as_ref() {
-                    Some(existing_intent) if existing_intent == intent => {
-                        return Ok(job_view(existing));
-                    }
-                    Some(_) => {
-                        return Err(ExecutionAdmissionError::idempotency_conflict("idempotency key was already used for different detached process intent"));
-                    }
-                    None => {
-                        return Err(ExecutionAdmissionError::idempotency_recovery(job_id));
-                    }
-                }
-            }
-        }
         enqueue_pending_request_locked(
             self.telemetry.as_ref(),
             &mut inner,
@@ -823,13 +578,11 @@ impl RunnerRegistry {
             kind: job_kind.to_string(),
             project_id: context.runtime_project_id,
             session_id: context.workflow_session_id,
-            ssh_resource: context.ssh_resource,
             cwd: context.cwd,
             project_cwd: context.project_cwd,
             purpose: context.purpose,
             shell: context.shell,
             command_preview: context.command_preview,
-            detached_idempotency_intent: detached_intent,
             lifecycle: JobLifecycleState::Queued,
             created_at,
             started_at: None,
@@ -842,12 +595,6 @@ impl RunnerRegistry {
             command_execution_state: None,
             structured_execution: context.structured_execution,
             codex,
-            validation_steps: context.validation_steps,
-            validation: context.validation,
-            validation_progress: None,
-            test_count_evidence: None,
-            format_mutation: None,
-            build_artifacts: None,
             activity: None,
             last_update_seq: 0,
             visibility,
@@ -1300,7 +1047,7 @@ impl RunnerRegistry {
         self.visible_job_records_for_auth(auth)
             .await
             .into_iter()
-            .take(limit.unwrap_or(20).clamp(1, 100))
+            .take(limit.unwrap_or(100).clamp(1, 256))
             .map(|job| job_view(&job))
             .collect()
     }
@@ -1552,12 +1299,11 @@ impl RunnerRegistry {
                 return None;
             }
             let validation_output = (job.lifecycle.is_terminal()
-                && (job.validation.is_some()
-                    || job
-                        .structured_execution
-                        .as_ref()
-                        .and_then(|metadata| metadata.validation_identity.as_ref())
-                        .is_some()))
+                && job
+                    .structured_execution
+                    .as_ref()
+                    .and_then(|metadata| metadata.validation_identity.as_ref())
+                    .is_some())
             .then(|| JobValidationOutput {
                 stdout: job.stdout.tail.clone(),
                 stderr: job.stderr.tail.clone(),
@@ -1840,7 +1586,7 @@ impl RunnerRegistry {
         jobs.sort_by_key(|job| std::cmp::Reverse(job.created_at));
         Ok(jobs
             .into_iter()
-            .take(limit.unwrap_or(20).clamp(1, 100))
+            .take(limit.unwrap_or(100).clamp(1, 256))
             .map(|job| job_view(&job))
             .collect())
     }
@@ -2330,31 +2076,8 @@ impl RunnerRegistry {
                 &body.job_id,
                 &body,
             );
-            if let Err(error) = validate_validation_progress(job, &body, incoming_lifecycle)
-                .and_then(|_| validate_test_count_evidence(job, &body, incoming_lifecycle))
-                .and_then(|_| {
-                    webcodex_core::project_format::validate_mutation_report(
-                        &job.kind,
-                        incoming_lifecycle.as_wire(),
-                        body.exit_code,
-                        body.command_execution_state,
-                        body.format_mutation,
-                        body.error.as_deref(),
-                    )
-                    .map_err(|_| ValidationProtocolError("format_mutation_invalid"))
-                })
-                .and_then(|_| {
-                    webcodex_core::project_build::validate_build_artifact_report(
-                        &job.kind,
-                        incoming_lifecycle.as_wire(),
-                        body.exit_code,
-                        body.command_execution_state,
-                        body.build_artifacts.as_deref(),
-                    )
-                    .map_err(ValidationProtocolError)
-                })
-                .and_then(|_| validate_command_execution_state(job, &body, incoming_lifecycle))
-                .and_then(|_| validate_job_activity(job, &body, incoming_lifecycle))
+            if let Err(error) = validate_command_execution_state(job, &body, incoming_lifecycle)
+                .and_then(|_| validate_job_activity(&body, incoming_lifecycle))
             {
                 let terminal_now = now_ts();
                 job.lifecycle = JobLifecycleState::Failed;
@@ -2362,7 +2085,7 @@ impl RunnerRegistry {
                 job.ended_at = Some(terminal_now);
                 job.exit_code = body.exit_code;
                 job.duration_ms = body.duration_ms;
-                job.error = Some(format!("executor protocol violation: {}", error.0));
+                job.error = Some(format!("executor protocol violation: {error}"));
                 job.activity = None;
                 if job.structured_execution.is_some() {
                     job.command_execution_state = Some(if job.started_at.is_some() {
@@ -2380,18 +2103,6 @@ impl RunnerRegistry {
                 } else {
                     append_log_limited(&mut job.stdout, body.stdout_chunk);
                     append_log_limited(&mut job.stderr, body.stderr_chunk);
-                }
-                if body.validation_progress.is_some() {
-                    job.validation_progress = body.validation_progress.clone();
-                }
-                if body.build_artifacts.is_some() {
-                    job.build_artifacts = body.build_artifacts.clone();
-                }
-                if body.format_mutation.is_some() {
-                    job.format_mutation = body.format_mutation;
-                }
-                if body.test_count_evidence.is_some() {
-                    job.test_count_evidence = body.test_count_evidence.clone();
                 }
                 if body.activity.is_some() {
                     job.activity = body.activity;

@@ -135,34 +135,6 @@ fn file_request(op: &str) -> ShellFileOpRequest {
     }
 }
 
-async fn register_computer_test_runner(
-    registry: &RunnerRegistry,
-    client_id: &str,
-    owner: &str,
-    observe_capable: bool,
-    accessibility_capable: bool,
-    control_capable: bool,
-    text_input_capable: bool,
-) {
-    registry
-        .register(current_runner_registration(RunnerRegisterRequest {
-            owner: Some(owner.to_string()),
-            capabilities: RunnerCapabilities {
-                shell: true,
-                file_read: true,
-                computer_observe: observe_capable,
-                computer_accessibility_observe: accessibility_capable,
-                computer_control: control_capable,
-                computer_window_activate: false,
-                computer_text_input: text_input_capable,
-                ..Default::default()
-            },
-            ..runner_registration(client_id, "computer-inst", Vec::new())
-        }))
-        .await
-        .unwrap();
-}
-
 async fn register_quic_v1_runner(registry: &RunnerRegistry, client_id: &str) {
     registry
         .register(RunnerRegisterRequest {
@@ -262,21 +234,8 @@ mod apply_text_edit_local_guard;
 mod apply_text_edit_occurrence;
 #[path = "tests/artifact_export.rs"]
 mod artifact_export;
-#[path = "tests/browser.rs"]
-mod browser;
 #[path = "tests/capabilities.rs"]
 mod capabilities;
-#[path = "tests/computer_accessibility.rs"]
-mod computer_accessibility;
-#[path = "tests/computer_control.rs"]
-mod computer_control;
-#[path = "tests/computer_observe.rs"]
-mod computer_observe;
-mod computer_post_observation;
-#[path = "tests/computer_snapshot_artifact.rs"]
-mod computer_snapshot_artifact;
-#[path = "tests/computer_text_input.rs"]
-mod computer_text_input;
 #[path = "tests/connection_lease.rs"]
 mod connection_lease;
 #[path = "tests/disconnect_reconciliation.rs"]
@@ -297,24 +256,12 @@ mod job_index;
 mod job_lifecycle;
 #[path = "tests/job_log_wait.rs"]
 mod job_log_wait;
-#[path = "tests/lsp.rs"]
-mod lsp;
 #[path = "tests/maintenance.rs"]
 mod maintenance;
-#[path = "tests/mcp_gateway.rs"]
-mod mcp_gateway;
-#[path = "tests/plugin_gateway.rs"]
-mod plugin_gateway;
 #[path = "tests/polling.rs"]
 mod polling;
-#[path = "tests/project_build.rs"]
-mod project_build;
-#[path = "tests/project_dependency_policy.rs"]
-mod project_dependency_policy;
 #[path = "tests/project_file_read.rs"]
 mod project_file_read;
-#[path = "tests/project_format.rs"]
-mod project_format;
 #[path = "tests/project_inventory.rs"]
 mod project_inventory;
 #[path = "tests/project_projection.rs"]
@@ -343,10 +290,6 @@ mod runner_liveness;
 mod shared_key_limits;
 #[path = "tests/shared_key_ttl.rs"]
 mod shared_key_ttl;
-#[path = "tests/skills.rs"]
-mod skills;
-#[path = "tests/ssh_resource.rs"]
-mod ssh_resource;
 #[path = "tests/structured_file_delete.rs"]
 mod structured_file_delete;
 #[path = "tests/throughput_telemetry.rs"]

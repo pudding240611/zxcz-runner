@@ -9,6 +9,23 @@ use serde_json::{json, Value};
 use std::fmt::Write;
 
 pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
+    project_response_inner(tool, body, false, None);
+}
+
+pub(in crate::mcp) fn project_response_for_zxcz_v1(
+    tool: Option<&str>,
+    body: &mut Value,
+    canonical_result: Option<crate::tool_runtime::ToolResult>,
+) {
+    project_response_inner(tool, body, true, canonical_result);
+}
+
+fn project_response_inner(
+    tool: Option<&str>,
+    body: &mut Value,
+    preserve_structured_content: bool,
+    canonical_result: Option<crate::tool_runtime::ToolResult>,
+) {
     let Some(tool) = tool else { return };
     // Third-party providers own their content blocks and failure semantics.
     if matches!(tool, "mcp_tool" | "plugin_tool" | "ssh_resource") {
@@ -116,7 +133,20 @@ pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
     if text.len() > canonical_bytes.saturating_add(1024) {
         text = ordered_json(structured);
     }
-    result.remove("structuredContent");
+    if preserve_structured_content {
+        if let Some(canonical) = canonical_result {
+            result.insert(
+                "structuredContent".into(),
+                json!({
+                    "success": canonical.success,
+                    "output": canonical.output,
+                    "error": canonical.error,
+                }),
+            );
+        }
+    } else {
+        result.remove("structuredContent");
+    }
     result.insert("isError".into(), json!(!success));
     let content = result.entry("content").or_insert_with(|| json!([]));
     if let Some(blocks) = content.as_array_mut() {

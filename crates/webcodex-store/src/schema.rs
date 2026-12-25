@@ -1,14 +1,39 @@
 use super::Database;
 use anyhow::Context;
 use rusqlite::Connection;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// SQLite `PRAGMA user_version` marker for the zxcz-runner storage schema.
+pub const ZXCZ_SCHEMA_USER_VERSION: i32 = 1001;
 
 impl Database {
     pub fn open(db_path: &PathBuf) -> anyhow::Result<Self> {
         let conn = Connection::open(db_path)?;
-        // Reject unsupported persisted domains before WAL or schema writes.
-        Self::validate_agent_wake_schema(&conn)?;
-        validate_supported_domain_schemas(&conn)?;
+        // Reject corrupted or unsupported core retained tables before WAL,
+        // backup, or any write so the source database stays untouched.
+        validate_core_table_schemas(&conn)?;
+
+        let user_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if !(0..=ZXCZ_SCHEMA_USER_VERSION).contains(&user_version) {
+            anyhow::bail!(
+                "unsupported SQLite user_version {user_version} (expected 0..={ZXCZ_SCHEMA_USER_VERSION})"
+            );
+        }
+        let has_user_tables: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_user_tables && user_version < ZXCZ_SCHEMA_USER_VERSION {
+            let backup_path = create_pre_zxcz_backup(&conn, db_path)?;
+            tracing::info!(
+                backup_path = %backup_path.display(),
+                from_user_version = user_version,
+                to_user_version = ZXCZ_SCHEMA_USER_VERSION,
+                "created pre-zxcz online SQLite backup before schema migration"
+            );
+        }
+
         // Single-operator deployment: prefer durability + predictable locking
         // over multi-writer shared-cache gymnastics. WAL lets readers (CLI
         // inspect, sqlite3) coexist with the server without default BUSY.
@@ -23,11 +48,9 @@ impl Database {
         let state_path = std::fs::canonicalize(db_path).context("resolve database state path")?;
         let db = Self::from_connection(conn, state_path);
         db.init_tables()?;
-        // Re-key only provably owned legacy managed-OAuth Operator rows before
-        // access-token cleanup. An ambiguous or missing attribution remains
-        // untouched. Page-bounded reads finish the retained startup snapshot
-        // before cleanup can remove the only grant attribution for later rows.
-        db.migrate_legacy_managed_oauth_operator_messages()?;
+        if user_version < ZXCZ_SCHEMA_USER_VERSION {
+            db.migrate_zxcz_schema_version()?;
+        }
         // Personal-use instance: reclaim dead auth rows on every open rather
         // than running a background reaper.
         let now = chrono::Utc::now().timestamp();
@@ -43,21 +66,6 @@ impl Database {
     pub fn purge_stale_auth_rows(&self, now: i64) -> anyhow::Result<usize> {
         let conn = self.lock_connection(crate::StoreDomain::Core);
         let mut deleted = 0usize;
-        deleted += conn.execute(
-            "DELETE FROM oauth_authorization_codes
-             WHERE expires_at <= ?1 OR used_at IS NOT NULL OR revoked_at IS NOT NULL",
-            rusqlite::params![now],
-        )?;
-        deleted += conn.execute(
-            "DELETE FROM oauth_access_tokens
-             WHERE expires_at <= ?1 OR revoked_at IS NOT NULL",
-            rusqlite::params![now],
-        )?;
-        deleted += conn.execute(
-            "DELETE FROM oauth_refresh_tokens
-             WHERE expires_at <= ?1 OR revoked_at IS NOT NULL",
-            rusqlite::params![now],
-        )?;
         deleted += conn.execute(
             "DELETE FROM pairing_codes
              WHERE expires_at <= ?1 OR used_at IS NOT NULL",
@@ -95,22 +103,7 @@ impl Database {
         let limit = per_table_limit.max(1);
         let conn = self.lock_connection(crate::StoreDomain::Core);
         let mut deleted = 0usize;
-        let tables: [(&str, &str, bool); 6] = [
-            (
-                "oauth_authorization_codes",
-                "expires_at <= ?1 OR used_at IS NOT NULL OR revoked_at IS NOT NULL",
-                true,
-            ),
-            (
-                "oauth_access_tokens",
-                "expires_at <= ?1 OR revoked_at IS NOT NULL",
-                true,
-            ),
-            (
-                "oauth_refresh_tokens",
-                "expires_at <= ?1 OR revoked_at IS NOT NULL",
-                true,
-            ),
+        let tables: [(&str, &str, bool); 3] = [
             (
                 "pairing_codes",
                 "expires_at <= ?1 OR used_at IS NOT NULL",
@@ -141,16 +134,6 @@ impl Database {
         let mut conn = self.lock_connection(crate::StoreDomain::Schema);
         conn.execute_batch(
             "
-            CREATE TABLE IF NOT EXISTS wc_external_observations (
-                session_id TEXT NOT NULL,
-                project TEXT NOT NULL,
-                adapter_id TEXT NOT NULL,
-                event_id TEXT NOT NULL,
-                tool TEXT NOT NULL,
-                exit_code INTEGER,
-                recorded_at INTEGER NOT NULL,
-                PRIMARY KEY(session_id, adapter_id, event_id)
-            );
             CREATE TABLE IF NOT EXISTS wc_job_receipts (
                 job_id TEXT PRIMARY KEY,
                 client_id TEXT NOT NULL,
@@ -163,23 +146,38 @@ impl Database {
                 terminal_observed_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS workbench_preferences (
-                principal_kind TEXT NOT NULL,
-                principal_digest TEXT NOT NULL,
-                display_name TEXT NOT NULL,
-                PRIMARY KEY(principal_kind, principal_digest)
-            );
-            CREATE TABLE IF NOT EXISTS workbench_submissions (
-                principal_kind TEXT NOT NULL,
-                principal_digest TEXT NOT NULL,
-                submission_key TEXT NOT NULL,
-                request_hash TEXT NOT NULL,
-                task_id TEXT REFERENCES wc_agent_tasks(task_id),
-                PRIMARY KEY(principal_kind, principal_digest, submission_key)
-            );
             CREATE INDEX IF NOT EXISTS idx_job_receipts_expiry ON wc_job_receipts(expires_at);
             CREATE INDEX IF NOT EXISTS idx_job_receipts_runner_history
                 ON wc_job_receipts(client_id, terminal_observed_at DESC, job_id DESC);
+
+            CREATE TABLE IF NOT EXISTS wc_execution_admission_meta (
+                singleton_id INTEGER PRIMARY KEY CHECK(singleton_id = 1),
+                next_seq INTEGER NOT NULL,
+                min_retained_seq INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO wc_execution_admission_meta (singleton_id, next_seq, min_retained_seq)
+            VALUES (1, 0, 0);
+
+            CREATE TABLE IF NOT EXISTS wc_execution_admissions (
+                principal_partition TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                client_request_id TEXT NOT NULL,
+                admission_seq INTEGER NOT NULL,
+                request_fingerprint TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN (
+                    'admitted_uncertain',
+                    'job_assigned',
+                    'completed_sync',
+                    'rejected_pre_dispatch',
+                    'fenced_cancelled'
+                )),
+                job_id TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(principal_partition, project_id, client_request_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wc_execution_admissions_retention
+                ON wc_execution_admissions(updated_at_ms, admission_seq);
 
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
@@ -307,114 +305,6 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_action_events_oauth_client_started
                 ON action_events(oauth_client_id, started_at DESC);
 
-            CREATE TABLE IF NOT EXISTS action_event_workflow_links (
-                event_id TEXT NOT NULL,
-                workflow_session_id TEXT NOT NULL,
-                workflow_session_relation TEXT NOT NULL
-                    CHECK(workflow_session_relation IN ('recording', 'work_on_project')),
-                project TEXT,
-                linked_at_ms INTEGER NOT NULL,
-                PRIMARY KEY(event_id, workflow_session_id, workflow_session_relation),
-                FOREIGN KEY(event_id) REFERENCES action_events(event_id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_action_event_workflow_links_session
-                ON action_event_workflow_links(workflow_session_id, linked_at_ms DESC);
-
-            CREATE TABLE IF NOT EXISTS oauth_clients (
-                id TEXT PRIMARY KEY,
-                client_id TEXT NOT NULL UNIQUE,
-                client_secret_hash TEXT NOT NULL,
-                name TEXT NOT NULL,
-                owner_user_id TEXT,
-                owner_project_grant_id TEXT,
-                owner_shared_key_hash TEXT,
-                redirect_uris TEXT NOT NULL DEFAULT '',
-                allowed_scopes TEXT NOT NULL DEFAULT '',
-                created_at INTEGER NOT NULL,
-                revoked_at INTEGER,
-                CHECK (
-                    (owner_user_id IS NOT NULL AND owner_project_grant_id IS NULL AND owner_shared_key_hash IS NULL)
-                    OR (owner_user_id IS NULL AND owner_project_grant_id IS NOT NULL AND owner_shared_key_hash IS NULL)
-                    OR (owner_user_id IS NULL AND owner_project_grant_id IS NULL AND owner_shared_key_hash IS NOT NULL)
-                ),
-                FOREIGN KEY(owner_user_id) REFERENCES users(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_oauth_clients_client_id ON oauth_clients(client_id);
-            CREATE INDEX IF NOT EXISTS idx_oauth_clients_owner ON oauth_clients(owner_user_id);
-            CREATE INDEX IF NOT EXISTS idx_oauth_clients_project_owner
-                ON oauth_clients(owner_project_grant_id);
-            CREATE INDEX IF NOT EXISTS idx_oauth_clients_shared_key_owner
-                ON oauth_clients(owner_shared_key_hash);
-
-            CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
-                admin_authority INTEGER NOT NULL DEFAULT 0 CHECK(admin_authority IN (0, 1)),
-                id TEXT PRIMARY KEY,
-                code_hash TEXT NOT NULL UNIQUE,
-                client_id TEXT NOT NULL,
-                subject_kind TEXT NOT NULL DEFAULT 'managed_user',
-                subject_id TEXT NOT NULL,
-                user_id TEXT,
-                redirect_uri TEXT NOT NULL,
-                scopes TEXT NOT NULL DEFAULT '',
-                code_challenge TEXT,
-                code_challenge_method TEXT,
-                resource TEXT,
-                shared_key_hash TEXT,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                used_at INTEGER,
-                revoked_at INTEGER,
-                FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id),
-                FOREIGN KEY(user_id) REFERENCES users(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_hash ON oauth_authorization_codes(code_hash);
-            CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_client ON oauth_authorization_codes(client_id);
-
-            CREATE TABLE IF NOT EXISTS oauth_access_tokens (
-                admin_authority INTEGER NOT NULL DEFAULT 0 CHECK(admin_authority IN (0, 1)),
-                id TEXT PRIMARY KEY,
-                token_hash TEXT NOT NULL UNIQUE,
-                client_id TEXT NOT NULL,
-                subject_kind TEXT NOT NULL DEFAULT 'managed_user',
-                subject_id TEXT NOT NULL,
-                user_id TEXT,
-                scopes TEXT NOT NULL DEFAULT '',
-                resource TEXT,
-                shared_key_hash TEXT,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                revoked_at INTEGER,
-                last_used_at INTEGER,
-                FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id),
-                FOREIGN KEY(user_id) REFERENCES users(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_oauth_access_tokens_hash ON oauth_access_tokens(token_hash);
-            CREATE INDEX IF NOT EXISTS idx_oauth_access_tokens_client ON oauth_access_tokens(client_id);
-            CREATE INDEX IF NOT EXISTS idx_oauth_access_tokens_user ON oauth_access_tokens(user_id);
-
-            CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
-                admin_authority INTEGER NOT NULL DEFAULT 0 CHECK(admin_authority IN (0, 1)),
-                id TEXT PRIMARY KEY,
-                token_hash TEXT NOT NULL UNIQUE,
-                client_id TEXT NOT NULL,
-                subject_kind TEXT NOT NULL DEFAULT 'managed_user',
-                subject_id TEXT NOT NULL,
-                user_id TEXT,
-                scopes TEXT NOT NULL DEFAULT '',
-                resource TEXT,
-                shared_key_hash TEXT,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                revoked_at INTEGER,
-                last_used_at INTEGER,
-                rotated_from_id TEXT,
-                FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id),
-                FOREIGN KEY(user_id) REFERENCES users(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_hash ON oauth_refresh_tokens(token_hash);
-            CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_client ON oauth_refresh_tokens(client_id);
-            CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_user ON oauth_refresh_tokens(user_id);
-
             CREATE TABLE IF NOT EXISTS admin_project_lifecycle_audit (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at INTEGER NOT NULL,
@@ -480,96 +370,24 @@ impl Database {
             ",
         )?;
 
-        // Additive typed model-reference storage. The released Project-ref
-        // table and its indices remain unchanged.
-        Self::ensure_model_reference_schema(&mut conn)?;
-
-        // Add authority fields without inferring authority for historical grants
-        // or enrollment codes. Missing evidence always defaults to false.
+        // Additive column check for historical pairing_codes tables.
         {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            for table in [
-                "oauth_authorization_codes",
-                "oauth_access_tokens",
-                "oauth_refresh_tokens",
-            ] {
-                if !table_columns(&tx, table)?
-                    .iter()
-                    .any(|name| name == "admin_authority")
-                {
-                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN admin_authority INTEGER NOT NULL DEFAULT 0 CHECK(admin_authority IN (0, 1));"))?;
-                }
-            }
-            if !table_columns(&tx, "oauth_clients")?
-                .iter()
-                .any(|name| name == "dynamic_registration")
-            {
-                tx.execute_batch(
-                    "ALTER TABLE oauth_clients ADD COLUMN dynamic_registration TEXT
-                    CHECK(dynamic_registration IS NULL OR
-                        owner_user_id IS NOT NULL);",
-                )?;
-            }
-            tx.execute_batch(
-                "CREATE INDEX IF NOT EXISTS idx_oauth_clients_dynamic ON oauth_clients(created_at)
-                WHERE dynamic_registration IS NOT NULL;",
-            )?;
             if !table_columns(&tx, "pairing_codes")?
                 .iter()
                 .any(|column| column == "runner_capabilities")
             {
-                tx.execute_batch("ALTER TABLE pairing_codes ADD COLUMN runner_capabilities INTEGER NOT NULL DEFAULT 0 CHECK(runner_capabilities IN (0, 1));")?;
+                tx.execute_batch(
+                    "ALTER TABLE pairing_codes ADD COLUMN runner_capabilities INTEGER NOT NULL DEFAULT 0 CHECK(runner_capabilities IN (0, 1));",
+                )?;
             }
             tx.commit()?;
         }
 
-        // ActionAudit predates Window correlation. Fresh databases already have
-        // the current columns above; existing databases receive the same shape
-        // through this additive, idempotent migration.
+        // ActionAudit predates Window correlation columns. Fresh databases
+        // already have the 35-column shape above; legacy databases receive the
+        // missing columns through this additive, idempotent migration.
         Self::ensure_action_event_window_schema(&mut conn)?;
-        crate::window_inventory::ensure_schema(&mut conn)?;
-        Self::ensure_action_event_observability_views(&mut conn)?;
-
-        // Durable Agent identity and Conversation state are an independent
-        // communication domain. Workflow Session and project Memory ledgers
-        // remain separate authoritative stores.
-        Self::ensure_communication_schema(&mut conn)?;
-
-        // Artifact handoff grants bind one exact frozen source snapshot to one
-        // destination principal/project without creating another artifact store.
-        Self::ensure_artifact_handoff_schema(&mut conn)?;
-        // AgentTask and AgentTaskAttempt are an independent durable work-ownership
-        // domain. They reference durable Agents/Conversations for correlation only
-        // and deliberately do not bind any execution backend in A3.
-        Self::ensure_agent_task_schema(&mut conn)?;
-
-        // AgentWait is a one-shot durable interest in future source facts. Sources
-        // reference AgentTasks, while the Wait itself owns no source-domain authority.
-        Self::ensure_agent_wait_schema(&mut conn)?;
-
-        // Generic Job terminal attention has its own authority model and bounded
-        // one-shot store; it deliberately does not reuse Durable Agent waits.
-        Self::ensure_job_terminal_wait_schema(&mut conn)?;
-
-        // Agent Wake is the shared durable continuation/outbox domain. Initialize it
-        // after AgentTask and AgentWait so every source foreign key is enforceable.
-        Self::ensure_agent_wake_schema(&mut conn)?;
-        // Preserve the additive execution-target upgrade for supported databases.
-        Self::ensure_agent_task_endpoint_pin_schema(&mut conn)?;
-
-        // Goal is independent high-level durable intent/control state. It may
-        // correlate AgentTasks and Workflow Sessions, but owns no execution authority.
-        Self::ensure_goal_schema(&mut conn)?;
-
-        // Agent attention is a narrow semantic-fact domain. The first and only
-        // event kind records terminal Goal-correlated AgentTask facts; it is not
-        // a generic event bus and owns no scheduling or Goal authority.
-        Self::ensure_agent_attention_schema(&mut conn)?;
-
-        // Project Memory was introduced after v0.3.9. Only the current schema is
-        // supported; development-only intermediate shapes are rejected.
-        Self::ensure_project_memory_schema(&mut conn)?;
-        crate::public_ingress::ensure_schema(&mut conn)?;
 
         Ok(())
     }
@@ -600,172 +418,10 @@ impl Database {
             ),
             ("recorder_gap_session_id", "TEXT"),
         ];
-        const CHILD_SCHEMA: &str = "
-            CREATE TABLE IF NOT EXISTS action_event_workflow_links (
-                event_id TEXT NOT NULL,
-                workflow_session_id TEXT NOT NULL,
-                workflow_session_relation TEXT NOT NULL
-                    CHECK(workflow_session_relation IN ('recording', 'work_on_project')),
-                project TEXT,
-                linked_at_ms INTEGER NOT NULL,
-                PRIMARY KEY(event_id, workflow_session_id, workflow_session_relation),
-                FOREIGN KEY(event_id) REFERENCES action_events(event_id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_action_event_workflow_links_session
-                ON action_event_workflow_links(workflow_session_id, linked_at_ms DESC);
-            CREATE INDEX IF NOT EXISTS idx_action_events_window_started
-                ON action_events(client_window_key, window_started_at_ms DESC)
-                WHERE client_window_key IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS idx_action_events_window_observed
-                ON action_events(client_window_key, COALESCE(request_observed_at_ms, window_started_at_ms) DESC, event_id DESC)
-                WHERE window_started_at_ms IS NOT NULL AND window_ended_at_ms IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS idx_action_events_window_completed
-                ON action_events(client_window_key, window_ended_at_ms DESC, event_id DESC)
-                WHERE window_started_at_ms IS NOT NULL AND window_ended_at_ms IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS idx_action_events_window_meaningful_completed
-                ON action_events(client_window_key, window_ended_at_ms DESC, event_id DESC)
-                WHERE window_meaningful = 1 AND window_started_at_ms IS NOT NULL AND window_ended_at_ms IS NOT NULL;
-
-            CREATE INDEX IF NOT EXISTS idx_action_events_chatgpt_check
-                ON action_events(principal_user_id, json_extract(ids_json, '$.status_runner_sha256'), window_ended_at_ms DESC)
-                WHERE operation='get_runtime_status' AND client_window_source='openai-session'
-                  AND json_valid(ids_json) AND status='success';
-
-            CREATE INDEX IF NOT EXISTS idx_action_events_recent_peer
-                ON action_events(principal_correlation_kind, principal_correlation_id,
-                    project, window_ended_at_ms DESC, client_window_key, client_window_source)
-                WHERE window_meaningful = 1 AND client_window_key IS NOT NULL;
-
-            CREATE TABLE IF NOT EXISTS window_labels (
-                principal_kind TEXT NOT NULL,
-                principal_id TEXT NOT NULL,
-                window_key TEXT NOT NULL,
-                label TEXT NOT NULL,
-                updated_at_ms INTEGER NOT NULL,
-                PRIMARY KEY (principal_kind, principal_id, window_key)
-            ) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS idx_window_labels_window ON window_labels(window_key);
-
-            CREATE TABLE IF NOT EXISTS window_operator_messages (
-                message_id TEXT PRIMARY KEY,
-                principal_kind TEXT NOT NULL,
-                principal_id TEXT NOT NULL,
-                recipient_window_key TEXT NOT NULL,
-                context_session_id TEXT,
-                context_project TEXT,
-                kind TEXT NOT NULL,
-                priority TEXT NOT NULL,
-                message TEXT NOT NULL,
-                tags_json TEXT NOT NULL,
-                requires_ack INTEGER NOT NULL CHECK(requires_ack IN (0, 1)),
-                created_at_ms INTEGER NOT NULL,
-                first_projected_at_ms INTEGER,
-                last_projected_at_ms INTEGER,
-                projection_count INTEGER NOT NULL DEFAULT 0,
-                first_ack_observed_at_ms INTEGER,
-                delivery_key_hash TEXT NOT NULL,
-                delivery_payload_hash TEXT NOT NULL,
-                UNIQUE(principal_kind, principal_id, delivery_key_hash)
-            );
-            CREATE INDEX IF NOT EXISTS idx_window_operator_messages_recipient
-                ON window_operator_messages(principal_kind, principal_id, recipient_window_key, created_at_ms);
-            CREATE INDEX IF NOT EXISTS idx_window_operator_legacy_migration
-                ON window_operator_messages(principal_kind);
-
-            CREATE TABLE IF NOT EXISTS window_model_replies (
-                message_id TEXT PRIMARY KEY,
-                principal_kind TEXT NOT NULL,
-                principal_id TEXT NOT NULL,
-                window_key TEXT NOT NULL,
-                reply_to_message_id TEXT NOT NULL,
-                message TEXT NOT NULL,
-                created_at_ms INTEGER NOT NULL,
-                delivery_key_hash TEXT NOT NULL,
-                delivery_payload_hash TEXT NOT NULL,
-                UNIQUE(principal_kind, principal_id, delivery_key_hash)
-            );
-            CREATE INDEX IF NOT EXISTS idx_window_model_replies_window
-                ON window_model_replies(principal_kind, principal_id, window_key, created_at_ms);
-            CREATE INDEX IF NOT EXISTS idx_window_model_reply_migration
-                ON window_model_replies(principal_kind, principal_id, window_key, reply_to_message_id, message_id);
-            CREATE INDEX IF NOT EXISTS idx_action_events_oauth_window_identity
-                ON action_events(client_window_key, principal_correlation_id, principal_user_id, oauth_client_id)
-                WHERE principal_correlation_kind='oauth2' AND principal_kind='oauth2'
-                  AND principal_user_id IS NOT NULL AND principal_user_id!=''
-                  AND oauth_client_id IS NOT NULL AND oauth_client_id!='';
-
-            CREATE TABLE IF NOT EXISTS window_peer_messages (
-                message_id TEXT PRIMARY KEY,
-                principal_kind TEXT NOT NULL,
-                principal_id TEXT NOT NULL,
-                sender_window_key TEXT NOT NULL,
-                recipient_window_key TEXT NOT NULL,
-                sender_peer_id TEXT NOT NULL,
-                recipient_peer_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                priority TEXT NOT NULL,
-                message TEXT NOT NULL,
-                tags_json TEXT NOT NULL,
-                requires_ack INTEGER NOT NULL CHECK(requires_ack IN (0, 1)),
-                created_at_ms INTEGER NOT NULL,
-                sender_session_id TEXT,
-                sender_project TEXT,
-                first_projected_at_ms INTEGER,
-                last_projected_at_ms INTEGER,
-                projection_count INTEGER NOT NULL DEFAULT 0,
-                first_ack_observed_at_ms INTEGER,
-                delivery_key_hash TEXT,
-                delivery_payload_hash TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_window_peer_messages_recipient
-                ON window_peer_messages(
-                    principal_kind, principal_id, recipient_window_key,
-                    requires_ack, first_projected_at_ms, created_at_ms
-                );
-
-            -- Historical peer bodies move here atomically before the bounded
-            -- delivery queue evicts them. This table never grants a live route.
-            CREATE TABLE IF NOT EXISTS window_peer_message_history (
-                message_id TEXT PRIMARY KEY,
-                principal_kind TEXT NOT NULL, principal_id TEXT NOT NULL,
-                sender_window_key TEXT NOT NULL, recipient_window_key TEXT NOT NULL,
-                sender_peer_id TEXT NOT NULL, recipient_peer_id TEXT NOT NULL,
-                kind TEXT NOT NULL, priority TEXT NOT NULL, message TEXT NOT NULL,
-                created_at_ms INTEGER NOT NULL, sender_session_id TEXT, sender_project TEXT,
-                requires_ack INTEGER NOT NULL,
-                first_projected_at_ms INTEGER, first_ack_observed_at_ms INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_operator_attention_recent ON window_operator_messages
-                (principal_kind, principal_id, created_at_ms DESC, message_id DESC);
-            CREATE INDEX IF NOT EXISTS idx_operator_transcript_page ON window_operator_messages
-                (principal_kind, principal_id, recipient_window_key, created_at_ms DESC, message_id DESC);
-            CREATE INDEX IF NOT EXISTS idx_model_reply_transcript_page ON window_model_replies
-                (principal_kind, principal_id, window_key, created_at_ms DESC, message_id DESC);
-            CREATE INDEX IF NOT EXISTS idx_peer_transcript_in ON window_peer_messages
-                (principal_kind, principal_id, recipient_window_key, created_at_ms DESC, message_id DESC);
-            CREATE INDEX IF NOT EXISTS idx_peer_transcript_out ON window_peer_messages
-                (principal_kind, principal_id, sender_window_key, created_at_ms DESC, message_id DESC);
-            CREATE INDEX IF NOT EXISTS idx_peer_history_in ON window_peer_message_history
-                (principal_kind, principal_id, recipient_window_key, created_at_ms DESC, message_id DESC);
-            CREATE INDEX IF NOT EXISTS idx_peer_history_out ON window_peer_message_history
-                (principal_kind, principal_id, sender_window_key, created_at_ms DESC, message_id DESC);
-
-            CREATE TABLE IF NOT EXISTS window_peer_discoveries (
-                principal_kind TEXT NOT NULL,
-                principal_id TEXT NOT NULL,
-                observer_window_key TEXT NOT NULL,
-                peer_window_key TEXT NOT NULL,
-                project TEXT NOT NULL,
-                first_projected_at_ms INTEGER NOT NULL,
-                PRIMARY KEY(
-                    principal_kind, principal_id, observer_window_key,
-                    peer_window_key, project
-                )
-            );";
 
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .context("begin ActionAudit Window schema migration")?;
+            .context("begin ActionAudit column schema migration")?;
         let mut columns = table_columns(&tx, "action_events")?;
         for (name, definition) in COLUMN_ADDITIONS {
             if columns.iter().any(|column| column == name) {
@@ -774,259 +430,274 @@ impl Database {
             tx.execute_batch(&format!(
                 "ALTER TABLE action_events ADD COLUMN {name} {definition};"
             ))
-            .with_context(|| format!("add ActionAudit Window column {name}"))?;
+            .with_context(|| format!("add ActionAudit column {name}"))?;
             columns.push((*name).to_string());
         }
-        tx.execute_batch(CHILD_SCHEMA)
-            .context("create ActionAudit Window correlation schema")?;
-        let mut peer_columns = table_columns(&tx, "window_peer_messages")?;
-        for (name, definition) in [
-            ("delivery_key_hash", "TEXT"),
-            ("delivery_payload_hash", "TEXT"),
-        ] {
-            if peer_columns.iter().any(|column| column == name) {
-                continue;
-            }
-            tx.execute_batch(&format!(
-                "ALTER TABLE window_peer_messages ADD COLUMN {name} {definition};"
-            ))
-            .with_context(|| format!("add Peer message replay column {name}"))?;
-            peer_columns.push(name.to_string());
-        }
         tx.execute_batch(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_window_peer_messages_delivery
-                 ON window_peer_messages(
-                    principal_kind, principal_id, sender_window_key, delivery_key_hash
-                 )
-                 WHERE delivery_key_hash IS NOT NULL;",
-        )
-        .context("create Peer message delivery replay index")?;
-        tx.commit()
-            .context("commit ActionAudit Window schema migration")?;
-        Ok(())
-    }
-
-    fn ensure_action_event_observability_views(conn: &mut Connection) -> anyhow::Result<()> {
-        // Views are derived observability contracts over the canonical ActionAudit row.
-        // Creation is idempotent and introduces no second telemetry write path.
-        conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_action_events_operation_started
                  ON action_events(operation, started_at DESC)
                  WHERE operation IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_action_events_trace_diagnostic_time
                  ON action_events(COALESCE(request_observed_at_ms, window_started_at_ms, started_at * 1000) DESC, event_id DESC)
-                 WHERE server_trace_id IS NOT NULL;
-             CREATE VIEW IF NOT EXISTS code_mode_action_traces AS
-             SELECT
-                 event_id,
-                 session_id AS action_session_id,
-                 started_at,
-                 ended_at,
-                 duration_ms AS outer_duration_ms,
-                 operation,
-                 project,
-                 status,
-                 http_status,
-                 principal_kind,
-                 principal_user_id,
-                 client_window_key,
-                 client_window_source,
-                 server_trace_id,
-                 request_observed_at_ms,
-                 response_handed_at_ms,
-                 CASE
-                     WHEN request_observed_at_ms IS NOT NULL
-                      AND response_handed_at_ms IS NOT NULL
-                      AND response_handed_at_ms >= request_observed_at_ms
-                     THEN response_handed_at_ms - request_observed_at_ms
-                 END AS service_ms,
-                 window_transition_kind,
-                 response_streaming,
-                 window_continuity_eligible,
-                 window_meaningful,
-                 json_extract(summary_json, '$.model_ergonomics.duration_ms')
-                     AS model_runtime_duration_ms,
-                 json_extract(summary_json, '$.model_ergonomics.serialized_result_bytes')
-                     AS serialized_result_bytes,
-                 json_extract(summary_json, '$.model_ergonomics.context_recovery_bytes')
-                     AS context_recovery_bytes,
-                 json_extract(summary_json, '$.model_ergonomics.session_recovery_event_count')
-                     AS session_recovery_event_count,
-                 json_extract(summary_json, '$.model_ergonomics.session_recovery_truncated')
-                     AS session_recovery_truncated,
-                 json_extract(summary_json, '$.model_ergonomics.session_history_lost')
-                     AS session_history_lost,
-                 CASE
-                     WHEN json_type(summary_json, '$.code_mode_composition') = 'object' THEN 1
-                     ELSE 0
-                 END AS composition_available,
-                 json_extract(summary_json, '$.code_mode_composition.input_bytes') AS input_bytes,
-                 json_extract(summary_json, '$.code_mode_composition.returned_bytes') AS returned_bytes,
-                 json_extract(summary_json, '$.code_mode_composition.nested_raw_result_bytes_total')
-                     AS nested_raw_result_bytes_total,
-                 json_extract(summary_json, '$.code_mode_composition.nested_calls') AS nested_calls,
-                 json_extract(summary_json, '$.code_mode_composition.nested_successes')
-                     AS nested_successes,
-                 json_extract(summary_json, '$.code_mode_composition.nested_failures')
-                     AS nested_failures,
-                 json_extract(summary_json, '$.code_mode_composition.max_in_flight')
-                     AS max_in_flight,
-                 json_extract(summary_json, '$.code_mode_composition.duration_ms')
-                     AS composition_duration_ms,
-                 json_extract(summary_json, '$.code_mode_composition.slot_wait_ms') AS slot_wait_ms,
-                 json_extract(summary_json, '$.code_mode_composition.consequential_calls')
-                     AS consequential_calls,
-                 json_extract(summary_json, '$.code_mode_composition.known_results') AS known_results,
-                 json_extract(summary_json, '$.code_mode_composition.job_handoffs') AS job_handoffs,
-                 json_extract(summary_json, '$.code_mode_composition.outcome_unknown') AS outcome_unknown,
-                 json_extract(summary_json, '$.code_mode_composition.nested_tool_counts')
-                     AS nested_tool_counts_json
-             FROM action_events
-             WHERE operation IN (
-                 'code_mode_exec', 'code_mode_exec_effectful', 'code_mode_exec_mutating'
-             );
-             CREATE VIEW IF NOT EXISTS code_mode_nested_tool_usage AS
-             SELECT
-                 traces.event_id,
-                 traces.action_session_id,
-                 traces.started_at,
-                 traces.operation,
-                 traces.project,
-                 traces.status,
-                 tools.key AS tool_name,
-                 CAST(tools.value AS INTEGER) AS calls
-             FROM code_mode_action_traces AS traces
-             JOIN json_each(traces.nested_tool_counts_json) AS tools
-             WHERE tools.key IS NOT NULL
-               AND tools.type = 'integer'
-               AND CAST(tools.value AS INTEGER) >= 0;",
+                 WHERE server_trace_id IS NOT NULL;",
         )
-        .context("create ActionAudit observability views")?;
+        .context("create ActionAudit diagnostic indexes")?;
+        tx.commit()
+            .context("commit ActionAudit column schema migration")?;
         Ok(())
     }
 
-    fn ensure_project_memory_schema(conn: &mut Connection) -> anyhow::Result<()> {
-        const CREATE_MEMORY_TABLE: &str = "
-            CREATE TABLE project_memories (
-                memory_id TEXT PRIMARY KEY,
-                memory_scope_id TEXT NOT NULL,
-                memory_key TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                body TEXT NOT NULL,
-                priority TEXT NOT NULL CHECK(priority IN ('high', 'normal', 'low')),
-                bootstrap INTEGER NOT NULL CHECK(bootstrap IN (0, 1)),
-                tags_json TEXT NOT NULL,
-                definition_hash TEXT NOT NULL,
-                generation INTEGER NOT NULL CHECK(generation >= 1),
-                revision TEXT NOT NULL,
-                created_at_unix_ms INTEGER NOT NULL,
-                updated_at_unix_ms INTEGER NOT NULL,
-                created_by_kind TEXT NOT NULL,
-                created_by_principal_digest TEXT NOT NULL,
-                updated_by_kind TEXT NOT NULL,
-                updated_by_principal_digest TEXT NOT NULL,
-                UNIQUE(memory_scope_id, memory_key)
-            );";
-        const CREATE_SCOPE_TABLE: &str = "
-            CREATE TABLE project_memory_scopes (
-                memory_scope_id TEXT PRIMARY KEY,
-                identity_state TEXT NOT NULL CHECK(identity_state = 'attributed'),
-                project_runtime_id TEXT NOT NULL,
-                runner_client_id TEXT NOT NULL,
-                root_fingerprint TEXT NOT NULL,
-                created_at_unix_ms INTEGER NOT NULL,
-                last_mutated_at_unix_ms INTEGER NOT NULL
-            );";
-        const CREATE_INDEXES: &str = "
-            CREATE INDEX IF NOT EXISTS idx_project_memories_scope_key
-                ON project_memories(memory_scope_id, memory_key);
-            CREATE INDEX IF NOT EXISTS idx_project_memories_scope_bootstrap
-                ON project_memories(memory_scope_id, bootstrap, priority, memory_key);";
-
-        let transaction = conn
+    fn migrate_zxcz_schema_version(&self) -> anyhow::Result<()> {
+        let mut conn = self.lock_connection(crate::StoreDomain::Schema);
+        let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .context("begin project Memory schema initialization")?;
-        let memory_columns = table_columns(&transaction, "project_memories")?;
-        let scope_columns = table_columns(&transaction, "project_memory_scopes")?;
-        let memory_absent = memory_columns.is_empty();
-        let scope_absent = scope_columns.is_empty();
-
-        if memory_absent && scope_absent {
-            transaction
-                .execute_batch(CREATE_MEMORY_TABLE)
-                .context("create current project Memory table")?;
-            transaction
-                .execute_batch(CREATE_SCOPE_TABLE)
-                .context("create current project Memory scope table")?;
-        } else if memory_absent || scope_absent {
-            anyhow::bail!(
-                "unsupported project Memory schema shape; recreate post-v0.3.9 development state"
-            );
-        } else {
-            let memory_schema = table_schema_sql(&transaction, "project_memories")?;
-            let scope_schema = table_schema_sql(&transaction, "project_memory_scopes")?;
-            let memory_shape_matches = normalize_table_schema_sql(&memory_schema)
-                == normalize_table_schema_sql(CREATE_MEMORY_TABLE);
-            let scope_shape_matches = normalize_table_schema_sql(&scope_schema)
-                == normalize_table_schema_sql(CREATE_SCOPE_TABLE);
-            if !memory_shape_matches || !scope_shape_matches {
-                anyhow::bail!(
-                    "unsupported project Memory schema shape; recreate post-v0.3.9 development state"
-                );
-            }
+            .context("begin zxcz schema version migration")?;
+        let current_version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if current_version < ZXCZ_SCHEMA_USER_VERSION {
+            // Retire triggers and derived views non-destructively without
+            // dropping historical user tables.
+            tx.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS window_inventory_event_insert;
+                 DROP TRIGGER IF EXISTS window_inventory_event_delete;
+                 DROP TRIGGER IF EXISTS window_inventory_event_update;
+                 DROP TRIGGER IF EXISTS window_inventory_link_insert;
+                 DROP TRIGGER IF EXISTS window_inventory_link_delete;
+                 DROP TRIGGER IF EXISTS window_inventory_link_update;
+                 DROP VIEW IF EXISTS code_mode_nested_tool_usage;
+                 DROP VIEW IF EXISTS code_mode_action_traces;
+                 PRAGMA user_version = {ZXCZ_SCHEMA_USER_VERSION};"
+            ))
+            .context("drop retired triggers/views and update PRAGMA user_version")?;
         }
-
-        transaction
-            .execute_batch(CREATE_INDEXES)
-            .context("create project Memory indexes")?;
-        transaction
-            .commit()
-            .context("commit project Memory schema initialization")?;
+        tx.commit()
+            .context("commit zxcz schema version migration")?;
         Ok(())
     }
 }
 
-// These columns are present after normal v0.4.6 initialization. Entirely absent
-// domains can still be created; existing older tables must use that bridge first.
-fn validate_supported_domain_schemas(conn: &Connection) -> anyhow::Result<()> {
+fn validate_core_table_schemas(conn: &Connection) -> anyhow::Result<()> {
     const REQUIRED_COLUMNS: &[(&str, &[&str])] = &[
-        ("wc_agent_waits", &["mode", "goal_id"]),
         (
-            "wc_agent_endpoints",
-            &["mcp_app_recovery_fingerprint", "mcp_app_client_window_key"],
-        ),
-        ("wc_goals", &["controller_agent_id", "plan_json"]),
-        (
-            "wc_agent_attention_events",
+            "users",
             &[
-                "workflow_session_id",
-                "observed_window_key",
-                "observation_principal_kind",
-                "observation_principal_id",
-                "last_meaningful_activity_at_ms",
-                "last_seen_at_ms",
-                "goal_revision",
+                "id",
+                "username",
+                "created_at",
+                "disabled",
+                "display_name",
+                "role",
+                "disabled_at",
+                "updated_at",
             ],
         ),
         (
-            "wc_artifact_handoff_acceptances",
-            &["destination_reconcile_allowed"],
+            "api_keys",
+            &[
+                "id",
+                "user_id",
+                "name",
+                "key_hash",
+                "key_prefix",
+                "created_at",
+                "last_used_at",
+                "revoked_at",
+                "scopes",
+                "expires_at",
+                "kind",
+                "allowed_client_id",
+            ],
+        ),
+        (
+            "wc_job_receipts",
+            &[
+                "job_id",
+                "client_id",
+                "runner_instance_id",
+                "auth_kind",
+                "auth_partition",
+                "owner_at_admission",
+                "kind",
+                "snapshot",
+                "terminal_observed_at",
+                "expires_at",
+            ],
+        ),
+        (
+            "action_events",
+            &[
+                "event_id",
+                "session_id",
+                "started_at",
+                "ended_at",
+                "duration_ms",
+                "endpoint",
+                "operation",
+                "action_name",
+                "project",
+                "principal_kind",
+                "principal_user_id",
+                "oauth_client_id",
+                "status",
+                "http_status",
+                "error_summary",
+                "warning_summary",
+                "changed_files_json",
+                "ids_json",
+                "summary_json",
+                "request_bytes",
+                "response_bytes",
+            ],
         ),
     ];
+
     for &(table, required) in REQUIRED_COLUMNS {
+        let table_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !table_exists {
+            continue;
+        }
         let columns = table_columns(conn, table)?;
-        if !columns.is_empty()
-            && required
+        for &required_column in required {
+            if !columns
                 .iter()
-                .any(|required| !columns.iter().any(|column| column.as_str() == *required))
-        {
-            anyhow::bail!("unsupported pre-v0.4.6 {table} schema; upgrade through v0.4.6 first");
+                .any(|column| column.as_str() == required_column)
+            {
+                anyhow::bail!(
+                    "unsupported or corrupted {table} schema: missing required column {required_column}"
+                );
+            }
         }
     }
     Ok(())
 }
 
-pub(crate) fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Vec<String>> {
+fn create_pre_zxcz_backup(conn: &Connection, db_path: &Path) -> anyhow::Result<PathBuf> {
+    if let Some(parent) = db_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .context("create parent directory for pre-zxcz database backup")?;
+        }
+    }
+    let unix_ts = chrono::Utc::now().timestamp();
+    let mut tmp_os = std::ffi::OsString::from(db_path.as_os_str());
+    tmp_os.push(format!(
+        ".pre-zxcz-{unix_ts}.{}.bak.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let tmp_path = PathBuf::from(tmp_os);
+
+    #[cfg(unix)]
+    let restricted_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(db_path).with_context(|| {
+            format!("read source database permissions for {}", db_path.display())
+        })?;
+        match meta.permissions().mode() & 0o600 {
+            0 => 0o600,
+            owner_bits => owner_bits,
+        }
+    };
+
+    // Pre-create the temporary backup file with restrictive owner-only mode before
+    // handing it to SQLite so credentials/audit data are never exposed via umask.
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+    let tmp_file = open_opts
+        .open(&tmp_path)
+        .with_context(|| format!("create temporary pre-zxcz backup {}", tmp_path.display()))?;
+    drop(tmp_file);
+
+    let backup_result = (|| -> anyhow::Result<()> {
+        let mut dst_conn = Connection::open(&tmp_path)
+            .with_context(|| format!("open temporary pre-zxcz backup {}", tmp_path.display()))?;
+        rusqlite::backup::Backup::new(conn, &mut dst_conn)
+            .context("initialize SQLite online backup")?
+            .run_to_completion(128, std::time::Duration::from_millis(0), None)
+            .context("run SQLite online backup")?;
+        dst_conn
+            .execute_batch("PRAGMA synchronous = FULL;")
+            .context("flush SQLite online backup")?;
+        dst_conn
+            .close()
+            .map_err(|(_, err)| err)
+            .context("close temporary pre-zxcz backup")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(restricted_mode))
+                .with_context(|| {
+                format!(
+                    "set restrictive permissions on pre-zxcz backup {}",
+                    tmp_path.display()
+                )
+            })?;
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = backup_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let persist_result = persist_unique_backup_file(&tmp_path, db_path, unix_ts);
+    if persist_result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    persist_result
+}
+
+fn persist_unique_backup_file(
+    tmp_path: &Path,
+    db_path: &Path,
+    unix_ts: i64,
+) -> anyhow::Result<PathBuf> {
+    let base = db_path.as_os_str();
+    let candidate = |suffix: Option<u32>| -> PathBuf {
+        let mut os = std::ffi::OsString::from(base);
+        match suffix {
+            None => os.push(format!(".pre-zxcz-{unix_ts}.bak")),
+            Some(n) => os.push(format!(".pre-zxcz-{unix_ts}-{n}.bak")),
+        }
+        PathBuf::from(os)
+    };
+
+    for index in 0..=10_000u32 {
+        let final_path = candidate(if index == 0 { None } else { Some(index) });
+        match std::fs::hard_link(tmp_path, &final_path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(tmp_path);
+                return Ok(final_path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+                if final_path.exists() {
+                    continue;
+                }
+                std::fs::rename(tmp_path, &final_path).with_context(|| {
+                    format!("rename pre-zxcz backup to {}", final_path.display())
+                })?;
+                return Ok(final_path);
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("persist pre-zxcz backup to {}", final_path.display())
+                });
+            }
+        }
+    }
+    anyhow::bail!("exhausted pre-zxcz backup filename candidates")
+}
+
+fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Vec<String>> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
     let mut cols = Vec::new();
@@ -1036,196 +707,23 @@ pub(crate) fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Ve
     Ok(cols)
 }
 
-fn table_schema_sql(conn: &Connection, table: &str) -> anyhow::Result<String> {
-    conn.query_row(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [table],
-        |row| row.get(0),
-    )
-    .with_context(|| format!("read schema for table {table}"))
-}
-
-fn normalize_table_schema_sql(sql: &str) -> String {
-    let mut normalized = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    let mut in_single_quote = false;
-
-    while let Some(ch) = chars.next() {
-        if in_single_quote {
-            normalized.push(ch);
-            if ch == '\'' {
-                if chars.peek() == Some(&'\'') {
-                    normalized.push(chars.next().expect("peeked escaped single quote"));
-                } else {
-                    in_single_quote = false;
-                }
-            }
-            continue;
-        }
-
-        match ch {
-            '\'' => {
-                in_single_quote = true;
-                normalized.push(ch);
-            }
-            ch if ch.is_ascii_whitespace() => {}
-            ch => normalized.push(ch.to_ascii_lowercase()),
-        }
-    }
-
-    while normalized.ends_with(';') {
-        normalized.pop();
-    }
-    normalized
-}
-
 #[cfg(test)]
 #[path = "schema_compatibility_tests.rs"]
 mod schema_compatibility_tests;
-
-#[cfg(test)]
-mod schema_normalization_tests {
-    use super::normalize_table_schema_sql;
-
-    #[test]
-    fn normalization_preserves_single_quoted_literal_semantics() {
-        assert_eq!(
-            normalize_table_schema_sql(
-                "CREATE TABLE T (V TEXT CHECK(V = 'Keep Case  And  Space''s'));"
-            ),
-            "createtablet(vtextcheck(v='Keep Case  And  Space''s'))"
-        );
-        assert_ne!(
-            normalize_table_schema_sql("CHECK(identity_state = 'attributed')"),
-            normalize_table_schema_sql("CHECK(identity_state = 'ATTRIBUTED')")
-        );
-    }
-}
 
 #[cfg(test)]
 mod action_event_window_migration_tests {
     use super::*;
 
     #[test]
-    fn code_mode_observability_views_flatten_current_and_historical_rows() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("code-mode-observability.db");
-        let db = Database::open(&path).unwrap();
-        let conn = db.conn_for_tests();
-        conn.execute(
-            "INSERT INTO action_sessions (session_id, status, created_at, updated_at)
-             VALUES ('audit-session', 'open', 1, 1)",
-            [],
-        )
-        .unwrap();
-        for (event_id, operation, status, summary_json) in [
-            (
-                "old-composition",
-                "code_mode_exec",
-                "success",
-                r#"{"transport":"mcp","code_mode_composition":{"nested_calls":2,"nested_successes":2,"nested_failures":0,"max_in_flight":1,"duration_ms":10,"slot_wait_ms":0,"returned_bytes":120,"nested_raw_result_bytes_total":500,"nested_tool_counts":{"read_files":2},"consequential_calls":0,"known_results":0,"job_handoffs":0,"outcome_unknown":0}}"#,
-            ),
-            (
-                "current-composition",
-                "code_mode_exec_effectful",
-                "success",
-                r#"{"transport":"mcp","model_ergonomics":{"duration_ms":19,"serialized_result_bytes":777},"code_mode_composition":{"nested_calls":1,"nested_successes":1,"nested_failures":0,"max_in_flight":1,"duration_ms":20,"slot_wait_ms":3,"input_bytes":42,"returned_bytes":90,"nested_raw_result_bytes_total":250,"nested_tool_counts":{"cargo_check":1},"consequential_calls":1,"known_results":1,"job_handoffs":0,"outcome_unknown":0}}"#,
-            ),
-            (
-                "pre-composition",
-                "code_mode_exec_mutating",
-                "failed",
-                r#"{"transport":"mcp"}"#,
-            ),
-        ] {
-            conn.execute(
-                "INSERT INTO action_events (
-                    event_id, session_id, started_at, ended_at, duration_ms,
-                    endpoint, operation, action_name, status,
-                    changed_files_json, ids_json, summary_json
-                 ) VALUES (?1, 'audit-session', 10, 20, 10, '/mcp', ?2, 'toolsCall', ?3,
-                           '[]', '{}', ?4)",
-                rusqlite::params![event_id, operation, status, summary_json],
-            )
-            .unwrap();
-        }
-
-        let aggregate: (i64, i64, i64, i64) = conn
-            .query_row(
-                "SELECT count(*), sum(composition_available),
-                        sum(coalesce(input_bytes, 0)), sum(coalesce(nested_calls, 0))
-                 FROM code_mode_action_traces",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(aggregate, (3, 2, 42, 3));
-        conn.execute(
-            "UPDATE action_events
-             SET request_observed_at_ms = 100, response_handed_at_ms = 140
-             WHERE event_id = 'current-composition'",
-            [],
-        )
-        .unwrap();
-        let outer: (i64, i64, i64) = conn
-            .query_row(
-                "SELECT service_ms, model_runtime_duration_ms, serialized_result_bytes
-                 FROM code_mode_action_traces WHERE event_id = 'current-composition'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(outer, (40, 19, 777));
-
-        let mut statement = conn
-            .prepare(
-                "SELECT tool_name, calls FROM code_mode_nested_tool_usage
-                 ORDER BY tool_name",
-            )
-            .unwrap();
-        let usage = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(
-            usage,
-            vec![
-                ("cargo_check".to_string(), 1),
-                ("read_files".to_string(), 2)
-            ]
-        );
-        drop(statement);
-        drop(conn);
-        drop(db);
-
-        let reopened = Database::open(&path).unwrap();
-        let conn = reopened.conn_for_tests();
-        assert_eq!(
-            conn.query_row("SELECT count(*) FROM code_mode_action_traces", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .unwrap(),
-            3,
-            "derived views must reopen idempotently without losing rows"
-        );
-    }
-
-    #[test]
     fn legacy_action_events_upgrade_additively_and_remain_readable() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("legacy-window-audit.db");
-        // Build every unrelated table with the current schema, then downgrade only
-        // ActionAudit's event shape. This models an existing pre-Window database
-        // without making this migration fixture responsible for unrelated schemas.
         drop(Database::open(&path).unwrap());
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
                 "PRAGMA foreign_keys = OFF;
-                 DROP TABLE action_event_workflow_links;
                  DROP TABLE action_events;
                  CREATE TABLE action_events (
                     event_id TEXT PRIMARY KEY,
@@ -1291,9 +789,6 @@ mod action_event_window_migration_tests {
                     "{expected}"
                 );
             }
-            assert!(!table_columns(&conn, "action_event_workflow_links")
-                .unwrap()
-                .is_empty());
         }
         drop(db);
 

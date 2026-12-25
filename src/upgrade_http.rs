@@ -97,27 +97,12 @@ pub(crate) async fn maintenance(req: &mut Request, depot: &mut Depot, res: &mut 
                 .begin_maintenance(scope.clone(), &owner, &operation_nonce, &access)
                 .await
             {
-                Ok(grant) => {
-                    let client_id = match &scope {
-                        MaintenanceScope::AllRuntimes => None,
-                        MaintenanceScope::Runner(id) => Some(id.as_str()),
-                    };
-                    if runtime
-                        .coding_agent_runs
-                        .active_runs_for_maintenance(client_id)
-                        .await
-                        != 0
-                    {
-                        let _ = registry.end_maintenance(&owner, grant.token()).await;
-                        return respond(res, StatusCode::CONFLICT, "maintenance_busy_or_active");
-                    }
-                    res.render(Json(json!({
-                        "contract": "webcodex_upgrade_maintenance_v1",
-                        "lease_token": grant.token(),
-                        "server_epoch": grant.server_epoch,
-                        "ttl_secs": grant.ttl_secs,
-                    })))
-                }
+                Ok(grant) => res.render(Json(json!({
+                    "contract": "webcodex_upgrade_maintenance_v1",
+                    "lease_token": grant.token(),
+                    "server_epoch": grant.server_epoch,
+                    "ttl_secs": grant.ttl_secs,
+                }))),
                 Err(_) => respond(res, StatusCode::CONFLICT, "maintenance_busy_or_active"),
             }
         }
@@ -211,12 +196,12 @@ mod tests {
 
     #[tokio::test]
     async fn maintenance_http_requires_first_party_authority_and_exact_token() {
-        let mut delegated = AuthContext::new(AuthKind::OAuth2Token);
-        delegated.scopes = vec![SCOPE_RUNNER_MANAGE.to_string()];
-        let delegated_service = service(delegated);
+        let mut shared = AuthContext::new(AuthKind::SharedKey);
+        shared.scopes = vec![SCOPE_RUNNER_MANAGE.to_string()];
+        let shared_service = service(shared);
         assert_eq!(
             call(
-                &delegated_service,
+                &shared_service,
                 json!({"action":"begin","operation_nonce":"a".repeat(64)})
             )
             .await

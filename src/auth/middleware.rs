@@ -11,7 +11,7 @@ use super::shared_key::{
     allow_anonymous_enabled, direct_shared_key_enabled, is_managed_token_prefix,
     open_anonymous_context, shared_key_context,
 };
-use super::tokens::{authenticate, is_oauth2_access_token};
+use super::tokens::authenticate;
 
 // ---------------------------------------------------------------------------
 // Token extraction helpers
@@ -77,73 +77,15 @@ mod query_token_tests {
     }
 }
 
-/// Build the OAuth bearer challenge shared by HTTP and MCP metadata.
-pub(crate) fn oauth2_bearer_challenge(config: &Config, invalid_token: bool) -> Option<String> {
-    if !config.oauth2.enabled {
-        return None;
-    }
-    let issuer = config.oauth2.issuer.as_deref()?;
-    let mut challenge = format!(
-        "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\"",
-        issuer.trim_end_matches('/')
-    );
-    if invalid_token {
-        challenge.push_str(
-            ", error=\"invalid_token\", error_description=\"Authentication is required\"",
-        );
-    }
-    Some(challenge)
-}
-
-pub(crate) fn oauth_insufficient_scope_body(description: impl Into<String>) -> serde_json::Value {
-    serde_json::json!({
-        "error": "insufficient_scope",
-        "error_description": description.into(),
-    })
-}
-
-pub(crate) fn oauth_insufficient_scope_challenge(required_scope: Option<&str>) -> String {
-    match required_scope {
-        Some(scope) => format!("Bearer error=\"insufficient_scope\", scope=\"{}\"", scope),
-        None => "Bearer error=\"insufficient_scope\"".to_string(),
-    }
-}
-
-pub(crate) fn render_oauth_insufficient_scope(
-    res: &mut Response,
-    required_scope: Option<&str>,
-    description: impl Into<String>,
-) {
-    res.status_code(StatusCode::FORBIDDEN);
-    let challenge = oauth_insufficient_scope_challenge(required_scope);
-    if let Ok(val) = salvo::http::HeaderValue::from_str(&challenge) {
-        res.headers_mut().insert("www-authenticate", val);
-    }
-    res.render(Json(oauth_insufficient_scope_body(description)));
-}
-
-/// Only advertise reauthorization when OAuth can delegate the missing authority.
-/// None retains the unqualified challenge used for alternative-scope denials.
-pub(crate) fn oauth_scope_denial_is_delegable(required_scope: Option<&str>) -> bool {
-    required_scope.is_none_or(|scope| crate::oauth_http::oauth_scopes_supported().contains(&scope))
-}
-
 pub(crate) fn scope_forbidden_body(
-    auth: Option<&AuthContext>,
-    required_scope: Option<&str>,
+    _auth: Option<&AuthContext>,
+    _required_scope: Option<&str>,
     description: impl Into<String>,
 ) -> serde_json::Value {
-    let description = description.into();
-    if auth.is_some_and(AuthContext::is_oauth_token)
-        && oauth_scope_denial_is_delegable(required_scope)
-    {
-        oauth_insufficient_scope_body(description)
-    } else {
-        serde_json::json!({
-            "status": StatusCode::FORBIDDEN.as_u16(),
-            "error": description,
-        })
-    }
+    serde_json::json!({
+        "status": StatusCode::FORBIDDEN.as_u16(),
+        "error": description.into(),
+    })
 }
 
 pub(crate) fn render_scope_forbidden(
@@ -152,13 +94,6 @@ pub(crate) fn render_scope_forbidden(
     required_scope: Option<&str>,
     description: impl Into<String>,
 ) {
-    let description = description.into();
-    if auth.is_some_and(AuthContext::is_oauth_token)
-        && oauth_scope_denial_is_delegable(required_scope)
-    {
-        render_oauth_insufficient_scope(res, required_scope, description);
-        return;
-    }
     res.status_code(StatusCode::FORBIDDEN);
     res.render(Json(scope_forbidden_body(
         auth,
@@ -209,14 +144,9 @@ pub(crate) fn enforce_token_surface(
     ctx: &AuthContext,
     path: &str,
 ) -> Result<(), (StatusCode, &'static str)> {
-    // Lightweight principals, project credentials, and project/lightweight
-    // OAuth subjects must never reach account-control management surfaces.
-    if (ctx.is_lightweight()
-        || ctx.is_project_credential()
-        || ctx.is_oauth_shared_key_subject()
-        || ctx.is_oauth_project_subject())
-        && is_account_control_path(path)
-    {
+    // Lightweight principals and project credentials must never reach
+    // account-control management surfaces.
+    if (ctx.is_lightweight() || ctx.is_project_credential()) && is_account_control_path(path) {
         return Err((
             StatusCode::FORBIDDEN,
             "shared-key principals are not allowed on account control endpoints",
@@ -232,15 +162,6 @@ pub(crate) fn enforce_token_surface(
         return Err((
             StatusCode::FORBIDDEN,
             "account credentials may only access account control endpoints",
-        ));
-    }
-    // OAuth2 access tokens are not permitted on Runner transport endpoints,
-    // including the shared-key OAuth bridge. Only a direct bearer shared key
-    // may pair a lightweight Runner.
-    if ctx.is_oauth_token() && is_runner_transport_path(path) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "OAuth2 tokens are not allowed on Runner transport endpoints",
         ));
     }
     if is_runner_transport_path(path)
@@ -296,34 +217,6 @@ impl Handler for AuthMiddleware {
         };
 
         let db = get_db(depot);
-        if crate::public_ingress_auth::entry(depot).is_some() {
-            let context =
-                crate::public_ingress_auth::authenticate_mcp(req, depot, &config, db.as_ref())
-                    .await;
-            let Some(context) = context else {
-                res.status_code(StatusCode::UNAUTHORIZED);
-                if let Some(challenge) =
-                    oauth2_bearer_challenge(&config, req.headers().contains_key("authorization"))
-                {
-                    if let Ok(value) = salvo::http::HeaderValue::from_str(&challenge) {
-                        res.headers_mut().insert("www-authenticate", value);
-                    }
-                }
-                res.render(Json(serde_json::json!({"error":"invalid_token"})));
-                ctrl.skip_rest();
-                return;
-            };
-            if let Err((scope, description)) =
-                scopes::enforce_route_scope(&context, req.method().as_str(), req.uri().path())
-            {
-                render_scope_forbidden(res, Some(&context), scope, description);
-                ctrl.skip_rest();
-                return;
-            }
-            depot.inject(context);
-            ctrl.call_next(req, depot, res).await;
-            return;
-        }
         let project_auth = project_auth_state(depot);
         let project_mode = project_auth
             .as_deref()
@@ -365,11 +258,6 @@ impl Handler for AuthMiddleware {
                     return;
                 }
                 res.status_code(StatusCode::UNAUTHORIZED);
-                if let Some(challenge) = oauth2_bearer_challenge(&config, false) {
-                    if let Ok(val) = salvo::http::HeaderValue::from_str(&challenge) {
-                        res.headers_mut().insert("www-authenticate", val);
-                    }
-                }
                 res.render(Json(serde_json::json!({"error": "Unauthorized"})));
                 ctrl.skip_rest();
                 return;
@@ -426,21 +314,7 @@ impl Handler for AuthMiddleware {
             }
         }
 
-        // Pre-reject OAuth2 access tokens on Runner transport paths before
-        // running the verifier chain. OAuth2Verifier updates last_used_at on
-        // success, so we must not let it run on a surface that will
-        // ultimately reject the token.
-        if is_runner_transport_path(req.uri().path()) && is_oauth2_access_token(&token) {
-            render_oauth_insufficient_scope(
-                res,
-                None,
-                "OAuth2 access tokens cannot call Runner transport routes",
-            );
-            ctrl.skip_rest();
-            return;
-        }
-
-        // Run the verifier chain (PatVerifier → OAuth2Verifier).
+        // Run the verifier (PatVerifier).
         match authenticate(config.clone(), db.as_ref(), &token).await {
             Ok(Some(ctx)) => {
                 // Enforce token-kind surface restrictions (agent tokens,
@@ -490,11 +364,6 @@ impl Handler for AuthMiddleware {
                 }
                 // Unknown or managed-prefix-invalid token: reject.
                 res.status_code(StatusCode::UNAUTHORIZED);
-                if let Some(challenge) = oauth2_bearer_challenge(&config, true) {
-                    if let Ok(val) = salvo::http::HeaderValue::from_str(&challenge) {
-                        res.headers_mut().insert("www-authenticate", val);
-                    }
-                }
                 res.render(Json(serde_json::json!({"error": "Unauthorized"})));
                 ctrl.skip_rest();
             }
@@ -506,13 +375,6 @@ impl Handler for AuthMiddleware {
                     AuthError::InvalidToken => StatusCode::UNAUTHORIZED,
                 };
                 res.status_code(status);
-                if status == StatusCode::UNAUTHORIZED {
-                    if let Some(challenge) = oauth2_bearer_challenge(&config, true) {
-                        if let Ok(val) = salvo::http::HeaderValue::from_str(&challenge) {
-                            res.headers_mut().insert("www-authenticate", val);
-                        }
-                    }
-                }
                 res.render(Json(serde_json::json!({"error": "Unauthorized"})));
                 ctrl.skip_rest();
             }
@@ -698,6 +560,15 @@ pub(crate) fn require_mcp_request_authority(
     req: &Request,
     config: &Config,
 ) -> Result<(), (u16, &'static str, &'static str)> {
+    if req.headers().get_all("host").iter().count() > 1
+        || req.headers().get_all("origin").iter().count() > 1
+    {
+        return Err((
+            400,
+            "invalid_request_authority",
+            "ambiguous Host or Origin header",
+        ));
+    }
     let host = match req.headers().get("host") {
         Some(value) => value.to_str().ok(),
         None => req.uri().authority().map(|authority| authority.as_str()),

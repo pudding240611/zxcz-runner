@@ -17,7 +17,6 @@ async fn reconcile_disconnect_marks_running_jobs_lost() {
             shell_job_start_request("oe", "sleep 10", Some(10)),
             "test".to_string(),
             None,
-            None,
         )
         .await
         .unwrap();

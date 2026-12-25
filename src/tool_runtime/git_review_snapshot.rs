@@ -6,9 +6,11 @@ use sha2::{Digest, Sha256};
 
 use crate::auth::AuthContext;
 
+use super::caller_authority_fingerprint as workflow_session_authority_fingerprint;
 use super::git_committed::CommittedGitScope;
-use super::session_context::workflow_session_authority_fingerprint;
-use super::{ToolResult, ToolRuntime};
+use super::ToolResult;
+#[cfg(test)]
+use super::ToolRuntime;
 
 const REVIEW_SNAPSHOT_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_REVIEW_SNAPSHOTS: usize = 32;
@@ -67,8 +69,10 @@ pub(crate) struct GitReviewSnapshot {
     pub(crate) session_id: Option<String>,
     pub(crate) source: GitReviewSourceIdentity,
     pub(crate) projection_identity: Value,
+    #[allow(dead_code)]
     pub(crate) summary: Value,
     pub(crate) signals: Value,
+    #[allow(dead_code)]
     pub(crate) diff_page: Value,
     pub(crate) coverage_partial: bool,
     pub(crate) metadata_complete: bool,
@@ -186,6 +190,7 @@ impl GitReviewSnapshotRegistry {
             .cloned()
     }
 
+    #[cfg(test)]
     pub(super) fn latest_workspace(
         &mut self,
         caller_fingerprint: &str,
@@ -236,6 +241,7 @@ pub(crate) fn caller_fingerprint(auth: Option<&AuthContext>) -> Result<String, T
         .map_err(|_| ToolResult::err("git review snapshot authority unavailable"))
 }
 
+#[cfg(test)]
 pub(crate) fn workspace_snapshot_complete_for_closeout(
     snapshot: &GitReviewSnapshot,
     include_diff: bool,
@@ -257,6 +263,7 @@ pub(crate) fn workspace_snapshot_complete_for_closeout(
     full_paths && diff_complete
 }
 
+#[cfg(test)]
 impl ToolRuntime {
     pub(crate) async fn workspace_review_source_identity(
         &self,

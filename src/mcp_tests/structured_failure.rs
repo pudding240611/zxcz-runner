@@ -3,14 +3,11 @@ use crate::runner_protocol::{
     RunnerPolicySummary, RunnerResultPayload, ShellCommandExecutionState,
 };
 use response::{mcp_runtime_tool_result_fallback, McpToolResultPresentation};
+use std::time::Duration;
 #[path = "structured_failure/client_contract.rs"]
 mod client_contract;
 #[path = "structured_failure/diagnostics.rs"]
 mod diagnostics;
-use webcodex_core::mcp_gateway::{
-    McpGatewayContent, McpGatewayProvider, McpGatewayRequest, McpGatewayResponse,
-    McpGatewayResponsePayload, McpGatewayTool, McpGatewayToolResult,
-};
 
 fn client_meta(name: &str, version: &str) -> Value {
     json!({"io.modelcontextprotocol/clientInfo": {"name": name, "version": version}})
@@ -194,89 +191,17 @@ async fn http_openai_protocol_errors_remain_jsonrpc_errors() {
     }
 }
 
-#[test]
-fn resource_failure_fallbacks_use_canonical_presentation_policy() {
-    for policy in [
-        McpToolResultPresentation::Standard,
-        McpToolResultPresentation::OpenAiStructuredFailureCompat,
-    ] {
-        let failed = || {
-            ToolResult::err_with_output(
-                "snapshot unavailable",
-                json!({"execution_state": "outcome_unknown", "recovery": "inspect state"}),
-            )
-        };
-        let expected = mcp_runtime_tool_result_fallback(failed(), false, policy);
-        assert_eq!(
-            mcp_artifact_export_tool_result(
-                failed(),
-                McpArtifactExportCallerBinding::Bootstrap,
-                false,
-                policy
-            ),
-            expected
-        );
-        for tool in [
-            "computer_observe",
-            "observe_browser",
-            "read_project_artifact_chunk",
-        ] {
-            assert_eq!(
-                mcp_runtime_tool_result_with_snapshot_resource(
-                    tool,
-                    true,
-                    failed(),
-                    None,
-                    false,
-                    policy,
-                ),
-                expected
-            );
-            let invalid_image = mcp_runtime_tool_result_with_snapshot_resource(
-                tool,
-                true,
-                ToolResult::ok(json!({})),
-                None,
-                false,
-                policy,
-            );
-            assert_eq!(invalid_image["structuredContent"]["success"], false);
-            assert_eq!(
-                invalid_image["isError"],
-                policy == McpToolResultPresentation::Standard
-            );
-        }
-        let invalid_export = mcp_artifact_export_tool_result(
-            ToolResult::ok(json!({})),
-            McpArtifactExportCallerBinding::Bootstrap,
-            false,
-            policy,
-        );
-        assert_eq!(invalid_export["structuredContent"]["success"], false);
-        assert_eq!(
-            invalid_export["isError"],
-            policy == McpToolResultPresentation::Standard
-        );
-    }
-}
-
 #[tokio::test]
-async fn gateway_and_app_canonical_failures_use_request_presentation() {
-    let (_tmp, db) = test_db();
-    let runtime = workflow_runtime().with_communication_database(db);
+async fn gateway_canonical_failures_use_request_presentation() {
+    let runtime = test_runtime();
     let mut auth = crate::auth::AuthContext::new(crate::auth::AuthKind::Bootstrap);
     auth.is_bootstrap = true;
     for call_params in [
         adaptive_runtime_gateway_params(
-            "show_changes",
+            "read_workspace_changes",
             json!({"project": "agent:missing:missing"}),
         ),
         adaptive_runtime_gateway_params("unknown_target", json!({})),
-        json!({"name": "sync_goal_plan", "arguments": {"goal_id": "wc_goal_AAAAAAAAAAAAAAAA"}}),
-        json!({"name": "get_agent_continuation_state", "arguments": {
-            "agent_id": "wc_dagent_AAAAAAAAAAAAAAAA", "endpoint_id": "wc_endpoint_AAAAAAAAAAAAAAAA",
-            "expected_controller_generation": 1, "binding_id": "wc_host_binding_AAAAAAAAAAAAAAAAAAAAAA"
-        }}),
     ] {
         let mut baseline = None;
         for client in ["generic-test-client", "openai-mcp"] {
@@ -288,7 +213,6 @@ async fn gateway_and_app_canonical_failures_use_request_presentation() {
                 rpc("tools/call", Some(json!(1)), params),
                 Some(&auth),
                 McpProtocolEra::Stateless2026,
-                HostFileImportTrust::Untrusted,
                 None,
                 None,
                 None,
@@ -339,11 +263,6 @@ async fn register_failure_runner_with_resource_links(
                 hostname: None,
                 host_context: None,
                 policy: Some(RunnerPolicySummary {
-                    mcp_gateway_providers: Some(vec![McpGatewayProvider {
-                        provider_id: "probe-provider".into(),
-                        provider_instance_id: "provider-inst".into(),
-                        name: "Probe".into(),
-                    }]),
                     ..Default::default()
                 }),
                 capabilities: RunnerCapabilities {
@@ -459,246 +378,6 @@ async fn complete_failure_request(runtime: &ToolRuntime, tool: &str) {
         })
         .await
         .unwrap();
-}
-
-#[allow(clippy::await_holding_lock)]
-#[tokio::test]
-async fn http_openai_mcp_passthrough_preserves_provider_error() {
-    let _env = crate::auth::AuthEnvGuard::new();
-    _env.enable_direct_shared_key();
-    _env.disable_open_anonymous();
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    register_failure_runner(&runtime).await;
-    let service = Service::new(build_test_router(
-        test_config(Some("secret")),
-        db,
-        runtime.clone(),
-    ));
-    let provider_result = McpGatewayToolResult {
-        content: vec![McpGatewayContent::Text {
-            text: "provider rejected the request".into(),
-        }],
-        structured_content: Some(
-            json!({"success": false, "output": {"provider_code": "REJECTED"}, "error": "provider failure"}),
-        ),
-        is_error: true,
-    };
-    for (action, client) in [
-        ("describe", "openai-mcp"),
-        ("call", "generic-test-client"),
-        ("call", "openai-mcp"),
-    ] {
-        let mut arguments = json!({"action": action, "server": "probe-provider", "tool": "probe"});
-        if action == "call" {
-            arguments["arguments"] = json!({});
-        }
-        let complete = async {
-            let request = wait_for_failure_request(&runtime).await;
-            let payload = if action == "describe" {
-                assert!(matches!(
-                    request.mcp_gateway,
-                    Some(McpGatewayRequest::ToolsList { .. })
-                ));
-                McpGatewayResponsePayload::Tools {
-                    tools: vec![McpGatewayTool {
-                        name: "probe".into(),
-                        title: None,
-                        description: None,
-                        input_schema: json!({"type": "object"}),
-                        output_schema: None,
-                        annotations: None,
-                        meta: None,
-                    }],
-                }
-            } else {
-                assert!(matches!(
-                    request.mcp_gateway,
-                    Some(McpGatewayRequest::ToolsCall {
-                        allow_resource_links: false,
-                        ..
-                    })
-                ));
-                McpGatewayResponsePayload::ToolResult {
-                    result: provider_result.clone(),
-                }
-            };
-            runtime
-                .runner_registry
-                .complete(RunnerResultPayload {
-                    result: RunnerResultRequest {
-                        client_id: "failure-runner".into(),
-                        runner_instance_id: "inst".into(),
-                        request_id: request.request_id,
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        stdout_truncated: false,
-                        stderr_truncated: false,
-                        duration_ms: None,
-                        error: None,
-                    },
-                    command_execution_state: None,
-                    mcp_gateway: Some(McpGatewayResponse::success(payload)),
-                    plugin_gateway: None,
-                    coding_agent: None,
-                })
-                .await
-                .unwrap();
-        };
-        let ((status, body), ()) = tokio::join!(
-            http_call(
-                &service,
-                json!({"name": "mcp_tool", "arguments": arguments}),
-                client_meta(client, "2"),
-                false
-            ),
-            complete,
-        );
-        assert_eq!(status, StatusCode::OK, "{body}");
-        if action == "call" {
-            assert_eq!(
-                body["result"],
-                serde_json::to_value(&provider_result).unwrap()
-            );
-        } else {
-            assert_eq!(body["result"]["isError"], false, "{body}");
-        }
-    }
-}
-
-#[allow(clippy::await_holding_lock)]
-#[tokio::test]
-async fn http_mcp_passthrough_preserves_mixed_image_and_resource_link_content() {
-    let _env = crate::auth::AuthEnvGuard::new();
-    _env.enable_direct_shared_key();
-    _env.disable_open_anonymous();
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    register_failure_runner_with_resource_links(&runtime, true).await;
-    let service = Service::new(build_test_router(
-        test_config(Some("secret")),
-        db,
-        runtime.clone(),
-    ));
-    let provider_result = McpGatewayToolResult {
-        content: vec![
-            McpGatewayContent::Text {
-                text: "before".into(),
-            },
-            McpGatewayContent::Image {
-                data: "iVBORw0KGgo=".into(),
-                mime_type: "image/png".into(),
-            },
-            serde_json::from_value(json!({
-                "type": "resource_link",
-                "uri": "blockbench://project/model.bbmodel",
-                "name": "model.bbmodel",
-                "title": "Model",
-                "description": "Current project",
-                "mimeType": "application/json",
-                "size": 1024,
-                "annotations": {"audience": ["user"], "priority": 0.5},
-                "icons": [{"src": "https://example.com/icon.png", "mimeType": "image/png"}],
-                "_meta": {"providerExtension": true}
-            }))
-            .unwrap(),
-            McpGatewayContent::Text {
-                text: "after".into(),
-            },
-        ],
-        structured_content: Some(json!({"kind": "mixed"})),
-        is_error: false,
-    };
-
-    for (action, ua) in [
-        ("describe", "openai-mcp/1.0.0"),
-        ("call", "openai-mcp/1.0.0"),
-        ("call", "Google"),
-    ] {
-        let mut arguments = json!({"action": action, "server": "probe-provider", "tool": "probe"});
-        if action == "call" {
-            arguments["arguments"] = json!({});
-        }
-        let complete = async {
-            let request = wait_for_failure_request(&runtime).await;
-            let payload = if action == "describe" {
-                assert!(matches!(
-                    request.mcp_gateway,
-                    Some(McpGatewayRequest::ToolsList { .. })
-                ));
-                McpGatewayResponsePayload::Tools {
-                    tools: vec![McpGatewayTool {
-                        name: "probe".into(),
-                        title: None,
-                        description: None,
-                        input_schema: json!({"type": "object"}),
-                        output_schema: None,
-                        annotations: None,
-                        meta: None,
-                    }],
-                }
-            } else {
-                assert!(matches!(
-                    request.mcp_gateway,
-                    Some(McpGatewayRequest::ToolsCall {
-                        allow_resource_links: true,
-                        ..
-                    })
-                ));
-                McpGatewayResponsePayload::ToolResult {
-                    result: provider_result.clone(),
-                }
-            };
-            runtime
-                .runner_registry
-                .complete(RunnerResultPayload {
-                    result: RunnerResultRequest {
-                        client_id: "failure-runner".into(),
-                        runner_instance_id: "inst".into(),
-                        request_id: request.request_id,
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        stdout_truncated: false,
-                        stderr_truncated: false,
-                        duration_ms: None,
-                        error: None,
-                    },
-                    command_execution_state: None,
-                    mcp_gateway: Some(McpGatewayResponse::success(payload)),
-                    plugin_gateway: None,
-                    coding_agent: None,
-                })
-                .await
-                .unwrap();
-        };
-        let mut params = json!({"name": "mcp_tool", "arguments": arguments});
-        if ua == "openai-mcp/1.0.0" {
-            params["_meta"] = client_meta("openai-mcp", "1.0.0");
-        }
-        let ((status, body), ()) = tokio::join!(
-            http_request(&service, "tools/call", params, Some(ua), false),
-            complete,
-        );
-        assert_eq!(status, StatusCode::OK, "{body}");
-        if action == "call" {
-            assert_eq!(
-                body["result"],
-                serde_json::to_value(&provider_result).unwrap()
-            );
-            assert_eq!(body["result"]["content"][0]["text"], "before");
-            assert_eq!(body["result"]["content"][1]["type"], "image");
-            assert_eq!(body["result"]["content"][1]["data"], "iVBORw0KGgo=");
-            assert_eq!(body["result"]["content"][1]["mimeType"], "image/png");
-            assert_eq!(body["result"]["content"][2]["type"], "resource_link");
-            assert_eq!(body["result"]["content"][3]["text"], "after");
-            assert_eq!(
-                body["result"]["structuredContent"],
-                json!({"kind": "mixed"})
-            );
-        }
-    }
 }
 
 async fn seed_failure_edit_revision(runtime: &ToolRuntime) -> u64 {
@@ -865,7 +544,7 @@ async fn http_mcp_execution_compaction_keeps_sparse_serialization() {
         assert!(result["output"].get("execution_state").is_none());
         assert!(result["output"].get("command_completed").is_none());
         assert_eq!(result["output"]["stdout_tail"], "output witness");
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             result,
             &crate::tool_runtime::registry::output_schema_for_tool(tool),
         )

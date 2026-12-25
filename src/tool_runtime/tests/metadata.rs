@@ -8,13 +8,11 @@ use crate::runner_protocol::{
     ShellProjectInventoryPage, RUNNER_PROTOCOL_GENERATION_V2,
 };
 use crate::tool_runtime::kernel::{
-    HostFileImportTrust, ToolCallContext, ToolCallErrorStatus, ToolCallRequest,
-    ToolProtocolCapabilities, ToolTransport,
+    ToolCallContext, ToolCallErrorStatus, ToolCallRequest, ToolProtocolCapabilities, ToolTransport,
 };
 use crate::tool_runtime::project_resolution::{
     ProjectKnowledgeSourceResolution, ProjectKnowledgeUnavailableReason,
 };
-use crate::tool_runtime::tool_call::ComputerObserveToolCall;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -222,177 +220,6 @@ fn metadata_agent_registration(client_id: &str) -> RunnerRegisterRequest {
     )
 }
 
-async fn register_computer_target_for_auth(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    display_name: &str,
-    auth: &crate::auth::AuthContext,
-    computer_observe: bool,
-    computer_snapshot_region: bool,
-    computer_accessibility_observe: bool,
-) {
-    runtime
-        .runner_registry
-        .register_with_auth(
-            RunnerRegisterRequest {
-                display_name: Some(display_name.to_string()),
-                hostname: Some(format!("host-{client_id}")),
-                ..crate::test_support::runner_registration(
-                    client_id,
-                    &format!("inst-{client_id}"),
-                    RunnerCapabilities {
-                        computer_observe,
-                        computer_snapshot_region,
-                        computer_accessibility_observe,
-                        ..Default::default()
-                    },
-                )
-            },
-            Some(&crate::test_support::runner_access(auth)),
-        )
-        .await
-        .unwrap();
-}
-
-async fn register_application_target_for_auth(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    display_name: &str,
-    auth: &crate::auth::AuthContext,
-    computer_application_discovery: bool,
-    computer_application_launch: bool,
-) {
-    runtime
-        .runner_registry
-        .register_with_auth(
-            RunnerRegisterRequest {
-                display_name: Some(display_name.to_string()),
-                hostname: Some(format!("host-{client_id}")),
-                ..crate::test_support::runner_registration(
-                    client_id,
-                    &format!("inst-{client_id}"),
-                    RunnerCapabilities {
-                        computer_application_discovery,
-                        computer_application_launch,
-                        ..Default::default()
-                    },
-                )
-            },
-            Some(&crate::test_support::runner_access(auth)),
-        )
-        .await
-        .unwrap();
-}
-
-async fn register_display_target_for_auth(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    display_name: &str,
-    auth: &crate::auth::AuthContext,
-) {
-    runtime
-        .runner_registry
-        .register_with_auth(
-            RunnerRegisterRequest {
-                display_name: Some(display_name.to_string()),
-                hostname: Some(format!("host-{client_id}")),
-                ..crate::test_support::runner_registration(
-                    client_id,
-                    &format!("inst-{client_id}"),
-                    RunnerCapabilities {
-                        computer_display_observe: true,
-                        ..Default::default()
-                    },
-                )
-            },
-            Some(&crate::test_support::runner_access(auth)),
-        )
-        .await
-        .unwrap();
-}
-
-async fn register_pointer_target_for_auth(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    display_name: &str,
-    auth: &crate::auth::AuthContext,
-) {
-    runtime
-        .runner_registry
-        .register_with_auth(
-            RunnerRegisterRequest {
-                display_name: Some(display_name.to_string()),
-                hostname: Some(format!("host-{client_id}")),
-                ..crate::test_support::runner_registration(
-                    client_id,
-                    &format!("inst-{client_id}"),
-                    RunnerCapabilities {
-                        computer_pointer_control: true,
-                        ..Default::default()
-                    },
-                )
-            },
-            Some(&crate::test_support::runner_access(auth)),
-        )
-        .await
-        .unwrap();
-}
-#[tokio::test]
-async fn computer_gateway_rejects_missing_exact_action_capability_before_dispatch() {
-    let runtime = test_runtime();
-    let auth = crate::auth::shared_key_context("computer-capability-fence");
-    register_pointer_target_for_auth(&runtime, "pointer-only", "Pointer Only", &auth).await;
-
-    let result = runtime
-        .dispatch_computer_tool(
-            ToolCall::ComputerObserve(ComputerObserveToolCall::SnapshotDisplay {
-                client_id: "pointer-only".to_string(),
-                display_id: "display_iavN7wEjRWeJq83v".to_string(),
-                max_width: None,
-                max_height: None,
-            }),
-            Some(&auth),
-        )
-        .await;
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "capability_unavailable");
-    assert!(result
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("computer_display_observe"));
-}
-
-async fn register_clipboard_target_for_auth(
-    runtime: &ToolRuntime,
-    client_id: &str,
-    display_name: &str,
-    auth: &crate::auth::AuthContext,
-    read: bool,
-    write: bool,
-) {
-    runtime
-        .runner_registry
-        .register_with_auth(
-            RunnerRegisterRequest {
-                display_name: Some(display_name.to_string()),
-                hostname: Some(format!("host-{client_id}")),
-                ..crate::test_support::runner_registration(
-                    client_id,
-                    &format!("inst-{client_id}"),
-                    RunnerCapabilities {
-                        computer_clipboard_read: read,
-                        computer_clipboard_write: write,
-                        ..Default::default()
-                    },
-                )
-            },
-            Some(&crate::test_support::runner_access(auth)),
-        )
-        .await
-        .unwrap();
-}
-
 async fn register_agent_projects_for_auth(
     runtime: &ToolRuntime,
     client_id: &str,
@@ -427,41 +254,6 @@ async fn register_agent_projects_for_auth(
         )],
     )
     .await;
-}
-
-#[tokio::test]
-async fn coding_agent_start_uses_canonical_runner_capability_gate() {
-    let runtime = test_runtime();
-    register_agent_with_projects(
-        &runtime,
-        "coding-capability-gate",
-        None,
-        RunnerCapabilities::default(),
-        vec![registered_project("demo", "/tmp/coding-capability-gate")],
-    )
-    .await;
-    let project = runner_project_runtime_id("coding-capability-gate", "demo");
-
-    let result = runtime
-        .coding_agent_start(
-            project,
-            "codex".to_string(),
-            "c3b-canonical-capability-gate".to_string(),
-            "prove capability admission".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "coding_agent_unsupported");
-    assert!(result
-        .error
-        .as_deref()
-        .is_some_and(|error| error.contains("does not advertise CodingAgentRun")));
 }
 
 #[tokio::test]
@@ -579,17 +371,13 @@ async fn list_projects_reports_smoke_selection_capabilities() {
 #[tokio::test]
 async fn runner_config_tools_use_normal_kernel_scope_gate_before_runner_dispatch() {
     let runtime = test_runtime();
-    let read_only = oauth_bridge_auth_context(
-        "runner-config-read-only",
-        &[crate::auth::SCOPE_RUNTIME_READ],
-    );
+    let mut read_only = crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken);
+    read_only.api_key_id = Some("runner-config-read-only".to_string());
+    read_only.scopes = vec![crate::auth::SCOPE_RUNTIME_READ.to_string()];
     let context = |auth| ToolCallContext {
         transport: ToolTransport::Mcp,
-        session_id: None,
         auth,
         window: None,
-        record_oauth_scope_denials: false,
-        host_file_import_trust: HostFileImportTrust::Untrusted,
     };
 
     let check = runtime
@@ -632,10 +420,9 @@ async fn runner_config_tools_use_normal_kernel_scope_gate_before_runner_dispatch
         })
     ));
 
-    let manager = oauth_bridge_auth_context(
-        "runner-config-manager",
-        &[webcodex_core::authority::SCOPE_RUNNER_MANAGE],
-    );
+    let mut manager = crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken);
+    manager.api_key_id = Some("runner-config-manager".to_string());
+    manager.scopes = vec![webcodex_core::authority::SCOPE_RUNNER_MANAGE.to_string()];
     let allowed_reload = runtime
         .call_tool_with_protocol_capabilities(
             ToolCallRequest {
@@ -663,8 +450,6 @@ async fn shared_key_list_projects_and_dispatch_are_filtered_by_auth_group() {
     let runtime = test_runtime();
     let shared_a = shared_key_auth("hash-a");
     let shared_b = shared_key_auth("hash-b");
-    let bridge_a = oauth_bridge_auth_context("hash-a", &[crate::auth::SCOPE_PROJECT_READ]);
-    let bridge_b = oauth_bridge_auth_context("hash-b", &[crate::auth::SCOPE_PROJECT_READ]);
     let open = open_auth();
     let bootstrap = bootstrap_auth();
 
@@ -685,111 +470,6 @@ async fn shared_key_list_projects_and_dispatch_are_filtered_by_auth_group() {
         .map(|project| project["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["agent:client-a:proj-a"]);
-
-    let result = runtime
-        .dispatch_with_auth(list_projects_call(), Some(&bridge_a))
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    let ids: Vec<&str> = result
-        .output
-        .get("projects")
-        .and_then(Value::as_array)
-        .unwrap()
-        .iter()
-        .map(|project| project["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, vec!["agent:client-a:proj-a"]);
-
-    let bridge_read = tokio::spawn({
-        let runtime = runtime.clone();
-        let bridge_a = bridge_a.clone();
-        async move {
-            runtime
-                .dispatch_with_auth(
-                    ToolCall::ReadFiles {
-                        project: "agent:client-a:proj-a".to_string(),
-                        items: vec![crate::tool_runtime::ReadFilesItem {
-                            path: "README.md".to_string(),
-                            start_line: None,
-                            limit: None,
-                            expected_read_revision: None,
-                        }],
-                        session_id: None,
-                        with_line_numbers: None,
-                        max_result_bytes: None,
-                    },
-                    Some(&bridge_a),
-                )
-                .await
-        }
-    });
-    let req = wait_for_runner_request_for_client(&runtime, "client-a").await;
-    complete_patch_agent_request_for_instance(
-        &runtime,
-        "client-a",
-        "inst-client-a",
-        &req.request_id,
-        0,
-        &canonical_agent_file_read_output("bridge\n", 1),
-        "",
-    )
-    .await;
-    let result = bridge_read.await.unwrap();
-    assert!(result.success, "{:?}", result.error);
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::ReadFiles {
-                project: "agent:client-b:proj-b".to_string(),
-                items: vec![crate::tool_runtime::ReadFilesItem {
-                    path: "README.md".to_string(),
-                    start_line: None,
-                    limit: None,
-                    expected_read_revision: None,
-                }],
-                session_id: None,
-                with_line_numbers: None,
-                max_result_bytes: None,
-            },
-            Some(&bridge_a),
-        )
-        .await;
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "unknown_project");
-
-    let result = runtime
-        .dispatch_with_auth(list_projects_call(), Some(&bridge_b))
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    let ids: Vec<&str> = result
-        .output
-        .get("projects")
-        .and_then(Value::as_array)
-        .unwrap()
-        .iter()
-        .map(|project| project["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, vec!["agent:client-b:proj-b"]);
-
-    let result = runtime
-        .dispatch_with_auth(
-            ToolCall::ReadFiles {
-                project: "agent:client-a:proj-a".to_string(),
-                items: vec![crate::tool_runtime::ReadFilesItem {
-                    path: "README.md".to_string(),
-                    start_line: None,
-                    limit: None,
-                    expected_read_revision: None,
-                }],
-                session_id: None,
-                with_line_numbers: None,
-                max_result_bytes: None,
-            },
-            Some(&bridge_b),
-        )
-        .await;
-    assert!(!result.success);
-    assert_eq!(result.output["error_kind"], "unknown_project");
 
     let result = runtime
         .dispatch_with_auth(list_projects_call(), Some(&open))
@@ -1087,6 +767,8 @@ async fn repository_knowledge_association_revalidates_identity_availability_and_
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -1262,6 +944,8 @@ async fn replacement_runner_pending_inventory_has_zero_project_routing_authority
             cwd: None,
             purpose: None,
             shell: None,
+            client_request_id: None,
+            sent_after_seq: None,
         },
         ToolCall::ReadFiles {
             project: project_id.clone(),
@@ -1283,14 +967,18 @@ async fn replacement_runner_pending_inventory_has_zero_project_routing_authority
             overwrite: None,
             expected_read_revision: None,
         },
-        ToolCall::RunJob {
+        ToolCall::RunShell {
             project: project_id.clone(),
             command: "pwd".to_string(),
             session_id: None,
             timeout_secs: Some(30),
+            sync_wait_secs: Some(1),
             cwd: None,
             purpose: None,
             shell: None,
+            login: false,
+            client_request_id: None,
+            sent_after_seq: None,
         },
     ];
     for call in pending_calls {
@@ -1348,6 +1036,8 @@ async fn replacement_runner_pending_inventory_has_zero_project_routing_authority
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&auth),
                 )
@@ -1421,6 +1111,8 @@ async fn replacement_runner_removed_project_never_inherits_old_authority() {
                     cwd: None,
                     purpose: None,
                     shell: None,
+                    client_request_id: None,
+                    sent_after_seq: None,
                 },
                 Some(&auth),
             )
@@ -1675,6 +1367,8 @@ async fn unique_short_agent_project_id_is_resolved_by_runtime_surface() {
                         cwd: None,
                         purpose: None,
                         shell: None,
+                        client_request_id: None,
+                        sent_after_seq: None,
                     },
                     Some(&bootstrap),
                 )
@@ -1742,6 +1436,8 @@ async fn runner_capability_rejection_matrix_names_required_capability() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             CapabilityCase::GitStatus => ToolCall::GitStatus {
                 project,
@@ -1780,6 +1476,8 @@ async fn runner_tool_unknown_client_returns_unknown_project_error() {
                 cwd: None,
                 purpose: None,
                 shell: None,
+                client_request_id: None,
+                sent_after_seq: None,
             },
             Some(&bootstrap),
         )
@@ -1800,6 +1498,7 @@ async fn agent_tool_authority_admission_matrix() {
         "authority-agent",
         Some("alice"),
         RunnerCapabilities {
+            shell: true,
             async_shell_jobs: true,
             ..Default::default()
         },
@@ -1819,14 +1518,18 @@ async fn agent_tool_authority_admission_matrix() {
     for (label, auth, should_succeed) in cases {
         let result = runtime
             .dispatch_with_auth(
-                ToolCall::RunJob {
+                ToolCall::RunShell {
                     project: project.clone(),
                     command: "echo hi".to_string(),
                     session_id: None,
                     timeout_secs: None,
+                    sync_wait_secs: Some(1),
                     cwd: None,
                     purpose: None,
                     shell: None,
+                    login: false,
+                    client_request_id: None,
+                    sent_after_seq: None,
                 },
                 auth,
             )
@@ -1838,7 +1541,8 @@ async fn agent_tool_authority_admission_matrix() {
         );
         if should_succeed {
             assert!(
-                result.output["job_id"].is_string(),
+                result.output["job_id"].is_string()
+                    || result.output["continuation"]["arguments"]["items"][0]["job_id"].is_string(),
                 "{label}: {}",
                 result.output
             );
@@ -1917,22 +1621,6 @@ fn runtime_status_input_schema_exposes_compact_flags() {
 }
 
 #[test]
-fn session_handoff_validation_exposure_keeps_read_only_metadata() {
-    let metadata = crate::tool_runtime::metadata::lookup_tool_metadata("read_session_handoff")
-        .expect("read_session_handoff metadata");
-    assert_eq!(
-        metadata.effect,
-        crate::tool_runtime::metadata::ToolEffect::Observe
-    );
-    assert!(!metadata.destructive);
-    assert!(!metadata.shell_like);
-    assert_eq!(
-        metadata.authority,
-        crate::tool_runtime::metadata::ToolAuthorityPolicy::Require("runtime:read")
-    );
-}
-
-#[test]
 fn project_overview_metadata_schema_is_read_only() {
     let metadata = crate::tool_runtime::metadata::lookup_tool_metadata("read_project_overview")
         .expect("read_project_overview metadata");
@@ -2004,7 +1692,7 @@ async fn tool_manifest_keeps_list_compact_and_exact_contract_bounded() {
         .dispatch(ToolCall::ToolManifest {
             query: None,
             limit: None,
-            tool_name: Some("run_script".to_string()),
+            tool_name: Some("run_process".to_string()),
             category: None,
             intent: None,
             include_recommended_flows: false,
@@ -2012,7 +1700,7 @@ async fn tool_manifest_keeps_list_compact_and_exact_contract_bounded() {
         })
         .await;
     assert!(exact.success, "{:?}", exact.error);
-    assert_eq!(exact.output["contract"]["name"], "run_script");
+    assert_eq!(exact.output["contract"]["name"], "run_process");
     assert_eq!(exact.output["contract"]["input_schema"]["type"], "object");
     assert!(exact.output["contract"].get("output_schema").is_none());
 }
@@ -2077,179 +1765,6 @@ async fn tool_manifest_exact_route_is_parser_ready_for_direct_and_gateway_tools(
 }
 
 #[tokio::test]
-async fn bounded_list_tools_hides_schemas_and_finds_artifact_upload_tools() {
-    let runtime = test_runtime();
-    let full = runtime
-        .dispatch(ToolCall::ListTools {
-            category: None,
-            features: None,
-            summary_only: false,
-            limit: None,
-        })
-        .await;
-    assert!(full.success, "{:?}", full.error);
-
-    let bounded = runtime
-        .dispatch(ToolCall::ListTools {
-            category: Some("artifact".to_string()),
-            features: Some("artifact_upload".to_string()),
-            summary_only: true,
-            limit: Some(10),
-        })
-        .await;
-    assert!(bounded.success, "{:?}", bounded.error);
-    assert_eq!(bounded.output["total_count"], full.output["total_count"]);
-    assert!(bounded.output["count"].as_u64().unwrap() > 0);
-    assert_eq!(bounded.output["truncated"], false);
-    let tools = bounded.output["tools"].as_array().unwrap();
-    let names = bounded.output["names"].as_array().unwrap();
-    for tool in [
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
-    ] {
-        assert!(names.iter().any(|name| name == tool), "missing {tool}");
-    }
-    assert!(
-        !names.iter().any(|name| name == "run_codex"),
-        "bounded list_tools must not expose run_codex: {:?}",
-        names
-    );
-    for tool in tools {
-        assert!(tool["category"].as_str() == Some("artifact"), "{tool:?}");
-        assert!(tool.get("inputSchema").is_none(), "{tool:?}");
-        assert!(tool.get("outputSchema").is_none(), "{tool:?}");
-    }
-
-    let full_json = serde_json::to_string(&full.output).unwrap();
-    let bounded_json = serde_json::to_string(&bounded.output).unwrap();
-    assert!(
-        bounded_json.len() < full_json.len() / 2,
-        "bounded discovery should be substantially smaller than full list"
-    );
-}
-
-#[tokio::test]
-async fn bounded_list_tools_limit_reports_truncation() {
-    let runtime = test_runtime();
-    let result = runtime
-        .dispatch(ToolCall::ListTools {
-            category: None,
-            features: Some("artifact_upload".to_string()),
-            summary_only: true,
-            limit: Some(2),
-        })
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["count"], 2);
-    assert_eq!(result.output["filtered_count"], 4);
-    assert_eq!(result.output["truncated"], true);
-}
-
-#[tokio::test]
-async fn tool_manifest_recommends_default_remote_coding_loop() {
-    let runtime = test_runtime();
-    let result = runtime
-        .dispatch(ToolCall::ToolManifest {
-            query: None,
-            limit: None,
-            tool_name: None,
-            category: None,
-            intent: None,
-            include_recommended_flows: true,
-            include_risk_summary: true,
-        })
-        .await;
-    assert!(result.success, "{:?}", result.error);
-
-    let flows = result.output["recommended_flows"]
-        .as_array()
-        .expect("read_tool_manifest should include recommended_flows");
-    for name in [
-        "discovery",
-        "inspect",
-        "edit",
-        "file_transfer",
-        "validate",
-        "review",
-        "handoff",
-    ] {
-        assert!(
-            flows.iter().any(|flow| flow["name"] == name),
-            "recommended_flows should include {name}: {:?}",
-            flows
-        );
-    }
-
-    let serialized = result.output["recommended_flows"]
-        .to_string()
-        .to_lowercase();
-    for tool in [
-        "read_file",
-        "search_project_text",
-        "search_project_texts",
-        "read_files",
-        "import_host_files",
-        "inspect_project_artifact",
-        "read_workspace_changes",
-        "edit_project_files",
-        "cargo_check",
-        "cargo_test",
-        "read_git_diff_hunks",
-        "check_workspace_hygiene",
-        "read_session_summary",
-        "read_session_handoff",
-    ] {
-        assert!(
-            serialized.contains(tool),
-            "recommended_flows should mention {tool}: {serialized}"
-        );
-    }
-    for tool in ["replace_line_range", "insert_at_line", "delete_line_range"] {
-        assert!(
-            !serialized.contains(tool),
-            "recommended_flows should not rank retired edit tool {tool}: {serialized}"
-        );
-    }
-    // Ordinary edit routing exposes one read-native editor; exact-name mutation
-    // specialists remain discoverable only through exact tool_manifest lookup.
-    let edit_tools = result.output["recommended_flows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|flow| flow["name"] == "edit")
-        .expect("edit flow")["tools"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(edit_tools.iter().any(|tool| tool == "edit_project_files"));
-    for specialist in ["apply_patch", "apply_unified_diff", "write_project_file"] {
-        assert!(
-            !edit_tools.iter().any(|tool| tool == specialist),
-            "ordinary edit flow must not rank exact specialist {specialist}: {edit_tools:?}"
-        );
-        assert!(
-            !serialized.contains(&format!("\"{specialist}\"")),
-            "ordinary recommended flows must not expose exact specialist {specialist}: {serialized}"
-        );
-    }
-    for removed in ["apply_patch_checked", "validate_patch"] {
-        assert!(
-            !edit_tools.iter().any(|tool| tool == removed),
-            "recommended edit flow must not rank retired patch tool {removed}: {edit_tools:?}"
-        );
-    }
-    assert!(
-        serialized.contains("runner-owned sync-first")
-            && serialized.contains("run_job is runner-owned immediate async")
-            && serialized.contains("run_detached_process is supervisor-owned immediate async")
-            && serialized.contains("execute_session_shell continues an existing persistent session shell"),
-        "recommended_flows should expose the canonical execution selection vocabulary: {serialized}"
-    );
-}
-
-#[tokio::test]
 async fn runtime_status_with_no_projects_returns_configured_false() {
     let runtime = test_runtime();
     let result = runtime.dispatch(runtime_status_call()).await;
@@ -2261,15 +1776,7 @@ async fn runtime_status_with_no_projects_returns_configured_false() {
     assert!(out["pid"].is_i64());
     assert_eq!(out["authority"]["mode"], "trusted_agent");
     assert_eq!(out["authority"]["human_approval_required"], false);
-    let session_store = &out["session_store"];
-    assert!(session_store.get("max_sessions").is_none());
-    assert!(session_store
-        .get("historical_session_retention_limit")
-        .is_none());
-    assert!(session_store.get("max_messages_per_session").is_none());
-    assert!(session_store.get("capacity_evictions").is_none());
-    assert_eq!(session_store["recent_event_limit"], 2000);
-    assert_eq!(session_store["retention_tombstones"], 0);
+    assert!(out.get("session_store").is_none());
 
     assert_eq!(out["projects"]["mode"], "runner_registered");
     assert_eq!(out["projects"]["count"], 0);
@@ -2346,7 +1853,6 @@ fn runtime_info_snapshots_remote_shared_key_policy() {
         data_dir: std::path::PathBuf::from("./data"),
         token: Some("secret".to_string()),
         max_text_size: 2 * 1024 * 1024,
-        oauth2: crate::OAuth2Config::default(),
     };
     let quic = crate::config::QuicServerConfig::default();
     let blocked = RuntimeInfo::from_config_with_quic_config(&config, &quic);
@@ -2488,7 +1994,7 @@ async fn runtime_status_preserves_allowlisted_effective_config_across_projection
 async fn runtime_status_reports_effective_mcp_host_budget_override() {
     let runtime = test_runtime().with_mcp_host_policy(
         crate::mcp_host::McpHostConfig {
-            profile: crate::mcp_host::McpHostProfile::HostCodeMode,
+            profile: crate::mcp_host::McpHostProfile::Direct,
             host_budget_secs: Some(9),
         }
         .runtime_policy(),
@@ -2497,7 +2003,7 @@ async fn runtime_status_reports_effective_mcp_host_budget_override() {
     let result = runtime.dispatch(runtime_status_call()).await;
     assert!(result.success, "{:?}", result.error);
     let mcp_host = &result.output["effective_config"]["mcp_host"];
-    assert_eq!(mcp_host["profile"], "host_code_mode");
+    assert_eq!(mcp_host["profile"], "direct");
     assert_eq!(mcp_host["host_budget_secs"], 9);
     assert_eq!(mcp_host["max_sync_wait_secs"], 4);
     assert_eq!(mcp_host["continuation_wait_secs"], 4);
@@ -2510,7 +2016,7 @@ async fn runtime_status_reports_deployment_timing_overrides_without_exposing_sou
         env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
         env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
         crate::mcp_host::McpHostConfig {
-            profile: crate::mcp_host::McpHostProfile::HostCodeMode,
+            profile: crate::mcp_host::McpHostProfile::Direct,
             host_budget_secs: None,
         }
         .runtime_policy()
@@ -2520,7 +2026,7 @@ async fn runtime_status_reports_deployment_timing_overrides_without_exposing_sou
     let result = runtime.dispatch(runtime_status_call()).await;
     assert!(result.success, "{:?}", result.error);
     let host = &result.output["effective_config"]["mcp_host"];
-    assert_eq!(host["host_budget_secs"], 55);
+    assert_eq!(host["host_budget_secs"], 60);
     assert_eq!(host["max_sync_wait_secs"], 8);
     assert_eq!(host["continuation_wait_secs"], 12);
     assert!(host.get("timing_overrides").is_none());
@@ -2830,8 +2336,8 @@ fn runtime_info_from_env_reads_effective_server_config() {
         info.configured_public_url.as_deref(),
         Some("https://new.example.com")
     );
-    assert!(info.oauth2_enabled);
-    assert!(info.oauth2_shared_key_bridge_enabled);
+    assert!(info.oauth2_enabled == false);
+    assert!(info.oauth2_shared_key_bridge_enabled == false);
 
     env.set("WEBCODEX_OAUTH2_ENABLED", "false");
     let info = RuntimeInfo::from_env();
@@ -3125,248 +2631,6 @@ async fn runtime_status_policy_summary_is_null_for_older_agents() {
         clients[0]["job_concurrency"],
         json!({"limit": null, "running": 0, "queued": 0})
     );
-}
-
-#[tokio::test]
-async fn computer_list_targets_is_minimal_capability_filtered_and_auth_scoped() {
-    let runtime = test_runtime();
-    let shared_a = shared_key_auth_context("computer-targets-a");
-    let shared_b = shared_key_auth_context("computer-targets-b");
-
-    register_computer_target_for_auth(
-        &runtime,
-        "a-accessibility",
-        "Alice Accessibility",
-        &shared_a,
-        false,
-        false,
-        true,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "a-none",
-        "Alice No Computer",
-        &shared_a,
-        false,
-        false,
-        false,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "a-region-only",
-        "Alice Region Only",
-        &shared_a,
-        false,
-        true,
-        false,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "a-observe",
-        "Alice Desktop",
-        &shared_a,
-        true,
-        true,
-        false,
-    )
-    .await;
-    register_computer_target_for_auth(
-        &runtime,
-        "b-private",
-        "Bob Private Desktop",
-        &shared_b,
-        true,
-        true,
-        true,
-    )
-    .await;
-    register_application_target_for_auth(
-        &runtime,
-        "a-app-discovery",
-        "Alice Applications",
-        &shared_a,
-        true,
-        false,
-    )
-    .await;
-    register_display_target_for_auth(&runtime, "a-display-only", "Alice Full Display", &shared_a)
-        .await;
-    register_pointer_target_for_auth(&runtime, "a-pointer-only", "Alice Pointer", &shared_a).await;
-    register_clipboard_target_for_auth(
-        &runtime,
-        "a-clipboard-read",
-        "Alice Clipboard Read",
-        &shared_a,
-        true,
-        false,
-    )
-    .await;
-    register_clipboard_target_for_auth(
-        &runtime,
-        "a-clipboard-write",
-        "Alice Clipboard Write",
-        &shared_a,
-        false,
-        true,
-    )
-    .await;
-
-    register_application_target_for_auth(
-        &runtime,
-        "a-launch-only",
-        "Alice Launch",
-        &shared_a,
-        false,
-        true,
-    )
-    .await;
-
-    let result = runtime
-        .dispatch_computer_tool(
-            ToolCall::ComputerObserve(ComputerObserveToolCall::Targets),
-            Some(&shared_a),
-        )
-        .await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["count"], 8);
-    assert_eq!(result.output["total_count"], 8);
-    assert_eq!(result.output["truncated"], false);
-    let targets = result.output["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 8);
-    let target = |client_id: &str| {
-        targets
-            .iter()
-            .find(|target| target["client_id"] == client_id)
-            .unwrap()
-    };
-    let accessibility = target("a-accessibility");
-    assert_eq!(accessibility["display_name"], "Alice Accessibility");
-    assert_eq!(accessibility["connected"], true);
-    assert_eq!(accessibility["capabilities"]["computer_observe"], false);
-    assert_eq!(
-        accessibility["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(
-        accessibility["capabilities"]["computer_application_launch"],
-        false
-    );
-    assert_eq!(
-        accessibility["capabilities"]["computer_snapshot_region"],
-        false
-    );
-    assert_eq!(
-        accessibility["capabilities"]["computer_accessibility_observe"],
-        true
-    );
-    let observe = target("a-observe");
-    assert_eq!(observe["capabilities"]["computer_observe"], true);
-    assert_eq!(
-        observe["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(
-        observe["capabilities"]["computer_application_launch"],
-        false
-    );
-    assert_eq!(observe["capabilities"]["computer_snapshot_region"], true);
-    let discovery = target("a-app-discovery");
-    assert_eq!(
-        discovery["capabilities"]["computer_application_discovery"],
-        true
-    );
-    assert_eq!(
-        discovery["capabilities"]["computer_application_launch"],
-        false
-    );
-    assert_eq!(discovery["capabilities"]["computer_observe"], false);
-    let launch = target("a-launch-only");
-    assert_eq!(
-        launch["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(launch["capabilities"]["computer_application_launch"], true);
-    assert_eq!(launch["capabilities"]["computer_observe"], false);
-    assert_eq!(launch["capabilities"]["computer_display_observe"], false);
-    let display = target("a-display-only");
-    assert_eq!(display["capabilities"]["computer_display_observe"], true);
-    assert_eq!(display["capabilities"]["computer_observe"], false);
-    assert_eq!(display["capabilities"]["computer_snapshot_region"], false);
-    assert_eq!(display["capabilities"]["computer_pointer_control"], false);
-    assert_eq!(
-        display["capabilities"]["computer_application_discovery"],
-        false
-    );
-    assert_eq!(
-        display["capabilities"]["computer_application_launch"],
-        false
-    );
-    let pointer = target("a-pointer-only");
-    assert_eq!(pointer["capabilities"]["computer_pointer_control"], true);
-    assert_eq!(pointer["capabilities"]["computer_display_observe"], false);
-    assert_eq!(pointer["capabilities"]["computer_clipboard_read"], false);
-    assert_eq!(pointer["capabilities"]["computer_clipboard_write"], false);
-    let clipboard_read = target("a-clipboard-read");
-    assert_eq!(
-        clipboard_read["capabilities"]["computer_clipboard_read"],
-        true
-    );
-    assert_eq!(
-        clipboard_read["capabilities"]["computer_clipboard_write"],
-        false
-    );
-    assert_eq!(
-        clipboard_read["capabilities"]["computer_pointer_control"],
-        false
-    );
-    assert_eq!(clipboard_read["capabilities"]["computer_observe"], false);
-    let clipboard_write = target("a-clipboard-write");
-    assert_eq!(
-        clipboard_write["capabilities"]["computer_clipboard_write"],
-        true
-    );
-    assert_eq!(
-        clipboard_write["capabilities"]["computer_clipboard_read"],
-        false
-    );
-    assert_eq!(
-        clipboard_write["capabilities"]["computer_display_observe"],
-        false
-    );
-
-    for target in targets {
-        let object = target.as_object().unwrap();
-        assert_eq!(
-            object.len(),
-            4,
-            "target projection must stay minimal: {object:?}"
-        );
-        for forbidden in [
-            "owner",
-            "hostname",
-            "projects",
-            "policy",
-            "pending_requests",
-            "transport",
-            "active_jobs",
-            "job_concurrency",
-            "tool_providers",
-        ] {
-            assert!(
-                !object.contains_key(forbidden),
-                "Computer target projection leaked {forbidden}: {target}"
-            );
-        }
-    }
-    let serialized = result.output.to_string();
-    assert!(!serialized.contains("a-none"));
-    assert!(!serialized.contains("a-region-only"));
-    assert!(!serialized.contains("Bob Private Desktop"));
-    assert!(!serialized.contains("b-private"));
-    assert!(!serialized.contains("/tmp/private"));
 }
 
 #[tokio::test]

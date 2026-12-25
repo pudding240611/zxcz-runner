@@ -873,6 +873,7 @@ fn review_files_json(files: &[ReviewFile]) -> Vec<Value> {
 }
 
 impl ToolRuntime {
+    #[cfg(test)]
     pub(crate) async fn git_review_summary(
         &self,
         project: String,

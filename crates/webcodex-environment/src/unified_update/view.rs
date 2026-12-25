@@ -249,17 +249,10 @@ impl UpdateManager {
                 .unwrap_or_default(),
             candidate_flavor,
         );
-        let guarded_handoff_available = candidate.as_ref().is_none_or(|(identity, source)| {
-            identity.target.format != PackageFormat::Exe
-                || source.supports_guarded_windows_handoff()
-        });
         let candidate = candidate.map(|(identity, _)| identity);
         let upgrade = crate::upgrade_status_at(&self.environment_root)
             .map_err(|_| UpdateError::RecoveryRequired)?;
         let mut blockers = Vec::new();
-        if !guarded_handoff_available {
-            blockers.push(UpdateBlocker::GuardedHandoffUnavailable);
-        }
         match download.installation {
             InstallationKind::Managed => {}
             InstallationKind::EnvironmentNotConfigured => {

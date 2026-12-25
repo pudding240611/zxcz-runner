@@ -10,7 +10,7 @@ fn shared_output_schema_preserves_all_canonical_contracts() {
         assert!(matches!(first, Cow::Borrowed(_)), "{}", definition.name);
         assert!(std::ptr::eq(first.as_ref(), second.as_ref()));
         let mut owned = output_schema_for_tool(definition.name);
-        owned["private_test_overlay"] = json!(true);
+        owned["private_test_overlay"] = serde_json::json!(true);
         assert_eq!(
             shared_output_schema_for_tool(definition.name).as_ref(),
             &expected

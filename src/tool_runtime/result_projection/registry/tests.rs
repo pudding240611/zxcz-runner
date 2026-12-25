@@ -11,48 +11,16 @@ fn call(name: &str, args: serde_json::Value) -> ToolCall {
 
 #[test]
 fn result_projection_registry_selects_exactly_one_owner_for_each_builtin_family() {
-    let mut calls = vec![
-        call(
-            "read_agent_wait",
-            json!({"wait_id":"wc_agent_wait_1234567890abcdef"}),
-        ),
-        call(
-            "cancel_agent_wait",
-            json!({"wait_id":"wc_agent_wait_1234567890abcdef", "idempotency_key":"cancel"}),
-        ),
-        call(
-            "wait_for_job_readiness",
-            json!({"job_ids":["wc_job_1234567890abcdef"], "mode":"all", "wait_secs":1}),
-        ),
+    let calls = vec![
         call(
             "edit_project_files",
             json!({"project":"fixture", "changes":[{"kind":"create","path":"example.rs","content":""}]}),
         ),
-        call("project_build", json!({"project":"fixture"})),
         call(
             "run_process",
             json!({"project":"fixture", "executable":"probe"}),
         ),
-        call(
-            "run_skill_resource",
-            json!({"project":"fixture", "skill_id":"wc_skill_AAAAAAAAAAAAAAAAAAAAAA", "path":"scripts/probe.py", "expected_definition_revision":"0".repeat(64)}),
-        ),
-        call(
-            "run_script",
-            json!({"project":"fixture", "language":"python", "script":"pass"}),
-        ),
         call("run_shell", json!({"project":"fixture", "command":"true"})),
-        call("cargo_fmt", json!({"project":"fixture"})),
-        call("cargo_check", json!({"project":"fixture"})),
-        call(
-            "cargo_test",
-            json!({"project":"fixture", "require_tests":true, "min_tests":3}),
-        ),
-        call(
-            "project_validate",
-            json!({"project":"fixture", "action":"test"}),
-        ),
-        call("go_test", json!({"project":"fixture"})),
         call(
             "read_files",
             json!({"project":"fixture", "items":[{"path":"example.rs"}]}),
@@ -62,17 +30,6 @@ fn result_projection_registry_selects_exactly_one_owner_for_each_builtin_family(
             json!({"project":"fixture", "queries":[{"pattern":"needle"}]}),
         ),
     ];
-    // Capture is a pure pre-dispatch operation, not admission. The event payload
-    // is irrelevant here; domain authorization/validation is exercised elsewhere.
-    calls.push(ToolCall::WaitForAgentEvents {
-        agent_id: "wc_dagent_1234567890abcdef".into(),
-        endpoint_id: "wc_endpoint_1234567890abcdef".into(),
-        expected_controller_generation: 1,
-        mode: Default::default(),
-        goal_id: None,
-        events: Vec::new(),
-        idempotency_key: "wait".into(),
-    });
     for call in calls {
         let matches = BUILTIN_RESULT_PROJECTORS
             .projectors
@@ -195,10 +152,6 @@ fn execution_projection_requires_request_and_resolved_context_proof() {
         (
             "run_process",
             json!({"project":"p","executable":"printf","args":["hello"]}),
-        ),
-        (
-            "run_script",
-            json!({"project":"p","language":"sh","script":"printf hello"}),
         ),
     ] {
         let mut cases = vec![

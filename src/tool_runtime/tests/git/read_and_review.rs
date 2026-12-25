@@ -30,11 +30,15 @@ fn git_read_commands_are_non_mutating_and_log_is_bounded() {
 
 #[test]
 fn git_log_parser_splits_commits_refs_and_truncation() {
-    let stdout = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{1f}aaaaaaa\u{1f}HEAD -> main, tag: v1\u{1f}Ada\u{1f}ada@example.com\u{1f}2026-06-30T00:00:00+00:00\u{1f}newest\u{1e}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u{1f}bbbbbbb\u{1f}\u{1f}Ben\u{1f}ben@example.com\u{1f}2026-06-29T00:00:00+00:00\u{1f}older\u{1e}";
+    let stdout = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0aaaaaaa\0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\0HEAD -> main, tag: v1\0Ada\0ada@example.com\02026-06-30T00:00:00+00:00\0newest\0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\0bbbbbbb\0\0\0Ben\0ben@example.com\02026-06-29T00:00:00+00:00\0older\0";
     let (commits, truncated) = parse_git_log_commits(stdout, 1).unwrap();
     assert!(truncated);
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0]["short_hash"], "aaaaaaa");
+    assert_eq!(
+        commits[0]["parents"],
+        json!(["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+    );
     assert_eq!(commits[0]["subject"], "newest");
     assert_eq!(commits[0]["refs"], json!(["HEAD", "main", "v1"]));
 
@@ -45,8 +49,8 @@ fn git_log_parser_splits_commits_refs_and_truncation() {
     ] {
         assert!(parse_git_log_commits(&format!("{marker}{stdout}"), 1).is_err());
     }
-    assert!(parse_git_log_commits(stdout.trim_end_matches('\u{1e}'), 1).is_err());
-    assert!(parse_git_log_commits("partial record\u{1e}", 1).is_err());
+    assert!(parse_git_log_commits(stdout.trim_end_matches('\0'), 1).is_err());
+    assert!(parse_git_log_commits("partial record\0", 1).is_err());
 }
 
 fn write_git_review_fixture_file(root: &Path, path: &str, content: &str) {
@@ -304,21 +308,6 @@ async fn git_review_summary_maps_exact_committed_range_without_raw_diff() {
     assert!(!serialized.contains("RAW_SECRET_BODY_MARKER_OLD"));
     assert!(!serialized.contains("RAW_SECRET_BODY_MARKER_NEW"));
     assert!(!serialized.contains("@@ -"));
-
-    let audit = crate::tool_runtime::audit_safe_result_for_tool("read_git_review_summary", output);
-    assert!(
-        audit.get("files").is_none(),
-        "audit must not persist paths/symbols: {audit}"
-    );
-    assert!(
-        audit.get("signals").is_none(),
-        "audit must not persist signal paths: {audit}"
-    );
-    assert_eq!(
-        audit["scope"]["requested_base"],
-        output["scope"]["requested_base"]
-    );
-    assert_eq!(audit["stats"], output["stats"]);
 }
 
 #[tokio::test]
@@ -899,156 +888,6 @@ async fn git_review_summary_structures_non_git_no_merge_base_and_unborn_head() {
     assert_eq!(result.output["stats"]["files_changed"], 0);
 }
 
-#[test]
-fn git_review_summary_tool_schema_metadata_and_oauth_are_read_only() {
-    use crate::auth::scopes::{oauth_scope_policy_for_runtime_tool, OAuthToolScopePolicy};
-    use crate::auth::SCOPE_PROJECT_READ;
-    use crate::tool_runtime::metadata::{lookup_tool_metadata, ToolRisk};
-    let base = "a".repeat(40);
-    let head = "b".repeat(40);
-    let call = ToolCall::from_tool_name(
-        "read_git_review_summary",
-        json!({
-            "project": SAMPLE_PROJECT,
-            "base_commit": base,
-            "head_commit": head,
-            "session_id": "wc_sess_review"
-        }),
-    )
-    .expect("read_git_review_summary should parse through generic ToolCall");
-    match call {
-        ToolCall::GitReviewSummary {
-            project,
-            base_commit,
-            head_commit,
-            session_id,
-        } => {
-            assert_eq!(project, SAMPLE_PROJECT);
-            assert_eq!(base_commit, "a".repeat(40));
-            assert_eq!(head_commit, "b".repeat(40));
-            assert_eq!(session_id.as_deref(), Some("wc_sess_review"));
-        }
-        other => panic!("expected read_git_review_summary, got {other:?}"),
-    }
-    let malformed_request_audit =
-        crate::tool_runtime::tool_audit::session_log_arguments_for_tool_request(
-            "read_git_review_summary",
-            &json!({
-                "project": SAMPLE_PROJECT,
-                "base_commit": "a".repeat(40),
-                "head_commit": "b".repeat(40),
-                "source_body": "must-not-persist"
-            }),
-        );
-    assert_eq!(malformed_request_audit, json!({}));
-    let request_audit = ToolCall::GitReviewSummary {
-        project: SAMPLE_PROJECT.to_string(),
-        base_commit: "a".repeat(40),
-        head_commit: "b".repeat(40),
-        session_id: None,
-    }
-    .session_log_arguments();
-    assert_eq!(request_audit["project"], SAMPLE_PROJECT);
-    assert_eq!(request_audit["base_commit"], "a".repeat(40));
-    assert_eq!(request_audit["head_commit"], "b".repeat(40));
-    assert_eq!(request_audit["base_commit_valid"], true);
-    assert_eq!(request_audit["head_commit_valid"], true);
-    let malformed = "source-like-invalid-value".repeat(1024);
-    let malformed_audit = crate::tool_runtime::tool_audit::session_log_arguments_for_tool_request(
-        "read_git_review_summary",
-        &json!({
-            "project": SAMPLE_PROJECT,
-            "base_commit": malformed,
-            "head_commit": "b".repeat(40)
-        }),
-    );
-    assert_eq!(malformed_audit["base_commit_valid"], false);
-    assert!(malformed_audit.get("base_commit").is_none());
-    assert_eq!(malformed_audit["head_commit_valid"], true);
-    let audit_text = serde_json::to_string(&malformed_audit).unwrap();
-    assert!(!audit_text.contains("source-like-invalid-value"));
-
-    let typed_malformed = ToolCall::GitReviewSummary {
-        project: SAMPLE_PROJECT.to_string(),
-        base_commit: "source-like-invalid-value".repeat(1024),
-        head_commit: "b".repeat(40),
-        session_id: None,
-    }
-    .session_log_arguments();
-    assert_eq!(typed_malformed["base_commit_valid"], false);
-    assert!(typed_malformed["base_commit"].is_null());
-    assert_eq!(typed_malformed["head_commit_valid"], true);
-    assert!(!serde_json::to_string(&typed_malformed)
-        .unwrap()
-        .contains("source-like-invalid-value"));
-    let definition =
-        crate::tool_runtime::tool_definition::lookup_tool_definition("read_git_review_summary")
-            .expect("read_git_review_summary definition");
-    assert_eq!(
-        definition.metadata.authority,
-        crate::tool_runtime::metadata::ToolAuthorityPolicy::Require(SCOPE_PROJECT_READ)
-    );
-    assert!(definition.visibility.is_model_visible());
-    let metadata =
-        lookup_tool_metadata("read_git_review_summary").expect("read_git_review_summary metadata");
-    assert_eq!(metadata.risk, ToolRisk::Read);
-    assert_eq!(
-        metadata.authority,
-        crate::tool_runtime::metadata::ToolAuthorityPolicy::Require(SCOPE_PROJECT_READ)
-    );
-    assert!(metadata.requires_project);
-    assert_eq!(
-        metadata.effect,
-        crate::tool_runtime::metadata::ToolEffect::Observe
-    );
-    assert!(!metadata.destructive);
-    assert_eq!(
-        oauth_scope_policy_for_runtime_tool("read_git_review_summary"),
-        OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ)
-    );
-    let specs = crate::tool_runtime::registered_tool_specs();
-    let spec = specs
-        .iter()
-        .find(|spec| spec.name == "read_git_review_summary")
-        .expect("read_git_review_summary public spec");
-    assert!(spec
-        .description
-        .contains("Summarize an exact committed Git range"));
-    assert!(spec
-        .description
-        .contains("Ordinary review uses review_changes"));
-    for field in ["base_commit", "head_commit"] {
-        assert_eq!(spec.input_schema["properties"][field]["minLength"], 40);
-        assert_eq!(spec.input_schema["properties"][field]["maxLength"], 40);
-        assert_eq!(
-            spec.input_schema["properties"][field]["pattern"],
-            "^[0-9A-Fa-f]{40}$"
-        );
-    }
-    let output = crate::tool_runtime::registry::output_schema_for_tool("read_git_review_summary");
-    let payload = &output["properties"]["output"];
-    for field in [
-        "scope",
-        "stats",
-        "file_classes",
-        "subsystems",
-        "signals",
-        "files",
-        "coverage",
-        "bounds",
-        "truncation",
-        "deterministic",
-        "llm_summary",
-        "truncated",
-        "warnings",
-    ] {
-        assert!(
-            payload["properties"].get(field).is_some(),
-            "missing output field {field}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn git_or_shell_tools_rejected_without_git_or_shell_capability() {
     let runtime = runtime_with_agent_project("oe");
@@ -1064,22 +903,14 @@ async fn git_or_shell_tools_rejected_without_git_or_shell_capability() {
     .await;
     let bootstrap = auth_context(None, true);
 
-    let calls = [
-        ToolCall::GitReviewSummary {
-            project: agent_test_project_id("oe"),
-            base_commit: "a".repeat(40),
-            head_commit: "b".repeat(40),
-            session_id: None,
-        },
-        ToolCall::ShowChanges {
-            project: agent_test_project_id("oe"),
-            session_id: None,
-            include_diff: None,
-            max_hunks: None,
-            max_hunk_lines: None,
-            session_event_limit: None,
-        },
-    ];
+    let calls = [ToolCall::ShowChanges {
+        project: agent_test_project_id("oe"),
+        session_id: None,
+        include_diff: None,
+        max_hunks: None,
+        max_hunk_lines: None,
+        session_event_limit: None,
+    }];
     for call in calls {
         let name = format!("{:?}", call);
         let result = runtime.dispatch_with_auth(call, Some(&bootstrap)).await;
@@ -1497,7 +1328,7 @@ fn assert_show_changes_envelope_matches_schema(label: &str, result: &ToolResult)
         "output": result.output,
         "error": result.error,
     });
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&envelope, &schema)
+    crate::test_support::validate_schema_instance_for_test(&envelope, &schema)
         .unwrap_or_else(|error| {
             panic!("{label} read_workspace_changes schema mismatch: {error}\n{envelope}")
         });
@@ -1512,7 +1343,7 @@ fn assert_show_changes_envelope_value_matches_schema(output: &Value, label: &str
         "output": output,
         "error": Value::Null,
     });
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(&envelope, &schema)
+    crate::test_support::validate_schema_instance_for_test(&envelope, &schema)
         .unwrap_or_else(|error| {
             panic!("{label} read_workspace_changes schema mismatch: {error}\n{envelope}")
         });
@@ -1578,15 +1409,10 @@ fn simulate_runner_result_retention_tail(stdout: &str, max_bytes: usize) -> Stri
 /// legitimately exceeds the pipe buffer.
 fn run_command_full_capture(cmd: &str, cwd: &Path, timeout_secs: u64) -> (i32, String, String) {
     use std::io::Read;
-    #[cfg(windows)]
-    use std::io::Write;
     use std::process::Command;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     let mut command = Command::new(crate::tool_runtime::helpers::test_shell());
-    #[cfg(windows)]
-    command.arg("-s").stdin(std::process::Stdio::piped());
-    #[cfg(not(windows))]
     command.arg("-c").arg(cmd);
     command
         .current_dir(cwd)
@@ -1596,23 +1422,6 @@ fn run_command_full_capture(cmd: &str, cwd: &Path, timeout_secs: u64) -> (i32, S
         Ok(c) => c,
         Err(error) => return (-1, String::new(), format!("failed to spawn: {error}")),
     };
-    #[cfg(windows)]
-    {
-        let write_result = child
-            .stdin
-            .take()
-            .expect("test shell stdin")
-            .write_all(cmd.as_bytes());
-        if let Err(error) = write_result {
-            let _ = child.kill();
-            let _ = child.wait();
-            return (
-                -1,
-                String::new(),
-                format!("failed to write shell command: {error}"),
-            );
-        }
-    }
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut stderr = child.stderr.take().expect("stderr piped");
     // Drain each pipe on its own thread so the child never blocks on a full
@@ -1716,55 +1525,6 @@ async fn show_changes_degrades_gracefully_for_non_git_project() {
         })
     );
     assert_show_changes_envelope_matches_schema("non-git", &result);
-}
-
-#[tokio::test]
-async fn show_changes_non_git_project_still_returns_session_summary() {
-    let tmp = tempfile::tempdir().unwrap();
-    let runtime = test_runtime();
-    let project = register_runner_project_at_path(&runtime, "ngs", "demo", tmp.path()).await;
-    let session = runtime
-        .sessions
-        .start_session(Some(project.clone()), Some("task".to_string()));
-    let args = json!({"project": project, "path": "src/foo.rs"});
-    let start = runtime.sessions.record_tool_call_started(
-        Some(&session.session_id),
-        crate::tool_runtime::sessions::SessionTransport::Api,
-        "write_project_file",
-        &args,
-        crate::tool_runtime::sessions::session_tool_contract("write_project_file"),
-    );
-    runtime
-        .sessions
-        .record_tool_call_finished(start, true, &json!({}), None, None);
-
-    let result = run_show_changes_via_agent(
-        &runtime,
-        "ngs",
-        project,
-        Some(session.session_id.clone()),
-        false,
-    )
-    .await;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["non_git_project"], true);
-    assert_eq!(result.output["git_available"], false);
-    assert_eq!(result.output["session"]["found"], true);
-    assert_eq!(result.output["session"]["session_id"], session.session_id);
-    assert!(result.output["session"].get("recent_events").is_none());
-    assert_eq!(result.output["session"]["signals"]["write_like"], true);
-    assert_eq!(
-        result.output["session"]["changed_paths"],
-        json!(["src/foo.rs"])
-    );
-    // Session-signal suggestions are layered on top of the git-unavailable hint.
-    let actions = result.output["suggested_next_actions"].as_array().unwrap();
-    assert!(actions
-        .iter()
-        .any(|a| a.as_str().unwrap().contains("unavailable")));
-    assert!(actions
-        .iter()
-        .any(|a| a.as_str().unwrap().contains("review changed paths")));
 }
 
 #[tokio::test]
@@ -2130,10 +1890,11 @@ fn show_changes_long_path_diff_budgets_complete_preambles_and_bytes() {
     assert!(!reasons.iter().any(|r| r == "diff_hunk_line_limit"));
 
     assert_eq!(output["hunks_truncated"], true);
-    assert_git_diff_hunks_recovery_call_parses(&output["diff_review_handoff"]["next_call"]);
+    assert!(output.get("diff_review_handoff").is_none());
     let actions = output["suggested_next_actions"].as_array().unwrap();
-    assert!(actions.iter().any(|action| action
-        == "follow read_git_diff_hunks recovery.later_hunks.next_call while has_more=true"));
+    assert!(actions
+        .iter()
+        .any(|action| action == "follow review_changes continuation while diff.has_more=true"));
     assert_show_changes_envelope_value_matches_schema(&output, "diff byte handoff");
 
     let mut rejected_seen = false;
@@ -2688,7 +2449,7 @@ fn show_changes_single_overlong_diff_line_stays_within_budget() {
         "expected a diff line/byte budget reason: {reasons:?}"
     );
     assert!(reasons.iter().any(|r| r == "diff_hunk_byte_budget"));
-    assert_git_diff_hunks_recovery_call_parses(&output["diff_review_handoff"]["next_call"]);
+    assert!(output.get("diff_review_handoff").is_none());
     assert_show_changes_envelope_value_matches_schema(&output, "overlong diff line");
     // The giant line must not appear in full in the structured output.
     let serialized = serde_json::to_string(&output).unwrap();

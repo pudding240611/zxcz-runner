@@ -68,7 +68,6 @@ fn tool_specs_show_changes_schema() {
             "counts",
             "files",
             "diff_stat",
-            "diff_review_handoff",
             "untracked_previews",
             "untracked_previews_truncated",
             "warnings",
@@ -78,116 +77,6 @@ fn tool_specs_show_changes_schema() {
     );
     assert!(
         spec.description.chars().count() <= crate::tool_runtime::MODEL_TOOL_DESCRIPTION_MAX_CHARS
-    );
-}
-
-#[test]
-fn tool_specs_structured_validation_schema_and_output() {
-    let specs = registered_tool_specs();
-    for name in ["cargo_fmt", "cargo_check", "cargo_test", "go_test"] {
-        let spec = spec_named(&specs, name);
-        let required = required_fields(spec);
-        assert_eq!(required, vec!["project".to_string()]);
-        assert!(spec.input_schema["properties"]
-            .as_object()
-            .unwrap()
-            .contains_key("cwd"));
-        let output_props = spec.output_schema["properties"]["output"]["properties"]
-            .as_object()
-            .unwrap();
-        assert_schema_fields!(
-            output_props,
-            format!("{name} output schema"),
-            present: ["exit_code", "duration_ms", "stdout_tail", "stderr_tail", "passed"]
-        );
-    }
-    let cargo_test = spec_named(&specs, "cargo_test");
-    let cargo_test_input = cargo_test.input_schema["properties"].as_object().unwrap();
-    assert_schema_fields!(
-        cargo_test_input,
-        "cargo_test input schema",
-        present: ["require_tests", "min_tests", "no_run"]
-    );
-    assert_eq!(cargo_test_input["min_tests"]["minimum"], 1);
-    assert_eq!(
-        cargo_test_input["min_tests"]["maximum"],
-        crate::runner_protocol::CARGO_TEST_MIN_TESTS_MAX
-    );
-    // Cross-field execution-proof policy is canonical Runtime validation rather
-    // than Host-sensitive JSON-Schema conditionals. The structural schema admits
-    // these parseable shapes; pre-execution validation still rejects no_run with
-    // a positive test-count requirement before any Job is created.
-    for valid in [
-        serde_json::json!({"project": "agent:demo:repo"}),
-        serde_json::json!({"project": "agent:demo:repo", "no_run": true}),
-        serde_json::json!({"project": "agent:demo:repo", "require_tests": true}),
-        serde_json::json!({"project": "agent:demo:repo", "require_tests": false, "min_tests": 6}),
-        serde_json::json!({"project": "agent:demo:repo", "no_run": true, "require_tests": true}),
-        serde_json::json!({"project": "agent:demo:repo", "no_run": true, "min_tests": 1}),
-    ] {
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-            &valid,
-            &cargo_test.input_schema,
-        )
-        .unwrap_or_else(|error| {
-            panic!("valid structural cargo_test input rejected: {valid}: {error}")
-        });
-    }
-    for invalid in [
-        serde_json::json!({"project": "agent:demo:repo", "min_tests": 0}),
-        serde_json::json!({"project": "agent:demo:repo", "min_tests": -1}),
-        serde_json::json!({"project": "agent:demo:repo", "min_tests": 1.5}),
-        serde_json::json!({"project": "agent:demo:repo", "min_tests": crate::runner_protocol::CARGO_TEST_MIN_TESTS_MAX + 1}),
-    ] {
-        assert!(
-            crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-                &invalid,
-                &cargo_test.input_schema
-            )
-            .is_err(),
-            "structurally invalid cargo_test input passed schema: {invalid}"
-        );
-    }
-    let cargo_test_output = cargo_test.output_schema["properties"]["output"]["properties"]
-        .as_object()
-        .unwrap();
-    assert!(cargo_test_output.contains_key("test_count_assertion"));
-    assert_eq!(
-        cargo_test_output["test_count_assertion"]["properties"]["reason_code"]["enum"],
-        serde_json::json!([
-            "minimum_satisfied",
-            "minimum_not_met",
-            "test_count_unproven"
-        ])
-    );
-    assert_eq!(
-        cargo_test_output["test_count_assertion"]["properties"]["evidence_reason_code"]["enum"],
-        serde_json::json!([
-            "complete_summary",
-            "output_truncated",
-            "partial_harness_summary",
-            "no_complete_summary",
-            "incomplete_stream"
-        ])
-    );
-
-    let go_props = spec_named(&specs, "go_test").input_schema["properties"]
-        .as_object()
-        .unwrap();
-    assert_schema_fields!(
-        go_props,
-        "go_test input schema",
-        present: ["project", "cwd", "timeout_secs", "session_id"],
-        absent: [
-            "filter",
-            "package",
-            "features",
-            "all_targets",
-            "all_features",
-            "no_default_features",
-            "no_run",
-            "env",
-        ]
     );
 }
 
@@ -290,20 +179,12 @@ fn tool_specs_schema_spot_checks() {
         );
     }
 
-    let specialists = crate::tool_runtime::registry::exact_manifest_specialist_tool_specs();
-    for (name, expected_required, expected_optional) in [
-        (
-            "apply_patch",
-            vec!["project", "patch"],
-            vec!["dry_run", "matching_mode", "session_id"],
-        ),
-        (
-            "apply_unified_diff",
-            vec!["project", "diff"],
-            vec!["deny_sensitive_paths", "session_id"],
-        ),
-    ] {
-        let spec = spec_named(&specialists, name);
+    for (name, expected_required, expected_optional) in [(
+        "apply_patch",
+        vec!["project", "patch"],
+        vec!["dry_run", "matching_mode", "session_id"],
+    )] {
+        let spec = spec_named(&specs, name);
         let required = required_fields(spec);
         assert_eq!(
             required
@@ -314,10 +195,11 @@ fn tool_specs_schema_spot_checks() {
                 .map(str::to_string)
                 .collect::<std::collections::BTreeSet<_>>()
         );
+        let properties = spec.input_schema["properties"].as_object().unwrap();
         for field in expected_optional {
             assert!(
-                spec.input_schema["properties"].get(field).is_some(),
-                "{name}.{field}"
+                properties.contains_key(field),
+                "{name}: missing optional field {field}"
             );
         }
     }

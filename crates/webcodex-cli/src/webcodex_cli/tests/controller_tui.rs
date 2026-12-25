@@ -160,7 +160,7 @@ fn controller_tui_sigterm_restores_terminal() {
 fn status() -> Value {
     json!({"source":"foreground","service":{"unit":"controller.service","loaded":"not-found","active":"inactive","enabled":"disabled"},
         "runtime":{"controller":"running","server":{"phase":"ready","pid":123,"restart_count":2},
-            "runner":{"phase":"ready","pid":124,"restart_count":0},"tunnel":{"phase":"disabled","pid":null,"restart_count":0}}})
+            "runner":{"phase":"ready","pid":124,"restart_count":0}}})
 }
 
 fn projects() -> Value {
@@ -255,7 +255,6 @@ fn overview_renders_components_inventory_and_logs_without_healthy_defaults() {
         "123",
         "124",
         "2",
-        "—",
         "agent:demo",
         "/repo/demo",
         "sync=syncing",

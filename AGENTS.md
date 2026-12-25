@@ -1,19 +1,19 @@
 # AGENTS.md — zxcz-runner (WebCodex Fork) Repository Rules
 
-Standalone A+ remote workspace Runner & MCP Gateway companion to `pudding240611/zxcz-code` (derived from `yyjeqhc/webcodex`). Use targeted local checks (`cargo check/test -p <crate> <filter>`) and respect host `build.jobs` / `CARGO_BUILD_JOBS`; leave full workspace suites and release packaging to `.github/workflows/fork-runtime.yml`. Deeper `AGENTS.md` files govern their directories; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Preserve credential, process-tree, transport, durability, authority, replay-safety, and boundedness contracts.
+Standalone A+ remote workspace Runner & `zxcz-v1` MCP Gateway companion to `pudding240611/zxcz-code` (derived from `yyjeqhc/webcodex`). Use targeted local checks (`cargo check/test -p <crate> <filter>`) and respect host `build.jobs` / `CARGO_BUILD_JOBS`; leave full workspace suites and release packaging to `.github/workflows/fork-runtime.yml`. Deeper `AGENTS.md` files govern their directories; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Preserve credential, process-tree, transport, durability, authority, replay-safety, and boundedness contracts.
 
 ## 1. Product and authority invariants
 
+- **Slim A+ execution plane**: `zxcz-runner` is a zero-AI-account remote execution plane (`webcodex`, `webcodex-server`, `webcodex-runner`; 14 workspace packages, 34 retained canonical runtime tools). Planning, multi-agent orchestration, workflow sessions, goals, memory, skills, and model providers belong in `zxcz-code`, never in this repository.
 - Protect real authority boundaries: credentials, public entry points, destructive actions, execution targets, process ownership, history, and published artifacts. Model new credential audiences, scopes, identities, leases, and replaceable targets explicitly; stale requests must not retarget or gain authority.
 - Never print, commit, or expose credentials, authorization headers, private keys, tokens, secret files, or sensitive command output.
-- Structured execution lifecycle state owns retry safety. Semantic ambiguity, authority changes, stale fences, replay uncertainty, and uncertain effects fail closed; presentation or model ergonomics never override execution authority.
-- Keep one canonical machine representation per fact or follow-up. Static/internal taxonomies and forensic bookkeeping belong in runtime types, tests, telemetry, or exceptional diagnostics rather than duplicate model-facing fields. Model-facing compatibility requires a named concrete consumer; historical aliases are not retained merely because an older implementation emitted them.
-- HTTP/MCP requests are stateless unless the exact adapter contract supplies a stable `ClientWindow`. Never infer Workflow Session, model-context retention, or authority from transport/audit IDs, credentials, Projects, or prior requests.
-- Keep Connector Tasks, Workflow Sessions, durable Agents/Conversations/Wakes, and Agent Tasks distinct. Persistence of identity or history is not permission to replay an effect.
-- Keep core execution and Job semantics protocol-, UI-, transport-, and OS-neutral. Host-specific behavior, including MCP App orchestration, belongs in explicit adapters.
+- Structured execution lifecycle state owns retry safety. Preserve orthogonal `lifecycle`, `terminal`, and `server_recovery_state` fields and durable `wc_execution_admissions` / `fence_execution_requests` tombstone fencing (`current_admission_seq` on every execution and fence response). Semantic ambiguity, authority changes, stale fences, replay uncertainty, and uncertain effects fail closed; presentation or model ergonomics never override execution authority.
+- Keep one canonical machine representation per fact or follow-up. Static/internal taxonomies and forensic bookkeeping belong in runtime types, tests, telemetry, or exceptional diagnostics rather than duplicate model-facing fields. Model-facing compatibility requires a named concrete consumer (`zxcz-v1` and transition `cli` + `call_runtime_tool`); historical aliases are not retained merely because an older implementation emitted them.
+- HTTP/MCP requests are stateless unless the exact adapter contract supplies a stable `ClientWindow`. Never infer workflow state, model-context retention, or authority from transport/audit IDs, credentials, Projects, or prior requests. Action Audit (`action_sessions` / `action_events`) is forensic observability, never execution or replay authority.
+- Keep core execution and Job semantics protocol-, UI-, transport-, and OS-neutral. Surface adaptation (`zxcz-v1` pre-sparsification `structuredContent`, `cli` text projection) belongs in explicit MCP adapters.
 - Boundedness is a correctness property for model surfaces, logs, persistence, scans, queues, and retained state. Do not turn ergonomic limits into authority bypasses or silently widen resource contracts.
 
-Product direction: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Fork contract & product direction: [`docs/zxcz-code-fork.md`](docs/zxcz-code-fork.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## 2. WebCodex implementation conventions
 
@@ -21,11 +21,10 @@ Product direction: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 - Share typed facts, request contracts and lifecycle logic where semantics agree; keep transport authorization and presentation in adapters. Do not reparse model-facing JSON for internal queries or couple distinct domains merely for similar syntax.
 - Minimize concepts and maintenance points in a coherent root-cause fix. Include necessary local refactoring and superseded-path cleanup; keep unrelated redesign separate.
 - Existing implementation, comments, tests and compatibility code are evidence, not permanent requirements. Retire obsolete adapters/configuration/tests together when their concrete consumer is gone; preserve wire, authority, durability and release boundaries.
-- Retain supported published installation/data formats and named external protocol consumers; unreleased main history alone does not justify compatibility. Check the actual stable tag before pruning, and separate migration-only code from current installer/recovery duties. See [`docs/compatibility-policy.md`](docs/compatibility-policy.md).
-- Model-facing directness is exposure/ergonomics, not authority. Generic dispatch may serve an admitted tool only through the same canonical schema, authorization, permission, capability, and effect checks; hidden or unadmitted tools remain unavailable.
+- Retain supported published installation/data formats and named external protocol consumers (`zxcz-code`); unreleased main history alone does not justify compatibility. Check the actual stable tag before pruning, and separate migration-only code from current installer/recovery duties. See [`docs/compatibility-policy.md`](docs/compatibility-policy.md).
+- Model-facing directness is exposure/ergonomics, not authority. Generic dispatch (`call_runtime_tool`) may serve an admitted tool only through the same canonical schema, authorization, permission, capability, and effect checks; hidden or unadmitted tools remain unavailable.
 - ToolSpec descriptions must be self-contained about selection, authority, effects, retries, continuation, uncertainty, and recovery. Use the available description budget when semantics require it; arbitrary brevity must not erase safety or recovery meaning.
 - Prefer one unambiguous model-visible next action. If removing a result field leaves the same business interpretation and exact next action, omit the duplicate by default. See [`docs/agent/tool-contract-guidelines.md`](docs/agent/tool-contract-guidelines.md).
-- Prefer host-native artifact import/export or project transfer for binary files. Do not route complete binary payloads through model-generated Base64 merely to cross a tool boundary.
 - New execution/provider integrations must preserve process-tree ownership, credential isolation, cancellation, timeout, durable Job identity, and recovery semantics rather than bypassing ToolRuntime contracts.
 - Before filing a GitHub issue, follow **Reporting issues** in [`CONTRIBUTING.md`](CONTRIBUTING.md): distinguish directly reproduced facts from source-based inference or user reports, include discoverable evidence, and never invent missing environment details or a root cause.
 
@@ -56,12 +55,9 @@ Testing guidance: [`docs/TESTING.md`](docs/TESTING.md).
 
 Route detailed decisions to the owning document instead of restating those contracts here:
 
+- `zxcz-v1` wire contract, migration (`user_version = 1001`), builds, and rollback: [`docs/zxcz-code-fork.md`](docs/zxcz-code-fork.md)
 - Public runtime/API surfaces: [`docs/agent/runtime-api-guidelines.md`](docs/agent/runtime-api-guidelines.md)
 - Model-facing tool contracts and friction policy: [`docs/agent/tool-contract-guidelines.md`](docs/agent/tool-contract-guidelines.md)
-- Workflow Sessions and request identity: [`docs/agent/session-model.md`](docs/agent/session-model.md)
-- Manual multi-window collaboration: [`docs/agent/manual-window-collaboration.md`](docs/agent/manual-window-collaboration.md)
-- Durable Agent identity, Conversation, Wake, and asynchronous Agent work: [`docs/architecture/durable-agent-runtime.md`](docs/architecture/durable-agent-runtime.md)
-- Current durable Agent/Conversation/Wake implementation contract: [`docs/architecture/durable-agent-conversation.md`](docs/architecture/durable-agent-conversation.md)
 - Authority boundaries: [`docs/agent/permission-model.md`](docs/agent/permission-model.md)
 - Architecture decisions: [`docs/agent/architecture-decisions.md`](docs/agent/architecture-decisions.md)
 - Release/recovery/deployment: [`docs/agent/release-process.md`](docs/agent/release-process.md) and [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md)

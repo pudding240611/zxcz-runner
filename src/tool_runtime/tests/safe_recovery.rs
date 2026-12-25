@@ -5,9 +5,7 @@
 
 use super::support::*;
 use crate::runner_protocol::RunnerRequest;
-use crate::tool_runtime::kernel::{
-    HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolTransport,
-};
+use crate::tool_runtime::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use crate::tool_runtime::{ToolResult, ToolRuntime};
 use serde_json::{json, Value};
 use std::fs;
@@ -31,17 +29,14 @@ pub(super) fn canonical_call(
                 },
                 ToolCallContext {
                     transport: ToolTransport::Mcp,
-                    session_id: None,
                     auth: Some(&auth),
                     window: None,
-                    record_oauth_scope_denials: true,
-                    host_file_import_trust: HostFileImportTrust::Untrusted,
                 },
             )
             .await;
         assert!(outcome.error_status.is_none(), "{outcome:?}");
         let result = outcome.result.unwrap();
-        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+        crate::test_support::validate_schema_instance_for_test(
             &serde_json::to_value(&result).unwrap(),
             &crate::tool_runtime::registry::output_schema_for_tool(&tool),
         )
@@ -164,7 +159,7 @@ async fn safe_recovery_stale_second_file_rereads_then_reconstructs_guarded_batch
         recovery["arguments"],
         json!({"project":project,"items":[{"path":"second.txt"}]})
     );
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+    crate::test_support::validate_schema_instance_for_test(
         &recovery["arguments"],
         &webcodex_tool_contracts::input_schema_for_tool("read_files"),
     )

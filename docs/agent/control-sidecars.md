@@ -135,11 +135,12 @@ never silently broadens context, environment or credential authority.
 
 ## Source and regression map
 
-[`ControlSidecars`](../../src/tool_runtime/control_sidecar.rs) owns closed payloads,
+`ControlSidecars` (`src/tool_runtime/control_sidecar.rs`, retired in
+`zxcz-runner` slimming) owned closed payloads,
 message bounds, canonical dispatch order and receipts. The
 [MCP invocation adapter](../../src/mcp/tools/invocation.rs) filters individually
 reviewed operations and rejects unsupported envelope fields before dispatch.
-[`control_sidecars` tests](../../src/tool_runtime/tests/control_sidecars.rs) cover
+The historical `control_sidecars` tests (`src/tool_runtime/tests/control_sidecars.rs`) covered
 message replay/standalone parity, independent authority, before failures,
 after-success gates, bounds and uncertain outcomes. These are source-level
 regressions; their presence is not evidence that a particular Host displayed or

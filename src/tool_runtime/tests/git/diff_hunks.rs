@@ -1,281 +1,4 @@
 #[test]
-fn git_diff_hunks_tool_is_known_and_schema_is_bounded() {
-    assert!(is_known_tool_name("read_git_diff_hunks"));
-    let call = ToolCall::from_tool_name(
-        "read_git_diff_hunks",
-        json!({
-            "project":"agent:oe:webcodex",
-            "paths":["src/runtime_http.rs"],
-            "max_hunks":20,
-            "max_hunk_lines":120,
-            "max_page_bytes":98304,
-            "cached":true,
-            "continuation":"opaque-continuation"
-        }),
-    )
-    .unwrap();
-    assert!(matches!(
-        call,
-        ToolCall::GitDiffHunks {
-            project,
-            cached: Some(true),
-            max_page_bytes: Some(98304),
-            continuation: Some(continuation),
-            ..
-        } if project == "agent:oe:webcodex" && continuation == "opaque-continuation"
-    ));
-
-    let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "read_git_diff_hunks");
-    let props = spec.input_schema["properties"].as_object().unwrap();
-    for field in [
-        "project",
-        "paths",
-        "max_hunks",
-        "max_hunk_lines",
-        "max_page_bytes",
-        "cached",
-        "base_commit",
-        "head_commit",
-        "continuation",
-    ] {
-        assert!(props.contains_key(field), "missing {}", field);
-    }
-    assert_eq!(
-        props["continuation"]["maxLength"],
-        GIT_DIFF_HUNKS_CONTINUATION_MAX_BYTES
-    );
-    assert_eq!(props["max_page_bytes"]["minimum"], 0);
-    assert_eq!(
-        props["max_page_bytes"]["default"],
-        DEFAULT_GIT_DIFF_HUNKS_PAGE_BYTES
-    );
-    assert!(props["max_page_bytes"].get("maximum").is_none());
-    assert!(props["max_page_bytes"]["description"]
-        .as_str()
-        .unwrap()
-        .contains("runtime-clamped"));
-    for field in ["base_commit", "head_commit"] {
-        assert_eq!(props[field]["minLength"], 40);
-        assert_eq!(props[field]["maxLength"], 40);
-        assert_eq!(props[field]["pattern"], "^[0-9A-Fa-f]{40}$");
-    }
-    assert!(spec.input_schema.get("allOf").is_none());
-    let committed_call = ToolCall::from_tool_name(
-        "read_git_diff_hunks",
-        json!({
-            "project": "agent:oe:webcodex",
-            "base_commit": "A".repeat(40),
-            "head_commit": "b".repeat(40),
-            "paths": ["src/runtime_http.rs"]
-        }),
-    )
-    .unwrap();
-    assert!(matches!(
-        committed_call,
-        ToolCall::GitDiffHunks {
-            base_commit: Some(base),
-            head_commit: Some(head),
-            cached: None,
-            ..
-        } if base == "A".repeat(40) && head == "b".repeat(40)
-    ));
-    let committed_false_call = ToolCall::from_tool_name(
-        "read_git_diff_hunks",
-        json!({
-            "project": "agent:oe:webcodex",
-            "base_commit": "A".repeat(40),
-            "head_commit": "b".repeat(40),
-            "cached": false,
-        }),
-    )
-    .unwrap();
-    assert!(matches!(
-        committed_false_call,
-        ToolCall::GitDiffHunks {
-            base_commit: Some(_),
-            head_commit: Some(_),
-            cached: Some(false),
-            ..
-        }
-    ));
-    assert!(ToolCall::from_tool_name(
-        "read_git_diff_hunks",
-        json!({
-            "project": "agent:oe:webcodex",
-            "continuation": "x".repeat(GIT_DIFF_HUNKS_CONTINUATION_MAX_BYTES + 1),
-        }),
-    )
-    .is_err());
-    let output_props = spec.output_schema["properties"]["output"]["properties"]
-        .as_object()
-        .unwrap();
-    for field in [
-        "project",
-        "paths",
-        "cached",
-        "files",
-        "max_page_bytes",
-        "hunk_count",
-        "truncated",
-        "truncation_reasons",
-        "has_more",
-        "recovery",
-        "exit_code",
-        "stderr",
-    ] {
-        assert!(output_props.contains_key(field), "missing {}", field);
-    }
-    let recovery = &output_props["recovery"];
-    assert!(output_props.get("next_continuation").is_none());
-    assert!(recovery["properties"]["later_hunks"].is_object());
-    let current_hunk = &recovery["properties"]["current_hunk"];
-    for field in ["reason_code", "next_call"] {
-        assert!(current_hunk["properties"].get(field).is_some());
-    }
-}
-
-#[test]
-fn git_diff_hunks_session_audit_redacts_continuation() {
-    let continuation = "WCDH_UNIQUE_AUDIT_CONTINUATION_7f18b4a2";
-    let arguments = json!({
-        "project": "agent:oe:webcodex",
-        "paths": ["src/runtime_http.rs", "src/tool_runtime/git.rs"],
-        "max_hunks": 7,
-        "max_hunk_lines": 33,
-        "max_page_bytes": 96 * 1024,
-        "cached": true,
-        "continuation": continuation,
-    });
-
-    let raw_summary = super::super::tool_audit::session_log_arguments_for_tool_request(
-        "read_git_diff_hunks",
-        &arguments,
-    );
-    assert_eq!(raw_summary["project"], "agent:oe:webcodex");
-    assert_eq!(
-        raw_summary["paths"],
-        json!(["src/runtime_http.rs", "src/tool_runtime/git.rs"])
-    );
-    assert_eq!(raw_summary["max_hunks"], 7);
-    assert_eq!(raw_summary["max_hunk_lines"], 33);
-    assert_eq!(raw_summary["max_page_bytes"], 96 * 1024);
-    assert_eq!(raw_summary["cached"], true);
-    assert_eq!(raw_summary["continuation_present"], true);
-    assert!(raw_summary.get("continuation").is_none());
-    assert!(!serde_json::to_string(&raw_summary)
-        .unwrap()
-        .contains(continuation));
-
-    let call = ToolCall::from_tool_name("read_git_diff_hunks", arguments.clone()).unwrap();
-    let typed_summary = call.session_log_arguments();
-    assert_eq!(typed_summary["project"], "agent:oe:webcodex");
-    assert_eq!(typed_summary["paths"], raw_summary["paths"]);
-    assert_eq!(typed_summary["max_hunks"], 7);
-    assert_eq!(typed_summary["max_hunk_lines"], 33);
-    assert_eq!(typed_summary["max_page_bytes"], 96 * 1024);
-    assert_eq!(typed_summary["cached"], true);
-    assert!(typed_summary.get("continuation").is_none());
-    assert!(!serde_json::to_string(&typed_summary)
-        .unwrap()
-        .contains(continuation));
-
-    let defensive =
-        super::super::sessions::session_input_summary_for_tool("read_git_diff_hunks", &arguments);
-    assert_eq!(defensive["project"], "agent:oe:webcodex");
-    assert_eq!(defensive["paths"], raw_summary["paths"]);
-    assert_eq!(defensive["max_hunks"], 7);
-    assert_eq!(defensive["max_hunk_lines"], 33);
-    assert_eq!(defensive["max_page_bytes"], 96 * 1024);
-    assert_eq!(defensive["cached"], true);
-    assert!(defensive.get("continuation").is_none());
-    assert!(!serde_json::to_string(&defensive)
-        .unwrap()
-        .contains(continuation));
-
-    let runtime = test_runtime();
-    let session = runtime.sessions.start_session(
-        Some("agent:oe:webcodex".to_string()),
-        Some("git diff audit".to_string()),
-    );
-    runtime.sessions.record_tool_call_started(
-        Some(&session.session_id),
-        crate::tool_runtime::sessions::SessionTransport::Api,
-        "read_git_diff_hunks",
-        &arguments,
-        crate::tool_runtime::sessions::session_tool_contract("read_git_diff_hunks"),
-    );
-    let summary = runtime
-        .sessions
-        .summary(&session.session_id, Some(10))
-        .unwrap();
-    let input_summary = summary.events[0].input_summary.as_ref().unwrap();
-    assert_eq!(input_summary["project"], "agent:oe:webcodex");
-    assert_eq!(input_summary["paths"], raw_summary["paths"]);
-    assert_eq!(input_summary["max_hunks"], 7);
-    assert_eq!(input_summary["max_hunk_lines"], 33);
-    assert_eq!(input_summary["max_page_bytes"], 96 * 1024);
-    assert_eq!(input_summary["cached"], true);
-    assert!(input_summary.get("continuation").is_none());
-    assert!(!serde_json::to_string(input_summary)
-        .unwrap()
-        .contains(continuation));
-
-    let base = "A".repeat(40);
-    let head = "b".repeat(40);
-    let committed_arguments = json!({
-        "project": "agent:oe:webcodex",
-        "paths": ["src/runtime_http.rs"],
-        "base_commit": base,
-        "head_commit": head,
-        "continuation": continuation,
-    });
-    let committed_summary = super::super::tool_audit::session_log_arguments_for_tool_request(
-        "read_git_diff_hunks",
-        &committed_arguments,
-    );
-    assert_eq!(committed_summary["base_commit"], "a".repeat(40));
-    assert_eq!(committed_summary["head_commit"], "b".repeat(40));
-    assert_eq!(committed_summary["base_commit_valid"], true);
-    assert_eq!(committed_summary["head_commit_valid"], true);
-    assert!(committed_summary.get("continuation").is_none());
-
-    let private_hunk = "PRIVATE_GIT_DIFF_HUNK_BODY_91e2";
-    let result_summary = super::super::tool_audit::session_log_result_for_tool(
-        "read_git_diff_hunks",
-        &json!({
-            "project": "agent:oe:webcodex",
-            "scope": {
-                "mode": "committed",
-                "requested_base": "a".repeat(40),
-                "requested_head": "b".repeat(40),
-                "merge_base": "a".repeat(40),
-                "base_is_ancestor": true,
-                "diff_range": format!("{}..{}", "a".repeat(40), "b".repeat(40))
-            },
-            "cached": false,
-            "files": [{"path": "src/runtime_http.rs", "hunks": [{"diff": private_hunk}]}],
-            "hunk_count": 1,
-            "truncated": true,
-            "truncation_reasons": ["page_hunk_limit"],
-            "has_more": true,
-            "next_continuation": continuation,
-            "exit_code": 0,
-            "stderr": "PRIVATE_STDERR",
-        }),
-    );
-    let serialized_result = serde_json::to_string(&result_summary).unwrap();
-    assert_eq!(result_summary["hunk_count"], 1);
-    assert_eq!(result_summary["file_count"], 1);
-    assert!(result_summary.get("files").is_none());
-    assert!(result_summary.get("next_continuation").is_none());
-    assert!(result_summary.get("stderr").is_none());
-    assert!(!serialized_result.contains(private_hunk));
-    assert!(!serialized_result.contains(continuation));
-    assert!(!serialized_result.contains("PRIVATE_STDERR"));
-}
-
-#[test]
 fn show_changes_tool_is_known_and_parses() {
     assert!(is_known_tool_name("read_workspace_changes"));
     let call = ToolCall::from_tool_name(
@@ -549,37 +272,33 @@ async fn run_parser_ready_worktree_git_diff_hunks_call(
     repo: &Path,
     call: &Value,
 ) -> ToolResult {
-    let tool = call["tool"]
-        .as_str()
-        .expect("recovery call tool must be a string");
-    let parsed = ToolCall::from_tool_name(tool, call["arguments"].clone())
-        .expect("recovery next_call must parse directly");
-    let ToolCall::GitDiffHunks {
-        project,
-        paths,
-        max_hunks,
-        max_hunk_lines,
-        cached,
-        base_commit,
-        max_page_bytes,
-        head_commit,
-        continuation,
-        ..
-    } = parsed
-    else {
-        panic!("recovery next_call must target read_git_diff_hunks");
-    };
-    assert!(base_commit.is_none() && head_commit.is_none());
+    let args = &call["arguments"];
+    assert!(args["base_commit"].is_null() && args["head_commit"].is_null());
+    let project = args["project"].as_str().expect("project").to_string();
+    let paths = args["paths"].as_array().map(|arr| {
+        arr.iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    });
+    let max_hunks = args["max_hunks"]
+        .as_u64()
+        .expect("recovery call must preserve max_hunks") as usize;
+    let max_hunk_lines = args["max_hunk_lines"]
+        .as_u64()
+        .expect("recovery call must preserve max_hunk_lines") as usize;
+    let max_page_bytes = args["max_page_bytes"].as_u64().map(|v| v as usize);
+    let cached = args["cached"].as_bool().unwrap_or(false);
+    let continuation = args["continuation"].as_str().map(str::to_string);
     let (result, _, _) = run_runner_git_diff_hunks_page_with_budget(
         runtime,
         client_id,
         &project,
         repo,
         paths,
-        max_hunks.expect("recovery call must preserve max_hunks"),
-        max_hunk_lines.expect("recovery call must preserve max_hunk_lines"),
+        max_hunks,
+        max_hunk_lines,
         max_page_bytes,
-        cached.unwrap_or(false),
+        cached,
         continuation,
     )
     .await;
@@ -592,41 +311,44 @@ async fn run_parser_ready_committed_git_diff_hunks_call(
     repo: &Path,
     call: &Value,
 ) -> ToolResult {
-    let tool = call["tool"]
-        .as_str()
-        .expect("recovery call tool must be a string");
-    let parsed = ToolCall::from_tool_name(tool, call["arguments"].clone())
-        .expect("committed recovery next_call must parse directly");
-    let ToolCall::GitDiffHunks {
-        project,
-        paths,
-        max_hunks,
-        max_hunk_lines,
-        cached,
-        base_commit,
-        max_page_bytes,
-        head_commit,
-        continuation,
-        ..
-    } = parsed
-    else {
-        panic!("recovery next_call must target read_git_diff_hunks");
-    };
+    let args = &call["arguments"];
     assert!(
-        cached.is_none(),
+        args.get("cached").is_none_or(Value::is_null),
         "committed recovery must not project cached"
     );
+    let project = args["project"].as_str().expect("project").to_string();
+    let paths = args["paths"].as_array().map(|arr| {
+        arr.iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    });
+    let max_hunks = args["max_hunks"]
+        .as_u64()
+        .expect("recovery call must preserve max_hunks") as usize;
+    let max_hunk_lines = args["max_hunk_lines"]
+        .as_u64()
+        .expect("recovery call must preserve max_hunk_lines") as usize;
+    let max_page_bytes = args["max_page_bytes"].as_u64().map(|v| v as usize);
+    let base_commit = args["base_commit"]
+        .as_str()
+        .expect("committed recovery must preserve base_commit")
+        .to_string();
+    let head_commit = args["head_commit"]
+        .as_str()
+        .expect("committed recovery must preserve head_commit")
+        .to_string();
+    let continuation = args["continuation"].as_str().map(str::to_string);
     let (result, _, _) = run_runner_git_diff_hunks_committed_page_with_budget(
         runtime,
         client_id,
         &project,
         repo,
         paths,
-        max_hunks.expect("recovery call must preserve max_hunks"),
-        max_hunk_lines.expect("recovery call must preserve max_hunk_lines"),
+        max_hunks,
+        max_hunk_lines,
         max_page_bytes,
-        base_commit.expect("committed recovery must preserve base_commit"),
-        head_commit.expect("committed recovery must preserve head_commit"),
+        base_commit,
+        head_commit,
         continuation,
     )
     .await;
@@ -1781,11 +1503,7 @@ async fn git_diff_hunks_same_file_multi_hunk_pages_preserve_projection_and_conti
     assert_eq!(one.output["hunk_count"], 1);
     assert_eq!(one.output["has_more"], true);
     let one_next = &one.output["recovery"]["later_hunks"]["next_call"];
-    crate::tool_runtime::ToolCall::from_tool_name(
-        one_next["tool"].as_str().unwrap(),
-        one_next["arguments"].clone(),
-    )
-    .expect("max_hunks=1 later-record continuation must remain parser-ready");
+    assert_git_diff_hunks_recovery_call_parses(one_next);
 
     let (two, _, _) = run_runner_git_diff_hunks_committed_page_with_budget(
         &runtime,
@@ -1812,11 +1530,7 @@ async fn git_diff_hunks_same_file_multi_hunk_pages_preserve_projection_and_conti
         "hunk_fragment_continuation_available"
     );
     let later = &two.output["recovery"]["later_hunks"]["next_call"];
-    crate::tool_runtime::ToolCall::from_tool_name(
-        later["tool"].as_str().unwrap(),
-        later["arguments"].clone(),
-    )
-    .expect("same-file multi-hunk later-record continuation must remain parser-ready");
+    assert_git_diff_hunks_recovery_call_parses(later);
     let continuation = later["arguments"]["continuation"]
         .as_str()
         .unwrap()
@@ -2593,11 +2307,7 @@ fn assert_git_diff_hunks_sparse_recovery_calls_parse(recovery: &Value) {
                 .keys()
                 .all(|key| key == "next_call" || (lane == "current_hunk" && key == "reason_code")));
             if let Some(call) = value.get("next_call") {
-                assert_eq!(call["follow_up_kind"], "mechanically_followable");
-                webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(call)
-                    .expect("read_git_diff_hunks recovery next_call must pass registered inputSchema");
-                ToolCall::from_tool_name(call["tool"].as_str().unwrap(), call["arguments"].clone())
-                    .expect("each recovery lane must parse directly");
+                assert_git_diff_hunks_recovery_call_parses(call);
             }
         }
     }
@@ -2605,13 +2315,12 @@ fn assert_git_diff_hunks_sparse_recovery_calls_parse(recovery: &Value) {
 
 fn assert_git_diff_hunks_recovery_call_parses(recovery: &Value) {
     assert_eq!(recovery["follow_up_kind"], "mechanically_followable");
-    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(recovery)
-        .expect("read_git_diff_hunks generated follow-up must pass registered inputSchema");
-    let tool = recovery["tool"]
-        .as_str()
-        .expect("recovery tool must be a string");
-    ToolCall::from_tool_name(tool, recovery["arguments"].clone())
-        .expect("structured git diff recovery call must parse directly");
+    assert_eq!(recovery["tool"], "read_git_diff_hunks");
+    let args = recovery["arguments"]
+        .as_object()
+        .expect("internal diff_hunks recovery arguments must be an object");
+    assert!(args.get("project").and_then(Value::as_str).is_some());
+    assert!(args.get("paths").and_then(Value::as_array).is_some());
 }
 
 #[tokio::test]
@@ -3581,12 +3290,6 @@ async fn git_diff_hunks_hunk_fragment_continuation_reconstructs_over_400_line_hu
             "hunk_fragment_continuation_available"
         );
         let next_call = &current_recovery["current_hunk"]["next_call"];
-        let parsed = ToolCall::from_tool_name(
-            next_call["tool"].as_str().unwrap(),
-            next_call["arguments"].clone(),
-        )
-        .expect("fragment next_call must be parser-ready");
-        assert!(matches!(parsed, ToolCall::GitDiffHunks { .. }));
         let token = next_call["arguments"]["continuation"]
             .as_str()
             .expect("fragment token")
@@ -4042,16 +3745,8 @@ async fn git_diff_hunks_mixed_hunk_fragment_and_later_record_continuations_remai
         fragment_call["arguments"]["continuation"],
         later_call["arguments"]["continuation"]
     );
-    ToolCall::from_tool_name(
-        fragment_call["tool"].as_str().unwrap(),
-        fragment_call["arguments"].clone(),
-    )
-    .expect("fragment call parses");
-    ToolCall::from_tool_name(
-        later_call["tool"].as_str().unwrap(),
-        later_call["arguments"].clone(),
-    )
-    .expect("later-record call parses");
+    assert_git_diff_hunks_recovery_call_parses(&fragment_call);
+    assert_git_diff_hunks_recovery_call_parses(&later_call);
 
     let mut current_call = fragment_call;
     let mut fragment_steps = 0usize;

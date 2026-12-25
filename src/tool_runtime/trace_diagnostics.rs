@@ -43,7 +43,7 @@ impl ToolRuntime {
                 "query and trace_ref are exclusive; payload_index requires trace_ref",
             );
         }
-        let database = self.window_activity_db.clone();
+        let database = self.project_reference_db.clone();
         let result = tokio::task::spawn_blocking(move || {
             if let Some(trace_ref) = trace_ref {
                 return crate::tool_request_trace::read_trace(&trace_ref, offset, limit, payload_index);

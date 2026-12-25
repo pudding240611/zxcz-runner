@@ -84,42 +84,6 @@ fn business_choices_and_resume_are_unambiguous() {
 }
 
 #[test]
-fn offline_preview_option_requires_the_feature_and_exact_package_commands() {
-    for command in [
-        "configure",
-        "upgrade-prepare",
-        "installer-classify",
-        "package-upgrade-finish",
-        "package-upgrade-rollback",
-        "installer-verify-same",
-    ] {
-        assert!(input(&[command, "--local-preview"]).is_err(), "{command}");
-    }
-    for command in [
-        "package-upgrade-preflight",
-        "package-upgrade-prepare",
-        "package-upgrade-verify",
-    ] {
-        let args = [
-            command,
-            "--local-preview",
-            "--candidate-dir",
-            "/candidate",
-            "--expected-runtime-dir",
-            "/old/webcodex-runtime",
-        ];
-        assert_eq!(
-            input(&args).is_ok(),
-            cfg!(all(windows, feature = "local-preview-installer")),
-            "{command}"
-        );
-        let mut mixed = args.to_vec();
-        mixed.push("--development-build");
-        assert!(input(&mixed).is_err());
-    }
-}
-
-#[test]
 fn projectless_runner_is_explicit_and_does_not_change_legacy_viewer_defaults() {
     let local = input(&["configure", "--create", "--runner"]).unwrap();
     assert!(local.runner && local.project.is_none());
@@ -177,39 +141,7 @@ async fn json_argument_errors_are_structured_and_do_not_echo_inputs() {
 }
 
 #[test]
-fn tunnel_and_upgrade_inputs_never_take_literal_credentials() {
-    let tunnel = input(&[
-        "configure-tunnel",
-        "work",
-        "--credentials-file",
-        "private.json",
-    ])
-    .unwrap();
-    assert_eq!(tunnel.operand.as_deref(), Some("work"));
-    let embedded = input(&[
-        "configure-tunnel",
-        "work",
-        "--host",
-        "embedded",
-        "--credentials-file",
-        "private.json",
-    ])
-    .unwrap();
-    assert_eq!(embedded.tunnel_host, Some(TunnelHostMode::Embedded));
-    assert_eq!(
-        configure_tunnel_host_mode(None, Some(TunnelHostMode::Embedded)),
-        TunnelHostMode::Embedded,
-        "reconfiguring an existing profile must preserve its owner when --host is omitted"
-    );
-    assert_eq!(
-        configure_tunnel_host_mode(None, None),
-        TunnelHostMode::Standalone,
-        "new profiles keep the historical standalone default"
-    );
-    assert!(input(&["status", "--host", "embedded"]).is_err());
-    assert!(input(&["configure-tunnel", "--host", "other"]).is_err());
-    assert!(input(&["configure-tunnel", "--api-key", "secret"]).is_err());
-    assert!(input(&["status", "--credentials-file", "private.json"]).is_err());
+fn upgrade_inputs_support_development_build_flag() {
     let upgrade = input(&[
         "upgrade-preflight",
         "--candidate-dir",
@@ -237,38 +169,6 @@ fn explicit_runtime_directory_never_persists_the_temporary_invoking_cli() {
 }
 
 #[cfg(unix)]
-#[test]
-fn tunnel_credentials_require_owner_private_file_and_redact_parse_failure() {
-    use std::os::unix::fs::PermissionsExt;
-    let root =
-        std::env::temp_dir().join(format!("webcodex-cli-credentials-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&root).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let path = root.join("credential.json");
-    std::fs::write(
-        &path,
-        r#"{"tunnel_id":"fixture","api_key":"private-fixture-value"}"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let credential = read_tunnel_credentials(&path).unwrap();
-    assert_eq!(credential.api_key.expose(), "private-fixture-value");
-    assert!(!format!("{credential:?}").contains("private-fixture-value"));
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(read_tunnel_credentials(&path).is_err());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::write(
-        &path,
-        r#"{"tunnel_id":"fixture","api_key":"private-fixture-value","unknown":0}"#,
-    )
-    .unwrap();
-    assert!(!read_tunnel_credentials(&path)
-        .unwrap_err()
-        .contains("private-fixture-value"));
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn installer_finalization_cannot_override_authorized_store() {
     let arguments = [
@@ -292,98 +192,6 @@ async fn installer_finalization_cannot_override_authorized_store() {
         run(&child).await.unwrap_err(),
         "Invalid internal installer request"
     );
-}
-
-#[test]
-fn guarded_installer_options_never_fall_back_to_unbound_commands() {
-    let target = [
-        "--environment-dir",
-        "/selected",
-        "--upgrade-target-file",
-        "/private/request.json",
-    ];
-    let mut prepare = vec!["upgrade-prepare", "--candidate-dir", "/candidate"];
-    prepare.extend(target);
-    prepare.push("--operation-id-output");
-    assert!(input(&prepare).is_ok());
-    for bad in ["--json", "--development-build"] {
-        let mut arguments = prepare.clone();
-        arguments.push(bad);
-        assert!(input(&arguments).is_err());
-    }
-    for command in ["upgrade-finish", "upgrade-rollback", "installer-verify"] {
-        let mut arguments = vec![command];
-        arguments.extend(target);
-        assert!(input(&arguments).is_err());
-        arguments.extend(["--operation-id", "e6a04341-9bf3-4021-9c19-7df4742b6799"]);
-        assert!(input(&arguments).is_ok());
-        arguments.push("--operation-id-output");
-        assert!(input(&arguments).is_err());
-    }
-    for command in ["configure", "package-upgrade-prepare", "upgrade-preflight"] {
-        let mut arguments = vec![command];
-        arguments.extend(target);
-        assert!(input(&arguments).is_err());
-    }
-    assert!(input(&[
-        "upgrade-finish",
-        "--operation-id",
-        "e6a04341-9bf3-4021-9c19-7df4742b6799"
-    ])
-    .is_err());
-    assert!(input(&[
-        "upgrade-prepare",
-        "--upgrade-target-file",
-        "/private/request.json",
-        "--operation-id-output"
-    ])
-    .is_err());
-}
-
-#[tokio::test]
-async fn guarded_handoff_rejects_missing_owner_and_unacknowledged_followups_without_creation() {
-    use webcodex_environment::unified_update::PrivateUpdateCache;
-    let directory = test_tempdir().unwrap();
-    let nonce = "a".repeat(32);
-    let cache =
-        PrivateUpdateCache::open(directory.path().join(format!("handoff-{nonce}"))).unwrap();
-    let envelope = serde_json::json!({"schema_version":1,"launch_nonce":nonce,"target":{
-        "environment_id":"selected","manifest_sha256":"b".repeat(64),"operation_id":null}});
-    cache
-        .write("request.json", &serde_json::to_vec(&envelope).unwrap())
-        .unwrap();
-    let root = directory.path().join("absent-environment");
-    let request = cache.file("request.json").unwrap();
-    let mut prepare = vec![
-        "upgrade-prepare".to_owned(),
-        "--environment-dir".into(),
-        root.to_string_lossy().into(),
-        "--upgrade-target-file".into(),
-        request.to_string_lossy().into(),
-        "--candidate-dir".into(),
-        directory
-            .path()
-            .join("absent-candidate")
-            .to_string_lossy()
-            .into(),
-        "--operation-id-output".into(),
-    ];
-    assert_eq!(
-        run(&prepare).await.unwrap_err(),
-        "Selected Environment is no longer available"
-    );
-    assert!(!root.exists());
-    prepare[0] = "upgrade-finish".into();
-    prepare.truncate(5);
-    prepare.extend([
-        "--operation-id".into(),
-        "e6a04341-9bf3-4021-9c19-7df4742b6799".into(),
-    ]);
-    assert_eq!(
-        run(&prepare).await.unwrap_err(),
-        "Guarded installer follow-up does not match the acknowledged operation"
-    );
-    assert!(!root.exists());
 }
 
 #[tokio::test]
@@ -773,50 +581,6 @@ fn named_projectless_join_forwards_label_without_creating_a_server_or_changing_i
     assert_eq!(unnamed.mode, EnvironmentMode::Join);
 }
 
-#[test]
-fn tunnel_diagnosis_requires_an_explicit_environment_and_profile() {
-    assert!(input(&["tunnel-diagnose"]).is_err());
-    assert!(input(&["tunnel-diagnose", "primary"]).is_err());
-    assert!(input(&[
-        "tunnel-diagnose",
-        "primary",
-        "--environment-dir",
-        "/fixture",
-        "--json"
-    ])
-    .is_ok());
-}
-
-#[test]
-fn recovery_is_diagnostic_by_default_and_apply_requires_exact_authority() {
-    let plan = input(&["recover-tunnel", "primary", "--environment-dir", "/fixture"]).unwrap();
-    assert!(!plan.apply_recovery && !plan.accept_uncertain_effects);
-    assert!(input(&[
-        "recover-tunnel",
-        "primary",
-        "--environment-dir",
-        "/fixture",
-        "--apply"
-    ])
-    .is_err());
-    assert!(input(&["status", "--apply"]).is_err());
-    assert!(input(&[
-        "recover-tunnel",
-        "primary",
-        "--environment-dir",
-        "/fixture",
-        "--apply",
-        "--accept-uncertain-effects",
-        "--expected-environment-id",
-        "environment",
-        "--expected-revision",
-        "1",
-        "--expected-run-id",
-        "12345678-1234-1234-1234-123456789abc"
-    ])
-    .is_ok());
-}
-
 fn parsed_command(args: &[&str]) -> Result<commands::Command, String> {
     commands::parse(
         &args
@@ -827,7 +591,7 @@ fn parsed_command(args: &[&str]) -> Result<commands::Command, String> {
 }
 
 #[test]
-fn parsed_service_commands_bind_profile_identity_only_to_tunnel_targets() {
+fn parsed_service_commands_target_server_and_runner() {
     use commands::{Command, ControlCommand, ServiceTarget};
 
     for (name, expected) in [
@@ -846,140 +610,7 @@ fn parsed_service_commands_bind_profile_identity_only_to_tunnel_targets() {
         assert!(matches!(command.target, ServiceTarget::Runner));
         assert!(command.environment.directory.is_none());
         assert!(!command.environment.json);
-        assert!(parsed_command(&[name, "server", "--profile", "primary"]).is_err());
-    }
-
-    let Command::Control(ControlCommand::Service(command)) = parsed_command(&[
-        "start",
-        "tunnel",
-        "--profile",
-        "primary",
-        "--expected-revision",
-        "17",
-        "--environment-dir",
-        "/fixture",
-        "--json",
-    ])
-    .unwrap() else {
-        panic!("expected tunnel service command");
-    };
-    let ServiceTarget::Tunnel {
-        profile,
-        expected_revision,
-    } = command.target
-    else {
-        panic!("expected a tunnel target");
-    };
-    assert_eq!(profile, "primary");
-    assert_eq!(expected_revision, Some(17));
-    assert_eq!(
-        command.environment.directory.as_deref(),
-        Some(Path::new("/fixture"))
-    );
-    assert!(command.environment.json);
-
-    let Command::Control(ControlCommand::Service(command)) =
-        parsed_command(&["start", "tunnel"]).unwrap()
-    else {
-        panic!("expected tunnel service command");
-    };
-    assert!(
-        matches!(command.target, ServiceTarget::Tunnel { profile, expected_revision: None } if profile == "default")
-    );
-}
-
-#[test]
-fn parsed_tunnel_commands_retain_explicit_targets_and_recovery_fences() {
-    use commands::{Command, ControlCommand};
-
-    let Command::Control(ControlCommand::DiagnoseTunnel(target)) = parsed_command(&[
-        "tunnel-diagnose",
-        "primary",
-        "--environment-dir",
-        "/fixture",
-        "--json",
-    ])
-    .unwrap() else {
-        panic!("expected tunnel diagnosis");
-    };
-    assert_eq!(target.directory, Path::new("/fixture"));
-    assert_eq!(target.profile, "primary");
-    assert!(target.json);
-
-    let Command::Control(ControlCommand::RecoverTunnel { target, request }) = parsed_command(&[
-        "recover-tunnel",
-        "primary",
-        "--environment-dir",
-        "/fixture",
-        "--apply",
-        "--accept-uncertain-effects",
-        "--expected-environment-id",
-        "environment",
-        "--expected-revision",
-        "17",
-        "--expected-run-id",
-        "12345678-1234-1234-1234-123456789abc",
-    ])
-    .unwrap() else {
-        panic!("expected tunnel recovery");
-    };
-    assert_eq!(target.directory, Path::new("/fixture"));
-    assert_eq!(target.profile, "primary");
-    assert!(request.apply && request.accept_uncertain_effects);
-    assert_eq!(request.expected_revision, Some(17));
-    assert_eq!(
-        request.expected_environment_id.as_deref(),
-        Some("environment")
-    );
-    assert_eq!(
-        request.expected_run_id.as_deref(),
-        Some("12345678-1234-1234-1234-123456789abc")
-    );
-
-    let Command::Control(ControlCommand::RecoverTunnel { request, .. }) =
-        parsed_command(&["recover-tunnel", "primary", "--environment-dir", "/fixture"]).unwrap()
-    else {
-        panic!("expected diagnostic recovery");
-    };
-    assert!(!request.apply && !request.accept_uncertain_effects);
-    assert!(request.expected_revision.is_none() && request.expected_run_id.is_none());
-
-    let Command::Control(ControlCommand::SetTunnelHost {
-        environment,
-        profile,
-        mode,
-    }) = parsed_command(&[
-        "tunnel-host",
-        "primary",
-        "--host",
-        "embedded",
-        "--environment-dir",
-        "/fixture",
-    ])
-    .unwrap()
-    else {
-        panic!("expected tunnel host selection");
-    };
-    assert_eq!(
-        environment.directory.as_deref(),
-        Some(Path::new("/fixture"))
-    );
-    assert_eq!(profile, "primary");
-    assert_eq!(mode, TunnelHostMode::Embedded);
-
-    for args in [
-        vec!["tunnel-diagnose", "primary"],
-        vec!["recover-tunnel", "primary"],
-        vec![
-            "recover-tunnel",
-            "primary",
-            "--environment-dir",
-            "/fixture",
-            "--apply",
-        ],
-        vec!["tunnel-host", "primary"],
-    ] {
-        assert!(parsed_command(&args).is_err());
+        assert!(parsed_command(&[name, "tunnel"]).is_err());
     }
 }
 
@@ -989,13 +620,11 @@ async fn invalid_control_arguments_are_rejected_before_environment_creation() {
     let directory = temp.path().join("must-stay-absent");
     let private_fixture = "unreadable-private-fixture";
     let cases = [
-        (vec!["start", "server", "--token-file", private_fixture], "Service control accepts only a component, --profile, --expected-revision, --environment-dir and --json"),
-        (vec!["restart", "server", "--profile", private_fixture], "--profile identifies a Tunnel profile"),
-        (vec!["stop"], "Specify server, runner or tunnel"),
-        (vec!["tunnel-host", "primary"], "Specify --host embedded or standalone"),
-        (vec!["tunnel-host", "primary", "--host", "embedded", "--candidate-dir", private_fixture], "tunnel-host accepts only PROFILE, --host, --environment-dir and --json"),
-        (vec!["tunnel-diagnose", "primary", "--token-file", private_fixture], "tunnel-diagnose accepts only PROFILE, --environment-dir and --json"),
-        (vec!["recover-tunnel", "primary", "--candidate-dir", private_fixture], "recover-tunnel accepts only PROFILE, --environment-dir, --json and its recovery confirmation options"),
+        (
+            vec!["start", "server", "--token-file", private_fixture],
+            "Service control accepts only a component, --environment-dir and --json",
+        ),
+        (vec!["stop"], "Specify server or runner"),
     ];
     for (case, expected) in cases {
         let mut args: Vec<String> = case.into_iter().map(str::to_owned).collect();
@@ -1009,25 +638,6 @@ async fn invalid_control_arguments_are_rejected_before_environment_creation() {
         assert_eq!(structured["ok"], false);
         assert_eq!(structured["error"], expected);
         assert!(!error.contains(private_fixture));
-        assert!(!directory.exists());
-    }
-}
-
-#[tokio::test]
-async fn typed_diagnosis_and_recovery_never_create_a_missing_selected_environment() {
-    let temp = test_tempdir().unwrap();
-    let directory = temp.path().join("removed-environment");
-    for command in ["tunnel-diagnose", "recover-tunnel"] {
-        let args = [
-            command.into(),
-            "primary".into(),
-            "--environment-dir".into(),
-            directory.display().to_string(),
-        ];
-        assert_eq!(
-            run(&args).await.unwrap_err(),
-            "Selected Environment is no longer available"
-        );
         assert!(!directory.exists());
     }
 }

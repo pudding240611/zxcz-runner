@@ -68,16 +68,6 @@ impl<'a> ExecutionOutcomeFacts<'a> {
         ExecutionState::parse(self.execution_state_name())
     }
 
-    pub(crate) fn state_changed(self) -> Option<bool> {
-        self.value("state_changed").and_then(Value::as_bool)
-    }
-
-    /// Any non-null Job marker prevents proof of synchronous completion, even
-    /// when malformed. This is deliberately not a validated Job identity.
-    pub(crate) fn has_job_marker(self) -> bool {
-        !self.is_absent_or_null("job_id")
-    }
-
     pub(crate) fn command_started(self) -> Option<bool> {
         self.value("command_started").and_then(Value::as_bool)
     }
@@ -114,15 +104,6 @@ impl<'a> ExecutionOutcomeFacts<'a> {
 
     pub(crate) fn failure_kind(self) -> Option<&'a str> {
         self.value("failure_kind").and_then(Value::as_str)
-    }
-
-    /// Specialized diagnostics prefer a present failure_kind field over
-    /// error_kind before decoding. A present null/malformed value does not fall
-    /// back; changing that precedence would change existing audit semantics.
-    pub(crate) fn preferred_failure_kind(self) -> Option<&'a str> {
-        self.value("failure_kind")
-            .or_else(|| self.value("error_kind"))
-            .and_then(Value::as_str)
     }
 
     pub(crate) fn error_kind(self) -> Option<&'a str> {

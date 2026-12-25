@@ -2,6 +2,11 @@ use super::project_resolution::ResolvedProject;
 use serde_json::json;
 use std::time::Duration;
 
+use super::execution_admissions::{
+    annotate_execution_lifecycle_and_admission, compute_execution_request_fingerprint,
+    execution_admission_principal_partition, execution_admission_rejected_result,
+    validate_client_request_id,
+};
 use super::helpers::{
     command_rejected_message, explicit_shell_dispatch_command, looks_like_command_timeout,
     project_relative_runner_cwd, resolve_runner_cwd, validate_raw_shell_command_length,
@@ -24,7 +29,8 @@ use crate::runner_http::{
     RunnerFeature, ShellJobVisibility,
 };
 use crate::runner_protocol::{
-    ShellCommandExecutionState, ShellJobInfo, ShellRunRequest, ShellRunResponse,
+    ShellCommandExecutionState, ShellJobCodexMetadata, ShellJobInfo, ShellRunRequest,
+    ShellRunResponse,
 };
 
 pub(crate) struct ProjectCommandOutput {
@@ -33,6 +39,7 @@ pub(crate) struct ProjectCommandOutput {
     pub(crate) stderr: String,
     pub(crate) stdout_truncated: bool,
     pub(crate) stderr_truncated: bool,
+    #[allow(dead_code)]
     pub(crate) duration_ms: u64,
     pub(crate) error: Option<String>,
     pub(crate) execution_state: ShellCommandExecutionState,
@@ -361,6 +368,8 @@ impl ToolRuntime {
             None,
             None,
             None,
+            None,
+            None,
         )
         .await
     }
@@ -379,8 +388,90 @@ impl ToolRuntime {
         login: bool,
         ssh_resource: Option<&str>,
         session_id: Option<&str>,
+        client_request_id: Option<String>,
+        sent_after_seq: Option<i64>,
         auth: Option<&AuthContext>,
     ) -> ToolResult {
+        let req_id_for_annotation = client_request_id.clone();
+        let mut result = self
+            .run_shell_with_contract_for_resource_inner(
+                target,
+                command,
+                timeout_secs,
+                sync_wait_secs,
+                cwd,
+                purpose,
+                shell,
+                login,
+                ssh_resource,
+                session_id,
+                client_request_id,
+                sent_after_seq,
+                auth,
+            )
+            .await;
+        if result.output.get("current_admission_seq").is_none() {
+            annotate_execution_lifecycle_and_admission(
+                &mut result,
+                req_id_for_annotation.as_deref(),
+                self.current_execution_admission_seq(),
+            );
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_shell_with_contract_for_resource_inner(
+        &self,
+        target: impl std::future::Future<Output = Result<ResolvedProject, super::ProjectResolverError>>
+            + Send,
+        command: String,
+        timeout_secs: Option<u64>,
+        sync_wait_secs: Option<u64>,
+        cwd: Option<String>,
+        purpose: Option<ExecutionPurpose>,
+        shell: Option<ExecutionShell>,
+        login: bool,
+        ssh_resource: Option<&str>,
+        session_id: Option<&str>,
+        client_request_id: Option<String>,
+        sent_after_seq: Option<i64>,
+        auth: Option<&AuthContext>,
+    ) -> ToolResult {
+        if sent_after_seq.is_some() && client_request_id.is_none() {
+            let mut result = process_tool_failure_result(
+                command_rejected_message(
+                    "sent_after_seq requires client_request_id",
+                    "pass client_request_id alongside sent_after_seq, or omit both.",
+                ),
+                "invalid_arguments",
+                ShellCommandExecutionState::NotStarted,
+            );
+            annotate_execution_lifecycle_and_admission(
+                &mut result,
+                None,
+                self.current_execution_admission_seq(),
+            );
+            return result;
+        }
+        if let Some(ref req_id) = client_request_id {
+            if let Err(error) = validate_client_request_id(req_id) {
+                let mut result = process_tool_failure_result(
+                    command_rejected_message(
+                        error,
+                        "provide a client_request_id of 1..=128 ASCII [A-Za-z0-9._:-] characters or omit it.",
+                    ),
+                    "invalid_arguments",
+                    ShellCommandExecutionState::NotStarted,
+                );
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    Some(req_id),
+                    self.current_execution_admission_seq(),
+                );
+                return result;
+            }
+        }
         if login && (shell != Some(ExecutionShell::Bash) || ssh_resource.is_some()) {
             return process_tool_failure_result(
                 "run_shell login=true requires local shell=bash".to_string(),
@@ -591,7 +682,85 @@ impl ToolRuntime {
             );
             return result;
         }
+        let admission_context = if let Some(ref req_id) = client_request_id {
+            let principal_partition = match execution_admission_principal_partition(auth) {
+                Ok(partition) => partition,
+                Err(error) => {
+                    let mut result = process_tool_failure_result(
+                        command_rejected_message(
+                            format!("execution admission authority unavailable: {error}"),
+                            "authenticate with a canonical principal before using client_request_id.",
+                        ),
+                        "runtime_error",
+                        ShellCommandExecutionState::NotStarted,
+                    );
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        Some(req_id),
+                        self.current_execution_admission_seq(),
+                    );
+                    return result;
+                }
+            };
+            let key_lock =
+                self.execution_admission_key_lock(&principal_partition, &project, req_id);
+            let lock_guard = key_lock.lock_owned().await;
+            let fingerprint = compute_execution_request_fingerprint(
+                "run_shell",
+                &project,
+                &json!({
+                    "command": &dispatched_command,
+                    "cwd": &resolved_cwd,
+                    "shell": actual_shell,
+                    "login": login,
+                    "ssh_resource": ssh_resource,
+                }),
+            );
+            match self.admit_execution_request_durable(
+                &principal_partition,
+                &project,
+                req_id,
+                sent_after_seq,
+                &fingerprint,
+            ) {
+                Ok(Ok(_seq)) => Some((principal_partition, req_id.clone(), lock_guard)),
+                Ok(Err(rejection)) => {
+                    return execution_admission_rejected_result(req_id, &rejection);
+                }
+                Err(error) => {
+                    let mut result = process_tool_failure_result(
+                        command_rejected_message(
+                            error,
+                            "execution admission store is unavailable; command was not started.",
+                        ),
+                        "runtime_error",
+                        ShellCommandExecutionState::NotStarted,
+                    );
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        Some(req_id),
+                        self.current_execution_admission_seq(),
+                    );
+                    return result;
+                }
+            }
+        } else {
+            None
+        };
         if async_handoff_available {
+            let codex_meta = client_request_id
+                .as_ref()
+                .map(|req_id| ShellJobCodexMetadata {
+                    project: Some(project.clone()),
+                    goal_id: None,
+                    client_request_id: Some(req_id.clone()),
+                    command: None,
+                    kind: None,
+                    suite: None,
+                    script_path: None,
+                    reason: None,
+                    max_runtime_secs: None,
+                });
             let job = self
                 .runner_registry
                 .start_job(
@@ -614,16 +783,20 @@ impl ToolRuntime {
                             shell: Some(actual_shell.to_string()),
                             visibility: ShellJobVisibility::HiddenUntilHandoff,
                         },
-                        codex: None,
+                        codex: codex_meta,
                     },
                     "tool_runtime".to_string(),
                     crate::runner_http::runner_access_from_auth(auth).as_ref(),
-                    None,
                 )
                 .await;
             let job = match job {
                 Ok(job) => job,
                 Err(error) => {
+                    if let Some((ref principal, ref req_id, _)) = admission_context {
+                        self.record_execution_admission_rejected_pre_dispatch_durable(
+                            principal, &project, req_id,
+                        );
+                    }
                     let mut result = execution_admission_failure_result(
                         error,
                         "confirm the Runner is connected and retry only after confirming no shell Job started.",
@@ -642,9 +815,22 @@ impl ToolRuntime {
                         actual_shell,
                         "agent",
                     );
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        client_request_id.as_deref(),
+                        self.current_execution_admission_seq(),
+                    );
                     return result;
                 }
             };
+            if let Some((ref principal, ref req_id, _)) = admission_context {
+                self.record_execution_admission_job_durable(
+                    principal,
+                    &project,
+                    req_id,
+                    &job.job_id,
+                );
+            }
             let mut result = match await_structured_job_result(
                 self.runner_registry.clone(),
                 job.job_id,
@@ -658,8 +844,30 @@ impl ToolRuntime {
             .await
             {
                 Ok(result) => result,
-                Err(failure) => return failure.into_tool_result(&project, budget),
+                Err(failure) => {
+                    let mut result = failure.into_tool_result(&project, budget);
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        client_request_id.as_deref(),
+                        self.current_execution_admission_seq(),
+                    );
+                    return result;
+                }
             };
+            let sync_terminal_without_promotion = result.output.get("promoted_to_job")
+                != Some(&json!(true))
+                && result.output.get("terminal") == Some(&json!(true))
+                && result
+                    .output
+                    .get("job_id")
+                    .is_none_or(serde_json::Value::is_null);
+            if sync_terminal_without_promotion {
+                if let Some((ref principal, ref req_id, _)) = admission_context {
+                    self.record_execution_admission_completed_sync_durable(
+                        principal, &project, req_id,
+                    );
+                }
+            }
             add_timeout_cap_notice(&mut result, timeout_notice);
             decorate_execution_output(
                 &mut result.output,
@@ -669,13 +877,18 @@ impl ToolRuntime {
                 actual_shell,
                 "agent",
             );
+            annotate_execution_lifecycle_and_admission(
+                &mut result,
+                client_request_id.as_deref(),
+                self.current_execution_admission_seq(),
+            );
             return result;
         }
 
         let wait_timeout = timeout;
         let (request_id, rx) = match self
             .runner_registry
-            .enqueue_run_with_ssh_typed(
+            .enqueue_run_typed(
                 ShellRunRequest {
                     client_id,
                     cwd: effective_cwd,
@@ -686,20 +899,27 @@ impl ToolRuntime {
                     wait_timeout_secs: wait_timeout,
                 },
                 "tool_runtime".to_string(),
-                ssh_resource.map(str::to_string),
-                ssh_resource
-                    .zip(session_id)
-                    .map(|(_, session_id)| session_id.to_string()),
                 if ssh_resource.is_none() { shell } else { None },
             )
             .await
         {
             Ok(result) => result,
             Err(e) => {
-                return execution_admission_failure_result(
+                if let Some((ref principal, ref req_id, _)) = admission_context {
+                    self.record_execution_admission_rejected_pre_dispatch_durable(
+                        principal, &project, req_id,
+                    );
+                }
+                let mut result = execution_admission_failure_result(
                         e,
                         "confirm the agent is connected and the command request is allowed, then retry with the same shell path. Use run_job only when immediate asynchronous shell start is intentional; if a native child must survive Runner restart/replacement, use run_detached_process from the start.",
                     );
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    client_request_id.as_deref(),
+                    self.current_execution_admission_seq(),
+                );
+                return result;
             }
         };
         let response = match await_structured_request_response(
@@ -712,10 +932,48 @@ impl ToolRuntime {
         .await
         {
             Ok(response) => response,
-            Err(result) => return result,
+            Err(mut result) => {
+                if result
+                    .output
+                    .get("execution_state")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("not_started")
+                {
+                    if let Some((ref principal, ref req_id, _)) = admission_context {
+                        self.record_execution_admission_rejected_pre_dispatch_durable(
+                            principal, &project, req_id,
+                        );
+                    }
+                }
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    client_request_id.as_deref(),
+                    self.current_execution_admission_seq(),
+                );
+                return result;
+            }
         };
         let mut result =
             structured_response_result(response, timeout, StructuredRequestKind::Shell);
+        if let Some((ref principal, ref req_id, _)) = admission_context {
+            match result
+                .output
+                .get("execution_state")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some("completed" | "timed_out") => {
+                    self.record_execution_admission_completed_sync_durable(
+                        principal, &project, req_id,
+                    );
+                }
+                Some("not_started") => {
+                    self.record_execution_admission_rejected_pre_dispatch_durable(
+                        principal, &project, req_id,
+                    );
+                }
+                _ => {}
+            }
+        }
         decorate_execution_output(
             &mut result.output,
             declared_purpose,
@@ -724,14 +982,27 @@ impl ToolRuntime {
             actual_shell,
             "agent",
         );
-        // Direct requests have no Job identity. Only received Runner responses
-        // carry execution presentation, and only proven successes get this tuple.
-        if result.success {
+        // Direct requests have no Job identity. Received terminal Runner responses
+        // carry execution presentation and continuation facts.
+        if result.success
+            || matches!(
+                result
+                    .output
+                    .get("execution_state")
+                    .and_then(serde_json::Value::as_str),
+                Some("completed" | "timed_out")
+            )
+        {
             add_structured_continuation_facts(&mut result, timeout, budget.sync_wait_secs, false);
         }
         if let Some(resource) = ssh_resource {
             result.output["ssh_resource"] = json!(resource);
         }
+        annotate_execution_lifecycle_and_admission(
+            &mut result,
+            client_request_id.as_deref(),
+            self.current_execution_admission_seq(),
+        );
         result
     }
 }

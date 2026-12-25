@@ -10,21 +10,6 @@ pub(super) fn configured_script_interpreter(
     select_script_interpreter(shell, profile, language, false)
 }
 
-/// Pin a configured Node interpreter for the production project-check path.
-pub(super) fn configured_validation_node_interpreter(
-    shell: &ShellConfig,
-    profile: Option<&PreparedShellProfile>,
-) -> Result<OsString, String> {
-    select_script_interpreter(shell, profile, ShellScriptLanguage::Javascript, true)
-}
-
-pub(super) fn configured_validation_python_interpreter(
-    shell: &ShellConfig,
-    profile: Option<&PreparedShellProfile>,
-) -> Result<OsString, String> {
-    select_script_interpreter(shell, profile, ShellScriptLanguage::Python, true)
-}
-
 fn select_script_interpreter(
     shell: &ShellConfig,
     profile: Option<&PreparedShellProfile>,
@@ -44,10 +29,6 @@ fn select_script_interpreter(
         ShellScriptLanguage::Bash => {
             matches!(configured_basename.as_str(), "bash" | "bash.exe")
         }
-        ShellScriptLanguage::Powershell if cfg!(windows) => matches!(
-            configured_basename.as_str(),
-            "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
-        ),
         ShellScriptLanguage::Powershell => {
             matches!(configured_basename.as_str(), "pwsh" | "pwsh.exe")
         }
@@ -68,17 +49,9 @@ fn select_script_interpreter(
     match language {
         ShellScriptLanguage::Sh => candidates.push("sh".to_string()),
         ShellScriptLanguage::Bash => candidates.push("bash".to_string()),
-        ShellScriptLanguage::Powershell if cfg!(windows) => {
-            candidates.push("pwsh".to_string());
-            candidates.push("powershell".to_string());
-        }
         ShellScriptLanguage::Powershell => candidates.push("pwsh".to_string()),
         ShellScriptLanguage::Python => {
-            if cfg!(windows) {
-                candidates.extend(["python".to_string(), "python3".to_string()]);
-            } else {
-                candidates.extend(["python3".to_string(), "python".to_string()]);
-            }
+            candidates.extend(["python3".to_string(), "python".to_string()]);
         }
         ShellScriptLanguage::Javascript | ShellScriptLanguage::Typescript => {
             candidates.push("node".to_string())
@@ -87,30 +60,12 @@ fn select_script_interpreter(
     if pin_configured && configured_matches {
         candidates.truncate(1);
     }
-    candidates.dedup_by(|left, right| {
-        if cfg!(windows) {
-            left.eq_ignore_ascii_case(right)
-        } else {
-            left == right
-        }
-    });
+    candidates.dedup();
     let path = configured_process_path(shell, profile)?;
     for candidate in candidates {
         if let Some(crate::webcodex_runner::util::ResolvedProgram::Native(path)) =
             crate::webcodex_runner::util::resolve_program_in_path(&candidate, &path)
         {
-            #[cfg(windows)]
-            if language == ShellScriptLanguage::Python
-                && std::fs::symlink_metadata(&path)
-                    .ok()
-                    .is_none_or(|metadata| {
-                        crate::webcodex_runner::configured_skills::metadata_is_link_like(&metadata)
-                    })
-            {
-                // Windows App Execution Aliases are link-like launch stubs, not
-                // a proven Python interpreter. Keep interpreter admission exact.
-                continue;
-            }
             return Ok(path.into_os_string());
         }
     }
@@ -171,18 +126,11 @@ pub(super) fn fixed_script_prefix_args(language: ShellScriptLanguage) -> Vec<OsS
     if language != ShellScriptLanguage::Powershell {
         return Vec::new();
     }
-    let mut args = vec![
+    vec![
         OsString::from("-NoProfile"),
         OsString::from("-NonInteractive"),
-    ];
-    if cfg!(windows) {
-        // Match the Runner's existing Windows PowerShell policy: a process-scoped
-        // bypass keeps Runner-owned temporary .ps1 files executable under the
-        // stock Restricted machine policy.
-        args.extend([OsString::from("-ExecutionPolicy"), OsString::from("Bypass")]);
-    }
-    args.push(OsString::from("-File"));
-    args
+        OsString::from("-File"),
+    ]
 }
 
 pub(super) fn apply_script_environment(

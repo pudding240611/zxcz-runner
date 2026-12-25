@@ -19,8 +19,6 @@ webcodex-runner-config = { path = "../webcodex-runner-config" }
 webcodex-core = { path = "../webcodex-core" }
 webcodex-environment = { path = "../webcodex-environment" }
 chrono = "0.4"
-fs2 = "0.4"
-os_pipe = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustls = "0.23"
 serde = { version = "1", features = ["derive"] }
@@ -38,20 +36,6 @@ webcodex-process = { path = "../webcodex-process" }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
 signal-hook = "0.3"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rtnetlink = "0.23"
-futures-util = "0.3"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Threading",
-    "Win32_System_Console",
-] }
 
 [dev-dependencies]
 tempfile = "3"

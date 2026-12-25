@@ -112,6 +112,7 @@ fn profile(event: rusqlite::trace::TraceEvent<'_>) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn record_dirty_repair(db: &Database, duration: Duration, windows: usize) {
     BUDGET.with(|slot| {
         if let Some((_, budget)) = slot
@@ -282,6 +283,7 @@ impl Database {
         Ok(connection)
     }
 
+    #[cfg(test)]
     pub(crate) fn lock_history_repair_connection(
         &self,
         domain: StoreDomain,

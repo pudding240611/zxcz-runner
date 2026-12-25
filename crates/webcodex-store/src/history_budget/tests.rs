@@ -12,15 +12,13 @@ fn history_sql_deadline_restores_policy_and_does_not_interrupt_the_next_reader()
     let at = Instant::now();
     let budget = HistoryReadBudget::until(at + Duration::from_millis(10));
     assert!(db.with_history_read_budget(budget, |db| {
-        let mut conn = db.lock_history_connection(StoreDomain::WindowActivity)?;
+        let mut conn = db.lock_history_connection(StoreDomain::Audit)?;
         let tx = conn.transaction()?;
         tx.query_row("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n",[],|r|r.get::<_,i64>(0))?;
         tx.commit()?;
         Ok(())
     }).is_err());
-    let conn = db
-        .lock_history_connection(StoreDomain::WindowActivity)
-        .unwrap();
+    let conn = db.lock_history_connection(StoreDomain::Audit).unwrap();
     assert!(conn.is_autocommit());
     assert_eq!(
         conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))
@@ -41,9 +39,7 @@ fn history_sql_deadline_restores_policy_and_does_not_interrupt_the_next_reader()
 #[test]
 fn cancellation_stops_history_lock_wait_without_releasing_another_owner() {
     let (_tmp, db) = fixture();
-    let held = db
-        .lock_history_connection(StoreDomain::WindowActivity)
-        .unwrap();
+    let held = db.lock_history_connection(StoreDomain::Audit).unwrap();
     let budget = HistoryReadBudget::until(Instant::now() + Duration::from_secs(5));
     let worker_budget = budget.clone();
     let (done, finished) = std::sync::mpsc::channel();
@@ -51,9 +47,7 @@ fn cancellation_stops_history_lock_wait_without_releasing_another_owner() {
     let join = std::thread::spawn(move || {
         done.send(
             worker
-                .with_history_read_budget(worker_budget, |db| {
-                    db.count_window_activity_summaries(None)
-                })
+                .with_history_read_budget(worker_budget, |db| db.list_action_sessions(None, 10))
                 .is_err(),
         )
         .unwrap();
@@ -63,7 +57,7 @@ fn cancellation_stops_history_lock_wait_without_releasing_another_owner() {
     drop(held);
     join.join().unwrap();
     assert!(stopped.unwrap());
-    assert_eq!(db.count_window_activity_summaries(None).unwrap(), 0);
+    assert!(db.list_action_sessions(None, 10).unwrap().is_empty());
 }
 
 #[test]
@@ -72,7 +66,7 @@ fn cancellation_interrupts_executing_sql_and_restores_the_connection() {
     let (_tmp, db) = fixture();
     let (started, observed) = std::sync::mpsc::channel();
     let mut first = true;
-    db.lock_history_connection(StoreDomain::WindowActivity)
+    db.lock_history_connection(StoreDomain::Audit)
         .unwrap()
         .authorizer(Some(move |context: AuthContext<'_>| {
             if first && matches!(context.action, AuthAction::Select) {
@@ -88,7 +82,7 @@ fn cancellation_interrupts_executing_sql_and_restores_the_connection() {
     let (done, finished) = std::sync::mpsc::channel();
     let join = std::thread::spawn(move || {
         let result=worker.with_history_read_budget(worker_budget, |db| {
-            let conn=db.lock_history_connection(StoreDomain::WindowActivity)?;
+            let conn=db.lock_history_connection(StoreDomain::Audit)?;
             conn.query_row("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n",[],|r|r.get::<_,i64>(0))?;
             Ok(())
         });
@@ -99,9 +93,7 @@ fn cancellation_interrupts_executing_sql_and_restores_the_connection() {
     let stopped = finished.recv_timeout(Duration::from_secs(3));
     join.join().unwrap();
     assert!(stopped.unwrap());
-    let conn = db
-        .lock_history_connection(StoreDomain::WindowActivity)
-        .unwrap();
+    let conn = db.lock_history_connection(StoreDomain::Audit).unwrap();
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
         .unwrap();
     assert_eq!(
@@ -120,7 +112,7 @@ fn budgeted_repair_interruption_rolls_back_before_releasing_writer() {
         .unwrap();
     let budget = HistoryReadBudget::until(Instant::now() + Duration::from_millis(10));
     let result=db.with_history_read_budget(budget,|db| {
-        let mut conn=db.lock_history_repair_connection(StoreDomain::WindowActivity)?;
+        let mut conn=db.lock_history_repair_connection(StoreDomain::Audit)?;
         let tx=conn.transaction()?;
         tx.execute("INSERT INTO repair_probe VALUES (1)",[])?;
         tx.query_row("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n",[],|r|r.get::<_,i64>(0))?;
@@ -153,7 +145,7 @@ fn expired_history_budget_does_not_change_canonical_writer_policy() {
     let budget = HistoryReadBudget::until(Instant::now());
     assert!(db
         .with_history_read_budget(budget, |db| -> anyhow::Result<()> {
-            let _writer = db.lock_history_repair_connection(StoreDomain::WindowActivity)?;
+            let _writer = db.lock_history_repair_connection(StoreDomain::Audit)?;
             panic!("expired repair cannot run")
         })
         .is_err());
@@ -164,17 +156,15 @@ fn expired_history_budget_does_not_change_canonical_writer_policy() {
         before
     );
 }
+
 #[test]
 fn history_diagnostics_do_not_attribute_another_database_repair() {
     let (_tmp, db) = fixture();
     let (_other_tmp, other) = fixture();
-    other
-        .conn_for_tests()
-        .execute("INSERT INTO window_inventory_dirty VALUES ('other')", [])
-        .unwrap();
     let budget = HistoryReadBudget::until(Instant::now() + Duration::from_secs(5));
     db.with_history_read_budget(budget.clone(), |_| {
-        other.window_inventory_project_anchors(None)
+        record_dirty_repair(&other, Duration::from_millis(1), 1);
+        Ok(())
     })
     .unwrap();
     assert_eq!(
@@ -182,29 +172,25 @@ fn history_diagnostics_do_not_attribute_another_database_repair() {
         HistoryReadDiagnostics::default(),
         "another Database on the same blocking thread must not contribute diagnostics"
     );
-    db.conn_for_tests()
-        .execute("INSERT INTO window_inventory_dirty VALUES ('own')", [])
-        .unwrap();
     db.with_history_read_budget(budget.clone(), |db| {
-        db.window_inventory_project_anchors(None)
+        record_dirty_repair(db, Duration::from_millis(1), 1);
+        Ok(())
     })
     .unwrap();
     assert_eq!(budget.diagnostics().dirty_repair_attempts, 1);
     assert_eq!(budget.diagnostics().dirty_windows_repaired, 1);
 }
+
 #[test]
 fn history_sql_profile_can_be_disabled_without_disabling_the_read_budget() {
     let (_tmp, db) = fixture();
     for enabled in [true, false, true] {
         let budget = HistoryReadBudget::until(Instant::now() + Duration::from_secs(5))
             .with_sql_profile(enabled);
-        assert_eq!(
-            db.with_history_read_budget(budget.clone(), |db| {
-                db.count_window_activity_summaries(None)
-            })
-            .unwrap(),
-            0
-        );
+        assert!(db
+            .with_history_read_budget(budget.clone(), |db| db.list_action_sessions(None, 10))
+            .unwrap()
+            .is_empty());
         assert_eq!(budget.diagnostics().sql_statements, u64::from(enabled));
         assert_eq!(budget.diagnostics().connection_attempts, 1);
         if !enabled {
@@ -214,7 +200,7 @@ fn history_sql_profile_can_be_disabled_without_disabling_the_read_budget() {
     let budget = HistoryReadBudget::until(Instant::now() + Duration::from_millis(10))
         .with_sql_profile(false);
     assert!(db.with_history_read_budget(budget.clone(), |db| {
-        let conn = db.lock_history_connection(StoreDomain::WindowActivity)?;
+        let conn = db.lock_history_connection(StoreDomain::Audit)?;
         conn.query_row("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n", [], |row| row.get::<_,i64>(0))?;
         Ok(())
     }).is_err());
@@ -223,9 +209,7 @@ fn history_sql_profile_can_be_disabled_without_disabling_the_read_budget() {
         "profiling must not control SQL interruption"
     );
     assert_eq!(budget.diagnostics().sql_statements, 0);
-    let conn = db
-        .lock_history_connection(StoreDomain::WindowActivity)
-        .unwrap();
+    let conn = db.lock_history_connection(StoreDomain::Audit).unwrap();
     assert_eq!(
         conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
             .unwrap(),

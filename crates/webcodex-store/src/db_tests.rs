@@ -3,68 +3,16 @@
 #[path = "sqlite_runtime_tests.rs"]
 mod sqlite_runtime_tests;
 
-#[test]
-fn v043_database_opens_with_current_table_and_column_sets() {
-    fn columns(
-        path: &std::path::Path,
-    ) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
-        let conn = rusqlite::Connection::open(path).unwrap();
-        let mut tables = conn
-            .prepare(
-                "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-            )
-            .unwrap();
-        tables
-            .query_map([], |row| row.get::<_, String>(0))
-            .unwrap()
-            .map(|table| {
-                let table = table.unwrap();
-                let mut statement = conn
-                    .prepare("SELECT name FROM pragma_table_info(?1)")
-                    .unwrap();
-                let columns = statement
-                    .query_map([&table], |row| row.get::<_, String>(0))
-                    .unwrap()
-                    .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
-                    .unwrap();
-                (table, columns)
-            })
-            .collect()
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let old = dir.path().join("v0.4.3.sqlite");
-    let fresh = dir.path().join("fresh.sqlite");
-    rusqlite::Connection::open(&old)
-        .unwrap()
-        .execute_batch(include_str!("test_fixtures/database_v0_4_3.sql"))
-        .unwrap();
-    rusqlite::Connection::open(&old)
-        .unwrap()
-        .execute_batch(
-            "
-        INSERT INTO users(id,username,created_at) VALUES('legacy-owner','owner',0);
-        INSERT INTO oauth_clients(id,client_id,client_secret_hash,name,owner_user_id,created_at)
-        VALUES('legacy-row','legacy-client','fixture','existing integration','legacy-owner',0);
-    ",
-        )
-        .unwrap();
-    let before = columns(&old);
-    let migrated = Database::open(&old).unwrap();
-    let client = migrated
-        .get_oauth_client_by_client_id("legacy-client")
-        .unwrap()
-        .unwrap();
-    assert!(client.dynamic_registration.is_none());
-    assert_eq!(client.owner_user_id.as_deref(), Some("legacy-owner"));
-    drop(migrated);
-    drop(Database::open(&fresh).unwrap());
-    let expected = columns(&fresh);
-    assert_ne!(before, expected, "fixture must exercise schema migration");
-    assert_eq!(columns(&old), expected);
-    // Reopening must be idempotent; column order/defaults are not this contract.
-    drop(Database::open(&old).unwrap());
-    assert_eq!(columns(&old), expected);
-}
+use super::*;
+use crate::connection_observation::{
+    StoreConnectionObserver, STORE_CONNECTION_ACQUISITIONS_TOTAL, STORE_CONNECTION_HOLD_SECONDS,
+    STORE_CONNECTION_LOCK_WAIT_SECONDS,
+};
+use crate::models::{AccountCredentialRecord, ApiKeyRecord, PairingCodeRecord, UserRecord};
+use std::collections::HashSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
+use std::time::Duration;
 
 #[test]
 fn pairing_capability_migration_preserves_old_codes_without_granting_scopes() {
@@ -97,22 +45,6 @@ fn pairing_capability_migration_preserves_old_codes_without_granting_scopes() {
         assert_eq!(old.expires_at, expires_at);
     }
 }
-
-use super::*;
-use crate::models::{
-    ApiKeyRecord, OAuthAccessTokenRecord, OAuthAuthorizationCodeRecord, OAuthClientRecord,
-    OAuthRefreshTokenRecord, UserRecord,
-};
-use sha2::{Digest, Sha256};
-use std::collections::HashSet;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
-use std::time::Duration;
-
-use crate::connection_observation::{
-    StoreConnectionObserver, STORE_CONNECTION_ACQUISITIONS_TOTAL, STORE_CONNECTION_HOLD_SECONDS,
-    STORE_CONNECTION_LOCK_WAIT_SECONDS,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordedConnectionObservation {
@@ -168,23 +100,11 @@ fn store_connection_domains_and_metric_names_are_closed_and_stable() {
             "accounts",
             "activity",
             "admin_project_lifecycle",
-            "agent_task",
-            "agent_wait",
-            "agent_wake",
-            "artifact_handoff",
             "audit",
-            "communication",
             "core",
-            "goal",
             "job_receipts",
-            "job_terminal_wait",
-            "memory",
-            "model_reference",
-            "oauth",
             "project_reference",
             "schema",
-            "window_activity",
-            "workbench",
         ]
     );
     assert_eq!(
@@ -213,7 +133,7 @@ fn observed_connection_guard_records_wait_and_hold_and_preserves_mutable_transac
     db.connection_observer = observer.clone();
 
     {
-        let mut conn = db.lock_connection(StoreDomain::Memory);
+        let mut conn = db.lock_connection(StoreDomain::Audit);
         let tx = conn.transaction().unwrap();
         assert_eq!(
             tx.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
@@ -227,12 +147,12 @@ fn observed_connection_guard_records_wait_and_hold_and_preserves_mutable_transac
     assert_eq!(observations.len(), 2);
     assert!(matches!(
         observations[0],
-        RecordedConnectionObservation::Acquisition(StoreDomain::Memory, duration)
+        RecordedConnectionObservation::Acquisition(StoreDomain::Audit, duration)
             if duration >= Duration::ZERO
     ));
     assert!(matches!(
         observations[1],
-        RecordedConnectionObservation::Hold(StoreDomain::Memory, duration)
+        RecordedConnectionObservation::Hold(StoreDomain::Audit, duration)
             if duration >= Duration::ZERO
     ));
 }
@@ -414,7 +334,7 @@ fn purge_stale_auth_rows_removes_dead_material_keeps_live() {
     .unwrap();
 
     // Live + dead pairing codes.
-    db.insert_pairing_code(&crate::models::PairingCodeRecord {
+    db.insert_pairing_code(&PairingCodeRecord {
         runner_capabilities: false,
         id: "p-live".to_string(),
         code_hash: "pair-live".to_string(),
@@ -428,7 +348,7 @@ fn purge_stale_auth_rows_removes_dead_material_keeps_live() {
         agent_token_name: None,
     })
     .unwrap();
-    db.insert_pairing_code(&crate::models::PairingCodeRecord {
+    db.insert_pairing_code(&PairingCodeRecord {
         runner_capabilities: false,
         id: "p-dead".to_string(),
         code_hash: "pair-dead".to_string(),
@@ -443,105 +363,34 @@ fn purge_stale_auth_rows_removes_dead_material_keeps_live() {
     })
     .unwrap();
 
-    let client = OAuthClientRecord {
-        id: "oc-1".to_string(),
-        client_id: "wc_client_test".to_string(),
-        dynamic_registration: None,
-        client_secret_hash: "secret-hash".to_string(),
-        name: "test".to_string(),
-        owner_user_id: Some("u-1".to_string()),
-        owner_project_grant_id: None,
-        owner_shared_key_hash: None,
-        redirect_uris: "https://example.com/cb".to_string(),
-        allowed_scopes: "runtime:read".to_string(),
-        created_at: now,
-        revoked_at: None,
-    };
-    db.insert_oauth_client(&client).unwrap();
-
-    // Live access token + expired + revoked.
-    db.insert_oauth_access_token(&OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: "at-live".to_string(),
-        token_hash: "ath-live".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: "u-1".to_string(),
-        user_id: Some("u-1".to_string()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    })
-    .unwrap();
-    db.insert_oauth_access_token(&OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: "at-exp".to_string(),
-        token_hash: "ath-exp".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: "u-1".to_string(),
-        user_id: Some("u-1".to_string()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now - 100,
-        expires_at: now - 1,
-        revoked_at: None,
-        last_used_at: None,
-    })
-    .unwrap();
-    db.insert_oauth_access_token(&OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: "at-rev".to_string(),
-        token_hash: "ath-rev".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: "u-1".to_string(),
-        user_id: Some("u-1".to_string()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: Some(now - 1),
-        last_used_at: None,
-    })
-    .unwrap();
-
-    // Used authorization code should be purged.
-    db.insert_oauth_authorization_code(
-        &OAuthAuthorizationCodeRecord {
-            admin_authority: false,
-            id: "ac-used".to_string(),
-            code_hash: "ach-used".to_string(),
-            client_id: client.client_id.clone(),
-            subject_kind: "managed_user".to_string(),
-            subject_id: "u-1".to_string(),
-            user_id: Some("u-1".to_string()),
-            redirect_uri: "https://example.com/cb".to_string(),
-            scopes: "runtime:read".to_string(),
-            code_challenge: None,
-            code_challenge_method: None,
-            resource: None,
-            shared_key_hash: None,
+    // Live + revoked account credentials.
+    db.insert_account_credential(
+        &AccountCredentialRecord {
+            id: "ac-live".to_string(),
+            user_id: "u-1".to_string(),
+            credential_prefix: "wc_acct_live".to_string(),
             created_at: now,
-            expires_at: now + 60,
-            used_at: Some(now),
+            last_used_at: None,
             revoked_at: None,
         },
-        "ach-used",
+        "acct-hash-live",
+    )
+    .unwrap();
+    db.insert_account_credential(
+        &AccountCredentialRecord {
+            id: "ac-rev".to_string(),
+            user_id: "u-1".to_string(),
+            credential_prefix: "wc_acct_rev".to_string(),
+            created_at: now,
+            last_used_at: None,
+            revoked_at: Some(now - 1),
+        },
+        "acct-hash-rev",
     )
     .unwrap();
 
     let deleted = db.purge_stale_auth_rows(now).unwrap();
-    assert!(
-        deleted >= 5,
-        "expected several stale rows purged, got {deleted}"
-    );
+    assert_eq!(deleted, 4, "expected 4 stale rows purged, got {deleted}");
 
     assert!(db.get_api_key_by_hash("hash-live").unwrap().is_some());
     assert!(db.get_api_key_by_id("k-revoked").unwrap().is_none());
@@ -549,33 +398,10 @@ fn purge_stale_auth_rows_removes_dead_material_keeps_live() {
     assert!(db.get_pairing_code_by_hash("pair-live").unwrap().is_some());
     assert!(db.get_pairing_code_by_hash("pair-dead").unwrap().is_none());
     assert!(db
-        .get_oauth_access_token_by_hash("ath-live")
+        .get_account_credential_by_hash("acct-hash-live")
         .unwrap()
         .is_some());
-    assert!(db
-        .get_oauth_access_token_by_hash("ath-exp")
-        .unwrap()
-        .is_none());
-    // Revoked rows are deleted, not merely filtered.
-    {
-        let conn = db.conn_for_tests();
-        let remaining: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM oauth_access_tokens WHERE id = 'at-rev'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(remaining, 0);
-        let codes: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM oauth_authorization_codes WHERE id = 'ac-used'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(codes, 0);
-    }
+    assert_eq!(db.list_account_credentials_by_user("u-1").unwrap().len(), 1);
 }
 
 #[test]
@@ -1059,1090 +885,8 @@ fn phase3_list_agent_tokens_returns_only_kind_agent() {
     );
 }
 
-// -----------------------------------------------------------------------
-// Phase 2a: OAuth2 database tests
-// -----------------------------------------------------------------------
-
-fn oauth_seed_user(db: &Database, username: &str) -> UserRecord {
-    let now = chrono::Utc::now().timestamp();
-    let user = UserRecord {
-        id: format!("u-{}", username),
-        username: username.to_string(),
-        created_at: now,
-        disabled: 0,
-        display_name: None,
-        role: "user".to_string(),
-        disabled_at: None,
-        updated_at: Some(now),
-    };
-    db.create_user(&user).unwrap();
-    user
-}
-
-fn oauth_fixture_hash(value: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(value.as_bytes());
-    format!("{:x}", hasher.finalize())
-}
-
-fn oauth_fixture_plaintext(kind: &str) -> String {
-    format!("wc_test_{kind}_{}", uuid::Uuid::new_v4().simple())
-}
-
-fn oauth_seed_client(db: &Database, user: &UserRecord, name: &str) -> (OAuthClientRecord, String) {
-    let now = chrono::Utc::now().timestamp();
-    let plaintext_secret = oauth_fixture_plaintext("client_secret");
-    let client_id = format!(
-        "wc_client_{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let record = OAuthClientRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        client_id,
-        dynamic_registration: None,
-        client_secret_hash: oauth_fixture_hash(&plaintext_secret),
-        name: name.to_string(),
-        owner_user_id: Some(user.id.clone()),
-        owner_project_grant_id: None,
-        owner_shared_key_hash: None,
-        redirect_uris: "https://example.com/callback".to_string(),
-        allowed_scopes: "runtime:read project:read".to_string(),
-        created_at: now,
-        revoked_at: None,
-    };
-    db.insert_oauth_client(&record).unwrap();
-    (record, plaintext_secret)
-}
-
-fn table_column_names(conn: &Connection, table: &str) -> Vec<String> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .unwrap();
-    stmt.query_map([], |row| row.get::<_, String>(1))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect()
-}
-
-fn assert_oauth_subject_columns(conn: &Connection, table: &str) {
-    let cols = table_column_names(conn, table);
-    for name in ["subject_kind", "subject_id", "shared_key_hash", "user_id"] {
-        assert!(
-            cols.iter().any(|c| c == name),
-            "{table} must declare column {name}"
-        );
-    }
-    // user_id is nullable so shared-key subjects can omit a managed user.
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .unwrap();
-    let user_id_notnull: i64 = stmt
-        .query_map([], |row| {
-            let name: String = row.get(1)?;
-            let notnull: i64 = row.get(3)?;
-            Ok((name, notnull))
-        })
-        .unwrap()
-        .map(|r| r.unwrap())
-        .find(|(name, _)| name == "user_id")
-        .map(|(_, notnull)| notnull)
-        .expect("user_id column");
-    assert_eq!(user_id_notnull, 0, "{table} user_id should allow NULL");
-}
-
-#[test]
-fn fresh_database_creates_oauth_tables() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let conn = db.conn_for_tests();
-    // All four OAuth2 tables must exist.
-    for table in [
-        "oauth_clients",
-        "oauth_authorization_codes",
-        "oauth_access_tokens",
-        "oauth_refresh_tokens",
-    ] {
-        let count: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM {}", table), [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(count, 0, "table {} should be empty", table);
-    }
-    for table in [
-        "oauth_authorization_codes",
-        "oauth_access_tokens",
-        "oauth_refresh_tokens",
-    ] {
-        assert_oauth_subject_columns(&conn, table);
-    }
-}
-
-#[test]
-fn can_insert_and_get_oauth_client() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _secret) = oauth_seed_client(&db, &user, "Test App");
-
-    let fetched = db
-        .get_oauth_client_by_client_id(&client.client_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched.name, "Test App");
-    assert_eq!(fetched.owner_user_id.as_deref(), Some(user.id.as_str()));
-    assert_eq!(fetched.owner_project_grant_id, None);
-    assert!(!fetched.is_revoked());
-    assert_eq!(
-        fetched.redirect_uris_vec(),
-        vec!["https://example.com/callback"]
-    );
-}
-
-#[test]
-fn oauth_client_redirect_uri_update_is_compare_and_swap_guarded() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-    let original = client.redirect_uris.clone();
-    let updated = "https://example.com/new-callback";
-
-    assert!(db
-        .update_oauth_client_redirect_uris(&client.client_id, &original, updated)
-        .unwrap());
-    assert!(!db
-        .update_oauth_client_redirect_uris(
-            &client.client_id,
-            &original,
-            "https://example.com/stale-callback",
-        )
-        .unwrap());
-    assert_eq!(
-        db.get_oauth_client_by_client_id(&client.client_id)
-            .unwrap()
-            .unwrap()
-            .redirect_uris,
-        updated
-    );
-
-    db.revoke_oauth_client(&client.id, 100).unwrap();
-    assert!(!db
-        .update_oauth_client_redirect_uris(&client.client_id, updated, &original)
-        .unwrap());
-}
-
-#[test]
-fn revoked_oauth_client_not_returned_by_lookup() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    db.revoke_oauth_client(&client.id, 100).unwrap();
-    // get_oauth_client_by_client_id filters revoked clients.
-    assert!(db
-        .get_oauth_client_by_client_id(&client.client_id)
-        .unwrap()
-        .is_none());
-    // get_oauth_client_by_id still returns it.
-    let revoked = db.get_oauth_client_by_id(&client.id).unwrap().unwrap();
-    assert!(revoked.is_revoked());
-}
-
-#[test]
-fn can_insert_and_get_authorization_code_by_hash() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    let plaintext_code = oauth_fixture_plaintext("authorization_code");
-    let code_hash = oauth_fixture_hash(&plaintext_code);
-    let now = chrono::Utc::now().timestamp();
-    let record = OAuthAuthorizationCodeRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        code_hash: code_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        redirect_uri: "https://example.com/callback".to_string(),
-        scopes: "runtime:read".to_string(),
-        code_challenge: Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".to_string()),
-        code_challenge_method: Some("S256".to_string()),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 300,
-        used_at: None,
-        revoked_at: None,
-    };
-    db.insert_oauth_authorization_code(&record, &code_hash)
-        .unwrap();
-
-    let fetched = db
-        .get_oauth_authorization_code_by_hash(&code_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched.client_id, client.client_id);
-    assert_eq!(fetched.subject_kind, "managed_user");
-    assert_eq!(fetched.subject_id, user.id);
-    assert_eq!(fetched.user_id, Some(user.id.clone()));
-    assert!(!fetched.is_used());
-    assert!(!fetched.is_expired(now));
-    assert!(fetched.is_expired(now + 301));
-    assert_eq!(
-        fetched.code_challenge.as_deref(),
-        Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
-    );
-    assert_eq!(fetched.code_challenge_method.as_deref(), Some("S256"));
-    assert!(fetched.shared_key_hash.is_none());
-}
-
-#[test]
-fn can_insert_and_get_access_token_by_hash() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    let plaintext_token = oauth_fixture_plaintext("access_token");
-    let token_hash = oauth_fixture_hash(&plaintext_token);
-    let now = chrono::Utc::now().timestamp();
-    let record = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: token_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&record).unwrap();
-
-    let fetched = db
-        .get_oauth_access_token_by_hash(&token_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched.client_id, client.client_id);
-    assert_eq!(fetched.subject_kind, "managed_user");
-    assert_eq!(fetched.subject_id, user.id);
-    assert_eq!(fetched.user_id, Some(user.id.clone()));
-    assert!(!fetched.is_revoked());
-    assert!(!fetched.is_expired(now));
-    assert!(fetched.is_expired(now + 3601));
-    assert!(fetched.last_used_at.is_none());
-    assert!(fetched.shared_key_hash.is_none());
-}
-
-#[test]
-fn can_update_access_token_last_used() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    let plaintext_token = oauth_fixture_plaintext("access_token");
-    let token_hash = oauth_fixture_hash(&plaintext_token);
-    let now = chrono::Utc::now().timestamp();
-    let record = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: token_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&record).unwrap();
-
-    db.update_oauth_access_token_last_used(&record.id, now + 60)
-        .unwrap();
-    let fetched = db
-        .get_oauth_access_token_by_hash(&token_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched.last_used_at, Some(now + 60));
-}
-
-#[test]
-fn can_revoke_access_token() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    let plaintext_token = oauth_fixture_plaintext("access_token");
-    let token_hash = oauth_fixture_hash(&plaintext_token);
-    let now = chrono::Utc::now().timestamp();
-    let record = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: token_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&record).unwrap();
-
-    db.revoke_oauth_access_token(&record.id, now + 100).unwrap();
-    // Revoked token is not returned by hash lookup.
-    assert!(db
-        .get_oauth_access_token_by_hash(&token_hash)
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn can_insert_and_get_refresh_token_by_hash() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    let plaintext_token = oauth_fixture_plaintext("refresh_token");
-    let token_hash = oauth_fixture_hash(&plaintext_token);
-    let now = chrono::Utc::now().timestamp();
-    let record = OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: token_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    };
-    db.insert_oauth_refresh_token(&record).unwrap();
-
-    let fetched = db
-        .get_oauth_refresh_token_by_hash(&token_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched.client_id, client.client_id);
-    assert_eq!(fetched.subject_kind, "managed_user");
-    assert_eq!(fetched.subject_id, user.id);
-    assert_eq!(fetched.user_id, Some(user.id.clone()));
-    assert!(!fetched.is_revoked());
-    assert!(!fetched.is_expired(now));
-    assert!(fetched.rotated_from_id.is_none());
-    assert!(fetched.shared_key_hash.is_none());
-}
-
-#[test]
-fn oauth_shared_key_subject_records_round_trip() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-    let now = chrono::Utc::now().timestamp();
-
-    let plaintext_ac = oauth_fixture_plaintext("authorization_code");
-    let auth_code = OAuthAuthorizationCodeRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        code_hash: oauth_fixture_hash(&plaintext_ac),
-        client_id: client.client_id.clone(),
-        subject_kind: "shared_key".to_string(),
-        subject_id: "hash-a".to_string(),
-        user_id: None,
-        redirect_uri: "https://example.com/callback".to_string(),
-        scopes: "runtime:read".to_string(),
-        code_challenge: None,
-        code_challenge_method: None,
-        resource: None,
-        shared_key_hash: Some("hash-a".to_string()),
-        created_at: now,
-        expires_at: now + 300,
-        used_at: None,
-        revoked_at: None,
-    };
-    db.insert_oauth_authorization_code(&auth_code, &auth_code.code_hash)
-        .unwrap();
-    let fetched_auth_code = db
-        .get_oauth_authorization_code_by_hash(&auth_code.code_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched_auth_code.subject_kind, "shared_key");
-    assert_eq!(fetched_auth_code.subject_id, "hash-a");
-    assert_eq!(fetched_auth_code.user_id, None);
-    assert_eq!(fetched_auth_code.shared_key_hash.as_deref(), Some("hash-a"));
-
-    let plaintext_at = oauth_fixture_plaintext("access_token");
-    let access = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: oauth_fixture_hash(&plaintext_at),
-        client_id: client.client_id.clone(),
-        subject_kind: "shared_key".to_string(),
-        subject_id: "hash-a".to_string(),
-        user_id: None,
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: Some("hash-a".to_string()),
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&access).unwrap();
-    let fetched_access = db
-        .get_oauth_access_token_by_hash(&access.token_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched_access.subject_kind, "shared_key");
-    assert_eq!(fetched_access.subject_id, "hash-a");
-    assert_eq!(fetched_access.user_id, None);
-    assert_eq!(fetched_access.shared_key_hash.as_deref(), Some("hash-a"));
-
-    let plaintext_rt = oauth_fixture_plaintext("refresh_token");
-    let refresh = OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: oauth_fixture_hash(&plaintext_rt),
-        client_id: client.client_id.clone(),
-        subject_kind: "shared_key".to_string(),
-        subject_id: "hash-a".to_string(),
-        user_id: None,
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: Some("hash-a".to_string()),
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    };
-    db.insert_oauth_refresh_token(&refresh).unwrap();
-    let fetched_refresh = db
-        .get_oauth_refresh_token_by_hash(&refresh.token_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched_refresh.subject_kind, "shared_key");
-    assert_eq!(fetched_refresh.subject_id, "hash-a");
-    assert_eq!(fetched_refresh.user_id, None);
-    assert_eq!(fetched_refresh.shared_key_hash.as_deref(), Some("hash-a"));
-}
-
-#[test]
-fn oauth_subject_validation_rejects_invalid_combinations() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-    let now = chrono::Utc::now().timestamp();
-
-    let valid = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: "hash-valid".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-
-    let mut record = valid.clone();
-    record.id = uuid::Uuid::new_v4().to_string();
-    record.token_hash = "hash-shared-with-user".to_string();
-    record.subject_kind = "shared_key".to_string();
-    record.subject_id = "hash-a".to_string();
-    record.user_id = Some(user.id.clone());
-    record.shared_key_hash = Some("hash-a".to_string());
-    assert!(db.insert_oauth_access_token(&record).is_err());
-
-    let mut record = valid.clone();
-    record.id = uuid::Uuid::new_v4().to_string();
-    record.token_hash = "hash-shared-missing-hash".to_string();
-    record.subject_kind = "shared_key".to_string();
-    record.subject_id = "hash-a".to_string();
-    record.user_id = None;
-    record.shared_key_hash = None;
-    assert!(db.insert_oauth_access_token(&record).is_err());
-
-    let mut record = valid.clone();
-    record.id = uuid::Uuid::new_v4().to_string();
-    record.token_hash = "hash-managed-missing-user".to_string();
-    record.user_id = None;
-    assert!(db.insert_oauth_access_token(&record).is_err());
-
-    let mut record = valid.clone();
-    record.id = uuid::Uuid::new_v4().to_string();
-    record.token_hash = "hash-managed-mismatch".to_string();
-    record.subject_id = "other-user".to_string();
-    assert!(db.insert_oauth_access_token(&record).is_err());
-
-    let mut record = valid;
-    record.id = uuid::Uuid::new_v4().to_string();
-    record.token_hash = "hash-unknown-kind".to_string();
-    record.subject_kind = "unknown".to_string();
-    assert!(db.insert_oauth_access_token(&record).is_err());
-}
-
-#[test]
-fn can_revoke_refresh_token() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    let plaintext_token = oauth_fixture_plaintext("refresh_token");
-    let token_hash = oauth_fixture_hash(&plaintext_token);
-    let now = chrono::Utc::now().timestamp();
-    let record = OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: token_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    };
-    db.insert_oauth_refresh_token(&record).unwrap();
-
-    db.revoke_oauth_refresh_token(&record.id, now + 100)
-        .unwrap();
-    // Revoked token is not returned by hash lookup.
-    assert!(db
-        .get_oauth_refresh_token_by_hash(&token_hash)
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn oauth_plaintext_tokens_are_never_stored() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-
-    // Client secret: only hash stored.
-    let (client, plaintext_secret) = oauth_seed_client(&db, &user, "Test App");
-    let conn = db.conn_for_tests();
-    let stored_secret_hash: String = conn
-        .query_row(
-            "SELECT client_secret_hash FROM oauth_clients WHERE id = ?1",
-            rusqlite::params![client.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_ne!(stored_secret_hash, plaintext_secret);
-    assert_eq!(stored_secret_hash, oauth_fixture_hash(&plaintext_secret));
-    drop(conn);
-
-    // Access token: only hash stored.
-    let plaintext_at = oauth_fixture_plaintext("access_token");
-    let at_hash = oauth_fixture_hash(&plaintext_at);
-    let now = chrono::Utc::now().timestamp();
-    let at_record = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: at_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    db.insert_oauth_access_token(&at_record).unwrap();
-    let conn = db.conn_for_tests();
-    let stored_at_hash: String = conn
-        .query_row(
-            "SELECT token_hash FROM oauth_access_tokens WHERE id = ?1",
-            rusqlite::params![at_record.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_ne!(stored_at_hash, plaintext_at);
-    assert_eq!(stored_at_hash, at_hash);
-    drop(conn);
-
-    // Refresh token: only hash stored.
-    let plaintext_rt = oauth_fixture_plaintext("refresh_token");
-    let rt_hash = oauth_fixture_hash(&plaintext_rt);
-    let rt_record = OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: rt_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    };
-    db.insert_oauth_refresh_token(&rt_record).unwrap();
-    let conn = db.conn_for_tests();
-    let stored_rt_hash: String = conn
-        .query_row(
-            "SELECT token_hash FROM oauth_refresh_tokens WHERE id = ?1",
-            rusqlite::params![rt_record.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_ne!(stored_rt_hash, plaintext_rt);
-    assert_eq!(stored_rt_hash, rt_hash);
-    drop(conn);
-
-    // Authorization code: only hash stored.
-    let plaintext_ac = oauth_fixture_plaintext("authorization_code");
-    let ac_hash = oauth_fixture_hash(&plaintext_ac);
-    let ac_record = OAuthAuthorizationCodeRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        code_hash: ac_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        redirect_uri: "https://example.com/callback".to_string(),
-        scopes: "runtime:read".to_string(),
-        code_challenge: None,
-        code_challenge_method: None,
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 300,
-        used_at: None,
-        revoked_at: None,
-    };
-    db.insert_oauth_authorization_code(&ac_record, &ac_hash)
-        .unwrap();
-    let conn = db.conn_for_tests();
-    let stored_ac_hash: String = conn
-        .query_row(
-            "SELECT code_hash FROM oauth_authorization_codes WHERE id = ?1",
-            rusqlite::params![ac_record.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_ne!(stored_ac_hash, plaintext_ac);
-    assert_eq!(stored_ac_hash, ac_hash);
-}
-
-// -----------------------------------------------------------------------
-// consume_oauth_authorization_code_by_hash tests
-// -----------------------------------------------------------------------
-
-#[test]
-fn consume_authorization_code_succeeds_once() {
-    let (_tmp, db, code_hash, record, now) = seed_consumable_code();
-
-    // First consume succeeds.
-    let consumed = db
-        .consume_oauth_authorization_code_by_hash(&code_hash, now + 10, None)
-        .unwrap();
-    let consumed = consumed.expect("first consume should succeed");
-    assert_eq!(consumed.used_at, Some(now + 10));
-    assert_eq!(consumed.id, record.id);
-}
-
-/// Fresh DB with one unused, unexpired authorization code seeded.
-fn seed_consumable_code() -> (
-    tempfile::TempDir,
-    Database,
-    String,
-    OAuthAuthorizationCodeRecord,
-    i64,
-) {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-
-    let plaintext_code = oauth_fixture_plaintext("authorization_code");
-    let code_hash = oauth_fixture_hash(&plaintext_code);
-    let now = chrono::Utc::now().timestamp();
-    let record = OAuthAuthorizationCodeRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        code_hash: code_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        redirect_uri: "https://example.com/callback".to_string(),
-        scopes: "runtime:read".to_string(),
-        code_challenge: None,
-        code_challenge_method: None,
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 300,
-        used_at: None,
-        revoked_at: None,
-    };
-    db.insert_oauth_authorization_code(&record, &code_hash)
-        .unwrap();
-    (tmp, db, code_hash, record, now)
-}
-
-#[test]
-fn consume_authorization_code_second_consume_returns_none() {
-    let (_tmp, db, code_hash, _record, now) = seed_consumable_code();
-
-    // First consume succeeds.
-    db.consume_oauth_authorization_code_by_hash(&code_hash, now + 10, None)
-        .unwrap()
-        .expect("first consume should succeed");
-
-    // Second consume returns None.
-    let result = db
-        .consume_oauth_authorization_code_by_hash(&code_hash, now + 20, None)
-        .unwrap();
-    assert!(result.is_none(), "second consume should return None");
-}
-
-#[test]
-fn consume_authorization_code_expired_returns_none() {
-    let (_tmp, db, code_hash, _record, now) = seed_consumable_code();
-
-    // Consume after expiration returns None.
-    let result = db
-        .consume_oauth_authorization_code_by_hash(&code_hash, now + 301, None)
-        .unwrap();
-    assert!(result.is_none(), "expired code should return None");
-}
-
-#[test]
-fn consume_authorization_code_revoked_returns_none() {
-    let (_tmp, db, code_hash, record, now) = seed_consumable_code();
-
-    // Revoke, then consume returns None.
-    db.revoke_oauth_authorization_code(&record.id, now + 5)
-        .unwrap();
-    let result = db
-        .consume_oauth_authorization_code_by_hash(&code_hash, now + 10, None)
-        .unwrap();
-    assert!(result.is_none(), "revoked code should return None");
-}
-
-#[test]
-fn consume_authorization_code_unknown_hash_returns_none() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let now = chrono::Utc::now().timestamp();
-
-    let result = db
-        .consume_oauth_authorization_code_by_hash("nonexistent-hash", now, None)
-        .unwrap();
-    assert!(result.is_none(), "unknown hash should return None");
-}
-
-#[test]
-fn exchange_authorization_code_rejects_subject_mismatch_with_consumed_code() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-    let now = chrono::Utc::now().timestamp();
-    let code_hash = "code-hash-subject-mismatch".to_string();
-    let code = OAuthAuthorizationCodeRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        code_hash: code_hash.clone(),
-        client_id: client.client_id.clone(),
-        subject_kind: "shared_key".to_string(),
-        subject_id: "hash-a".to_string(),
-        user_id: None,
-        redirect_uri: "https://example.com/callback".to_string(),
-        scopes: "runtime:read".to_string(),
-        code_challenge: None,
-        code_challenge_method: None,
-        resource: None,
-        shared_key_hash: Some("hash-a".to_string()),
-        created_at: now,
-        expires_at: now + 300,
-        used_at: None,
-        revoked_at: None,
-    };
-    db.insert_oauth_authorization_code(&code, &code_hash)
-        .unwrap();
-
-    let access = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: "access-hash-mismatch".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    let refresh = OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: "refresh-hash-mismatch".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    };
-
-    let err = db
-        .exchange_oauth_authorization_code_for_tokens(None, &code_hash, now + 10, &access, &refresh)
-        .expect_err("subject mismatch must abort exchange");
-    assert!(err.to_string().contains("OAuth token subjects must match"));
-    let conn = db.conn_for_tests();
-    let used_at: Option<i64> = conn
-        .query_row(
-            "SELECT used_at FROM oauth_authorization_codes WHERE id = ?1",
-            [&code.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(used_at, None);
-    let access_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM oauth_access_tokens WHERE id = ?1",
-            [&access.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(access_count, 0);
-}
-
-#[test]
-fn rotate_refresh_token_rejects_subject_mismatch_with_old_refresh() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("oauth.db")).unwrap();
-    let user = oauth_seed_user(&db, "alice");
-    let (client, _) = oauth_seed_client(&db, &user, "Test App");
-    let now = chrono::Utc::now().timestamp();
-    let old = OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: "old-refresh-hash".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "shared_key".to_string(),
-        subject_id: "hash-a".to_string(),
-        user_id: None,
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: Some("hash-a".to_string()),
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: None,
-    };
-    db.insert_oauth_refresh_token(&old).unwrap();
-
-    let access = OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: "new-access-hash".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    };
-    let refresh = OAuthRefreshTokenRecord {
-        admin_authority: false,
-        id: uuid::Uuid::new_v4().to_string(),
-        token_hash: "new-refresh-hash".to_string(),
-        client_id: client.client_id.clone(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: user.id.clone(),
-        user_id: Some(user.id.clone()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 2_592_000,
-        revoked_at: None,
-        last_used_at: None,
-        rotated_from_id: Some(old.id.clone()),
-    };
-
-    let err = db
-        .rotate_oauth_refresh_token(
-            None,
-            &old.token_hash,
-            &client.client_id,
-            now + 10,
-            &access,
-            &refresh,
-        )
-        .expect_err("subject mismatch must abort rotation");
-    assert!(err.to_string().contains("OAuth token subjects must match"));
-    let fetched_old = db
-        .get_oauth_refresh_token_by_hash(&old.token_hash)
-        .unwrap()
-        .unwrap();
-    assert_eq!(fetched_old.revoked_at, None);
-    assert_eq!(fetched_old.last_used_at, None);
-    let conn = db.conn_for_tests();
-    let access_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM oauth_access_tokens WHERE id = ?1",
-            [&access.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(access_count, 0);
-}
-
-#[test]
-fn oauth_admin_authority_migration_is_additive_idempotent_and_fail_closed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("oauth-authority.db");
-    let db = Database::open(&path).unwrap();
-    let user = oauth_seed_user(&db, "legacy-admin");
-    let (client, _) = oauth_seed_client(&db, &user, "legacy");
-    {
-        let conn = db.conn_for_tests();
-        conn.execute(
-            "UPDATE users SET role = 'admin' WHERE id = ?1",
-            rusqlite::params![user.id],
-        )
-        .unwrap();
-        for table in [
-            "oauth_authorization_codes",
-            "oauth_access_tokens",
-            "oauth_refresh_tokens",
-        ] {
-            // Simulate a pre-upgrade database, including an existing row whose
-            // authorizing credential cannot be inferred from its user role.
-            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN admin_authority"))
-                .unwrap();
-            let extra = if table == "oauth_authorization_codes" {
-                ", redirect_uri"
-            } else {
-                ""
-            };
-            let value = if table == "oauth_authorization_codes" {
-                ", 'https://example.com/callback'"
-            } else {
-                ""
-            };
-            let hash = if table == "oauth_authorization_codes" {
-                "code_hash"
-            } else {
-                "token_hash"
-            };
-            conn.execute(&format!("INSERT INTO {table} (id, {hash}, client_id, subject_kind, subject_id, user_id, created_at, expires_at{extra}) VALUES ('legacy', 'legacy-hash', ?1, 'managed_user', ?2, ?2, 1, 9999999999{value})"), rusqlite::params![client.client_id, user.id]).unwrap();
-        }
-    }
-    drop(db);
-    for _ in 0..2 {
-        let db = Database::open(&path).unwrap();
-        assert!(
-            !db.get_oauth_authorization_code_by_hash("legacy-hash")
-                .unwrap()
-                .unwrap()
-                .admin_authority
-        );
-        assert!(
-            !db.get_oauth_access_token_by_hash("legacy-hash")
-                .unwrap()
-                .unwrap()
-                .admin_authority
-        );
-        assert!(
-            !db.get_oauth_refresh_token_by_hash("legacy-hash")
-                .unwrap()
-                .unwrap()
-                .admin_authority
-        );
-        let conn = db.conn_for_tests();
-        for table in [
-            "oauth_authorization_codes",
-            "oauth_access_tokens",
-            "oauth_refresh_tokens",
-        ] {
-            assert!(conn
-                .execute(&format!("UPDATE {table} SET admin_authority = 2"), [])
-                .is_err());
-            assert!(conn
-                .execute(&format!("UPDATE {table} SET admin_authority = NULL"), [])
-                .is_err());
-        }
-    }
-}
-
 #[test]
 fn last_used_at_updates_are_floored_to_one_write_per_window() {
-    use crate::models::{ApiKeyRecord, OAuthAccessTokenRecord, OAuthClientRecord, UserRecord};
     let tmp = tempfile::tempdir().unwrap();
     let db = Database::open(&tmp.path().join("last-used.db")).unwrap();
     let now = 1_700_000_000;
@@ -2174,76 +918,53 @@ fn last_used_at_updates_are_floored_to_one_write_per_window() {
         "hash-last",
     )
     .unwrap();
-    db.insert_oauth_client(&OAuthClientRecord {
-        id: "oc-last".to_string(),
-        client_id: "wc_client_last".to_string(),
-        dynamic_registration: None,
-        client_secret_hash: "secret-hash".to_string(),
-        name: "last".to_string(),
-        owner_user_id: Some("u-last".to_string()),
-        owner_project_grant_id: None,
-        owner_shared_key_hash: None,
-        redirect_uris: "https://example.com/cb".to_string(),
-        allowed_scopes: "runtime:read".to_string(),
-        created_at: now,
-        revoked_at: None,
-    })
-    .unwrap();
-    db.insert_oauth_access_token(&OAuthAccessTokenRecord {
-        admin_authority: false,
-        id: "at-last".to_string(),
-        token_hash: "ath-last".to_string(),
-        client_id: "wc_client_last".to_string(),
-        subject_kind: "managed_user".to_string(),
-        subject_id: "u-last".to_string(),
-        user_id: Some("u-last".to_string()),
-        scopes: "runtime:read".to_string(),
-        resource: None,
-        shared_key_hash: None,
-        created_at: now,
-        expires_at: now + 3600,
-        revoked_at: None,
-        last_used_at: None,
-    })
+    db.insert_account_credential(
+        &AccountCredentialRecord {
+            id: "ac-last".to_string(),
+            user_id: "u-last".to_string(),
+            credential_prefix: "wc_acct_last".to_string(),
+            created_at: now,
+            last_used_at: None,
+            revoked_at: None,
+        },
+        "acct-hash-last",
+    )
     .unwrap();
 
     // First observation writes (NULL -> ts).
     db.update_api_key_last_used("k-last", now).unwrap();
-    db.update_oauth_access_token_last_used("at-last", now)
+    db.update_account_credential_last_used("ac-last", now)
         .unwrap();
     let key_used = |db: &Database| -> Option<i64> {
         db.get_api_key_by_hash("hash-last")
             .unwrap()
-            .map(|key| key.last_used_at)
-            .flatten()
+            .and_then(|key| key.last_used_at)
     };
-    let token_used = |db: &Database| -> Option<i64> {
-        db.get_oauth_access_token_by_hash("ath-last")
+    let acct_used = |db: &Database| -> Option<i64> {
+        db.get_account_credential_by_hash("acct-hash-last")
             .unwrap()
-            .map(|token| token.last_used_at)
-            .flatten()
+            .and_then(|cred| cred.last_used_at)
     };
     assert_eq!(key_used(&db), Some(now));
-    assert_eq!(token_used(&db), Some(now));
+    assert_eq!(acct_used(&db), Some(now));
 
     // Inside the floor window the write is skipped entirely.
     db.update_api_key_last_used("k-last", now + 30).unwrap();
-    db.update_oauth_access_token_last_used("at-last", now + 30)
+    db.update_account_credential_last_used("ac-last", now + 30)
         .unwrap();
     assert_eq!(key_used(&db), Some(now));
-    assert_eq!(token_used(&db), Some(now));
+    assert_eq!(acct_used(&db), Some(now));
 
     // Past the floor the value moves again.
     db.update_api_key_last_used("k-last", now + 61).unwrap();
-    db.update_oauth_access_token_last_used("at-last", now + 61)
+    db.update_account_credential_last_used("ac-last", now + 61)
         .unwrap();
     assert_eq!(key_used(&db), Some(now + 61));
-    assert_eq!(token_used(&db), Some(now + 61));
+    assert_eq!(acct_used(&db), Some(now + 61));
 }
 
 #[test]
 fn batched_purge_is_bounded_per_table_and_never_touches_live_rows() {
-    use crate::models::{ApiKeyRecord, OAuthAccessTokenRecord, OAuthClientRecord, UserRecord};
     let tmp = tempfile::tempdir().unwrap();
     let db = Database::open(&tmp.path().join("purge-batch.db")).unwrap();
     let now = 1_700_000_000;
@@ -2258,39 +979,20 @@ fn batched_purge_is_bounded_per_table_and_never_touches_live_rows() {
         updated_at: Some(now),
     })
     .unwrap();
-    db.insert_oauth_client(&OAuthClientRecord {
-        id: "oc-batch".to_string(),
-        client_id: "wc_client_batch".to_string(),
-        dynamic_registration: None,
-        client_secret_hash: "secret-hash".to_string(),
-        name: "batch".to_string(),
-        owner_user_id: Some("u-batch".to_string()),
-        owner_project_grant_id: None,
-        owner_shared_key_hash: None,
-        redirect_uris: "https://example.com/cb".to_string(),
-        allowed_scopes: "runtime:read".to_string(),
-        created_at: now,
-        revoked_at: None,
-    })
-    .unwrap();
 
-    let access_token =
-        |id: &str, hash: &str, expires_at: i64, revoked_at: Option<i64>| OAuthAccessTokenRecord {
-            admin_authority: false,
-            id: id.to_string(),
-            token_hash: hash.to_string(),
-            client_id: "wc_client_batch".to_string(),
-            subject_kind: "managed_user".to_string(),
-            subject_id: "u-batch".to_string(),
-            user_id: Some("u-batch".to_string()),
-            scopes: "runtime:read".to_string(),
-            resource: None,
-            shared_key_hash: None,
-            created_at: now,
-            expires_at,
-            revoked_at,
-            last_used_at: None,
-        };
+    let pairing_code = |id: &str, hash: &str, expires_at: i64| PairingCodeRecord {
+        id: id.to_string(),
+        code_hash: hash.to_string(),
+        user_id: "u-batch".to_string(),
+        username: "batcher".to_string(),
+        client_id: "laptop".to_string(),
+        created_at: now,
+        expires_at,
+        used_at: None,
+        user_token_name: None,
+        agent_token_name: None,
+        runner_capabilities: false,
+    };
     let api_key = |id: &str, revoked_at: Option<i64>| ApiKeyRecord {
         id: id.to_string(),
         user_id: "u-batch".to_string(),
@@ -2304,14 +1006,13 @@ fn batched_purge_is_bounded_per_table_and_never_touches_live_rows() {
         kind: "user".to_string(),
         allowed_client_id: None,
     };
-    db.insert_oauth_access_token(&access_token("at-live", "ath-live", now + 3600, None))
+    db.insert_pairing_code(&pairing_code("p-live", "pair-live", now + 3600))
         .unwrap();
     for index in 0..3 {
-        db.insert_oauth_access_token(&access_token(
-            &format!("at-exp-{index}"),
-            &format!("ath-exp-{index}"),
+        db.insert_pairing_code(&pairing_code(
+            &format!("p-exp-{index}"),
+            &format!("pair-exp-{index}"),
             now - 1,
-            None,
         ))
         .unwrap();
     }
@@ -2327,10 +1028,7 @@ fn batched_purge_is_bounded_per_table_and_never_touches_live_rows() {
 
     // One batch deletes at most one stale row per table.
     assert_eq!(db.purge_stale_auth_rows_batch(now, 1).unwrap(), 2);
-    assert!(db
-        .get_oauth_access_token_by_hash("ath-live")
-        .unwrap()
-        .is_some());
+    assert!(db.get_pairing_code_by_hash("pair-live").unwrap().is_some());
     assert!(db.get_api_key_by_hash("hash-live").unwrap().is_some());
 
     // The backlog shrinks over consecutive bounded batches.
@@ -2340,10 +1038,7 @@ fn batched_purge_is_bounded_per_table_and_never_touches_live_rows() {
     assert_eq!(db.purge_stale_auth_rows_batch(now, 1).unwrap(), 0);
 
     // Live material survives every batch; the full purge has nothing left.
-    assert!(db
-        .get_oauth_access_token_by_hash("ath-live")
-        .unwrap()
-        .is_some());
+    assert!(db.get_pairing_code_by_hash("pair-live").unwrap().is_some());
     assert!(db.get_api_key_by_hash("hash-live").unwrap().is_some());
     assert_eq!(db.purge_stale_auth_rows(now).unwrap(), 0);
 }

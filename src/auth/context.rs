@@ -25,7 +25,6 @@ pub enum AuthKind {
     ApiToken,
     AgentToken,
     AccountCredential,
-    OAuth2Token,
     SharedKey,
     ProjectCredential,
     OpenAnonymous,
@@ -79,7 +78,6 @@ impl AuthContext {
             AuthKind::ApiToken => self.token_kind.as_deref().unwrap_or("api_token"),
             AuthKind::AgentToken => "agent_token",
             AuthKind::AccountCredential => "account_credential",
-            AuthKind::OAuth2Token => "oauth2",
             AuthKind::Bootstrap => "bootstrap",
             AuthKind::SharedKey => "shared-key",
             AuthKind::ProjectCredential => "project-credential",
@@ -111,46 +109,6 @@ impl AuthContext {
         matches!(self.kind, AuthKind::AccountCredential)
     }
 
-    pub fn is_oauth_token(&self) -> bool {
-        matches!(self.kind, AuthKind::OAuth2Token)
-    }
-
-    /// Only personal keys identify an operator across that user's OAuth clients.
-    /// Unknown non-agent key kinds can also be classified as ApiToken.
-    pub(crate) fn personal_user_id(&self) -> Option<&str> {
-        if self.kind != AuthKind::ApiToken
-            || self.token_kind.as_deref() != Some(crate::models::TOKEN_KIND_USER)
-        {
-            return None;
-        }
-        self.user_id.as_deref().filter(|id| !id.trim().is_empty())
-    }
-
-    /// Authenticated managed-user identity for Window continuity only.
-    /// OAuth bridge/project-share subjects and incomplete identities stay apart.
-    /// This does not change observation or Peer authorization principals.
-    pub(crate) fn managed_oauth_window_identity(&self) -> Option<(&str, &str)> {
-        if self.kind != AuthKind::OAuth2Token || self.token_kind.as_deref() != Some("oauth2") {
-            return None;
-        }
-        let user = self.user_id.as_deref().filter(|id| !id.trim().is_empty())?;
-        let client = self
-            .allowed_client_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())?;
-        Some((user, client))
-    }
-
-    pub fn is_oauth_shared_key_subject(&self) -> bool {
-        self.is_oauth_token() && self.token_kind.as_deref() == Some("oauth2_shared_key")
-    }
-
-    pub fn is_oauth_project_subject(&self) -> bool {
-        self.is_oauth_token()
-            && self.token_kind.as_deref() == Some(super::PROJECT_SHARE_OAUTH_TOKEN_KIND)
-            && self.project_grant_id.is_some()
-    }
-
     pub fn is_shared_key(&self) -> bool {
         matches!(self.kind, AuthKind::SharedKey)
     }
@@ -163,7 +121,7 @@ impl AuthContext {
     /// ProjectGrant. Runner Agent Tokens deliberately do not participate: they
     /// are transport credentials and are rejected from model/API surfaces.
     pub(crate) fn is_project_scoped_model_subject(&self) -> bool {
-        self.is_project_credential() || self.is_oauth_project_subject()
+        self.is_project_credential()
     }
 
     pub fn is_open_anonymous(&self) -> bool {
@@ -172,6 +130,16 @@ impl AuthContext {
 
     pub fn is_lightweight(&self) -> bool {
         self.is_shared_key() || self.is_open_anonymous()
+    }
+
+    /// Personal user ID carried by a managed `wc_pat_*` user token.
+    pub(crate) fn personal_user_id(&self) -> Option<&str> {
+        if self.kind != AuthKind::ApiToken
+            || self.token_kind.as_deref() != Some(crate::models::TOKEN_KIND_USER)
+        {
+            return None;
+        }
+        self.user_id.as_deref().filter(|id| !id.trim().is_empty())
     }
 
     /// Credential-level admin authority. User role is legacy identity metadata.
@@ -206,7 +174,6 @@ mod tests {
                 Some("account"),
                 "account_credential",
             ),
-            (AuthKind::OAuth2Token, Some("oauth2_shared_key"), "oauth2"),
             (AuthKind::SharedKey, Some("shared-key"), "shared-key"),
             (
                 AuthKind::ProjectCredential,

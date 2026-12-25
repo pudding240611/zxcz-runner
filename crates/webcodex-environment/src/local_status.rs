@@ -7,14 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ComponentObservation {
     pub component: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_mode: Option<TunnelHostMode>,
     pub profile: Option<String>,
     pub service: Option<ServiceStatus>,
     pub diagnostic: Option<SetupDiagnostic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed_tunnel_state: Option<TunnelState>,
-    pub tunnel_ready: Option<bool>,
     pub local_mcp_ready: Option<bool>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,7 +32,6 @@ struct ServiceProbe {
     with_pid: bool,
 }
 
-pub(crate) type ObservedOwners = Vec<(service::ServiceSpec, ServiceProbeResult)>;
 pub(crate) type ServiceProbeResult = SetupResultValue<(ServiceStatus, Option<u32>)>;
 
 fn inspect_probes(probes: &[ServiceProbe]) -> Vec<ServiceProbeResult> {
@@ -49,8 +43,8 @@ fn inspect_probes(probes: &[ServiceProbe]) -> Vec<ServiceProbeResult> {
     })
 }
 
-/// Collect one native snapshot, coalescing identical saved owners (including
-/// embedded Tunnels). Results retain input order and each probe's failure.
+/// Collect one native snapshot, coalescing identical saved owners.
+/// Results retain input order and each probe's failure.
 fn inspect_probes_with(
     probes: &[ServiceProbe],
     observe: impl FnOnce(&[(&crate::service::ServiceSpec, bool)]) -> Vec<ServiceProbeResult>,
@@ -104,7 +98,7 @@ pub(crate) fn collect(
     record: &EnvironmentRecord,
     api_ready: bool,
     runner_online: Option<bool>,
-) -> (LocalEnvironmentStatus, ObservedOwners) {
+) -> LocalEnvironmentStatus {
     collect_with(store, record, api_ready, runner_online, inspect_probes)
 }
 
@@ -114,7 +108,7 @@ fn collect_with(
     api_ready: bool,
     runner_online: Option<bool>,
     inspect: impl FnOnce(&[ServiceProbe]) -> Vec<ServiceProbeResult>,
-) -> (LocalEnvironmentStatus, ObservedOwners) {
+) -> LocalEnvironmentStatus {
     let mut result = LocalEnvironmentStatus {
         scope: record.request.service_scope,
         lifecycle: record.request.service_scope.lifecycle().into(),
@@ -131,26 +125,12 @@ fn collect_with(
         client_connection: "not_observed".into(),
     };
 
-    let tunnel_profiles = record
-        .request
-        .local_server()
-        .then(|| crate::tunnel_profiles(store));
-    let embedded_owner = tunnel_profiles
-        .as_ref()
-        .and_then(|profiles| profiles.as_ref().ok())
-        .is_some_and(|profiles| {
-            profiles
-                .iter()
-                .take(16)
-                .any(|profile| profile.host_mode == TunnelHostMode::Embedded)
-        });
-
     let mut probes = Vec::new();
     let server_index = record.request.local_server().then(|| {
         let index = probes.len();
         probes.push(ServiceProbe {
             spec: service_spec(store, record, Component::Server),
-            with_pid: embedded_owner,
+            with_pid: false,
         });
         index
     });
@@ -162,24 +142,6 @@ fn collect_with(
         });
         index
     });
-
-    // Embedded Tunnel profiles share the exact Server owner. Its status and
-    // verified PID can be observed once and reused for each readiness marker.
-    let mut tunnel_indices = Vec::new();
-    if let Some(Ok(profiles)) = &tunnel_profiles {
-        for profile in profiles.iter().take(16) {
-            if profile.host_mode == TunnelHostMode::Embedded {
-                tunnel_indices.push(server_index.expect("embedded Tunnel requires local Server"));
-            } else {
-                let index = probes.len();
-                probes.push(ServiceProbe {
-                    spec: crate::tunnel_service_spec(store, record, &profile.profile_id),
-                    with_pid: true,
-                });
-                tunnel_indices.push(index);
-            }
-        }
-    }
 
     let observed = inspect(&probes);
     if let Some(index) = server_index {
@@ -197,64 +159,6 @@ fn collect_with(
         ));
     }
 
-    match tunnel_profiles {
-        Some(Ok(profiles)) => {
-            result.profiles_truncated = profiles.len() > 16;
-            for (profile, index) in profiles.into_iter().take(16).zip(tunnel_indices) {
-                let sampled = &observed[index];
-                let mut row = observation(
-                    "tunnel",
-                    Some(profile.profile_id.clone()),
-                    sampled.clone().map(|(status, _)| status),
-                );
-                row.host_mode = Some(profile.host_mode);
-                let owner_pid = sampled.as_ref().ok().and_then(|(_, pid)| *pid);
-                let health_path = store
-                    .root()
-                    .join("server/tunnels")
-                    .join(&profile.profile_id)
-                    .join("readiness.json");
-                let health = crate::tunnel::read_tunnel_health(&health_path).ok();
-                let health_status = crate::tunnel::health_status(
-                    health.as_ref(),
-                    (profile.host_mode == TunnelHostMode::Embedded)
-                        .then(|| profile.effective_runtime_revision()),
-                    owner_pid,
-                );
-                row.observed_tunnel_state = health.as_ref().and_then(|h| h.state);
-                row.tunnel_ready = Some(
-                    health_status == "current" && health.as_ref().is_some_and(|h| h.tunnel_ready),
-                );
-                row.local_mcp_ready = Some(
-                    health_status == "current"
-                        && health.as_ref().is_some_and(|h| h.local_mcp_ready),
-                );
-                // Keep the service error that prevented owner verification.
-                row.diagnostic = row.diagnostic.or_else(|| {
-                    if let Some(code) = health.as_ref().and_then(|h| h.diagnostic.as_deref()) {
-                        Some(SetupDiagnostic::new(
-                            code,
-                            "Saved Tunnel owner diagnostic",
-                            "Run environment tunnel-diagnose PROFILE --environment-dir PATH; do not clear an uncertain restart fence",
-                        ))
-                    } else {
-                        (health_status != "current").then(|| SetupDiagnostic::new(
-                            health_status,
-                            "Tunnel readiness is not verified",
-                            "Inspect the exact owner PID and profile revision using tunnel-diagnose",
-                        ))
-                    }
-                });
-                result.components.push(row);
-            }
-        }
-        Some(Err(error)) => {
-            result
-                .components
-                .push(observation("tunnel", None, Err(error)));
-        }
-        None => {}
-    }
     result.local_connection_ready = record.request.local_server().then(|| {
         connection_ready(
             &result.components,
@@ -263,14 +167,9 @@ fn collect_with(
             runner_online,
         )
     });
-    let owners_with_pid = probes
-        .into_iter()
-        .zip(observed)
-        .filter(|(probe, _)| probe.with_pid)
-        .filter_map(|(probe, result)| Some((probe.spec.ok()?, result)))
-        .collect();
-    (result, owners_with_pid)
+    result
 }
+
 fn observation(
     component: &str,
     profile: Option<String>,
@@ -282,18 +181,17 @@ fn observation(
     };
     ComponentObservation {
         component: component.into(),
-        host_mode: None,
         profile,
         service,
         diagnostic,
-        observed_tunnel_state: None,
-        tunnel_ready: None,
         local_mcp_ready: None,
     }
 }
+
 fn running_owned(state: &ServiceStatus) -> bool {
     state.ownership == Ownership::Owned && state.running == Some(true)
 }
+
 fn connection_ready(
     components: &[ComponentObservation],
     api_ready: bool,
@@ -310,15 +208,9 @@ fn connection_ready(
         && (!wants_runner || runner_online == Some(true) && has_running("runner"))
         && components
             .iter()
-            .filter(|row| row.component != "tunnel")
             .all(|row| row.service.as_ref().is_some_and(running_owned))
-        && components.iter().any(|row| {
-            row.component == "tunnel"
-                && row.service.as_ref().is_some_and(running_owned)
-                && row.tunnel_ready == Some(true)
-                && row.local_mcp_ready == Some(true)
-        })
 }
+
 fn linger(record: &EnvironmentRecord) -> Option<bool> {
     #[cfg(target_os = "linux")]
     if record.request.service_scope == ServiceScope::User {
@@ -428,93 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn partial_batch_reaches_local_status_and_desktop_connections_without_reprobing() {
-        let temp = crate::test_tempdir().unwrap();
-        let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
-        let record: EnvironmentRecord = serde_json::from_value(serde_json::json!({
-            "schema_version":1, "environment_id":"sampled", "configured":true,
-            "request":{"mode":{"kind":"user_create","listen":"127.0.0.1:18880"}, "runner":true,
-                "server_url":"http://127.0.0.1:18880",
-                "account":{"name":"fixture","identity":"fixture","home":temp.path()},
-                "binaries":{"cli":temp.path().join("cli"),"server":temp.path().join("server"),"runner":temp.path().join("runner")}},
-            "projects":[]
-        })).unwrap();
-        store.save_environment(&record).unwrap();
-        let mut profiles = Vec::new();
-        for (id, mode) in [
-            ("one", "embedded"),
-            ("two", "embedded"),
-            ("last", "standalone"),
-        ] {
-            profiles.push(serde_json::json!({"profile_id":id, "host_mode":mode, "revision":2, "installed":false, "started":false}));
-            let directory = store.root().join("server/tunnels").join(id);
-            crate::storage::ensure_private_directory(&directory).unwrap();
-            crate::storage::atomic_private_write(&directory.join("webcodex.env"),
-                format!("CONTROL_PLANE_TUNNEL_ID=tunnel_{id}\nCONTROL_PLANE_API_KEY=fixture\nWEBCODEX_TOKEN=fixture\nWEBCODEX_TUNNEL_PROFILE_ID={id}\n").as_bytes()).unwrap();
-            let readiness = directory.join("readiness.json");
-            crate::storage::atomic_private_write(&readiness, b"{}").unwrap();
-            write_embedded_tunnel_health(&readiness, 2, true, true).unwrap();
-        }
-        store.write_json("tunnel.json", &profiles).unwrap();
-        for stalled in [true, false] {
-            let (local, owners) = collect_with(&store, &record, true, Some(true), |probes| {
-                inspect_probes_with(probes, |requests| {
-                    assert_eq!(
-                        requests.len(),
-                        3,
-                        "two embedded profiles must share the Server probe"
-                    );
-                    requests
-                        .iter()
-                        .map(|(spec, with_pid)| {
-                            if stalled && spec.component == Component::Tunnel {
-                                return Err(crate::native::service_error(
-                                    crate::service::ServiceError::new(
-                                        crate::service::ServiceErrorCode::OutcomeUnknown,
-                                        "late fixture probe",
-                                    ),
-                                ));
-                            }
-                            Ok((
-                                ServiceStatus {
-                                    id: spec.id.clone(),
-                                    ownership: Ownership::Owned,
-                                    installed: true,
-                                    enabled: Some(true),
-                                    running: Some(true),
-                                    detail: None,
-                                },
-                                with_pid.then(std::process::id),
-                            ))
-                        })
-                        .collect()
-                })
-            });
-            assert_eq!(local.components.len(), 5);
-            assert!(local.components[..4]
-                .iter()
-                .all(|row| row.service.as_ref().is_some_and(running_owned)));
-            let last = &local.components[4];
-            assert_eq!(last.service.is_none(), stalled);
-            assert_eq!(
-                last.diagnostic.as_ref().map(|error| error.code.as_str()),
-                stalled.then_some("service_outcomeunknown")
-            );
-            let profiles =
-                crate::tunnel::observe_tunnel_profiles(&store, Some(&record), owners).unwrap();
-            assert!(profiles[..2]
-                .iter()
-                .all(|(_, status)| status.as_ref().unwrap().ready));
-            let last = &profiles[2].1;
-            if stalled {
-                assert_eq!(last.as_ref().unwrap_err().code, "service_outcomeunknown");
-            } else {
-                assert!(last.as_ref().unwrap().ready);
-            }
-        }
-    }
-
-    #[test]
     fn missing_batch_results_never_become_successful_observations() {
         let observed = inspect_probes_with(
             &[ServiceProbe {
@@ -557,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn readiness_requires_owned_services_fresh_transport_and_runtime_authentication() {
+    fn readiness_requires_owned_services_and_runtime_authentication() {
         let service = ServiceStatus {
             id: "fixture".into(),
             ownership: Ownership::Owned,
@@ -567,24 +372,12 @@ mod tests {
             detail: None,
         };
         let server = observation("server", None, Ok(service.clone()));
-        let runner = observation("runner", None, Ok(service.clone()));
-        let mut tunnel = observation("tunnel", Some("default".into()), Ok(service));
-        tunnel.tunnel_ready = Some(true);
-        tunnel.local_mcp_ready = Some(true);
-        let mut rows = vec![server, runner, tunnel];
-        assert!(!connection_ready(&rows[2..], true, false, None));
-        assert!(!connection_ready(
-            &[rows[0].clone(), rows[2].clone()],
-            true,
-            true,
-            Some(true)
-        ));
+        let runner = observation("runner", None, Ok(service));
+        let mut rows = vec![server, runner];
+        assert!(!connection_ready(&rows[1..], true, false, None));
         assert!(connection_ready(&rows, true, true, Some(true)));
         assert!(!connection_ready(&rows, false, true, Some(true)));
         assert!(!connection_ready(&rows, true, true, None));
-        rows[2].local_mcp_ready = None;
-        assert!(!connection_ready(&rows, true, true, Some(true)));
-        rows[2].local_mcp_ready = Some(true);
         rows[0].service.as_mut().unwrap().ownership = Ownership::Foreign;
         assert!(!connection_ready(&rows, true, true, Some(true)));
         assert!(!connection_ready(&[], true, false, None));

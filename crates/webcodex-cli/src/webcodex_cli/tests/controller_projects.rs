@@ -54,8 +54,6 @@ async fn server(
     (
         ProjectClient {
             server: format!("http://{address}"),
-            #[cfg(unix)]
-            target_fence: None,
             client_id: "runner-a".into(),
             token: "fixture-user-token".into(),
             http: ServerHttpOptions {
@@ -287,11 +285,11 @@ fn incomplete_and_ambiguous_inventory_cannot_delete() {
         .contains("ambiguous"));
 }
 
-fn connection(base: &Path, user: &str, client: &str) -> connections::ConnectionPaths {
-    let slug = connections::canonical_server_url("https://example.test")
+fn enrollment(base: &Path, user: &str, client: &str) -> enrollments::EnrollmentPaths {
+    let slug = enrollments::canonical_server_url("https://example.test")
         .unwrap()
         .slug;
-    let paths = connections::ConnectionPaths::new(base.join(slug).join(user));
+    let paths = enrollments::EnrollmentPaths::new(base.join(slug).join(user));
     std::fs::create_dir_all(&paths.dir).unwrap();
     std::fs::write(
         &paths.descriptor,
@@ -307,17 +305,17 @@ fn connection(base: &Path, user: &str, client: &str) -> connections::ConnectionP
 }
 
 #[test]
-fn default_token_is_bound_to_server_runner_and_exact_connection() {
+fn default_token_is_bound_to_server_runner_and_exact_enrollment() {
     let temp = tempfile::tempdir().unwrap();
-    let alice = connection(temp.path(), "alice", "runner-a");
-    let bob = connection(temp.path(), "bob", "runner-b");
+    let alice = enrollment(temp.path(), "alice", "runner-a");
+    let bob = enrollment(temp.path(), "bob", "runner-b");
     let view = runner_view(&alice.runner_config).unwrap();
     let bases = vec![temp.path().to_path_buf()];
     assert_eq!(
         select_default_token(Path::new("/custom/runner.toml"), &view, &bases).unwrap(),
         Some(alice.user_token)
     );
-    connection(temp.path(), "bob", "runner-a");
+    enrollment(temp.path(), "bob", "runner-a");
     assert!(select_default_token(Path::new("/custom/runner.toml"), &view, &bases).is_err());
     assert_eq!(
         select_default_token(&bob.runner_config.canonicalize().unwrap(), &view, &bases).unwrap(),
@@ -433,7 +431,7 @@ async fn registration_policy_denial_does_not_extend_allowed_roots() {
 #[tokio::test]
 async fn explicit_invalid_credentials_never_fall_back_to_default() {
     let directory = tempfile::tempdir().unwrap();
-    let paths = connection(directory.path(), "alice", "runner-a");
+    let paths = enrollment(directory.path(), "alice", "runner-a");
     std::fs::write(&paths.user_token, "valid-default-fixture").unwrap();
     let config: ControllerConfig = toml::from_str(&format!(
         "[server]\nmode = 'remote'\nurl = 'https://example.test'\n[runner]\nconfig = {:?}\n",
@@ -468,53 +466,8 @@ async fn explicit_invalid_credentials_never_fall_back_to_default() {
     ));
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn wsl2_project_mutation_refuses_changed_generation_before_http_dispatch() {
-    use crate::webcodex_cli::controller::{
-        controller_socket,
-        wsl2_startup::{Binding, Wsl2NatSnapshot},
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let runner = tmp.path().join("runner.toml");
-    std::fs::write(&runner, "server_url = 'http://172.20.0.1:8080'\nclient_id = 'wsl-runner'\ntoken = 'private-test-token'\n").unwrap();
-    let cfg: ControllerConfig = toml::from_str(&format!("[server]\nmode = 'wsl2_nat'\nport = 8080\n[runner]\nconfig = {:?}\n[controller]\nruntime_dir = {:?}\n", runner, tmp.path())).unwrap();
-    let state = Wsl2NatSnapshot {
-        effective_url: Some("http://172.29.32.1:8080".into()),
-        generation: Some("new-generation".into()),
-        binding: Some(Binding::read(&cfg).unwrap()),
-        probe_state: "reachable".into(),
-        ..Default::default()
-    };
-    let listener = tokio::net::UnixListener::bind(controller_socket(&cfg).unwrap()).unwrap();
-    let task = tokio::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(5), async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new(); reader.read_line(&mut line).await.unwrap();
-            reader.get_mut().write_all(format!("{}\n", json!({"ok":true,"result":{
-                "server_mode":"wsl2_nat", "runner":{"phase":"running_unverified"}, "wsl2_nat_target":state
-            }})).as_bytes()).await.unwrap();
-        }).await.unwrap();
-    });
-    let client = ProjectClient {
-        server: "http://172.29.32.1:8080".into(),
-        client_id: "wsl-runner".into(),
-        token: "private-test-token".into(),
-        http: ServerHttpOptions::default(),
-        target_fence: Some((cfg, "old-generation".into())),
-    };
-    let error = client
-        .request("/api/tools/call", json!({}), true)
-        .await
-        .unwrap_err();
-    assert!(error.starts_with("controller_target_changed"));
-    assert!(!error.contains("private-test-token"));
-    task.await.unwrap();
-}
-
 #[test]
-fn default_user_credential_falls_back_only_for_zero_connection_matches() {
+fn default_user_credential_falls_back_only_for_zero_enrollment_matches() {
     let tmp = tempfile::tempdir().unwrap();
     let detached = tmp.path().join("detached");
     std::fs::create_dir(&detached).unwrap();
@@ -526,7 +479,7 @@ fn default_user_credential_falls_back_only_for_zero_connection_matches() {
     .unwrap();
     let view = runner_view(&config_path).unwrap();
     let identity = config_path.canonicalize().unwrap();
-    let base = tmp.path().join("connections");
+    let base = tmp.path().join("enrollments");
     let bases = [base.clone()];
     let sibling = detached.join("webcodex-user-token");
     std::fs::write(&sibling, "sibling-fixture").unwrap();
@@ -534,14 +487,14 @@ fn default_user_credential_falls_back_only_for_zero_connection_matches() {
         default_token_file_in_bases(&config_path, &identity, &view, &bases).unwrap(),
         sibling
     );
-    let alice = connection(&base, "alice", "runner-a");
-    // A selected connection is authoritative even when its token file is missing.
+    let alice = enrollment(&base, "alice", "runner-a");
+    // A selected enrollment is authoritative even when its token file is missing.
     assert_eq!(
         default_token_file_in_bases(&config_path, &identity, &view, &bases).unwrap(),
         alice.user_token
     );
     assert!(!alice.user_token.exists());
-    let bob = connection(&base, "bob", "runner-a");
+    let bob = enrollment(&base, "bob", "runner-a");
     assert!(
         default_token_file_in_bases(&config_path, &identity, &view, &bases)
             .unwrap_err()

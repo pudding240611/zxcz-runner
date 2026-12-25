@@ -63,7 +63,7 @@ granting authority, or fetching current files/Git. The combined prompt retains
 the 64 KiB input bound. The frozen snapshot participates in the intent fingerprint;
 changed context under the same key conflicts. After an uncertain start, observe
 the original Run instead of regenerating context and dispatching replacement
-work. The [model API adapter](../../integrations/model_gateway/README.md) is an
+work. The model API adapter is an
 operator-configured text-only ACP provider using the same Run contract.
 
 The Runner durable record intentionally retains only recovery identity and
@@ -130,11 +130,12 @@ evidence provenance; it neither owns this attempt nor supplies its fence.
 Conversation/Participant presence and typing, generic foreign-executor binding,
 and scheduling are separate contracts.
 
-The owning implementation is [the AgentTask runtime](../../src/tool_runtime/agent_task.rs)
-and [the AgentTask store](../../crates/webcodex-store/src/agent_task/operations.rs).
-The [runtime reconciliation test](../../src/tool_runtime/tests/agent_tasks.rs)
-covers a reopened database and fresh runtime with the original Run identity;
-that deterministic test is not real-model or real-Server-restart acceptance.
+The owning implementation historically lived in `src/tool_runtime/agent_task.rs`
+and `crates/webcodex-store/src/agent_task/operations.rs` (retired in
+`zxcz-runner` slimming). The historical runtime reconciliation test
+(`src/tool_runtime/tests/agent_tasks.rs`) covered a reopened database and fresh
+runtime with the original Run identity; that deterministic test is not
+real-model or real-Server-restart acceptance.
 
 ## 1. Product model
 

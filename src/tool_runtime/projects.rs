@@ -21,7 +21,7 @@ use super::tool_result::{RecoveryKind, ToolResult};
 mod maintenance;
 
 use super::{runner_project_runtime_id, ToolRuntime};
-use crate::auth::{AuthContext, SCOPE_PROJECT_READ};
+use crate::auth::AuthContext;
 use crate::runner_http::{RunnerFeature, RunnerSemanticView};
 use crate::runner_protocol::{RunnerProjectSummary, RUNNER_CAPABILITY_PROJECT_PATH_REGISTRATION};
 use maintenance::registered_git_summary;
@@ -35,7 +35,6 @@ const AUTO_REGISTERED_PROJECT_SOURCE: &str = "auto_registered";
 const LIST_PROJECTS_MAX_QUERY_CHARS: usize = 200;
 const LIST_PROJECTS_DEFAULT_RESULTS: usize = 30;
 const LIST_PROJECTS_MAX_RESULTS: usize = 100;
-const RUNTIME_CONSOLE_LIST_PROJECTS_MAX_RESULTS: usize = 2_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct ListProjectsOptions {
@@ -69,23 +68,6 @@ pub(crate) struct ProjectInventoryRow {
     resolved_shell_profile: Option<String>,
     shell_profile_status: &'static str,
     capabilities: ProjectCapabilities,
-}
-
-/// Minimal authorized selector facts for the browser. This path deliberately
-/// omits model capabilities, active Jobs and shell-policy projections.
-pub(crate) struct ConsoleProjectInventoryPage {
-    pub(crate) projects: Vec<ConsoleProjectInventoryRow>,
-    pub(crate) matched_count: usize,
-}
-
-pub(crate) struct ConsoleProjectInventoryRow {
-    pub(crate) id: String,
-    pub(crate) project_ref: Option<String>,
-    pub(crate) client_id: String,
-    pub(crate) runner_status: String,
-    pub(crate) connected: bool,
-    pub(crate) name: Option<String>,
-    pub(crate) path: String,
 }
 
 #[derive(serde::Serialize)]
@@ -381,6 +363,7 @@ fn resolve_or_register_op_payload(
 /// this shape is a contract: source identity and grant roots are only ever
 /// added together with their validated values, and the optional grant rides
 /// along unchanged through the indeterminate-retry re-submission.
+#[cfg(test)]
 fn managed_worktree_op_payload(
     source_path: String,
     base_ref: Option<String>,
@@ -498,12 +481,6 @@ fn existing_project_path_result(client_id: &str, project: &RunnerProjectSummary)
 }
 
 impl ToolRuntime {
-    #[cfg(test)]
-    pub(crate) async fn list_projects(&self, auth: Option<&AuthContext>) -> ToolResult {
-        self.list_projects_with_options(auth, ListProjectsOptions::default())
-            .await
-    }
-
     /// For project-scoped model/API credentials, path-based coding may only use
     /// an exact path already present in that ProjectGrant's caller-visible
     /// Runner inventory, or — when the share was explicitly started with
@@ -558,64 +535,6 @@ impl ToolRuntime {
             .await
     }
 
-    pub(crate) async fn query_projects_for_runtime_console(
-        &self,
-        auth: Option<&AuthContext>,
-        client_id: Option<String>,
-        project: Option<String>,
-        query: Option<String>,
-        limit: usize,
-    ) -> Result<ConsoleProjectInventoryPage, ToolResult> {
-        let options = ListProjectsOptions {
-            client_id,
-            project,
-            query,
-            limit: Some(limit),
-            ..Default::default()
-        };
-        let (query, limit) =
-            validate_list_projects_options(&options, RUNTIME_CONSOLE_LIST_PROJECTS_MAX_RESULTS)?;
-        let access = crate::runner_http::runner_access_from_auth(auth);
-        let selection = self
-            .runner_registry
-            .select_projects_for_auth(
-                access.as_ref(),
-                options.client_id.as_deref(),
-                options.project.as_deref(),
-                limit,
-                |id, project| {
-                    query
-                        .as_deref()
-                        .is_none_or(|needle| project_query_matches(needle, id, project))
-                },
-            )
-            .await;
-        let identities = selection
-            .projects
-            .iter()
-            .map(|row| (row.id.clone(), row.root_fingerprint.clone()))
-            .collect();
-        let references = self.project_references_for_console(identities, auth).await;
-        let projects = selection
-            .projects
-            .into_iter()
-            .zip(references)
-            .map(|(row, project_ref)| ConsoleProjectInventoryRow {
-                id: row.id,
-                project_ref,
-                client_id: row.client_id,
-                runner_status: row.runner_status,
-                connected: row.connected,
-                name: row.name,
-                path: row.path,
-            })
-            .collect();
-        Ok(ConsoleProjectInventoryPage {
-            projects,
-            matched_count: selection.matched_count,
-        })
-    }
-
     pub(super) async fn list_projects_with_options_cap(
         &self,
         auth: Option<&AuthContext>,
@@ -656,24 +575,6 @@ impl ToolRuntime {
                 &clients,
             )
             .await)
-    }
-
-    /// Reuse the canonical Runner/project visibility projection for an exact
-    /// Project id without dispatching a model-visible tool. This is an
-    /// observability fence only: it grants no Project authority and callers
-    /// must still hold `project:read` explicitly.
-    pub(crate) async fn exact_project_visible_to_auth(
-        &self,
-        auth: &AuthContext,
-        project: &str,
-    ) -> bool {
-        if !auth.has_scope(SCOPE_PROJECT_READ) {
-            return false;
-        }
-        let access = crate::runner_http::runner_access_from_auth(Some(auth));
-        self.runner_registry
-            .exact_project_visible_for_auth_snapshot(access.as_ref(), project)
-            .await
     }
 
     #[cfg(test)]
@@ -944,185 +845,6 @@ impl ToolRuntime {
             .submit_project_op("resolve_or_register_project", client_id, payload, auth)
             .await;
         verify_runner_path_within_granted_roots(result, auth)
-    }
-
-    /// Ask the exact Runner to prepare or re-observe one managed detached
-    /// worktree and register it as an ordinary runtime Project. `operation_id`
-    /// is transport/idempotency identity only and grants no Project authority.
-    pub(crate) async fn prepare_managed_worktree(
-        &self,
-        client_id: String,
-        path: String,
-        base_ref: Option<String>,
-        operation_id: String,
-        resume_project_id: Option<String>,
-        expected_source_project_id: Option<String>,
-        expected_source_root_fingerprint: Option<String>,
-        auth: Option<&AuthContext>,
-    ) -> ToolResult {
-        if let Err(error) = validate_project_op_path(&path) {
-            return ToolResult::err_with_output(
-                error,
-                json!({
-                    "error_kind": "invalid_project_path",
-                    "failure_kind": "invalid_arguments",
-                    "field": "path",
-                    "state_changed": false,
-                }),
-            );
-        }
-        let exact_path_project = match self
-            .project_scoped_visible_project_for_exact_path(&client_id, &path, auth)
-            .await
-        {
-            Ok(exact) => exact,
-            Err(result) => return result,
-        };
-        // The exact-path fence hit is the authorization fact itself; absence of
-        // grant roots is NOT (ordinary credentials also carry none).
-        let exact_path_authorized = exact_path_project.is_some();
-        // Two independent, separately valid authorization sources bind the source
-        // the Runner will actually derive from: an exact-path registered Project
-        // (admitted above by registration, not by roots) or the credential's
-        // parent-root share grant. Exact-path sources keep their registered
-        // project identity and root fingerprint as the replay/retarget anchor and
-        // carry no grant roots; parent-root sources carry the grant. The Runner
-        // re-checks either against its own canonical resolution before any side
-        // effect. Only the source is grant-scoped — the derived sibling worktree
-        // destination is a Runner-owned namespace whose boundary remains
-        // allowed_roots, and the Runner result reports the destination path, so
-        // there is nothing to re-verify here.
-        let (source_path, granted_roots, fence_identity) = match exact_path_project {
-            Some(project) => (
-                path.clone(),
-                None,
-                project
-                    .root_fingerprint
-                    .map(|root_fingerprint| (project.id.clone(), root_fingerprint)),
-            ),
-            None => {
-                let (source_path, granted_roots) = match grant_bound_project_path(&path, auth) {
-                    Ok(bound) => bound,
-                    Err(denied) => return denied,
-                };
-                (source_path, granted_roots, None)
-            }
-        };
-        let access = crate::runner_http::runner_access_from_auth(auth);
-        if let Some(client) = self
-            .runner_registry
-            .get_runner_semantic_view_for_auth(&client_id, access.as_ref())
-            .await
-        {
-            if let Err(error) = self
-                .runner_registry
-                .assert_runner_access(access.as_ref(), &client_id)
-                .await
-            {
-                return ToolResult::err(error);
-            }
-            if !client.supports(RunnerFeature::ManagedWorktree) {
-                return ToolResult::err_with_output(
-                    "agent_capability_unavailable: Runner does not support managed worktree bootstrap",
-                    json!({
-                        "error_kind": "agent_capability_unavailable",
-                        "failure_kind": "capability_unavailable",
-                        "capability": crate::runner_protocol::RUNNER_CAPABILITY_MANAGED_WORKTREE,
-                        "state_changed": false,
-                    }),
-                )
-                .with_recovery(RecoveryKind::NoAction);
-            }
-        }
-        let fresh_managed_bootstrap = resume_project_id.is_none();
-        // Caller-supplied identity anchors replay/retarget and wins; the
-        // exact-path fence fills it in when the model did not supply one.
-        let expected_source_identity =
-            match (expected_source_project_id, expected_source_root_fingerprint) {
-                (Some(project_id), Some(root_fingerprint)) => Some((project_id, root_fingerprint)),
-                (None, None) => fence_identity,
-                _ => {
-                    return ToolResult::err_with_output(
-                        "managed worktree source identity must be complete",
-                        json!({
-                            "error_kind": "managed_worktree_source_identity_unavailable",
-                            "failure_kind": "operation_failed",
-                            "state_changed": false,
-                        }),
-                    )
-                    .with_recovery(RecoveryKind::Reobserve);
-                }
-            };
-        // Only sources actually admitted through the exact-path fence must have
-        // a complete, usable expected source identity to anchor the operation.
-        // When the Runner's inventory temporarily lacks a root_fingerprint and
-        // the caller did not supply one, the request must fail closed on the
-        // existing Reobserve contract instead of going out unanchored.
-        // Parent-root and ordinary credentials keep the pre-existing behavior:
-        // their sources are bounded by the forwarded grant or by ordinary
-        // admission, not by a fence identity. Resume requests (resume_project_id
-        // set) are exempt from THIS server-side completeness check only — the
-        // Runner still anchors them to its stored source path and lineage.
-        if exact_path_authorized
-            && expected_source_identity.is_none()
-            && resume_project_id.is_none()
-        {
-            return ToolResult::err_with_output(
-                "managed worktree source identity must be complete",
-                json!({
-                    "error_kind": "managed_worktree_source_identity_unavailable",
-                    "failure_kind": "operation_failed",
-                    "state_changed": false,
-                }),
-            )
-            .with_recovery(RecoveryKind::Reobserve);
-        }
-        let payload = managed_worktree_op_payload(
-            source_path,
-            base_ref,
-            operation_id,
-            resume_project_id,
-            expected_source_identity,
-            granted_roots,
-        );
-        let first = self
-            .submit_project_op(
-                "prepare_managed_worktree",
-                client_id.clone(),
-                payload.clone(),
-                auth,
-            )
-            .await;
-        let indeterminate = !first.success
-            && ["error_code", "error_kind"].into_iter().any(|field| {
-                first.output.get(field).and_then(Value::as_str) == Some("operation_indeterminate")
-            });
-        if !indeterminate {
-            return first;
-        }
-        // A lost response may have followed either worktree creation or registry
-        // publication. Re-issue the *same* operation identity exactly once: the
-        // Runner only re-observes/converges that deterministic target and never
-        // creates a second worktree for this tool invocation.
-        let mut recovered = self
-            .submit_project_op("prepare_managed_worktree", client_id, payload, auth)
-            .await;
-        if recovered.success
-            && fresh_managed_bootstrap
-            && recovered.output.get("outcome").and_then(Value::as_str)
-                == Some("managed_worktree_recovered")
-            && recovered.output.get("registered").and_then(Value::as_bool) == Some(false)
-        {
-            // This operation_id is freshly generated and never model-supplied.
-            // Seeing its already-registered Project after the first response was
-            // indeterminate proves the mutation happened earlier in this same
-            // work_on_project call, even though the re-observation attempt itself
-            // did not write the registry. Normalize to call-level mutation truth.
-            recovered.output["registered"] = json!(true);
-            recovered.output["created_config"] = json!(true);
-            recovered.output["changed"] = json!(true);
-        }
-        recovered
     }
 
     /// Shared implementation for both `register_project` and `create_project`.
@@ -1854,8 +1576,8 @@ mod tests {
     }
 
     fn root_scoped_auth(roots: &[&std::path::Path]) -> AuthContext {
-        let mut auth = AuthContext::new(crate::auth::AuthKind::OAuth2Token);
-        auth.token_kind = Some(crate::auth::PROJECT_SHARE_OAUTH_TOKEN_KIND.to_string());
+        let mut auth = AuthContext::new(crate::auth::AuthKind::ProjectCredential);
+        auth.token_kind = Some("project".to_string());
         auth.project_grant_id = Some("wc_pgrant_test".to_string());
         auth.project_root_scopes = roots.iter().map(|root| root.to_path_buf()).collect();
         auth

@@ -6,4 +6,5 @@ partial
 stderr:
 Command timed out after 1 seconds
 Effects may be incomplete or unknown; inspect target state before retrying.
+timeout: 1s
 failure_kind: timeout

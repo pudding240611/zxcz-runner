@@ -11,8 +11,6 @@ use super::output_text::{
 };
 use super::projects::find_project_shell_context;
 use std::collections::HashMap;
-#[cfg(windows)]
-use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,9 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use webcodex_core::runner_protocol::ShellCommandExecutionState;
-use webcodex_core::runner_protocol::{ShellProcessArgv, ShellScriptLanguage, ShellScriptPayload};
+use webcodex_core::runner_protocol::{ShellScriptLanguage, ShellScriptPayload};
 
 use webcodex_core::workflow_session_contract::ExecutionShell;
 use webcodex_process::{GracefulTermination, ManagedChild};
@@ -59,6 +55,7 @@ pub(crate) struct PreparedShellProfile {
 /// profile machinery. It contains only the prepared environment snapshot and
 /// resolves the final executable through that snapshot's PATH; no shell layer
 /// is inserted around the child process.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedExecutionEnvironment {
     env_snapshot: HashMap<String, String>,
@@ -89,31 +86,12 @@ pub(crate) struct ShellExecutionContext<'a> {
     pub(crate) stop_requested: Option<&'a AtomicBool>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PreparedDetachedProcessLaunch {
-    pub(crate) process: ShellProcessArgv,
-    pub(crate) cwd: String,
-    pub(crate) env: Vec<(String, String)>,
-    pub(crate) timeout_secs: u64,
-}
-
 #[cfg(test)]
 mod desktop_mcp_env_tests;
 
 pub(crate) fn canonicalize_existing(path: &Path) -> Result<PathBuf, String> {
-    let result = path.canonicalize();
-    #[cfg(windows)]
-    let result = result.or_else(|error| {
-        // The first UNC open can start a stopped WSL2 distribution and still
-        // return ERROR_BAD_NET_NAME. Reopen only that share, before any effect.
-        if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_BAD_NET_NAME as i32)
-            && webcodex_runner_config::paths::wsl_distribution(path).is_some()
-        {
-            return path.canonicalize();
-        }
-        Err(error)
-    });
-    result.map_err(|e| format!("failed to access {}: {}", path.display(), e))
+    path.canonicalize()
+        .map_err(|e| format!("failed to access {}: {}", path.display(), e))
 }
 
 pub(crate) fn cwd_allowed(policy: &RunnerPolicy, cwd: &Path) -> Result<(), String> {
@@ -149,31 +127,28 @@ mod process_tree;
 mod profiles;
 mod run;
 mod scripts;
-#[cfg(windows)]
-mod search;
 
-#[cfg(windows)]
-pub(crate) use commands::shell_quote_powershell;
+#[cfg(test)]
+pub(crate) use commands::shell_quote;
 pub(crate) use commands::{
-    configured_clippy_job_command, configured_explicit_shell_command,
-    configured_node_project_job_command, configured_prepared_shell_job_command,
-    configured_pytest_job_command, configured_ruff_job_command, configured_shell_job_command,
-    configured_validation_job_command, explicit_shell_available, probe_ruff_formatter, shell_quote,
+    configured_explicit_shell_command, configured_prepared_shell_job_command,
+    configured_shell_job_command, explicit_shell_available,
 };
 use commands::{
     configured_prepared_shell_command, configured_process_command, configured_process_path,
-    configured_shell_command, resolve_process_program,
+    configured_shell_command,
 };
 #[cfg(test)]
 use commands::{powershell_command_text, powershell_init_command_text, POWERSHELL_UTF8_PREAMBLE};
 #[cfg(test)]
 use drains::terminate_and_read_pipes;
 use drains::{terminate_and_collect_pipes, ContinuousPipeDrain};
+#[cfg(test)]
+use environment::is_sensitive_env_key;
 use environment::{
-    apply_env_snapshot, apply_shell_environment, env_lookup, remove_sensitive_env, resolve_dialect,
-    resolved_shell_program, should_inherit_env_key,
+    apply_env_snapshot, apply_shell_environment, base_shell_env, env_lookup, remove_sensitive_env,
+    resolve_dialect, resolved_shell_program, should_inherit_env_key,
 };
-pub(crate) use environment::{base_shell_env, env_keys_equal, is_sensitive_env_key};
 use execution::execute_configured_command;
 #[cfg(test)]
 use execution::spawned_output_failure;
@@ -205,14 +180,6 @@ use scripts::{
     typescript_node_probe_error, NodeVersion, ScriptRuntimePlan,
 };
 
-#[cfg(windows)]
-#[cfg(test)]
-use search::native_search_spec;
-#[cfg(windows)]
-use search::resolve_windows_internal_posix_interpreter;
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod runner_lifecycle_tests;
-
-#[cfg(test)]
-pub(crate) use commands::configured_node_project_check_job_command;

@@ -5,7 +5,7 @@ fn bounded_requests_keep_actual_selectors_without_body_or_credential_values() {
     let source = "large-private-script".repeat(30_000);
     let data = request(
         "call_runtime_tool",
-        &json!({"tool":"run_script", "arguments": {
+        &json!({"tool":"run_process", "arguments": {
         "project":"agent:special:demo", "cwd":"src", "language":"python", "script":source,
         "args":["one","two"], "env":{"SECRET":"never-copy"}, "token":"never-copy"},
         "_wc":{"context":["project.instructions"],"record":"~s12"}}),

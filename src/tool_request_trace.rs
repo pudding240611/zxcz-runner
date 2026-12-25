@@ -257,8 +257,6 @@ pub(crate) use correlation::record_runner_request_enqueued;
 pub(crate) use correlation::{record_runner_request_cancelled, record_runner_request_dequeued};
 pub(crate) use lifecycle::capture_effective_arguments;
 pub(crate) use lifecycle::capture_execution_evidence;
-pub(crate) use lifecycle::record_continuation_ids;
-pub(crate) use lifecycle::record_goal_timing;
 pub(crate) use lifecycle::RequestCompletionTiming;
 pub use lifecycle::ToolRequestLifecycle;
 pub(crate) use lifecycle::{

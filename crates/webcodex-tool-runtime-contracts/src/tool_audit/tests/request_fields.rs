@@ -39,33 +39,6 @@ fn audit_request_fields_preserve_null_false_zero_and_arrays() {
 }
 
 #[test]
-fn job_continuation_audit_omits_binding_ids_from_valid_requests() {
-    let wait_id = format!("wc_job_wait_{}", "a".repeat(16));
-    let binding_id = format!("wc_host_binding_{}", "A".repeat(22));
-    for tool in [
-        "bind_job_terminal_continuation",
-        "get_job_terminal_continuation_state",
-        "prepare_job_terminal_continuation",
-        "unbind_job_terminal_continuation",
-    ] {
-        assert_request_projection(
-            tool,
-            json!({"wait_id": wait_id, "binding_id": binding_id}),
-            json!({"wait_id": wait_id}),
-        );
-    }
-    let attempt_id = format!("wc_job_delivery_{}", "b".repeat(16));
-    assert_request_projection(
-        "finish_job_terminal_continuation",
-        json!({
-            "wait_id": wait_id, "binding_id": binding_id,
-            "attempt_id": attempt_id, "outcome": "accepted"
-        }),
-        json!({"wait_id": wait_id, "attempt_id": attempt_id, "outcome": "accepted"}),
-    );
-}
-
-#[test]
 fn unknown_and_malformed_audit_requests_have_no_raw_argument_fallback() {
     for (tool, arguments) in [
         ("unknown_audit_tool", json!({"secret": "PRIVATE_INPUT"})),
@@ -78,31 +51,5 @@ fn unknown_and_malformed_audit_requests_have_no_raw_argument_fallback() {
             json!({}),
             "{tool}"
         );
-    }
-}
-
-#[cfg(feature = "workspace-checkpoints")]
-#[test]
-fn checkpoint_audit_fields_keep_optional_values_and_omit_recorder_session() {
-    for (tool, fields) in [
-        ("list_workspace_checkpoints", json!({"limit": null})),
-        (
-            "read_workspace_checkpoint",
-            json!({"checkpoint_id": "checkpoint-1", "include_diff_stat": false}),
-        ),
-        (
-            "restore_workspace_checkpoint",
-            json!({"checkpoint_id": "checkpoint-1", "confirm": false}),
-        ),
-        (
-            "delete_workspace_checkpoint",
-            json!({"checkpoint_id": "checkpoint-1", "confirm": true}),
-        ),
-    ] {
-        let mut expected = fields;
-        expected["project"] = json!("demo");
-        let mut arguments = expected.clone();
-        arguments["session_id"] = json!(format!("wc_sess_{}", "1".repeat(32)));
-        assert_request_projection(tool, arguments, expected);
     }
 }

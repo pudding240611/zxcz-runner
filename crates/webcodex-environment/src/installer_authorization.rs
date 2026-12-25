@@ -100,11 +100,7 @@ pub fn verify_installer_targets(
     #[cfg(target_os = "macos")]
     let desktop = (directory == Path::new("/Library/Application Support/WebCodex/runtime"))
         .then(|| PathBuf::from("/Applications/WebCodex Desktop.app"));
-    #[cfg(windows)]
-    let desktop = (directory.file_name().and_then(|name| name.to_str())
-        == Some("webcodex-runtime"))
-    .then(|| directory.parent().unwrap().join("WebCodex.exe"));
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let desktop: Option<PathBuf> = None;
     if receipt.package_flavor == crate::unified_update::PackageFlavor::Runtime {
         if !cfg!(target_os = "linux")

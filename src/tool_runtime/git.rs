@@ -1,5 +1,6 @@
 use super::tool_result::ToolResult;
 
+mod blob;
 mod diff_hunks;
 mod log;
 mod mutations;
@@ -7,17 +8,20 @@ mod shared;
 mod show_changes;
 
 #[cfg(test)]
+pub(crate) use self::blob::{
+    git_blob_read_command, parse_git_blob_output, slice_git_blob_text, validate_git_blob_commit,
+    validate_git_blob_path, MAX_GIT_BLOB_BYTES,
+};
+#[cfg(test)]
 pub(crate) use self::diff_hunks::{
     git_diff_hunks_command, parse_git_diff_hunks, GIT_DIFF_HUNKS_CONTINUATION_MAX_BYTES,
     MAX_MAX_HUNK_LINES,
 };
 #[cfg(test)]
 pub(crate) use self::log::{
-    git_log_command, git_log_command_at_head, git_log_next_skip, normalize_git_log_limit,
-    normalize_git_log_skip, parse_git_log_commits,
+    git_log_command, git_log_command_at_head_with_options, git_log_command_with_options,
+    normalize_git_log_limit, normalize_git_log_skip, parse_git_log_commits,
 };
-#[cfg(test)]
-pub(crate) use self::mutations::{parse_git_commit_marker, GIT_COMMIT_RESULT_PREFIX};
 #[cfg(all(test, unix))]
 pub(crate) use self::show_changes::SHOW_CHANGES_DIFF_BYTES;
 #[cfg(test)]

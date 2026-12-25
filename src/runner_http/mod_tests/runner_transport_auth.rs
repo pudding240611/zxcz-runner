@@ -56,25 +56,3 @@ fn require_runner_transport_scope_user_token_rejected() {
     let err = require_runner_transport_scope(Some(&alice), "agent:register").unwrap_err();
     assert!(err.contains("missing required scope"), "got: {}", err);
 }
-
-#[test]
-fn oauth_bridge_token_remains_blocked_from_runner_transport() {
-    let bridge = oauth_bridge_auth_context(
-        "hash-a",
-        vec![
-            "agent:register",
-            "agent:poll",
-            "agent:result",
-            "agent:job_update",
-        ],
-    );
-    assert!(!bridge.is_lightweight());
-    assert!(enforce_runner_transport(Some(&bridge), "client-a")
-        .unwrap_err()
-        .contains("user tokens are not allowed"));
-    assert!(
-        require_runner_transport_scope(Some(&bridge), "agent:register")
-            .unwrap_err()
-            .contains("missing required scope")
-    );
-}

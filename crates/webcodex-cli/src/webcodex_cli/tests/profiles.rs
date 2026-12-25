@@ -229,7 +229,6 @@ fn runner_status_profile_derives_config_and_token_paths() {
         opts.runner_token_file,
         Some(client_profile_runner_token_file_for_scope(ServiceScope::System, "special").unwrap())
     );
-    assert!(opts.local_state_dir.is_none());
 }
 
 #[test]
@@ -632,15 +631,12 @@ fn explicit_service_paths_override_defaults_but_wrong_scope_paths_are_rejected()
 }
 
 /// Unix-only: derives systemd service paths, which require Unix
-/// absolute-path semantics (`/etc/systemd/system/...`). On Windows the
-/// Runner service feature fails closed instead.
+/// absolute-path semantics (`/etc/systemd/system/...`).
 #[cfg(unix)]
 #[test]
-fn explicit_scope_selects_systemd_while_omitted_scope_preserves_hosted_profile() {
+fn explicit_scope_selects_systemd_service_action() {
     let _guard = env_test_guard();
     let _env = deterministic_user_env();
-    let implicit = parse_runner_service_action("start", &args(&["--profile", "hosted"])).unwrap();
-    assert!(implicit.local_profile.is_some());
 
     let explicit = parse_runner_service_action(
         "start",
@@ -648,51 +644,13 @@ fn explicit_scope_selects_systemd_while_omitted_scope_preserves_hosted_profile()
     )
     .unwrap();
     assert_eq!(explicit.scope, ServiceScope::System);
-    assert!(explicit.local_profile.is_none());
-}
-
-#[cfg(unix)]
-#[test]
-fn hosted_profile_runner_bin_override_is_narrow_and_explicit() {
-    let _guard = env_test_guard();
-    let _env = deterministic_user_env();
-    let bin = "/tmp/webcodex-dev-runner";
-
-    let restart =
-        parse_runner_service_action("restart", &args(&["--profile", "hosted", "--bin", bin]))
-            .unwrap();
-    assert_eq!(
-        restart
-            .local_profile
-            .as_ref()
-            .and_then(|local| local.runner_bin.as_deref()),
-        Some(std::path::Path::new(bin))
-    );
-
-    for (command, values, expected) in [
-        (
-            "start",
-            vec!["--profile", "hosted", "--scope", "user", "--bin", bin],
-            "hosted connect profiles",
-        ),
-        ("restart", vec!["--bin", bin], "requires --profile"),
-        (
-            "start",
-            vec!["--profile", "hosted", "--bin", bin],
-            "valid only with `webcodex runner restart",
-        ),
-    ] {
-        let error = parse_runner_service_action(command, &args(&values)).unwrap_err();
-        assert!(error.contains(expected), "{command}: {error}");
-    }
 }
 
 /// Unix-only: derives systemd service paths, which require Unix
-/// absolute-path semantics (`/etc/systemd/system/...`). On Windows the
-/// Runner service feature fails closed instead.
+/// absolute-path semantics (`/etc/systemd/system/...`).
 #[cfg(unix)]
 #[test]
-fn omitted_scope_hosted_status_keeps_xdg_profile_paths_for_root() {
+fn omitted_scope_profile_status_keeps_xdg_profile_paths_for_root() {
     let _guard = env_test_guard();
     let _env = deterministic_user_env();
 
@@ -714,7 +672,6 @@ fn omitted_scope_hosted_status_keeps_xdg_profile_paths_for_root() {
             "/tmp/test-xdg/webcodex/clients/hosted/webcodex-runner-token"
         ))
     );
-    assert!(opts.local_state_dir.is_some());
 }
 
 /// Unix-only: derives systemd service paths, which require Unix

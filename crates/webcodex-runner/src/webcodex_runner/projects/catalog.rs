@@ -170,7 +170,6 @@ fn load_runner_project_shell_contexts_from_dir(dir: &Path) -> Vec<RunnerProjectS
         projects.push(RunnerProjectShellContext {
             id: project.id,
             path: project.path,
-            allow_patch: project.allow_patch,
             shell_profile: project.shell_profile,
         });
     }
@@ -200,18 +199,6 @@ pub(crate) fn find_project_shell_context(
         })
         .max_by_key(|(depth, _)| *depth)
         .map(|(_, project)| project)
-}
-
-/// Resolve one enabled project by its Runner-local id. Persistent shells use
-/// the id from the authenticated runtime-project binding rather than choosing
-/// a project solely from a caller-controlled cwd.
-pub(crate) fn find_project_shell_context_by_id(
-    project_registry_dir: &Path,
-    project_id: &str,
-) -> Option<RunnerProjectShellContext> {
-    load_runner_project_shell_contexts_from_dir(project_registry_dir)
-        .into_iter()
-        .find(|project| project.id == project_id)
 }
 
 #[derive(Debug)]
@@ -356,6 +343,18 @@ pub(super) fn run_git_bounded(
     run_git_bounded_with_program("git", path, args, timeout, shutdown)
 }
 
+fn sanitized_project_git_command(program: &str, path: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut command);
+    command
+        .args(args)
+        .current_dir(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
 /// Test seam over `run_git_bounded`: the program name is passed in instead of
 /// being hardcoded to `"git"`, so lifecycle tests can drive a cross-platform
 /// fixture binary through the same bounded tree lifecycle. Production always
@@ -370,13 +369,7 @@ pub(super) fn run_git_bounded_with_program(
     if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         return Err("git stopped during runner shutdown".to_string());
     }
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = sanitized_project_git_command(program, path, args);
     // ManagedChild owns the whole Git process tree: a private process group on
     // Unix, a kill-on-close Job Object on Windows. Spawn remains direct process
     // spawning with the standard Command spawn failure semantics.
@@ -746,6 +739,7 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
     projects
 }
 
+#[cfg(test)]
 pub(crate) fn load_runner_project_summaries_from_dir(dir: &Path) -> Vec<RunnerProjectSummary> {
     load_runner_project_summaries_from_dir_with_shutdown(dir, true, None)
 }
@@ -818,572 +812,6 @@ impl RunnerProjectCache {
 #[cfg(test)]
 mod git_lifecycle_tests {
     use super::*;
-    #[cfg(feature = "runner-real-process-tests")]
-    use std::path::PathBuf;
-    #[cfg(feature = "runner-real-process-tests")]
-    use std::sync::{Arc, OnceLock};
-    #[cfg(feature = "runner-real-process-tests")]
-    use std::time::SystemTime;
-
-    // -----------------------------------------------------------------------
-    // Git lifecycle regression coverage for the run_git_bounded ManagedChild
-    // migration. The scenarios run the real `validation_tree_helper` fixture
-    // (compiled at test time with rustc, exactly like the validation and job
-    // tree tests) through the `run_git_bounded_with_program` seam, so the same
-    // tests run on Windows and Unix without cmd, PowerShell, or bash. Each
-    // test tracks the real parent/descendant pids written to marker files and
-    // probes them with platform-native APIs, and every test reaps the tree it
-    // starts before returning.
-    // -----------------------------------------------------------------------
-
-    /// Compiled copy of the `validation_tree_helper` fixture, kept alive for
-    /// the whole test process so its binary path never disappears under a
-    /// running descendant.
-    #[cfg(feature = "runner-real-process-tests")]
-    struct GitTreeHelper {
-        _temp: tempfile::TempDir,
-        path: PathBuf,
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    static GIT_TREE_HELPER: OnceLock<Arc<GitTreeHelper>> = OnceLock::new();
-
-    #[cfg(feature = "runner-real-process-tests")]
-    fn helper_binary() -> PathBuf {
-        GIT_TREE_HELPER
-            .get_or_init(|| {
-                let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("src/webcodex_runner/validation/validation_tree_helper.rs");
-                let temp = tempfile::tempdir().unwrap();
-                let output = temp
-                    .path()
-                    .join(format!("git-tree-helper{}", std::env::consts::EXE_SUFFIX));
-                let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-                let result = Command::new(rustc)
-                    .arg("--edition=2021")
-                    .arg("--crate-name=webcodex_git_tree_helper")
-                    .arg(&source)
-                    .arg("-o")
-                    .arg(&output)
-                    .output()
-                    .expect("run rustc for git tree helper");
-                assert!(
-                    result.status.success(),
-                    "git tree helper compilation failed: {}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
-                Arc::new(GitTreeHelper {
-                    _temp: temp,
-                    path: output,
-                })
-            })
-            .path
-            .clone()
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    fn str_args(args: &[&str]) -> Vec<String> {
-        args.iter().map(|s| s.to_string()).collect()
-    }
-
-    /// A unique temp file, removed on drop.
-    #[cfg(feature = "runner-real-process-tests")]
-    struct CleanupPath(PathBuf);
-
-    #[cfg(feature = "runner-real-process-tests")]
-    impl std::ops::Deref for CleanupPath {
-        type Target = PathBuf;
-        fn deref(&self) -> &PathBuf {
-            &self.0
-        }
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    impl Drop for CleanupPath {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    fn unique_temp_path(tag: &str) -> CleanupPath {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "wc-project-git-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        CleanupPath(path)
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    fn wait_until_file(path: &Path, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if path.exists() {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Parse `KEY=<pid>` from a marker file written by the helper.
-    #[cfg(feature = "runner-real-process-tests")]
-    fn read_pid(marker: &Path, key: &str) -> u32 {
-        let text = std::fs::read_to_string(marker).expect("read pid marker");
-        text.lines()
-            .find_map(|line| {
-                line.strip_prefix(key)
-                    .and_then(|rest| rest.strip_prefix('='))
-                    .and_then(|value| value.trim().parse().ok())
-            })
-            .unwrap_or_else(|| panic!("marker {marker:?} missing {key}: {text}"))
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    #[cfg(windows)]
-    fn process_alive(pid: u32) -> bool {
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: OpenProcess returns a handle or NULL; NULL means the pid no
-        // longer exists (or is inaccessible, which also means not ours).
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle.is_null() {
-            return false;
-        }
-        let mut exit_code = 0u32;
-        // SAFETY: `handle` is valid; `exit_code` is a valid out-param.
-        let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
-        // SAFETY: close the handle we opened.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
-        ok == 1 && exit_code == 259 // 259 == STILL_ACTIVE
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    #[cfg(target_os = "linux")]
-    fn process_alive(pid: u32) -> bool {
-        // `kill(pid, 0)` also succeeds for zombies, while ManagedChild's Linux
-        // tree-liveness contract deliberately treats zombies as unable to run.
-        // Use /proc to align this test probe with that contract, but fall back
-        // conservatively if procfs cannot be read or parsed.
-        // SAFETY: signal 0 is an existence probe; the pid comes from our own
-        // test helper.
-        if (unsafe { libc::kill(pid as i32, 0) }) != 0 {
-            return false;
-        }
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return true;
-        };
-        let Some((_, rest)) = stat.rsplit_once(')') else {
-            return true;
-        };
-        let state = rest.split_whitespace().next().unwrap_or("");
-        state != "Z" && state != "X"
-    }
-
-    #[cfg(feature = "runner-real-process-tests")]
-    #[cfg(all(unix, not(target_os = "linux")))]
-    fn process_alive(pid: u32) -> bool {
-        // SAFETY: signal 0 is an existence probe; the pid comes from our own
-        // test helper. Non-Linux Unix test hosts reap orphaned descendants
-        // promptly, so a successful probe represents a live process here.
-        (unsafe { libc::kill(pid as i32, 0) }) == 0
-    }
-
-    /// Upper bound for the whole test body including cleanup; the fixture
-    /// sleeps far longer (600s), so any run exceeding this is a cleanup hang,
-    /// not a slow exit.
-    #[cfg(feature = "runner-real-process-tests")]
-    const BOUNDEDNESS_LIMIT: Duration = Duration::from_secs(15);
-
-    /// A. Normal completion: a short-lived process exits successfully, its
-    /// stdout/stderr are collected, and no cleanup stall occurs.
-    #[test]
-    #[cfg(feature = "runner-real-process-tests")]
-    #[ignore = "runner real-process lane: spawns the Git ManagedChild process-tree fixture"]
-    fn runner_real_process_git_normal_completion_collects_output_and_returns_bounded() {
-        let cwd = tempfile::tempdir().unwrap();
-        let program = helper_binary();
-        let started = Instant::now();
-        let output = run_git_bounded_with_program(
-            &program.to_string_lossy(),
-            cwd.path(),
-            &["sleep", "0", "7"],
-            Duration::from_secs(10),
-            None,
-        )
-        .expect("normal completion must succeed");
-        assert_eq!(output.status.code(), Some(7));
-        assert!(!output.stdout_capped);
-        assert!(!output.stderr_capped);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("VALIDATION_HELPER_STDOUT"), "{stdout}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("VALIDATION_HELPER_STDERR"), "{stderr}");
-        assert!(
-            started.elapsed() < BOUNDEDNESS_LIMIT,
-            "normal completion was not bounded"
-        );
-    }
-
-    #[cfg(all(windows, feature = "runner-real-process-tests"))]
-    #[test]
-    #[ignore = "runner real-process lane: observes the native console of an inventory child"]
-    fn runner_real_process_git_and_ssh_probes_do_not_allocate_a_console() {
-        const CHILD: &str = "WEBCODEX_TEST_CONSOLELESS_INVENTORY_PARENT";
-        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("1")) {
-            // A test run from a terminal can silently inherit that console.
-            // Re-enter with no console, matching a GUI/service-owned Runner.
-            let output = tempfile::tempdir().unwrap();
-            let stdout = output.path().join("stdout");
-            let stderr = output.path().join("stderr");
-            let mut command = Command::new(std::env::current_exe().unwrap());
-            command
-                .args([
-                    "--exact",
-                    "webcodex_runner::projects::catalog::git_lifecycle_tests::runner_real_process_git_and_ssh_probes_do_not_allocate_a_console",
-                    "--ignored",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .stdin(Stdio::null())
-                .stdout(std::fs::File::create(&stdout).unwrap())
-                .stderr(std::fs::File::create(&stderr).unwrap());
-            let mut owner = ManagedChild::spawn_with_options(
-                &mut command,
-                webcodex_process::SpawnOptions {
-                    windows_creation_flags: windows_sys::Win32::System::Threading::DETACHED_PROCESS,
-                    ..Default::default()
-                },
-            )
-            .expect("spawn consoleless inventory owner");
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let status = loop {
-                if let Some(status) = owner.try_wait().unwrap() {
-                    break status;
-                }
-                if Instant::now() >= deadline {
-                    owner.terminate_tree().unwrap();
-                    owner.wait().unwrap();
-                    panic!("consoleless inventory owner exceeded its deadline");
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            };
-            assert!(
-                status.success(),
-                "consoleless inventory regression failed:\n{}\n{}",
-                std::fs::read_to_string(stdout).unwrap(),
-                std::fs::read_to_string(stderr).unwrap()
-            );
-            return;
-        }
-
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetConsoleProcessList(process_list: *mut u32, process_count: u32) -> u32;
-        }
-        let mut process = 0u32;
-        assert_eq!(
-            unsafe { GetConsoleProcessList(&mut process, 1) },
-            0,
-            "the fixture parent must have no console to reproduce a GUI launch"
-        );
-        let cwd = tempfile::tempdir().unwrap();
-        let program = helper_binary();
-        let output = run_git_bounded_with_program(
-            &program.to_string_lossy(),
-            cwd.path(),
-            &["console-probe"],
-            Duration::from_secs(10),
-            None,
-        )
-        .expect("inventory probe must complete");
-        assert_eq!(output.status.code(), Some(37));
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("CONSOLE_WINDOW=false"),
-            "background inventory children must not create a console window: {stdout}"
-        );
-        assert!(stdout.contains("STDIN_BYTES=0"), "{stdout}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("CONSOLE_PROBE_STDERR"));
-        assert!(
-            crate::webcodex_runner::ssh::probe_ssh_version(program.as_os_str())
-                .expect("SSH capability version probe must complete")
-                .success(),
-            "background SSH capability probes must not create a console window"
-        );
-    }
-
-    /// B. Explicit timeout kills the whole tree: the direct Git process and
-    /// its pipe-holding descendant must both die, with the timeout error
-    /// unchanged.
-    #[test]
-    #[cfg(feature = "runner-real-process-tests")]
-    #[ignore = "runner real-process lane: spawns the Git ManagedChild process-tree fixture"]
-    fn runner_real_process_git_timeout_terminates_whole_tree() {
-        let parent_marker = unique_temp_path("timeout-parent");
-        let alive_marker = unique_temp_path("timeout-desc");
-        let cwd = tempfile::tempdir().unwrap();
-        let program = helper_binary();
-        let args = str_args(&[
-            "spawn-descendant-keepalive",
-            parent_marker.to_str().unwrap(),
-            alive_marker.to_str().unwrap(),
-            "600",
-        ]);
-        let started = Instant::now();
-        let result = thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                run_git_bounded_with_program(
-                    &program.to_string_lossy(),
-                    cwd.path(),
-                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
-                    Duration::from_secs(2),
-                    None,
-                )
-            });
-            assert!(
-                wait_until_file(&parent_marker, Duration::from_secs(5)),
-                "parent marker never appeared"
-            );
-            assert!(
-                wait_until_file(&alive_marker, Duration::from_secs(5)),
-                "descendant marker never appeared"
-            );
-            let parent_pid = read_pid(&parent_marker, "PARENT_PID");
-            let descendant_pid = read_pid(&parent_marker, "DESCENDANT_PID");
-            // Both sleep 600s while the timeout is 2s, so both must still be
-            // alive when the timeout fires.
-            assert!(process_alive(parent_pid), "parent not alive before timeout");
-            assert!(
-                process_alive(descendant_pid),
-                "descendant not alive before timeout"
-            );
-            handle.join().expect("run_git_bounded panicked")
-        });
-        let error = match result {
-            Ok(_) => panic!("run_git_bounded must report a timeout, not success"),
-            Err(error) => error,
-        };
-        assert_eq!(error, "git command timed out");
-        assert!(
-            started.elapsed() < BOUNDEDNESS_LIMIT,
-            "timeout cleanup not bounded"
-        );
-        assert!(
-            !process_alive(read_pid(&parent_marker, "PARENT_PID")),
-            "Git parent survived timeout cleanup"
-        );
-        assert!(
-            !process_alive(read_pid(&parent_marker, "DESCENDANT_PID")),
-            "Git descendant survived timeout cleanup"
-        );
-    }
-
-    /// C. Runner shutdown terminates the whole tree with the shutdown error
-    /// unchanged. Works on Windows and Linux.
-    #[test]
-    #[cfg(feature = "runner-real-process-tests")]
-    #[ignore = "runner real-process lane: spawns the Git ManagedChild process-tree fixture"]
-    fn runner_real_process_git_runner_shutdown_terminates_whole_tree() {
-        let parent_marker = unique_temp_path("shutdown-parent");
-        let alive_marker = unique_temp_path("shutdown-desc");
-        let cwd = tempfile::tempdir().unwrap();
-        let program = helper_binary();
-        let args = str_args(&[
-            "spawn-descendant-keepalive",
-            parent_marker.to_str().unwrap(),
-            alive_marker.to_str().unwrap(),
-            "600",
-        ]);
-        let shutdown = AtomicBool::new(false);
-        let started = Instant::now();
-        let result = thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                run_git_bounded_with_program(
-                    &program.to_string_lossy(),
-                    cwd.path(),
-                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
-                    Duration::from_secs(60),
-                    Some(&shutdown),
-                )
-            });
-            assert!(
-                wait_until_file(&parent_marker, Duration::from_secs(5)),
-                "parent marker never appeared"
-            );
-            assert!(
-                wait_until_file(&alive_marker, Duration::from_secs(5)),
-                "descendant marker never appeared"
-            );
-            let parent_pid = read_pid(&parent_marker, "PARENT_PID");
-            let descendant_pid = read_pid(&parent_marker, "DESCENDANT_PID");
-            assert!(
-                process_alive(parent_pid),
-                "parent not alive before shutdown"
-            );
-            assert!(
-                process_alive(descendant_pid),
-                "descendant not alive before shutdown"
-            );
-            shutdown.store(true, Ordering::SeqCst);
-            handle.join().expect("run_git_bounded panicked")
-        });
-        let error = match result {
-            Ok(_) => panic!("run_git_bounded must report shutdown, not success"),
-            Err(error) => error,
-        };
-        assert_eq!(error, "git stopped during runner shutdown");
-        assert!(
-            started.elapsed() < BOUNDEDNESS_LIMIT,
-            "shutdown cleanup not bounded"
-        );
-        assert!(
-            !process_alive(read_pid(&parent_marker, "PARENT_PID")),
-            "Git parent survived runner shutdown"
-        );
-        assert!(
-            !process_alive(read_pid(&parent_marker, "DESCENDANT_PID")),
-            "Git descendant survived runner shutdown"
-        );
-    }
-
-    /// D. The direct Git process exits while its descendant survives and holds
-    /// the captured pipes. Direct-child exit alone must not finish cleanup:
-    /// the surviving tree is terminated, the readers reach EOF, and
-    /// run_git_bounded returns without an indefinite reader wait.
-    #[test]
-    #[cfg(feature = "runner-real-process-tests")]
-    #[ignore = "runner real-process lane: spawns the Git ManagedChild process-tree fixture"]
-    fn runner_real_process_git_parent_exit_alone_does_not_finish_cleanup() {
-        let parent_marker = unique_temp_path("parent-first");
-        let alive_marker = unique_temp_path("parent-first-desc");
-        let cwd = tempfile::tempdir().unwrap();
-        let program = helper_binary();
-        let args = str_args(&[
-            "spawn-descendant",
-            parent_marker.to_str().unwrap(),
-            alive_marker.to_str().unwrap(),
-            "600",
-        ]);
-        let started = Instant::now();
-        let output = thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                run_git_bounded_with_program(
-                    &program.to_string_lossy(),
-                    cwd.path(),
-                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
-                    Duration::from_secs(30),
-                    None,
-                )
-            });
-            // The direct child exits almost immediately after spawning its
-            // descendant. The descendant's marker appears only if it actually
-            // ran, so its existence proves the descendant was alive after the
-            // direct child exited.
-            assert!(
-                wait_until_file(&alive_marker, Duration::from_secs(5)),
-                "descendant marker never appeared"
-            );
-            handle.join().expect("run_git_bounded panicked")
-        })
-        .expect("direct-parent exit must not turn into an error");
-        assert!(
-            output.status.success(),
-            "direct child exited 0; tree cleanup must not change its status"
-        );
-        // The captured stdout contains the helper's pid line only when the
-        // reader hit EOF, which requires every descendant holding the pipe to
-        // be gone. A cleanup that stops at the direct child leaves stdout
-        // stuck at the un-flushed line or empty.
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("DESCENDANT_PID="),
-            "stdout reader never reached EOF: {stdout}"
-        );
-        assert!(
-            !process_alive(read_pid(&parent_marker, "DESCENDANT_PID")),
-            "descendant survived cleanup after direct child exit"
-        );
-        assert!(
-            started.elapsed() < BOUNDEDNESS_LIMIT,
-            "parent-exit cleanup not bounded"
-        );
-    }
-
-    /// E. A SIGTERM-resistant tree is escalated to force: the graceful request
-    /// gets a short bounded grace, then the whole tree is killed. Never
-    /// unbounded. (Windows has no generic graceful tree termination, so there
-    /// is nothing to escalate from there.)
-    #[cfg(unix)]
-    #[test]
-    #[cfg(feature = "runner-real-process-tests")]
-    #[ignore = "runner real-process lane: spawns the Git ManagedChild process-tree fixture"]
-    fn runner_real_process_git_sigterm_resistant_tree_is_forcefully_escalated() {
-        let parent_marker = unique_temp_path("resist-parent");
-        let alive_marker = unique_temp_path("resist-desc");
-        let cwd = tempfile::tempdir().unwrap();
-        let program = helper_binary();
-        let args = str_args(&[
-            "ignore-term-keepalive",
-            parent_marker.to_str().unwrap(),
-            alive_marker.to_str().unwrap(),
-            "600",
-        ]);
-        let started = Instant::now();
-        let result = thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                run_git_bounded_with_program(
-                    &program.to_string_lossy(),
-                    cwd.path(),
-                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
-                    Duration::from_secs(2),
-                    None,
-                )
-            });
-            assert!(
-                wait_until_file(&parent_marker, Duration::from_secs(5)),
-                "parent marker never appeared"
-            );
-            assert!(
-                wait_until_file(&alive_marker, Duration::from_secs(5)),
-                "descendant marker never appeared"
-            );
-            let parent_pid = read_pid(&parent_marker, "PARENT_PID");
-            let descendant_pid = read_pid(&parent_marker, "DESCENDANT_PID");
-            assert!(process_alive(parent_pid), "parent not alive before timeout");
-            assert!(
-                process_alive(descendant_pid),
-                "descendant not alive before timeout"
-            );
-            handle.join().expect("run_git_bounded panicked")
-        });
-        let error = match result {
-            Ok(_) => panic!("run_git_bounded must report a timeout, not success"),
-            Err(error) => error,
-        };
-        assert_eq!(error, "git command timed out");
-        // Both processes ignore SIGTERM (inherited SIG_IGN), so only the
-        // forceful escalation can have ended them.
-        assert!(
-            !process_alive(read_pid(&parent_marker, "PARENT_PID")),
-            "SIGTERM-resistant parent survived escalation"
-        );
-        assert!(
-            !process_alive(read_pid(&parent_marker, "DESCENDANT_PID")),
-            "SIGTERM-resistant descendant survived escalation"
-        );
-        assert!(
-            started.elapsed() < BOUNDEDNESS_LIMIT,
-            "SIGTERM-resistant cleanup not bounded"
-        );
-    }
 
     /// F. Spawn failure keeps the standard direct-spawn failure semantics with
     /// the existing user-visible error prefix.
@@ -1418,5 +846,18 @@ mod git_lifecycle_tests {
             String::from_utf8_lossy(&output.stdout).contains("git version"),
             "unexpected git --version output"
         );
+    }
+
+    #[test]
+    fn sanitized_project_git_command_removes_sensitive_env_keys() {
+        let cwd = tempfile::tempdir().unwrap();
+        let command = sanitized_project_git_command("git", cwd.path(), &["status"]);
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.map(|val| val.to_os_string()))))
+            .collect();
+        for key in webcodex_core::server_environment::SENSITIVE_CHILD_ENV_KEYS {
+            assert_eq!(envs.get(key), Some(&None), "expected {key} removed");
+        }
     }
 }

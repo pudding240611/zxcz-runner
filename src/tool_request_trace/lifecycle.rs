@@ -301,6 +301,7 @@ impl ToolRequestLifecycle {
     /// Attach one bounded App-generated correlation id for diagnostics only.
     /// The MCP adapter validates and strips this field before ToolRuntime parsing;
     /// it is never authority and never contains Agent, Endpoint, Wake, or binding ids.
+    #[cfg(test)]
     pub(crate) fn set_app_call_id(&mut self, app_call_id: Option<String>) {
         self.app_call_id = app_call_id;
     }
@@ -309,6 +310,7 @@ impl ToolRequestLifecycle {
         self.started.elapsed().as_millis() as u64
     }
 
+    #[cfg(test)]
     pub(crate) fn request_observed_at_ms(&self) -> i64 {
         self.request_observed_at_ms
     }
@@ -531,29 +533,6 @@ impl Drop for ToolRequestLifecycle {
     }
 }
 
-/// Producer-owned bounded timing facts; never copied into tool results.
-pub(crate) fn record_goal_timing(
-    reason: &'static str,
-    observation_age_ms: Option<i64>,
-    lease_margin_ms: Option<i64>,
-    meaningful_age_ms: Option<i64>,
-    coverage_partial: Option<bool>,
-    active_requests: Option<usize>,
-) {
-    if !tool_request_trace_enabled() {
-        return;
-    }
-    let Some(trace_id) = current_active_trace_id() else {
-        return;
-    };
-    let mut event = base_event(&trace_id, "goal_sync_timing");
-    merge_event_fields(
-        &mut event,
-        json!({"reason": reason, "observation_age_ms": observation_age_ms, "lease_margin_ms": lease_margin_ms, "meaningful_age_ms": meaningful_age_ms, "coverage_partial": coverage_partial, "active_requests": active_requests}),
-    );
-    enqueue_metadata_event(&trace_id, "goal_sync_timing", event);
-}
-
 /// Existing durable ids only; continuation tokens/messages never enter metadata.
 pub(crate) fn record_continuation_ids(output: &Value) {
     if !tool_request_trace_enabled() {
@@ -563,14 +542,6 @@ pub(crate) fn record_continuation_ids(output: &Value) {
         return;
     };
     record_continuation_ids_for_trace(&trace_id, output);
-}
-
-impl ToolRequestLifecycle {
-    pub(crate) fn capture_continuation_ids(&self, output: &Value) {
-        if self.enabled() {
-            record_continuation_ids_for_trace(&self.trace_id, output);
-        }
-    }
 }
 
 fn record_continuation_ids_for_trace(trace_id: &str, output: &Value) {

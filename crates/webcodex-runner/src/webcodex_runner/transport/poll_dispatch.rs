@@ -5,7 +5,6 @@ use super::http_client::{
     RunnerHttpError, RunnerHttpErrorKind,
 };
 use super::{HttpSendConfig, RunnerSink, SubmitResultError};
-use crate::webcodex_runner;
 use crate::webcodex_runner::config::{
     project_registry_dir, HotRunnerConfig, ReloadableRunnerConfig, RunnerConfig,
 };
@@ -230,10 +229,7 @@ pub(crate) struct PollingDispatch {
     config: Arc<HotRunnerConfig>,
     runtime: Arc<ReloadableRunnerConfig>,
     jobs: JobManager,
-    persistent_shells: webcodex_runner::PersistentShellManager,
     project_registry_dir: PathBuf,
-    lsp: webcodex_runner::LspSupervisor,
-    browser: webcodex_browser::BrowserSupervisor,
     request: RunnerRequest,
 }
 
@@ -244,10 +240,7 @@ impl PollingDispatch {
             &self.config,
             &self.runtime,
             &self.jobs,
-            &self.persistent_shells,
             &self.project_registry_dir,
-            &self.lsp,
-            &self.browser,
             self.request,
         )
     }
@@ -499,12 +492,9 @@ pub(crate) fn handle_one_poll(
     cfg: &RunnerConfig,
     runtime: &Arc<ReloadableRunnerConfig>,
     jobs: &JobManager,
-    persistent_shells: &webcodex_runner::PersistentShellManager,
     project_cache: &mut RunnerProjectCache,
     project_inventory_page: Option<ShellProjectInventoryPage>,
     runner_instance_id: &str,
-    lsp: &webcodex_runner::LspSupervisor,
-    browser: &webcodex_browser::BrowserSupervisor,
     shutdown: &Arc<AtomicBool>,
     dispatches: &ActivityTracker,
     polling_dispatches: &mut PollingDispatchSupervisor,
@@ -523,7 +513,6 @@ pub(crate) fn handle_one_poll(
                     revision,
                 )
             });
-    let computer_session_update = webcodex_runner::computer_session::changed_availability();
     let poll = RunnerPollPayload {
         file_access: provider_update
             .as_ref()
@@ -539,11 +528,9 @@ pub(crate) fn handle_one_poll(
         tool_providers: provider_update
             .as_ref()
             .map(|(status, _, _)| status.clone()),
-        mcp_gateway_providers: provider_update
-            .as_ref()
-            .map(|_| runtime.mcp_gateway().provider_inventory()),
-        computer_session_availability: computer_session_update,
-        computer_control_epoch: webcodex_runner::computer_session::control_epoch(),
+        mcp_gateway_providers: None,
+        computer_session_availability: None,
+        computer_control_epoch: None,
         project_inventory_page,
     };
     let response: RunnerPollResponse = match post_json(client, cfg, RUNNER_POLL_PATH, &poll) {
@@ -564,9 +551,6 @@ pub(crate) fn handle_one_poll(
             response.error,
         ));
     }
-    if let Some(available) = computer_session_update {
-        webcodex_runner::computer_session::mark_availability_reported(available);
-    }
     if let Some((_, provider, revision)) = provider_update {
         provider.mark_status_reported(revision);
     }
@@ -586,23 +570,17 @@ pub(crate) fn handle_one_poll(
     let hot = runtime.snapshot();
     let runtime = Arc::clone(runtime);
     let jobs = jobs.clone();
-    let persistent_shells = persistent_shells.clone();
     let project_registry_dir = match project_registry_dir(cfg) {
         Ok(dir) => dir,
         Err(error) => return Err(PollError::new(PollErrorKind::Config, error)),
     };
-    let lsp = lsp.clone();
-    let browser = browser.clone();
     let dispatch = PollingDispatch {
         request_id: request.request_id.clone(),
         sink,
         config: hot,
         runtime,
         jobs,
-        persistent_shells,
         project_registry_dir,
-        lsp,
-        browser,
         request,
     };
     if !once {

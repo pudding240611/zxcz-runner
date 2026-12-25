@@ -174,9 +174,9 @@ implementation, review or multi-step work. Use one for an explicit durable
 plan/handoff request or established exact Goal. The optional `preferred` setting
 expresses a preference when useful; user intent still wins, and it neither proves
 unattended Host continuation nor authorizes Agent/Endpoint setup. The current
-selection and continuation policy is owned by
+selection and continuation policy was historically owned by
 [`model-workflow-policy.md`](../agent/model-workflow-policy.md) and
-[`src/model_workflow.rs`](../../src/model_workflow.rs).
+`src/model_workflow.rs` (retired in `zxcz-runner` slimming).
 
 For selected Goal work, request the optional `webcodex.goal_workflow` guidance.
 On exact Workflow Session re-entry, `work_on_project` may return owner-scoped
@@ -328,9 +328,9 @@ coding tools, and no Goal lifecycle is inferred from Session closeout.
 ### Goal Plan progress projection and inactivity detector
 
 The sole current Goal Plan resource is declared by
-[`MCP_GOAL_PLAN_UI_RESOURCE_URI`](../../src/mcp/app_registry/builtin.rs)
+`MCP_GOAL_PLAN_UI_RESOURCE_URI` (`src/mcp/app_registry/builtin.rs`, removed in Phase 1C)
 (`ui://webcodex/goal-plan/v11` at this revision); its current wire version is **3**.
-[Registry tests](../../src/mcp/app_registry/tests.rs) reject retired aliases.
+Registry tests (`src/mcp/app_registry/tests.rs`, removed in Phase 1C) rejected retired aliases.
 Goal Plan deliberately advances its canonical resource URI whenever its shipped View
 or App-tool wire changes: production Hosts may retain a same-URI View across Server
 deploys, so resource identity—not an assumed refresh—is the cache/version fence.

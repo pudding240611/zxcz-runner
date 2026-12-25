@@ -29,7 +29,6 @@ macro_rules! assert_schema_fields {
     }};
 }
 
-mod artifacts;
 mod consistency;
 mod definitions;
 mod discovery;

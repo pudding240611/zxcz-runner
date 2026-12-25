@@ -5,42 +5,20 @@
 //! and Runner capability requirements. Non-runtime route metadata fallbacks remain in `metadata.rs`
 //! while the registry migration proceeds in small steps.
 
-mod agent_tasks;
-mod agent_waits;
-mod artifacts;
-mod browser;
-#[cfg(feature = "workspace-checkpoints")]
-mod checkpoints;
-#[cfg(feature = "experimental-code-mode")]
-mod code_mode;
-mod coding_agents;
-mod communication;
-mod computer;
 mod diagnostics;
 mod discovery;
-mod documents;
-mod docx;
 mod edits;
 mod files;
 mod git;
-mod goals;
 mod hygiene;
 mod jobs;
-mod lsp;
-mod memory;
 mod patches;
-mod plugins;
-mod resource_references;
 mod runner_config;
-mod sessions;
-mod skills;
-mod ssh_resources;
-mod testing;
 
 use super::metadata::{
-    metadata as make_tool_metadata, ToolApprovalPolicy, ToolAuthorityPolicy, ToolEffect,
-    ToolIdempotency, ToolMetadata, ToolPathHint, ToolRisk, ToolSemanticContract, PROJECT_READ,
-    RUNTIME_READ, TOOL_PROVIDER_CONTROL, TOOL_PROVIDER_RUNNER,
+    metadata as make_tool_metadata, ToolApprovalPolicy, ToolEffect, ToolIdempotency, ToolMetadata,
+    ToolPathHint, ToolRisk, ToolSemanticContract, PROJECT_READ, RUNTIME_READ,
+    TOOL_PROVIDER_CONTROL, TOOL_PROVIDER_RUNNER,
 };
 #[cfg(any(test, feature = "root-test-support"))]
 pub use super::tool_catalog::TOOL_MANIFEST_INTENTS;
@@ -500,19 +478,7 @@ impl ToolAuditResultField {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolAuditSemanticResultPolicy {
-    /// Project heterogeneous Computer observation results into the same sparse,
-    /// privacy-preserving metadata retained by the pre-gateway read tools.
-    BrowserObservation,
-    BrowserControl,
-    ComputerObservation,
-    /// Project heterogeneous Computer control results into the sparse lifecycle
-    /// metadata retained by the pre-gateway effect tools.
-    ComputerControl,
-    /// Summarize coding-agent event kinds and body byte counts without retaining
-    /// any event body or provider message content.
-    CodingAgentObservation,
-}
+pub enum ToolAuditSemanticResultPolicy {}
 
 impl ToolAuditPolicy {
     /// Existing audit-safe behavior for tools without a narrower result
@@ -1047,10 +1013,6 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
-    pub(crate) const fn with_individual_host_review(self, rank: u16) -> Self {
-        adaptive_runtime_direct(self, rank, ToolDirectReason::HostReview)
-    }
-
     pub const fn with_discovery_keywords(mut self, keywords: &'static [&'static str]) -> Self {
         let Some(mut spec) = self.model_spec else {
             panic!("discovery keywords require a canonical model spec");
@@ -1318,32 +1280,6 @@ const fn adaptive_runtime_direct(
     }
 }
 
-const fn require_all_scopes(
-    definition: ToolDefinition,
-    scopes: &'static [&'static str],
-) -> ToolDefinition {
-    ToolDefinition {
-        metadata: ToolMetadata {
-            authority: ToolAuthorityPolicy::RequireAll(scopes),
-            ..definition.metadata
-        },
-        ..definition
-    }
-}
-
-const fn require_any_scopes(
-    definition: ToolDefinition,
-    scopes: &'static [&'static str],
-) -> ToolDefinition {
-    ToolDefinition {
-        metadata: ToolMetadata {
-            authority: ToolAuthorityPolicy::RequireAny(scopes),
-            ..definition.metadata
-        },
-        ..definition
-    }
-}
-
 macro_rules! bool_policy_modifier {
     ($function:ident, $field:ident) => {
         const fn $function(definition: ToolDefinition) -> ToolDefinition {
@@ -1357,8 +1293,6 @@ macro_rules! bool_policy_modifier {
         }
     };
 }
-
-bool_policy_modifier!(captures_validation_output, captures_validation_output);
 
 bool_policy_modifier!(change_summary_like, change_summary_like);
 
@@ -1377,16 +1311,6 @@ const fn permission_risk(
     }
 }
 
-bool_policy_modifier!(
-    requires_artifact_upload_path_binding,
-    requires_artifact_upload_path_binding
-);
-
-bool_policy_modifier!(
-    requires_explicit_business_session,
-    requires_explicit_business_session
-);
-
 use ToolPathHint::None as NoPath;
 use ToolRisk::Read;
 use ToolVisibility::ModelVisible;
@@ -1399,40 +1323,18 @@ pub fn tool_definitions() -> impl Iterator<Item = &'static ToolDefinition> {
 
 const TOOL_DEFINITION_GROUPS: &[&[ToolDefinition]] = &[
     TOOL_DEFINITION_HEAD,
-    sessions::DEFINITIONS,
-    documents::DEFINITIONS,
-    communication::DEFINITIONS,
-    goals::DEFINITIONS,
-    agent_tasks::DEFINITIONS,
-    agent_waits::DEFINITIONS,
-    memory::DEFINITIONS,
-    skills::DEFINITIONS,
     hygiene::DEFINITIONS,
-    #[cfg(feature = "workspace-checkpoints")]
-    checkpoints::DEFINITIONS,
-    coding_agents::DEFINITIONS,
-    #[cfg(feature = "experimental-code-mode")]
-    code_mode::DEFINITIONS,
-    browser::DEFINITIONS,
-    computer::DEFINITIONS,
     diagnostics::DEFINITIONS,
     discovery::DEFINITIONS,
-    resource_references::DEFINITIONS,
     runner_config::DEFINITIONS,
-    ssh_resources::DEFINITIONS,
-    plugins::DEFINITIONS,
     jobs::EXECUTION_DEFINITIONS,
     files::SEARCH_DEFINITIONS,
     git::SUMMARY_DEFINITIONS,
     jobs::LISTING_DEFINITIONS,
     files::READ_DEFINITIONS,
-    lsp::DEFINITIONS,
     git::DETAIL_DEFINITIONS,
-    testing::DEFINITIONS,
     patches::DEFINITIONS,
     hygiene::CLEANUP_DEFINITIONS,
-    artifacts::DEFINITIONS,
-    docx::DEFINITIONS,
     edits::DEFINITIONS,
 ];
 

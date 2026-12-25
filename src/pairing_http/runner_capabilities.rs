@@ -22,9 +22,7 @@ pub(crate) async fn runner_capability_authorization(
     if !auth.has_scope(crate::auth::SCOPE_RUNTIME_READ)
         || !matches!(
             auth.kind,
-            crate::auth::AuthKind::Bootstrap
-                | crate::auth::AuthKind::ApiToken
-                | crate::auth::AuthKind::OAuth2Token
+            crate::auth::AuthKind::Bootstrap | crate::auth::AuthKind::ApiToken
         )
     {
         grant_error(res, StatusCode::FORBIDDEN);
@@ -69,9 +67,7 @@ pub(crate) async fn grant_runner_capabilities(
     if !auth.is_admin_caller()
         || !matches!(
             auth.kind,
-            crate::auth::AuthKind::Bootstrap
-                | crate::auth::AuthKind::ApiToken
-                | crate::auth::AuthKind::OAuth2Token
+            crate::auth::AuthKind::Bootstrap | crate::auth::AuthKind::ApiToken
         )
     {
         grant_error(res, StatusCode::FORBIDDEN);

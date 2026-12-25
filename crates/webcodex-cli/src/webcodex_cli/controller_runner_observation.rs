@@ -9,7 +9,6 @@ struct Target {
     process_generation: uuid::Uuid,
     server: String,
     view: RunnerConfigView,
-    wsl2_generation: Option<String>,
 }
 
 struct Sample {
@@ -39,18 +38,12 @@ impl RunnerMonitor {
         self.last_logged = None;
     }
 
-    pub(super) fn start(
-        &mut self,
-        server: String,
-        view: RunnerConfigView,
-        wsl2_generation: Option<String>,
-    ) {
+    pub(super) fn start(&mut self, server: String, view: RunnerConfigView) {
         self.reset();
         self.target = Some(Target {
             process_generation: uuid::Uuid::new_v4(),
             server,
             view,
-            wsl2_generation,
         });
         self.next_poll = Some(Instant::now());
     }
@@ -122,8 +115,7 @@ async fn observe(config: ControllerConfig, target: Target) -> Sample {
         let token = projects::read_user_token(&config, &target.view, None)
             .map_err(|error| credential_error(&error))?;
         let options = webcodex_admin::ServerHttpOptions {
-            no_system_proxy: config.server.mode == ServerMode::Wsl2Nat
-                || super::super::project::server_url_is_loopback(&target.server),
+            no_system_proxy: super::super::project::server_url_is_loopback(&target.server),
             ..Default::default()
         };
         runner_query::query(&target.server, &target.view.client_id, &token, &options)
@@ -144,11 +136,8 @@ impl ControllerRuntime {
         let Some(target) = self.runner_monitor.target.clone() else {
             return;
         };
-        let binding_matches = runner_view(&self.config.runner.config).ok().as_ref()
-            == Some(&target.view)
-            && (self.config.server.mode != ServerMode::Wsl2Nat
-                || (self.wsl2_startup.snapshot.generation == target.wsl2_generation
-                    && self.wsl2_startup.snapshot.effective_url.as_ref() == Some(&target.server)));
+        let binding_matches =
+            runner_view(&self.config.runner.config).ok().as_ref() == Some(&target.view);
         if !binding_matches {
             if let Some(task) = self.runner_monitor.task.take() {
                 task.abort();

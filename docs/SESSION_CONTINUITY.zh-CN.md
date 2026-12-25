@@ -14,7 +14,7 @@ WebCodex 将项目工作保存在本地，不依赖承载对话的 ChatGPT 账�
 
 已经使用持久 Goal 的任务，在重要节点调用 `checkpoint_goal`。证据改变未完成里程碑时，调用 `revise_goal_plan`，提供准确的当前 revision、新的幂等键、有界原因和完整的有序替换计划。已完成步骤的 id 和标题必须保留，保留步骤的状态不变，新 id 从 pending 开始。删除当前步骤后不再有当前步骤；后续通过 checkpoint 显式选择。完成条件不变。准确重放不产生修改，改变内容复用键会冲突，终态 Goal 不可修改。revision 过期后先调用 `get_goal` 重读并重新考虑替换。其 `plan_history` 在 64 KiB 预算内返回最多八个先前快照，并明确给出累计 `total_count`、`returned_count` 和 `truncated`；Session 交接恢复当前计划。让 Goal 与准确的 Session 保持显式关联。执行和验证工具在显式提供授权 recorder 时记录各自的证据；消息中的“测试通过”仍只是报告。
 
-WebCodex 接收工具参数和结果，不会获得宿主对话中的每句话。未保存的讨论和模型内部推理无法恢复。不要将凭据写入消息。Workflow Session 身份、事件和消息保存在 SQLite 中，不按数量或空闲时间自动过期；读取和内存展开有界，并明确标注覆盖不完整。保存的工具证据和显式记录的消息并非完整的宿主对话记录。参见 [Session 存储与驻留](implementation/session-active-residency.md)。
+WebCodex 接收工具参数和结果，不会获得宿主对话中的每句话。未保存的讨论和模型内部推理无法恢复。不要将凭据写入消息。Workflow Session 身份、事件和消息保存在 SQLite 中，不按数量或空闲时间自动过期；读取和内存展开有界，并明确标注覆盖不完整。保存的工具证据和显式记录的消息并非完整的宿主对话记录。
 
 ## 在新对话中接续
 
@@ -37,7 +37,7 @@ WebCodex 接收工具参数和结果，不会获得宿主对话中的每句话�
 
 ## 委派给配置好的 API 模型
 
-运营者安装[模型 API ACP 适配器](../integrations/model_gateway/README.md)，为每个固定 API、模型和凭据受众配置一个 Runner provider。需要 Python 3.10+。可以配置多个 OpenAI Responses 或 OpenAI 兼容 chat completions 后端。Token 保存在 Runner 显式映射的环境中；模型无法发现 provider 配置和凭据。
+运营者安装模型 API ACP 适配器，为每个固定 API、模型和凭据受众配置一个 Runner provider。需要 Python 3.10+。可以配置多个 OpenAI Responses 或 OpenAI 兼容 chat completions 后端。Token 保存在 Runner 显式映射的环境中；模型无法发现 provider 配置和凭据。
 
 MCP 客户端需要已有的 `coding_agent:run` 和 `project:write` 授权才能启动 Run；读取已保存的上下文还需要 `runtime:read` 及来源 Session 的 Project、所有者权限。升级不会扩大现有 OAuth 客户端权限；运营者应先通过正常授权、同意流程为目标客户端配置权限。
 

@@ -1,7 +1,6 @@
 # Issue #994 stage three: the authorized Server Diagnose entry and its CLI consumer
 
-Status: **implemented Server/CLI contract**. The earlier Runner-only phases remain
-in the [historical diagnostics report](../contribution-reports/issue-994-acp-provider-diagnostics-design.md).
+Status: **implemented Server/CLI contract**.
 This entry does not establish native Desktop or complete Issue #994 acceptance.
 
 Follow-up to the merged Runner-side primitive (#1129). That PR shipped the
@@ -92,13 +91,13 @@ reach the output.
 
 ## Source and regression evidence
 
-- [Canonical definition](../../crates/webcodex-tool-contracts/src/tool_definition/coding_agents.rs)
+- Canonical definition (`crates/webcodex-tool-contracts/src/tool_definition/coding_agents.rs`, removed in Phase 3)
   owns observation metadata and the explicit additional live-probe authority.
-- [Runtime](../../src/tool_runtime/coding_agent.rs) owns ordered admission,
+- Runtime (`src/tool_runtime/coding_agent.rs`, removed in Phase 3) owns ordered admission,
   exact-generation dispatch and bounded response verification.
 - [CLI consumer](../../crates/webcodex-cli/src/webcodex_cli/ops.rs) renders the same
   authorized tool result through `ops diagnose-provider`.
-- [Runtime tests](../../src/tool_runtime/tests/coding_agent_diagnose.rs) cover scope
+- Runtime tests (`src/tool_runtime/tests/coding_agent_diagnose.rs`, removed in Phase 3) cover scope
   denial before resolution, per-Project live-probe permission, full dispatch,
   stale provider identity, bounded disclosure and lost responses that may have
   launched a probe. The focused filter is `coding_agent_diagnose`; it is a

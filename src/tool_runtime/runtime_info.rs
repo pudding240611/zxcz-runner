@@ -156,7 +156,6 @@ impl RunnerInventoryPage {
 /// see that the public URL has not been configured.
 #[derive(Debug, Clone)]
 pub struct RuntimeInfo {
-    pub(crate) tunnels: crate::server_tunnels::TunnelStatus,
     pub auth_enabled: bool,
     /// Raw base flag (`WEBCODEX_SHARED_KEY_ENABLED`) captured at Runtime
     /// construction, before the remote-boundary policy is applied.
@@ -206,14 +205,12 @@ impl RuntimeInfo {
             .filter(|s| !s.is_empty());
         Self {
             auth_enabled,
-            tunnels: Default::default(),
             shared_key_configured: crate::auth::shared_key_enabled(),
             shared_key_enabled: crate::auth::direct_shared_key_enabled_with_quic(config, quic_cfg),
             shared_key_remote_enabled: crate::auth::shared_key_remote_enabled(),
             configured_public_url,
-            oauth2_enabled: config.oauth2.enabled,
-            oauth2_shared_key_bridge_enabled: config.oauth2.enabled
-                && config.oauth2.shared_key_bridge_enabled,
+            oauth2_enabled: false,
+            oauth2_shared_key_bridge_enabled: false,
             quic: Some(std::sync::Arc::new(std::sync::Mutex::new(
                 quic_cfg.runtime_status(),
             ))),
@@ -434,6 +431,7 @@ impl ToolRuntime {
     /// tokens, api keys, full env, complete project path lists, or
     /// stdout/stderr. Returns a structured JSON object with service metadata,
     /// Runner-registered Project status, Runner summaries, and Job counts.
+    #[cfg(test)]
     pub(crate) fn runtime_status<'a>(
         &'a self,
         auth: Option<&'a AuthContext>,
@@ -621,11 +619,6 @@ impl ToolRuntime {
             "authority".to_string(),
             permissions::authority_profile_payload(),
         );
-        output.insert("session_store".to_string(), json!(self.sessions.status()));
-        let tunnels = self.runtime_info.tunnels.snapshot();
-        if !tunnels.is_empty() {
-            output.insert("tunnels".into(), json!(tunnels));
-        }
         if let Some(quic) = quic {
             output.insert("quic".to_string(), quic);
         }
@@ -650,21 +643,11 @@ impl ToolRuntime {
         // Only explicitly requested full diagnostics pay for OS/file observation.
         // The bootstrap runtime_status path and all sparse/error paths stay cheap.
         if result.success && !sparse {
-            let sessions = self.sessions.clone();
-            let observed = tokio::task::spawn_blocking(move || {
-                (
-                    resources::observe(),
-                    serde_json::to_value(sessions.persistence_observation()),
-                )
-            })
-            .await;
+            let observed = tokio::task::spawn_blocking(resources::observe).await;
             if let Some(output) = result.output.as_object_mut() {
                 match observed {
-                    Ok((resources, persistence)) => {
+                    Ok(resources) => {
                         output.insert("resources".into(), resources);
-                        if let Ok(persistence) = persistence {
-                            output.insert("session_persistence".into(), persistence);
-                        }
                     }
                     Err(_) => {
                         output.insert(
@@ -1290,7 +1273,7 @@ pub(super) fn connection_layers(
     };
 
     // -- last_successful_tool_call: scoped meaningful activity ----------------
-    let principal = super::session_context::runtime_observation_principal(auth).ok();
+    let principal = super::runtime_observation_principal(auth).ok();
     let observation = principal
         .as_ref()
         .and_then(|(kind, id)| observations.latest_tool_call_for_principal(kind, id))
@@ -1340,17 +1323,6 @@ pub(super) fn connection_layers(
 /// Mixed-version diagnostics: a connected runner is not automatically
 /// capability-compatible. Reports facts about which side to upgrade without
 /// exposing paths or environment.
-impl ToolRuntime {
-    /// Reuse build/protocol truth without dispatching full runtime diagnostics
-    /// or materializing Project/Job histories for the Console navigation bar.
-    pub(crate) fn console_runner_alignment(
-        &self,
-        clients: &[RunnerView],
-    ) -> super::runtime_compatibility::FleetCompatibilityFacts {
-        super::runtime_compatibility::current_compatibility_facts(clients)
-    }
-}
-
 pub(super) fn version_compatibility(clients: &[RunnerView]) -> Value {
     let build = crate::build_info::runtime_build_info();
     version_compatibility_against(
@@ -1740,7 +1712,6 @@ impl Default for RuntimeInfo {
     fn default() -> Self {
         Self {
             auth_enabled: false,
-            tunnels: Default::default(),
             shared_key_configured: false,
             shared_key_enabled: false,
             shared_key_remote_enabled: false,

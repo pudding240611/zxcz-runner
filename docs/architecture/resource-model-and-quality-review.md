@@ -15,7 +15,7 @@
 | 工具发现 | canonical `ToolDefinition` 元数据经 scope/capability/surface 过滤，再做确定性词法排名。 | broad/query 只给小目录，exact manifest 才物化所选 input schema；发现不注册 Host callable，也不执行业务读取。 |
 | Skill | Project repository 活文件与 Runner configured / managed 来源；目录包含名称、来源、trust、definition/package revision。 | `load_skill` 精确大小写折叠名称、拒绝歧义，再读 definition；已知 id 的 resource read 重新解析来源并使用 revision fences。managed package 不可变，active pointer 和管理 state revision 是不同事实。 |
 | Native Plugin | Runner 拥有可信本地进程与冻结 tool catalog；Server 拥有 action-aware governance 和 opaque binding。 | 选择目录不含完整 schema/binding；`describe` 固定精确 Runner/provider instance、tool/schema 与可选 Project，`call` 重验授权及目标。reload 或 replacement 不能让旧 binding 改指新实例。 |
-| 可选 Project Knowledge Plugin | [`plugins/project-knowledge`](../../plugins/project-knowledge/README.md) 的派生 SQLite FTS5 索引；BM25 对标识符词项和 CJK 二元组排名。 | 必须单独配置 provider 并显式 index/refresh；读取检查 Git-tracked eligibility、当前 hash 和覆盖范围，排除变化/删除来源。它不读写 Project Memory，不自动继承到其他 Project。 |
+| 可选 Project Knowledge Plugin | `plugins/project-knowledge`（Phase 3 已移除）的派生 SQLite FTS5 索引；BM25 对标识符词项和 CJK 二元组排名。 | 必须单独配置 provider 并显式 index/refresh；读取检查 Git-tracked eligibility、当前 hash 和覆盖范围，排除变化/删除来源。它不读写 Project Memory，不自动继承到其他 Project。 |
 
 这些现有实现不构成完整向量 RAG 系统：Memory 是有界显式笔记，工具发现检索的是
 工具元数据，Project Knowledge Plugin 是可选词法源文件索引；上述路径没有 embedding
@@ -36,21 +36,20 @@ revision 并原子更新 generation。Project id 被复用于其他 root 时派�
 不会自动迁移原有 Memory。managed-worktree lineage 同样只是描述关系，
 `read_through=false`，不能当 Memory/Skill/Plugin 的版本或继承授权。
 
-源码入口：[Memory runtime](../../src/tool_runtime/memory.rs)、
-[Memory store](../../crates/webcodex-store/src/memory.rs)、
-[Memory scopes](../../crates/webcodex-tool-contracts/src/tool_definition/memory.rs)、
-[Skill resolver/load/execution](../../src/tool_runtime/skills.rs)、
-[Runner Skill boundary](../../crates/webcodex-runner/src/webcodex_runner/runner_skills.rs)、
-[Plugin gateway](../../src/plugin_gateway.rs)、
+源码入口：Memory runtime（`src/tool_runtime/memory.rs`，已移除）、
+Memory store（`crates/webcodex-store/src/memory.rs`，已移除）、
+Memory scopes（`crates/webcodex-tool-contracts/src/tool_definition/memory.rs`，已移除）、
+Skill resolver/load/execution（`src/tool_runtime/skills.rs`，已移除）、
+Runner Skill boundary（`crates/webcodex-runner/src/webcodex_runner/runner_skills.rs`，已移除）、
+Plugin gateway（`src/plugin_gateway.rs`，Phase 3 已移除）、
 [tool ranker](../../src/tool_runtime/surface/discovery.rs)、
-[Knowledge search](../../plugins/project-knowledge/knowledge.py)。
-回归入口：[Memory scope/CAS tests](../../src/tool_runtime/tests/memory.rs)、
-[Memory ABA tests](../../crates/webcodex-store/src/memory_tests.rs)、
-[Skill tests](../../src/tool_runtime/tests/skills.rs)、
-[Plugin replacement tests](../../src/mcp_tests/plugin_tools.rs)、
-[Knowledge stale-source tests](../../plugins/project-knowledge/test_knowledge.py)。
-具体调用合同仍以 [MCP](../MCP.md#adaptive-runtime-extensions)、
-[Plugins](../PLUGINS.md) 和精确 tool manifest 为准；下文继续保留原评审证据。
+Knowledge search（`plugins/project-knowledge/knowledge.py`，Phase 3 已移除）。
+回归入口：Memory scope/CAS tests（`src/tool_runtime/tests/memory.rs`，已移除）、
+Memory ABA tests（`crates/webcodex-store/src/memory_tests.rs`，已移除）、
+Skill tests（`src/tool_runtime/tests/skills.rs`，已移除）、
+Plugin replacement tests（`src/mcp_tests/plugin_tools.rs`，Phase 3 已移除）、
+Knowledge stale-source tests（`plugins/project-knowledge/test_knowledge.py`，Phase 3 已移除）。
+具体调用合同仍以 [MCP](../MCP.md#adaptive-runtime-extensions) 和精确 tool manifest 为准；下文继续保留原评审证据。
 
 ## 1. 总体判断与范围
 
@@ -69,10 +68,10 @@ WebCodex 不缺架构：Server/Runner 分离、分层 workspace、统一 ToolDef
 | 17 个 workspace package 的依赖策略 | [workspace-boundaries.toml](../../workspace-boundaries.toml)、[检查器](../../scripts/workspace_boundary_check.py)，本轮实际检查通过 | 分层已有机器约束，不需要再发明一套目录约定替代它 |
 | 统一工具定义 | [ToolDefinition](../../crates/webcodex-tool-contracts/src/tool_definition.rs)，698–712 | 审计、策略、模型暴露、Session evidence 已有合理归属，应沿此继续收敛 |
 | 线协议与内部语义分离 | [RunnerOperation](../../crates/webcodex-core/src/runner_operation.rs)，1–6、30–44 | 在边界解码旧 DTO，内部携带类型化操作；比重写全部 wire protocol 更稳健 |
-| 描述与执行权限分离 | [PluginBinding/PluginOperation](../../src/plugin_gateway.rs)，27–34、135–187 | describe 不是执行授权，metadata hint 不是权限；必须保留 |
-| Memory 事务与条件更新 | [set_project_memory_attributed](../../crates/webcodex-store/src/memory.rs)，962–1054 | 内容相同的幂等重试、CAS、实例/代际身份不能简化为一个内容哈希 |
+| 描述与执行权限分离 | `PluginBinding/PluginOperation`（`src/plugin_gateway.rs`，Phase 3 已移除），27–34、135–187 | describe 不是执行授权，metadata hint 不是权限；必须保留 |
+| Memory 事务与条件更新 | `set_project_memory_attributed`（`crates/webcodex-store/src/memory.rs`，已移除），962–1054 | 内容相同的幂等重试、CAS、实例/代际身份不能简化为一个内容哈希 |
 | 语义不同的任务对象独立 | [Durable Agent 设计](durable-agent-runtime.md)、[Session 模型](../agent/session-model.md) | AgentTask、Workflow Session、Job、ClientWindow 不是四种同名 Task |
-| 有界观察而非完整转储 | [context_projection](../../src/tool_runtime/context_projection.rs)、[startup_brief](../../src/tool_runtime/startup_brief.rs) | 模型上下文是受预算约束的投影，不能当完整数据库或权限凭证 |
+| 有界观察而非完整转储 | `context_projection`（`src/tool_runtime/context_projection.rs`，已移除）、`startup_brief`（`src/tool_runtime/startup_brief.rs`，已移除） | 模型上下文是受预算约束的投影，不能当完整数据库或权限凭证 |
 
 建议继续采用模块化单体与明确 Runner 执行边界。当前没有测量证据支持为了代码量而拆微服务；那会把本地调用复杂度换成部署、网络失败、分布式事务和版本协调复杂度。
 
@@ -105,7 +104,7 @@ Runner 因此从面向用户的资源 scope 降为 **placement / provider host**
 | Native Plugin | scope=`user`、placement=`runner` 的 executable provider；当前 Project applicability 由 provider cwd 与 exact Project root 匹配产生 | plugin_tool list / describe / call；binding 固定 exact Runner/provider instance 与 schema | 进程实例、冻结 catalog、check/reload、结果不确定性；现有 execution authority 不由资源目录替代 |
 | User-private ACL / sharing namespace | 当前无真实产品需求，近期不实现 | 不新增 `wc_userns_*`、resource ACL、share grant 或跨用户枚举 | 若未来出现真实多用户/SaaS需求，再以独立产品问题重新设计 |
 
-证据：[Memory scope](../../src/tool_runtime/memory.rs)，38–56；[Skill descriptor/locator](../../src/tool_runtime/skills.rs)，61–94、562–638；[Skill store](../../crates/webcodex-core/src/skill_store.rs)，35–103；[Plugin project catalog](../../crates/webcodex-runner/src/webcodex_runner/plugin.rs)，392–490。
+证据：Memory scope（`src/tool_runtime/memory.rs`，已移除），38–56；Skill descriptor/locator（`src/tool_runtime/skills.rs`，已移除），61–94、562–638；Skill store（`crates/webcodex-core/src/skill_store.rs`，已移除），35–103；Plugin project catalog（`crates/webcodex-runner/src/webcodex_runner/plugin.rs`，Phase 3 已移除），392–490。
 
 ### 3.3 推荐的共同边界是只读目录，不是万能 ResourceManager
 
@@ -126,7 +125,7 @@ Memory provider    Skill providers    Plugin provider
 
 共同描述层可以负责：身份与来源说明、可见性原因、描述长度与预算、空/不可用/不完整状态、分页、稳定顺序、下一步入口。它不能负责启动 Plugin、修改 Memory、自动执行 Skill、生成执行授权，或为所有领域定义相同的 revision。
 
-现有 [ContextMaterialSpec](../../src/tool_runtime/context_projection.rs)，19–80，已经是一个合适的起点：材料 key、project required、scope policy、surface。不要在旁边另建一套功能重叠的总注册表。先让现有启动目录和 context sidecar 共用小型投影原语；在确有第三个消费者时再决定是否提炼 provider 接口。
+现有 `ContextMaterialSpec`（`src/tool_runtime/context_projection.rs`，已移除），19–80，已经是一个合适的起点：材料 key、project required、scope policy、surface。不要在旁边另建一套功能重叠的总注册表。先让现有启动目录和 context sidecar 共用小型投影原语；在确有第三个消费者时再决定是否提炼 provider 接口。
 
 ### 3.4 三阶段模型
 
@@ -150,9 +149,9 @@ Memory provider    Skill providers    Plugin provider
 
 ### B. Skill 目录观察与精确读取（P1 风险已进入 observer/resolver split）
 
-#420 建立 baseline 时，`discover_project_skills` 会逐个读取包定义，`discover_skills` 依次观察 Project、configured、managed 来源，而 `read_skill_file` 也先重建完整目录再按 id 定位。Stage 2 后续实现已把 known-id read 从这个完整 catalog observer 中分离；`list_skills`、startup/context catalog 仍保留完整 `discover_skills` 语义。证据：[skills.rs](../../src/tool_runtime/skills.rs)、[configured_skills.rs](../../crates/webcodex-runner/src/webcodex_runner/configured_skills.rs)。
+#420 建立 baseline 时，`discover_project_skills` 会逐个读取包定义，`discover_skills` 依次观察 Project、configured、managed 来源，而 `read_skill_file` 也先重建完整目录再按 id 定位。Stage 2 后续实现已把 known-id read 从这个完整 catalog observer 中分离；`list_skills`、startup/context catalog 仍保留完整 `discover_skills` 语义。证据：`src/tool_runtime/skills.rs`（已移除）、`crates/webcodex-runner/src/webcodex_runner/configured_skills.rs`（已移除）。
 
-注意：启动层的 Skill 和 Plugin 已经并行等待，见 [coding_task.rs](../../src/tool_runtime/coding_task.rs)，1232–1269；不能把它描述为整个启动串行。
+注意：启动层的 Skill 和 Plugin 已经并行等待，见 `src/tool_runtime/coding_task.rs`（已移除），1232–1269；不能把它描述为整个启动串行。
 
 可行顺序：先按来源记录扫描次数、条目数、耗时、字节量和不可用原因；再分离目录观察与已知引用解析；最后才考虑有界并发或缓存。缓存键至少绑定 Project authority、Runner 实例、source/配置版本及适用 revision。缓存 descriptor 不是缓存授权，已移除资源不能被缓存复活；不通过猜 opaque id 格式路由。
 
@@ -231,7 +230,7 @@ Stage 4A1 因此保留为 **managed-worktree source lineage foundation**：它�
 
 ### F. 表达规则和投影预算有小规模重复（P2，本轮验证一部分）
 
-基线 `StartupSkillsCatalog` 和 `StartupPluginsCatalog` 重复了相同的状态、revision、count、truncated、entries、hint 外壳，以及逐条试装入 JSON 字节预算的算法；只有条目类型、上游完整性和文案不同。[startup_brief.rs](../../src/tool_runtime/startup_brief.rs)，139–293。
+基线 `StartupSkillsCatalog` 和 `StartupPluginsCatalog` 重复了相同的状态、revision、count、truncated、entries、hint 外壳，以及逐条试装入 JSON 字节预算的算法；只有条目类型、上游完整性和文案不同（`src/tool_runtime/startup_brief.rs`，已移除，139–293）。
 
 适合提炼的是启动专用的泛型目录投影，不是引入所有资源共用的存储、动态 provider trait 或统一执行方法。这是一个有两个真实消费者、可用差分测试约束的抽象。
 
@@ -265,7 +264,7 @@ Plugin 已有 `NotStarted / OutcomeUnknown / Completed`，见 [plugin.rs](../../
 
 ### 5.4 将模型上下文视为按需查询的投影
 
-当前 context sidecar 的 contract 明确它只在主 effect/observation 之后投影，且不追溯授权或治理当前 effect；该静态语义保留在 `context_request` / `context_projection` 描述中，不再作为每次结果重复字段。见 [context_projection.rs](../../src/tool_runtime/context_projection.rs)。
+当前 context sidecar 的 contract 明确它只在主 effect/observation 之后投影，且不追溯授权或治理当前 effect；该静态语义保留在 `context_request` / `context_projection` 描述中，不再作为每次结果重复字段（历史路径 `src/tool_runtime/context_projection.rs`，已移除）。
 
 可逐步增加按需刷新与来源版本说明，避免每次重复大段目录；但要保留请求级 ACK 对模型上下文保留状态的意义，不能用 session id、窗口身份或服务器缓存命中替代。summary、read body、execute schema 应分别预算。
 

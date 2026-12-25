@@ -1,72 +1,34 @@
 pub(crate) mod artifacts;
-pub(crate) mod browser;
-#[cfg(feature = "workspace-checkpoints")]
-pub(crate) mod checkpoints;
-pub(crate) mod coding_agent;
-pub(crate) mod computer;
-pub(crate) mod computer_session;
 pub(crate) mod config;
-pub(crate) mod configured_skills;
-pub(crate) mod detached_job;
 pub(crate) mod dispatch;
 pub(crate) mod execution_io;
-#[cfg(windows)]
-pub(crate) mod exit_diagnostics;
 pub(crate) mod external_tools;
 pub(crate) mod file_access;
 pub(crate) mod file_dispatch;
 pub(crate) mod files;
 pub(crate) mod job_manager;
-pub(crate) mod lsp;
-pub(crate) mod managed_ssh;
-pub(crate) mod mcp_gateway;
 pub(crate) mod output;
 pub(crate) mod output_text;
 pub(crate) mod patches;
-pub(crate) mod persistent_shell;
-pub(crate) mod plugin;
-pub(crate) mod project_build;
-#[cfg(test)]
-mod project_build_tests;
-pub(crate) mod project_format;
-#[cfg(test)]
-mod project_format_tests;
 pub(crate) mod projects;
 pub(crate) mod runner_instructions;
-pub(crate) mod runner_skills;
-// Remote persistent shells always run POSIX sh/bash on the SSH target. Their
-// local child ownership is platform-specific: Unix uses a private process group,
-// while Windows owns ssh.exe through ManagedChild's Job Object.
-#[cfg(any(unix, windows))]
-pub(crate) mod remote_shell;
 pub(crate) mod shell;
 pub(crate) mod shutdown;
-pub(crate) mod skill_store;
-pub(crate) mod ssh;
 mod string_match;
 pub(crate) mod transport;
 pub(crate) mod util {
-    #[cfg(not(windows))]
-    pub(crate) use webcodex_process::is_executable_file;
-    pub(crate) use webcodex_process::{
-        find_executable_in_path, resolve_program_in_path, ResolvedProgram,
-    };
+    pub(crate) use webcodex_process::{resolve_program_in_path, ResolvedProgram};
 }
-pub(crate) mod validation;
 
 #[cfg(test)]
 pub(crate) use artifacts::is_artifact_request_kind;
-pub(crate) use browser::handle_browser_operation;
-pub(crate) use computer::handle_computer_operation;
 #[cfg(test)]
 pub(crate) use config::{
     default_quic_alpn, default_quic_connect_timeout_secs, default_quic_keepalive_interval_secs,
-    default_websocket_connect_timeout_secs, QuicClientConfig, ShellProfileConfig,
+    default_websocket_connect_timeout_secs, QuicClientConfig, ShellConfig, ShellProfileConfig,
     CLIENT_PROFILE_ERROR, DEFAULT_MAX_CONCURRENT_JOBS,
 };
 pub(crate) use config::{HotRunnerConfig, ReloadableRunnerConfig, RunnerPolicy};
-#[cfg(test)]
-pub(crate) use config::{ShellConfig, SshConfig};
 #[cfg(test)]
 pub(super) use dispatch::dispatch_request;
 #[cfg(test)]
@@ -75,11 +37,9 @@ pub(crate) use files::is_basic_file_request_kind;
 pub(crate) use files::resolve_requested_path;
 #[cfg(test)]
 pub(crate) use files::sha256_hex_bytes;
-pub(crate) use lsp::LspSupervisor;
-pub(crate) use output::{err_cmd, ok_cmd, CommandResult, ShellCommandResult};
+pub(crate) use output::{CommandResult, ShellCommandResult};
 #[cfg(test)]
 pub(crate) use patches::is_structured_edit_request_kind;
-pub(crate) use persistent_shell::PersistentShellManager;
 #[cfg(test)]
 pub(crate) use projects::{
     handle_prepare_managed_worktree, handle_project_lifecycle_op, handle_project_op,
@@ -95,11 +55,9 @@ pub(crate) use projects::{
     parse_runner_project_toml, runner_project_summary, validate_project_path_policy,
 };
 pub(crate) use runner_instructions::handle_runner_instruction_request;
-pub(crate) use runner_skills::handle_runner_skill_request;
 pub(crate) use shell::explicit_shell_available;
 #[cfg(test)]
 pub(crate) use shell::{cwd_allowed, run_shell, PreparedShellProfileCache};
-pub(crate) use ssh::run_ssh_shell_with_execution_state;
 pub(crate) use string_match::contains_any;
 #[cfg(all(test, unix))]
 pub(crate) use transport::install_reload_listener;
@@ -118,7 +76,5 @@ pub(crate) use config::{
 };
 #[cfg(test)]
 pub(crate) use projects::RunnerProjectCache;
-#[cfg(test)]
-pub(crate) use ssh::SshConnectionPool;
 #[cfg(test)]
 pub(crate) use transport::HttpSendConfig;

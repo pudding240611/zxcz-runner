@@ -2,11 +2,11 @@ use serde::Serialize;
 use webcodex_core::runtime_contract::{
     MAX_JOB_OBSERVATION_WAIT_SECS, STRUCTURED_EXECUTION_SYNC_WAIT_MAX_SECS,
 };
+#[cfg(test)]
 use webcodex_tool_contracts::tool_inputs::CodingGuidanceProfile;
 
 pub(crate) const HOST_RETURN_GUARD_SECS: u64 = 5;
 const DIRECT_DEFAULT_HOST_BUDGET_SECS: u64 = 60;
-const HOST_CODE_MODE_DEFAULT_HOST_BUDGET_SECS: u64 = 55;
 
 /// Optional deployment-owned latency caps. They never change Job execution
 /// lifetimes or the protocol limits for structured and observation requests.
@@ -52,21 +52,18 @@ impl McpHostTimingOverrides {
 pub(crate) enum McpHostProfile {
     #[default]
     Direct,
-    HostCodeMode,
 }
 
 impl McpHostProfile {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Direct => "direct",
-            Self::HostCodeMode => "host_code_mode",
         }
     }
 
     const fn default_host_budget_secs(self) -> u64 {
         match self {
             Self::Direct => DIRECT_DEFAULT_HOST_BUDGET_SECS,
-            Self::HostCodeMode => HOST_CODE_MODE_DEFAULT_HOST_BUDGET_SECS,
         }
     }
 }
@@ -93,7 +90,6 @@ impl McpHostConfig {
             .map(|value| value.trim().to_ascii_lowercase())
             .and_then(|value| match value.as_str() {
                 "direct" => Some(McpHostProfile::Direct),
-                "host_code_mode" => Some(McpHostProfile::HostCodeMode),
                 _ => None,
             })
             .unwrap_or_default();
@@ -120,10 +116,6 @@ impl McpHostConfig {
                 60.min(safe_wait_secs),
                 MAX_JOB_OBSERVATION_WAIT_SECS.min(safe_wait_secs),
             ),
-            McpHostProfile::HostCodeMode => {
-                let slice_secs = 5.min(safe_wait_secs);
-                (slice_secs, slice_secs)
-            }
         };
 
         McpHostRuntimePolicy {
@@ -196,6 +188,7 @@ impl McpHostRuntimePolicy {
 
     /// One SSOT for model guidance defaults. Explicit request selection always
     /// wins; only MCP omission inherits the configured Host capability profile.
+    #[cfg(test)]
     pub(crate) const fn effective_guidance_profile(
         self,
         requested: Option<CodingGuidanceProfile>,
@@ -209,7 +202,6 @@ impl McpHostRuntimePolicy {
         }
         match self.profile {
             McpHostProfile::Direct => CodingGuidanceProfile::Direct,
-            McpHostProfile::HostCodeMode => CodingGuidanceProfile::HostCodeMode,
         }
     }
 }
@@ -236,55 +228,23 @@ mod tests {
                 timing_overrides: McpHostTimingOverrides::default(),
             }
         );
-        assert_eq!(
-            McpHostConfig {
-                profile: McpHostProfile::HostCodeMode,
-                host_budget_secs: None,
-            }
-            .runtime_policy(),
-            McpHostRuntimePolicy {
-                profile: McpHostProfile::HostCodeMode,
-                host_budget_secs: 55,
-                max_sync_wait_secs: 5,
-                continuation_wait_secs: 5,
-                timing_overrides: McpHostTimingOverrides::default(),
-            }
-        );
     }
 
     #[test]
-    fn effective_guidance_profile_uses_explicit_then_mcp_host_then_direct() {
+    fn effective_guidance_profile_uses_explicit_then_direct() {
         let direct = McpHostConfig::default().runtime_policy();
-        let host = McpHostConfig {
-            profile: McpHostProfile::HostCodeMode,
-            host_budget_secs: None,
-        }
-        .runtime_policy();
 
         assert_eq!(
             direct.effective_guidance_profile(None, true),
             CodingGuidanceProfile::Direct
         );
         assert_eq!(
-            host.effective_guidance_profile(None, true),
-            CodingGuidanceProfile::HostCodeMode
-        );
-        assert_eq!(
-            host.effective_guidance_profile(Some(CodingGuidanceProfile::Direct), true),
+            direct.effective_guidance_profile(Some(CodingGuidanceProfile::Direct), true),
             CodingGuidanceProfile::Direct
         );
         assert_eq!(
-            direct.effective_guidance_profile(Some(CodingGuidanceProfile::HostCodeMode), true),
-            CodingGuidanceProfile::HostCodeMode
-        );
-        assert_eq!(
-            host.effective_guidance_profile(None, false),
+            direct.effective_guidance_profile(None, false),
             CodingGuidanceProfile::Direct
-        );
-        #[cfg(feature = "experimental-code-mode")]
-        assert_eq!(
-            direct.effective_guidance_profile(Some(CodingGuidanceProfile::CodeMode), true),
-            CodingGuidanceProfile::CodeMode
         );
     }
 
@@ -298,15 +258,6 @@ mod tests {
             .runtime_policy()
             .continuation_wait_secs,
             15
-        );
-        assert_eq!(
-            McpHostConfig {
-                profile: McpHostProfile::HostCodeMode,
-                host_budget_secs: Some(9),
-            }
-            .runtime_policy()
-            .max_sync_wait_secs,
-            4
         );
         assert_eq!(
             McpHostConfig {
@@ -326,35 +277,6 @@ mod tests {
         env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
         let overrides = McpHostTimingOverrides::from_env().unwrap();
 
-        let host = McpHostConfig {
-            profile: McpHostProfile::HostCodeMode,
-            host_budget_secs: None,
-        }
-        .runtime_policy()
-        .with_timing_overrides(overrides);
-        assert_eq!(
-            (host.max_sync_wait_secs, host.continuation_wait_secs),
-            (8, 12)
-        );
-        assert_eq!(host.host_budget_secs, 55);
-        assert_eq!(host.request_timing_overrides(), overrides);
-        let serde_value = serde_json::to_value(host).unwrap();
-        assert_eq!(serde_value["max_sync_wait_secs"], 8);
-        assert_eq!(serde_value["continuation_wait_secs"], 12);
-        assert!(serde_value.get("timing_overrides").is_none());
-
-        let small = McpHostConfig {
-            profile: McpHostProfile::HostCodeMode,
-            host_budget_secs: Some(9),
-        }
-        .runtime_policy()
-        .with_timing_overrides(overrides);
-        assert_eq!(
-            (small.max_sync_wait_secs, small.continuation_wait_secs),
-            (4, 4)
-        );
-        assert_eq!(small.host_budget_secs, 9);
-
         let direct = McpHostConfig {
             profile: McpHostProfile::Direct,
             host_budget_secs: None,
@@ -366,6 +288,23 @@ mod tests {
             (8, 12)
         );
         assert_eq!(direct.host_budget_secs, 60);
+        assert_eq!(direct.request_timing_overrides(), overrides);
+        let serde_value = serde_json::to_value(direct).unwrap();
+        assert_eq!(serde_value["max_sync_wait_secs"], 8);
+        assert_eq!(serde_value["continuation_wait_secs"], 12);
+        assert!(serde_value.get("timing_overrides").is_none());
+
+        let small = McpHostConfig {
+            profile: McpHostProfile::Direct,
+            host_budget_secs: Some(9),
+        }
+        .runtime_policy()
+        .with_timing_overrides(overrides);
+        assert_eq!(
+            (small.max_sync_wait_secs, small.continuation_wait_secs),
+            (4, 4)
+        );
+        assert_eq!(small.host_budget_secs, 9);
     }
 
     #[test]
@@ -403,12 +342,6 @@ mod tests {
         env.remove("WEBCODEX_MCP_HOST_PROFILE");
         env.remove("WEBCODEX_MCP_HOST_BUDGET_SECS");
         assert_eq!(McpHostConfig::from_env(), McpHostConfig::default());
-
-        env.set("WEBCODEX_MCP_HOST_PROFILE", "host_code_mode");
-        assert_eq!(
-            McpHostConfig::from_env().runtime_policy().host_budget_secs,
-            55
-        );
 
         env.set("WEBCODEX_MCP_HOST_BUDGET_SECS", "37");
         assert_eq!(

@@ -1,29 +1,22 @@
 use super::external_tools::ExternalRoute;
 use super::job_manager::{decode_failure_prestart_lifecycle, JobManager, PendingJobStart};
-use super::lsp::{handle_lsp_operation, LspSupervisor};
-use super::transport::ResultSubmission;
-use super::validation::handle_validation_request;
 use super::{
-    handle_browser_operation, handle_computer_operation, handle_prepare_managed_worktree_operation,
-    handle_probe_project_identity, handle_project_lifecycle_operation, handle_project_operation,
-    handle_resolve_or_register_project_operation, handle_runner_instruction_request,
-    handle_runner_skill_request, run_ssh_shell_with_execution_state, CommandResult,
-    HotRunnerConfig, PersistentShellManager, ReloadableRunnerConfig, RunnerSink,
-    ShellCommandResult, SubmitResultError,
+    handle_prepare_managed_worktree_operation, handle_probe_project_identity,
+    handle_project_lifecycle_operation, handle_project_operation,
+    handle_resolve_or_register_project_operation, handle_runner_instruction_request, CommandResult,
+    HotRunnerConfig, ReloadableRunnerConfig, RunnerSink, ShellCommandResult, SubmitResultError,
 };
 use crate::webcodex_runner::file_dispatch::handle_file_operation_with_artifact_store;
-use crate::webcodex_runner::runner_skills::run_skill_resource;
 use crate::webcodex_runner::shell::ShellExecutionContext;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use webcodex_core::runner_operation::{
-    RunnerFileOperation, RunnerJobOperation, RunnerOperation, RunnerProjectOperation,
-    RunnerProjectOperationKind, RunnerShellOperation,
+    RunnerFileOperation, RunnerJobOperation, RunnerOperation, RunnerProjectOperationKind,
+    RunnerShellOperation,
 };
 use webcodex_core::runner_protocol::{
-    PersistentShellResult, RunnerConfigAction, RunnerConfigOperationRequest,
-    RunnerJobUpdateRequest, RunnerRequest, EXTERNAL_SEARCH_REQUEST_PREFIX,
-    RUNNER_CONFIG_RESPONSE_MAX_BYTES,
+    RunnerConfigAction, RunnerConfigOperationRequest, RunnerJobUpdateRequest, RunnerRequest,
+    EXTERNAL_SEARCH_REQUEST_PREFIX, RUNNER_CONFIG_RESPONSE_MAX_BYTES,
 };
 
 fn internal_search_script(command: &str) -> Option<&str> {
@@ -40,6 +33,10 @@ fn invalid_command(message: impl Into<String>) -> CommandResult {
         duration_ms: Some(0),
         error: Some(message.into()),
     }
+}
+
+fn unsupported_operation_result() -> CommandResult {
+    invalid_command("operation_removed_in_zxcz_runner")
 }
 
 fn handle_runner_config_operation(
@@ -98,7 +95,6 @@ pub(super) fn runner_tool_trace_enabled() -> bool {
         })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_native_shell_or_internal_search(
     config: &HotRunnerConfig,
     runtime: &ReloadableRunnerConfig,
@@ -122,10 +118,6 @@ fn run_native_shell_or_internal_search(
                 "invalid_internal_search_request: generated search script is missing; command was not started",
             ));
         };
-        #[cfg(windows)]
-        if let Some(result) = context.run_windows_native_search(operation.stdin.as_deref()) {
-            return result;
-        }
         return context.run_internal_search_script(script);
     }
     context.run_shell(
@@ -134,39 +126,6 @@ fn run_native_shell_or_internal_search(
         operation.login,
         operation.stdin.as_deref(),
     )
-}
-
-fn invalid_persistent_shell_result(
-    request: &RunnerRequest,
-    message: String,
-) -> Option<PersistentShellResult> {
-    let operation = request.persistent_shell.as_ref()?;
-    Some(PersistentShellResult {
-        shell_id: operation.shell_id.clone(),
-        workflow_session_id: operation.workflow_session_id.clone(),
-        runtime_project_id: operation.runtime_project_id.clone(),
-        shell_state: "unknown".to_string(),
-        execution_state: "rejected".to_string(),
-        command_started: false,
-        command_completed: false,
-        exit_code: None,
-        stdout: String::new(),
-        stderr: String::new(),
-        stdout_truncated: false,
-        stderr_truncated: false,
-        duration_ms: 0,
-        cwd: None,
-        initial_cwd: None,
-        shell: None,
-        profile: None,
-        created_at: None,
-        last_activity_at: None,
-        busy: false,
-        already_closed: false,
-        close_reason: None,
-        error_code: Some("persistent_shell_invalid_request".to_string()),
-        error: Some(message),
-    })
 }
 
 fn submit_invalid_job_start(sink: &RunnerSink, request: &RunnerRequest, error: String) -> bool {
@@ -219,8 +178,7 @@ fn submit_decode_failure(
         | "start_validation_job"
         | "start_process_job"
         | "start_detached_process_job"
-        | "start_script_job"
-        | "start_skill_resource_job" => {
+        | "start_script_job" => {
             if submit_invalid_job_start(sink, &request, error.clone()) {
                 Ok(true)
             } else {
@@ -235,54 +193,9 @@ fn submit_decode_failure(
                 .map(|_| true)
             }
         }
-        "coding_agent" => sink
-            .submit_coding_agent_result(
-                request_id,
-                webcodex_core::coding_agent::CodingAgentResponse::error(
-                    webcodex_core::coding_agent::CodingAgentDispatchState::NotStarted,
-                    "invalid_coding_agent_request",
-                    error,
-                    Some("invalid_input"),
-                    Some("fix_input"),
-                ),
-            )
+        "coding_agent" | "mcp_gateway" | "plugin_gateway" | "persistent_shell" => sink
+            .submit_result_with_metadata(request_id, unsupported_operation_result(), config, runtime)
             .map(|_| true),
-        "mcp_gateway" => sink
-            .submit_mcp_gateway_result(
-                request_id,
-                webcodex_core::mcp_gateway::McpGatewayResponse::error(
-                    webcodex_core::mcp_gateway::McpGatewayDispatchState::NotStarted,
-                    "invalid_bridge_request",
-                    error,
-                ),
-            )
-            .map(|_| true),
-        "plugin_gateway" => sink
-            .submit_plugin_gateway_result(
-                request_id,
-                webcodex_core::plugin::PluginGatewayResponse::error(
-                    webcodex_core::plugin::PluginDispatchState::NotStarted,
-                    "invalid_plugin_request",
-                    error,
-                ),
-            )
-            .map(|_| true),
-        "persistent_shell" => {
-            if let Some(result) = invalid_persistent_shell_result(&request, error.clone()) {
-                sink.submit_persistent_shell_result(request_id, result)
-                    .map(|_| true)
-            } else {
-                sink.submit_result_with_metadata(
-                    request_id,
-                    invalid_command(format!(
-                        "invalid_request: {error}; command was not started"
-                    )),
-                    config,
-                    runtime,
-                )
-                .map(|_| true)
-            }
-        }
         "run_shell" => sink
             .submit_shell_result_with_metadata(
                 request_id,
@@ -293,8 +206,8 @@ fn submit_decode_failure(
                 runtime,
             )
             .map(|_| true),
-        "run_process" | "run_script" | "run_internal_posix_script" | "skill_resource_execution" => sink
-            .submit_shell_result_with_metadata(
+        "run_process" | "run_script" | "run_internal_posix_script" => {
+            sink.submit_shell_result_with_metadata(
                 request_id,
                 ShellCommandResult::not_started(invalid_command(format!(
                     "invalid_runner_operation: {error}; command was not started"
@@ -302,7 +215,8 @@ fn submit_decode_failure(
                 config,
                 runtime,
             )
-            .map(|_| true),
+            .map(|_| true)
+        }
         kind if kind.starts_with("file_") && !RunnerFileOperation::is_wire_kind(kind) => sink
             .submit_result_with_metadata(
                 request_id,
@@ -334,10 +248,7 @@ pub(crate) fn dispatch_request_with_outcome(
     config: &HotRunnerConfig,
     runtime: &ReloadableRunnerConfig,
     jobs: &JobManager,
-    persistent_shells: &PersistentShellManager,
     project_registry_dir: &Path,
-    lsp: &LspSupervisor,
-    browser: &webcodex_browser::BrowserSupervisor,
     request: RunnerRequest,
 ) -> Result<RunnerDispatchOutcome, SubmitResultError> {
     if runner_tool_trace_enabled() {
@@ -378,37 +289,26 @@ pub(crate) fn dispatch_request_with_outcome(
     let shell = &config.shell;
 
     let dispatch_result = match invocation.operation {
-        RunnerOperation::CodingAgent(operation) => {
-            let response = match runtime.coding_agents() {
-                Some(manager) => manager.handle(operation, project_registry_dir),
-                None => webcodex_core::coding_agent::CodingAgentResponse::error(
-                    webcodex_core::coding_agent::CodingAgentDispatchState::NotStarted,
-                    "coding_agent_unavailable",
-                    "Runner ACP coding-agent execution is not configured/available",
-                    Some("unavailable"),
-                    Some("reobserve"),
-                ),
-            };
-            sink.submit_coding_agent_result(request_id, response)
-                .map(|_| true)
-        }
-        RunnerOperation::McpGateway(operation) => sink
-            .submit_mcp_gateway_result(request_id, runtime.mcp_gateway().handle(operation))
+        RunnerOperation::CodingAgent(_)
+        | RunnerOperation::McpGateway(_)
+        | RunnerOperation::PluginGateway(_)
+        | RunnerOperation::SshResource(_)
+        | RunnerOperation::Computer(_)
+        | RunnerOperation::Browser(_)
+        | RunnerOperation::PersistentShell(_)
+        | RunnerOperation::Lsp { .. }
+        | RunnerOperation::PlanProjectValidation(_)
+        | RunnerOperation::PlanProjectBuild(_)
+        | RunnerOperation::PlanProjectFormat(_)
+        | RunnerOperation::Validation { .. }
+        | RunnerOperation::JobInput(_) => sink
+            .submit_result_with_metadata(
+                request_id,
+                unsupported_operation_result(),
+                config,
+                runtime,
+            )
             .map(|_| true),
-        RunnerOperation::PluginGateway(operation) => {
-            let response = match operation {
-                webcodex_core::plugin::PluginGatewayRequest::ProjectCatalog { project_id } => {
-                    runtime
-                        .plugins()
-                        .handle_project_catalog(&project_id, project_registry_dir)
-                }
-                operation => runtime
-                    .plugins()
-                    .handle_with_project_registry(operation, project_registry_dir),
-            };
-            sink.submit_plugin_gateway_result(request_id, response)
-                .map(|_| true)
-        }
         RunnerOperation::RunnerInstruction(operation) => {
             let mut result = handle_runner_instruction_request(
                 config.generation,
@@ -417,17 +317,19 @@ pub(crate) fn dispatch_request_with_outcome(
             );
             let current = runtime.snapshot();
             if current.generation != config.generation {
-                // Carry the new generation in the typed response itself. The
-                // best-effort metadata envelope follows the result and may not
-                // have reached Control when it decides which rules to retain.
-                result.stdout = Some(serde_json::to_string(
-                    &webcodex_core::runner_instruction::RunnerInstructionSnapshotResponse {
-                        format: webcodex_core::runner_instruction::RUNNER_INSTRUCTION_RESPONSE_FORMAT.into(),
-                        generation: current.generation,
-                        scan_complete: false,
-                        files: Vec::new(),
-                    },
-                ).expect("instruction snapshot serialization"));
+                result.stdout = Some(
+                    serde_json::to_string(
+                        &webcodex_core::runner_instruction::RunnerInstructionSnapshotResponse {
+                            format:
+                                webcodex_core::runner_instruction::RUNNER_INSTRUCTION_RESPONSE_FORMAT
+                                    .into(),
+                            generation: current.generation,
+                            scan_complete: false,
+                            files: Vec::new(),
+                        },
+                    )
+                    .expect("instruction snapshot serialization"),
+                );
                 result.exit_code = Some(0);
                 result.stderr = None;
                 result.error = None;
@@ -437,70 +339,8 @@ pub(crate) fn dispatch_request_with_outcome(
         }
         RunnerOperation::RunnerConfig(operation) => {
             let result = handle_runner_config_operation(runtime, &operation);
-            // A reload may have replaced the snapshot passed into dispatch_request.
             let current = runtime.snapshot();
             sink.submit_result_with_metadata(request_id, result, &current, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::SshResource(operation) => {
-            let response = runtime.managed_ssh().handle(&config.static_ssh, operation);
-            let result = CommandResult {
-                exit_code: Some(0),
-                stdout: Some(
-                    serde_json::to_string(&response)
-                        .expect("managed SSH resource response serialization is infallible"),
-                ),
-                stderr: None,
-                duration_ms: Some(0),
-                error: None,
-            };
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::Skill(operation) => {
-            let result = handle_runner_skill_request(
-                &config.skills,
-                runtime.client_id(),
-                runtime.server_url(),
-                policy,
-                operation,
-            );
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::Computer(operation) => {
-            let result = if super::computer_session::configured() {
-                super::computer_session::dispatch(&operation)
-            } else {
-                handle_computer_operation(&operation)
-            };
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::RunSkillResource(operation) => {
-            let result = run_skill_resource(
-                &ShellExecutionContext {
-                    generation: config.generation,
-                    policy,
-                    shell,
-                    project_registry_dir,
-                    cache: jobs.prepared_profiles(),
-                    cwd: operation.cwd.as_deref(),
-                    timeout_secs: operation.timeout_secs,
-                    stop_requested: Some(runtime.shutdown_flag()),
-                },
-                &config.skills,
-                runtime.client_id(),
-                runtime.server_url(),
-                &operation.request,
-                None,
-            );
-            sink.submit_shell_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::Browser(operation) => {
-            let result = handle_browser_operation(browser, policy, &operation);
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
                 .map(|_| true)
         }
         RunnerOperation::RunProcess(operation) => {
@@ -555,66 +395,20 @@ pub(crate) fn dispatch_request_with_outcome(
             sink.submit_shell_result_with_metadata(request_id, result, config, runtime)
                 .map(|_| true)
         }
-        RunnerOperation::PersistentShell(operation) => {
-            let identity = (
-                operation.request.shell_id.clone(),
-                operation.request.workflow_session_id.clone(),
-                operation.request.runtime_project_id.clone(),
-            );
-            let result = persistent_shells.handle_operation(
-                policy,
-                shell,
-                &config.ssh,
-                config.generation,
-                project_registry_dir,
-                &client_id,
-                &operation,
-            );
-            let submitted = sink.submit_persistent_shell_result(request_id, result);
-            if !matches!(&submitted, Ok(ResultSubmission::Accepted)) {
-                let _ = persistent_shells.close_exact(
-                    &identity.0,
-                    &identity.1,
-                    &identity.2,
-                    "persistent_shell_result_not_accepted",
-                );
-            }
-            submitted.map(|_| true)
-        }
         RunnerOperation::RunShell(operation) => {
             let ssh_resource = operation
                 .job_context
                 .as_ref()
                 .and_then(|context| context.ssh_resource.as_deref());
-            let ssh_session_id = operation
-                .job_context
-                .as_ref()
-                .and_then(|context| context.workflow_session_id.as_deref());
-            if let Some(resource) = ssh_resource {
-                let result = match ssh_session_id {
-                    Some(session_id) => run_ssh_shell_with_execution_state(
-                        jobs.ssh_pool(),
-                        config.generation,
-                        &config.ssh,
-                        policy,
-                        resource,
-                        session_id,
-                        operation.cwd.as_deref(),
-                        &operation.command,
-                        operation.stdin.as_deref(),
-                        operation.timeout_secs,
-                        Some(runtime.shutdown_flag()),
-                    ),
-                    None => ShellCommandResult::not_started(invalid_command(
-                        "ssh_session_required: an SSH resource requires a Workflow Session id; command was not started",
-                    )),
-                };
-                sink.submit_shell_result_with_metadata(request_id, result, config, runtime)
-                    .map(|_| true)
+            if ssh_resource.is_some() {
+                sink.submit_shell_result_with_metadata(
+                    request_id,
+                    ShellCommandResult::not_started(unsupported_operation_result()),
+                    config,
+                    runtime,
+                )
+                .map(|_| true)
             } else if operation.shell.is_some() {
-                // An explicit semantic shell selection is authoritative. Do not
-                // let command-shape routing consume the request under another
-                // interpreter before the native selector is applied.
                 let result = run_native_shell_or_internal_search(
                     config,
                     runtime,
@@ -633,20 +427,6 @@ pub(crate) fn dispatch_request_with_outcome(
                     ExternalRoute::Handled(result) => sink
                         .submit_result_with_metadata(request_id, result, config, runtime)
                         .map(|_| true),
-                    ExternalRoute::NativeFallback(fallback) => {
-                        let result = run_native_shell_or_internal_search(
-                            config,
-                            runtime,
-                            jobs,
-                            project_registry_dir,
-                            &operation,
-                        );
-                        config
-                            .external_tools
-                            .complete_native_fallback(fallback, &result.result);
-                        sink.submit_shell_result_with_metadata(request_id, result, config, runtime)
-                            .map(|_| true)
-                    }
                     ExternalRoute::Native => {
                         let result = run_native_shell_or_internal_search(
                             config,
@@ -705,69 +485,6 @@ pub(crate) fn dispatch_request_with_outcome(
                     handle_project_lifecycle_operation(policy, project_registry_dir, &operation)
                 }
             };
-            if result.exit_code == Some(0) && kind.disables_execution() {
-                if let Some(project_id) = lifecycle_project_id(&operation) {
-                    let runtime_project_id = format!("agent:{client_id}:{project_id}");
-                    persistent_shells
-                        .close_project(&runtime_project_id, "project_execution_disabled");
-                }
-            }
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::Lsp {
-            payload,
-            timeout_secs,
-        } => {
-            let result =
-                handle_lsp_operation(policy, project_registry_dir, lsp, &payload, timeout_secs);
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::PlanProjectValidation(payload) => {
-            let result = super::validation::project::handle(policy, project_registry_dir, &payload);
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::PlanProjectBuild(payload) => {
-            let result = super::project_build::handle(policy, project_registry_dir, &payload);
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::PlanProjectFormat(payload) => {
-            let result = super::project_format::handle(policy, project_registry_dir, &payload);
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::Validation { payload, .. } => {
-            let result = handle_validation_request(
-                policy,
-                project_registry_dir,
-                &payload,
-                Some(runtime.shutdown_flag()),
-            );
-            sink.submit_result_with_metadata(request_id, result, config, runtime)
-                .map(|_| true)
-        }
-        RunnerOperation::JobInput(input) => {
-            let result = match jobs.write_input(&input, policy, sink.runner_instance_id()) {
-                Ok(receipt) => CommandResult {
-                    exit_code: Some(0),
-                    stdout: Some(
-                        serde_json::to_string(&receipt).expect("input receipt serialization"),
-                    ),
-                    stderr: None,
-                    duration_ms: None,
-                    error: None,
-                },
-                Err(error) => CommandResult {
-                    exit_code: Some(1),
-                    stdout: None,
-                    stderr: None,
-                    duration_ms: None,
-                    error: Some(error),
-                },
-            };
             sink.submit_result_with_metadata(request_id, result, config, runtime)
                 .map(|_| true)
         }
@@ -783,7 +500,6 @@ pub(crate) fn dispatch_request_with_outcome(
                     sink.clone(),
                     PendingJobStart::from_invocation(
                         config,
-                        runtime,
                         project_registry_dir,
                         invocation_metadata,
                         operation,
@@ -805,32 +521,9 @@ pub(crate) fn dispatch_request(
     config: &HotRunnerConfig,
     runtime: &ReloadableRunnerConfig,
     jobs: &JobManager,
-    persistent_shells: &PersistentShellManager,
     project_registry_dir: &Path,
-    lsp: &LspSupervisor,
     request: RunnerRequest,
 ) -> Result<bool, SubmitResultError> {
-    dispatch_request_with_outcome(
-        sink,
-        config,
-        runtime,
-        jobs,
-        persistent_shells,
-        project_registry_dir,
-        lsp,
-        &webcodex_browser::BrowserSupervisor::new(),
-        request,
-    )
-    .map(|outcome| outcome.handled)
-}
-
-fn lifecycle_project_id(operation: &RunnerProjectOperation) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(&operation.payload)
-        .ok()
-        .and_then(|payload| {
-            payload
-                .get("project_id")
-                .and_then(|project_id| project_id.as_str())
-                .map(str::to_string)
-        })
+    dispatch_request_with_outcome(sink, config, runtime, jobs, project_registry_dir, request)
+        .map(|outcome| outcome.handled)
 }

@@ -610,7 +610,7 @@ continuation. Dispatch acceptance, a fresh model turn, and exact consume remain
 distinct observations. Preserve uncertain delivery rather than blindly resending.
 
 Continuation behavior and Host integration changes use the
-[real-Host acceptance gate](../implementation/mcp-app-auto-resume-restoration.md).
+real-Host acceptance gate.
 Local tests and accepted `ui/message` dispatch alone do not prove a fresh turn.
 
 ### Stable schemas and optional workflow guidance

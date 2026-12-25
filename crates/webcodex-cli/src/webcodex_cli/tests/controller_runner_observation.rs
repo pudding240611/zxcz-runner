@@ -17,15 +17,9 @@ fn fixture(server: &str, mode: ServerMode) -> (tempfile::TempDir, ControllerRunt
     cfg.server.mode = mode;
     let mut runtime = ControllerRuntime::new(cfg);
     runtime.runner.phase = "starting";
-    if mode == ServerMode::Wsl2Nat {
-        runtime.wsl2_startup.snapshot.generation = Some("fixture-target-generation".into());
-        runtime.wsl2_startup.snapshot.effective_url = Some(server.into());
-    }
-    runtime.runner_monitor.start(
-        server.into(),
-        runner_view(&runner).unwrap(),
-        runtime.wsl2_startup.snapshot.generation.clone(),
-    );
+    runtime
+        .runner_monitor
+        .start(server.into(), runner_view(&runner).unwrap());
     (tmp, runtime)
 }
 
@@ -39,8 +33,7 @@ fn attach_process(runtime: &mut ControllerRuntime) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    runtime.runner.process =
-        Some(spawn_process(command, "runner", runtime.log.clone(), None).unwrap());
+    runtime.runner.process = Some(spawn_process(command, "runner", runtime.log.clone()).unwrap());
 }
 
 async fn finish_poll(runtime: &mut ControllerRuntime) {
@@ -89,7 +82,7 @@ async fn receive(stream: tokio::net::TcpStream) -> (BufReader<tokio::net::TcpStr
 
 #[tokio::test]
 async fn all_modes_share_online_offline_failure_and_recovery_observations() {
-    for mode in [ServerMode::Local, ServerMode::Remote, ServerMode::Wsl2Nat] {
+    for mode in [ServerMode::Local, ServerMode::Remote] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let (_tmp, mut runtime) = fixture(&server, mode);
@@ -145,7 +138,6 @@ async fn all_modes_share_online_offline_failure_and_recovery_observations() {
             assert_eq!(snapshot.runner.observation_error, error);
             assert!(snapshot.runner.observed_at.is_some());
             assert_eq!(runtime.runner.restart_count, 0);
-            assert!(runtime.wsl2_startup.retry_at.is_none());
             assert!(
                 runtime.runner_monitor.next_poll.unwrap()
                     >= runtime.runner_monitor.sample.as_ref().unwrap().at + POLL_INTERVAL
@@ -276,7 +268,7 @@ async fn stale_generation_identity_changes_and_process_exit_cannot_report_ready(
     let (_tmp, mut runtime) = fixture(&server, ServerMode::Remote);
     attach_process(&mut runtime);
     let old = runtime.runner_monitor.target.clone().unwrap();
-    runtime.runner_monitor.start(server, old.view.clone(), None);
+    runtime.runner_monitor.start(server, old.view.clone());
     let old_task = tokio::spawn(async move { sample(old, Ok(true)) });
     while !old_task.is_finished() {
         tokio::task::yield_now().await;
@@ -304,14 +296,13 @@ async fn stale_generation_identity_changes_and_process_exit_cannot_report_ready(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut process = spawn_process(command, "runner", runtime.log.clone(), None).unwrap();
+    let mut process = spawn_process(command, "runner", runtime.log.clone()).unwrap();
     process.child.wait().await.unwrap();
     runtime.runner.process = Some(process);
     let target = Target {
         process_generation: uuid::Uuid::new_v4(),
         server: "unused".into(),
         view: runner_view(&runtime.config.runner.config).unwrap(),
-        wsl2_generation: None,
     };
     runtime.runner_monitor.target = Some(target.clone());
     runtime.runner_monitor.sample = Some(sample(target, Ok(true)));

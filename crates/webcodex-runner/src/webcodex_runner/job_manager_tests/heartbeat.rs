@@ -19,7 +19,6 @@ impl HeartbeatFixture {
             client_id: "test-agent".to_string(),
             runner_instance_id: "test-instance".to_string(),
             snapshot: test_job_snapshot(JOB_ID),
-            input: None,
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,

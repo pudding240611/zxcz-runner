@@ -1,6 +1,6 @@
 use super::*;
 use crate::action_audit_sessions::{record_action_event, ActionAuditEventInput};
-use crate::test_support::{seed_oauth_client_named, seed_user, test_config, test_db};
+use crate::test_support::{seed_user, test_config, test_db};
 use crate::Database;
 use salvo::prelude::{affix_state, Response, Router, StatusCode};
 use salvo::test::{ResponseExt, TestClient};
@@ -75,7 +75,6 @@ fn seed_event(
             window_continuity_eligible: None,
             window_meaningful: false,
             recorder_gap_session_id: None,
-            workflow_links: Vec::new(),
         },
     );
 }
@@ -125,7 +124,6 @@ fn seed_attributed_event(
             window_continuity_eligible: None,
             window_meaningful: false,
             recorder_gap_session_id: None,
-            workflow_links: Vec::new(),
         },
     );
 }
@@ -322,7 +320,7 @@ async fn http_audit_session_happy_path_returns_session_and_events() {
         &db,
         "sess-detail",
         "/api/tools/call",
-        "apply_unified_diff",
+        "edit_project_files",
         "success",
         json!({"files_changed": 1}),
     );
@@ -368,7 +366,7 @@ async fn http_audit_stats_happy_path_scoped_to_session() {
         &db,
         "stats-1",
         "/api/tools/call",
-        "run_job",
+        "run_process",
         "success",
         json!({}),
     );
@@ -376,7 +374,7 @@ async fn http_audit_stats_happy_path_scoped_to_session() {
         &db,
         "stats-1",
         "/api/tools/call",
-        "apply_unified_diff",
+        "edit_project_files",
         "failed",
         json!({}),
     );
@@ -489,24 +487,16 @@ async fn http_audit_stats_reports_bounded_event_truncation() {
 }
 
 #[tokio::test]
-async fn http_audit_stats_aggregates_principal_and_oauth_client_usage() {
+async fn http_audit_stats_aggregates_principal_attribution() {
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
     let user = seed_user(&db, "audit-stats-alice");
-    let (client, _secret) = seed_oauth_client_named(&db, &user, "ChatGPT");
 
     seed_attributed_event(&db, "stats-attribution", Some("user"), Some(&user.id), None);
     for _ in 0..2 {
-        seed_attributed_event(
-            &db,
-            "stats-attribution",
-            Some("oauth2"),
-            Some(&user.id),
-            Some(&client.client_id),
-        );
+        seed_attributed_event(&db, "stats-attribution", Some("bootstrap"), None, None);
     }
     seed_attributed_event(&db, "stats-attribution", None, None, None);
-    db.revoke_oauth_client(&client.id, 10).unwrap();
 
     let service = Service::new(build_audit_router(config, db));
     let mut resp = TestClient::post("http://localhost/api/audit/stats")
@@ -520,12 +510,7 @@ async fn http_audit_stats_aggregates_principal_and_oauth_client_usage() {
     assert_eq!(attribution["attributed_count"], 3);
     assert_eq!(attribution["unattributed_count"], 1);
     assert_eq!(attribution["by_principal_kind"]["user"], 1);
-    assert_eq!(attribution["by_principal_kind"]["oauth2"], 2);
-    let clients = attribution["by_oauth_client"].as_array().unwrap();
-    assert_eq!(clients.len(), 1);
-    assert_eq!(clients[0]["client_id"], client.client_id);
-    assert_eq!(clients[0]["name"], "ChatGPT");
-    assert_eq!(clients[0]["count"], 2);
+    assert_eq!(attribution["by_principal_kind"]["bootstrap"], 2);
     assert!(!body.to_string().contains(&user.id));
 }
 
@@ -570,7 +555,7 @@ async fn http_audit_responses_do_not_leak_secret_fields_or_values() {
         &db,
         "leak-1",
         "/api/tools/call",
-        "apply_unified_diff",
+        "edit_project_files",
         "success",
         json!({
             "api_key": "sk-leak-12345",
@@ -642,7 +627,7 @@ async fn http_audit_responses_do_not_leak_secret_fields_or_values() {
         &db,
         "leak-2",
         "/api/tools/call",
-        "apply_unified_diff",
+        "edit_project_files",
         "success",
         json!({ "command_text": "token=cmd-secret-xyz" }),
     );

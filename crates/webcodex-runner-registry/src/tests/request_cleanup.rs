@@ -101,7 +101,6 @@ async fn job_request_retirement_preserves_job_truth_and_separate_waiter_ownershi
                 shell_job_start_request("a", "echo retained-job", Some(60)),
                 "alice".into(),
                 None,
-                None,
             )
             .await
             .unwrap();
@@ -117,8 +116,6 @@ async fn job_request_retirement_preserves_job_truth_and_separate_waiter_ownershi
             // terminal/recovery caller still owns the exact Job request tuple.
             inner.pending_by_id.remove(&request_id);
         }
-        let (waiter, mut waiter_rx) = tokio::sync::oneshot::channel();
-        inner.persistent_waiters.insert(request_id.clone(), waiter);
         for _ in 0..2 {
             retire_job_request_locked(&mut inner, "a", &request_id);
             assert!(!inner.pending_by_id.contains_key(&request_id));
@@ -138,10 +135,6 @@ async fn job_request_retirement_preserves_job_truth_and_separate_waiter_ownershi
                     .unwrap(),
                 before
             );
-            assert!(matches!(
-                waiter_rx.try_recv(),
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-            ));
         }
     }
 }

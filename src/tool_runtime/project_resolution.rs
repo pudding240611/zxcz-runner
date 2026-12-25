@@ -6,6 +6,18 @@ use serde_json::{json, Value};
 
 const MODEL_PROJECT_REFERENCE_PREFIX: &str = "~p";
 
+/// Derive the Runner-local project id from a server-resolved runtime id.
+/// Never derived from model-supplied free-form ids.
+pub(crate) fn runner_local_project_id(resolved_id: &str) -> Option<&str> {
+    let rest = resolved_id.strip_prefix("agent:")?;
+    let (_client, project_id) = rest.split_once(':')?;
+    if project_id.is_empty() {
+        None
+    } else {
+        Some(project_id)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectResolverCandidate {
     pub(crate) id: String,
@@ -24,6 +36,7 @@ pub(crate) struct ProjectResolverCandidate {
     pub(crate) last_seen: i64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectKnowledgeUnavailableReason {
     RunnerUnavailable,
@@ -33,6 +46,7 @@ pub(crate) enum ProjectKnowledgeUnavailableReason {
     Unauthorized,
 }
 
+#[cfg(test)]
 impl ProjectKnowledgeUnavailableReason {
     fn as_str(self) -> &'static str {
         match self {
@@ -45,12 +59,14 @@ impl ProjectKnowledgeUnavailableReason {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct AuthorizedProjectKnowledgeSource {
     pub(crate) source: ResolvedProject,
     pub(crate) base_sha: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) enum ProjectKnowledgeSourceResolution {
     NotAssociated,
@@ -61,6 +77,7 @@ pub(crate) enum ProjectKnowledgeSourceResolution {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedProject {
+    #[allow(dead_code)]
     pub(crate) input: String,
     pub(crate) resolved_id: String,
     pub(crate) config: ProjectConfig,
@@ -75,55 +92,8 @@ pub(crate) struct ResolvedProject {
     pub(crate) runner_connected: bool,
     /// Descriptive Runner-owned lineage only. It never changes execution cwd,
     /// ProjectConfig, Session authority, Plugin placement, or tool permission.
+    #[allow(dead_code)]
     pub(crate) knowledge_association: Option<RunnerProjectLineage>,
-}
-
-impl ResolvedProject {
-    // Only a stored Session binding may be compared with this historical pin.
-    // Execution and first binding require a fingerprint supplied by the Runner.
-    pub(super) fn deferred_history_identity(&self, pin: Option<&str>) -> Option<String> {
-        if self.root_fingerprint.is_some() {
-            return None;
-        }
-        webcodex_core::runner_protocol::workflow_project_identity(
-            Some(pin?),
-            &self.config.path,
-            self.registration_incarnation.as_deref(),
-        )
-    }
-
-    pub(crate) fn workflow_project_identity(&self) -> Option<String> {
-        if self.root_probe_deferred && self.root_fingerprint.is_none() {
-            return None;
-        }
-        webcodex_core::runner_protocol::workflow_project_identity(
-            self.root_fingerprint.as_deref(),
-            &self.config.path,
-            self.registration_incarnation.as_deref(),
-        )
-    }
-
-    /// A complete retained inventory can identify a registration for fresh
-    /// startup diagnostics, but does not grant live Session authority.
-    pub(crate) fn require_workflow_project_identity(&self) -> Result<String, ToolResult> {
-        self.workflow_project_identity()
-            .ok_or_else(Self::registration_identity_unavailable)
-    }
-
-    pub(crate) fn require_live_workflow_project_identity(&self) -> Result<String, ToolResult> {
-        if !self.runner_connected {
-            return Err(Self::registration_identity_unavailable());
-        }
-        self.require_workflow_project_identity()
-    }
-
-    pub(super) fn registration_identity_unavailable() -> ToolResult {
-        ToolResult::err_with_output(
-            "project_registration_identity_unavailable",
-            json!({"error_kind": "project_registration_identity_unavailable", "state_changed": false,
-                "recovery": "Reconnect the Runner and wait for its complete Project inventory. A legacy Runner must be upgraded before it can attest the registration."}),
-        )
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,37 +342,8 @@ fn format_project_reference(ref_index: u64) -> String {
 }
 
 fn project_reference_principal_key(auth: Option<&AuthContext>) -> Option<String> {
-    super::session_context::project_reference_principal_fingerprint(auth).ok()
+    super::project_reference_principal_fingerprint(auth).ok()
 }
-
-static CONSOLE_PROJECT_REFERENCE_READ: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
-    std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
-
-const CONSOLE_PROJECT_REFERENCE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// One absolute budget covers queue admission and the blocking result. A timed
-/// out caller does not release a running worker's permit or replay its writes.
-async fn run_console_reference_lookup<T: Send + 'static>(
-    lane: std::sync::Arc<tokio::sync::Semaphore>,
-    budget: std::time::Duration,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let deadline = tokio::time::Instant::now() + budget;
-    let permit = match tokio::time::timeout_at(deadline, lane.acquire_owned()).await {
-        Ok(Ok(permit)) => permit,
-        _ => return None,
-    };
-    let dispatcher = tracing::dispatcher::get_default(Clone::clone);
-    let worker = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        tracing::dispatcher::with_default(&dispatcher, work)
-    });
-    tokio::time::timeout_at(deadline, worker).await.ok()?.ok()
-}
-
-#[cfg(test)]
-#[path = "tests/console_project_references.rs"]
-mod console_reference_tests;
 
 impl ToolRuntime {
     pub(crate) fn project_reference_for_identity(
@@ -425,53 +366,7 @@ impl ToolRuntime {
         Some(format_project_reference(record.ref_index))
     }
 
-    /// A Console page resolves all optional display refs together. The one
-    /// admitted blocking worker owns its permit through completion, including
-    /// when the HTTP future is cancelled, so SQLite waits never occupy Tokio
-    /// workers or create an unbounded queue of detached blocking work. Queue
-    /// admission and lookup share a one-second budget; optional refs may be
-    /// absent while the authorized canonical Project page remains available.
-    pub(crate) async fn project_references_for_console(
-        &self,
-        identities: Vec<(String, Option<String>)>,
-        auth: Option<&AuthContext>,
-    ) -> Vec<Option<String>> {
-        let empty = || vec![None; identities.len()];
-        let Some(db) = self.project_reference_db.as_ref().cloned() else {
-            return empty();
-        };
-        let Some(principal_key) = project_reference_principal_key(auth) else {
-            return empty();
-        };
-        if identities.iter().all(|(_, root)| root.is_none()) {
-            return empty();
-        }
-        let missing = empty();
-        let resolved = run_console_reference_lookup(
-            CONSOLE_PROJECT_REFERENCE_READ.clone(),
-            CONSOLE_PROJECT_REFERENCE_BUDGET,
-            move || {
-                let requested = identities
-                    .iter()
-                    .map(|(id, root)| (id.as_str(), root.as_deref().unwrap_or("")))
-                    .collect::<Vec<_>>();
-                db.get_or_create_project_references(
-                    &principal_key,
-                    &requested,
-                    chrono::Utc::now().timestamp(),
-                )
-            },
-        )
-        .await;
-        match resolved {
-            Some(Ok(references)) => references
-                .into_iter()
-                .map(|record| record.map(|record| format_project_reference(record.ref_index)))
-                .collect(),
-            _ => missing,
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn project_reference_for_resolved(
         &self,
         project: &ResolvedProject,
@@ -707,22 +602,6 @@ impl ToolRuntime {
         Ok(resolved)
     }
 
-    pub(crate) async fn resolve_project_metadata_for_auth(
-        &self,
-        project: &str,
-        auth: Option<&AuthContext>,
-    ) -> Result<ResolvedProject, ProjectResolverError> {
-        let (resolved, reference_root) = self.select_project_for_auth(project, auth).await?;
-        if reference_root.is_some() && resolved.root_fingerprint.is_none() {
-            return Err(ProjectResolverError {
-                kind: ProjectResolverErrorKind::IdentityUnavailable,
-                project: project.into(),
-                candidates: Vec::new(),
-            });
-        }
-        Ok(resolved)
-    }
-
     // The optional root belongs to the principal's durable Ref. It is a pin to
     // compare with live evidence or stored Session history, never live evidence itself.
     pub(super) async fn select_project_for_auth(
@@ -903,6 +782,7 @@ impl ToolRuntime {
     /// Re-observe and reauthorize a managed-worktree repository knowledge source.
     /// Association identity is descriptive only; every call consults the current
     /// exact Runner inventory and ordinary Project authorization again.
+    #[cfg(test)]
     pub(crate) async fn resolve_project_knowledge_source_for_auth(
         &self,
         target: &ResolvedProject,
@@ -995,6 +875,7 @@ impl ToolRuntime {
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn project_knowledge_association_diagnostic(
         &self,
         target: &ResolvedProject,

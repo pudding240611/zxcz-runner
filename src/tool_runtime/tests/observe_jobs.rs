@@ -1,10 +1,8 @@
 //! Phase D bounded batch Job observation.
 
 mod mixed_projection;
-mod readiness;
-mod summary;
 
-use super::super::kernel::{HostFileImportTrust, ToolCallContext, ToolCallRequest, ToolTransport};
+use super::super::kernel::{ToolCallContext, ToolCallRequest, ToolTransport};
 use super::super::*;
 use super::support::*;
 use crate::runner_protocol::{
@@ -50,22 +48,27 @@ async fn register_and_start_agent_job(
     };
     register_agent(runtime, client_id, None, caps).await;
     let auth = bootstrap_auth_context();
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: agent_test_project_id(client_id),
-                command: format!("echo {client_id}"),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(ExecutionPurpose::Diagnostic),
-                shell: None,
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(agent_test_project_id(client_id)),
+                    purpose: Some("diagnostic".into()),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(&auth),
+            "observe-test".into(),
+            None,
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_patch_agent_request(runtime, client_id).await;
     assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
     (job_id, request, auth)
@@ -105,22 +108,27 @@ async fn register_and_start_sequenced_agent_job(
     )
     .await;
     let auth = bootstrap_auth_context();
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: agent_test_project_id(client_id),
-                command: format!("echo {client_id}"),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(ExecutionPurpose::Diagnostic),
-                shell: None,
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(agent_test_project_id(client_id)),
+                    purpose: Some("diagnostic".into()),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(&auth),
+            "observe-test".into(),
+            None,
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_patch_agent_request(runtime, client_id).await;
     assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
     (job_id, request, auth)
@@ -336,22 +344,27 @@ async fn start_owned_agent_job(
         )],
     )
     .await;
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: format!("agent:{client_id}:{project_id}"),
-                command: format!("echo {client_id}"),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: None,
-                shell: None,
+    let access = crate::test_support::runner_access(auth);
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(format!("agent:{client_id}:{project_id}")),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(
+                    client_id,
+                    format!("echo {client_id}"),
+                )
             },
-            Some(auth),
+            "observe-test".into(),
+            Some(&access),
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_runner_request_for_client(runtime, client_id).await;
     assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
     job_id
@@ -617,15 +630,6 @@ fn observe_jobs_schema_catalog_permission_and_audit_are_public_and_token_safe() 
     assert!(!serde_json::to_string(&raw_summary)
         .unwrap()
         .contains(opaque));
-    let defensive = super::super::sessions::session_input_summary_for_tool(
-        "observe_jobs",
-        &json!({
-            "items": [{"job_id": "job", "after_observation_token": opaque}],
-            "tail_lines": 40,
-            "wait_secs": 5
-        }),
-    );
-    assert!(!serde_json::to_string(&defensive).unwrap().contains(opaque));
 }
 
 #[test]
@@ -721,11 +725,8 @@ async fn observe_jobs_kernel_model_surface_applies_compact_projection() {
             },
             ToolCallContext {
                 transport: ToolTransport::Api,
-                session_id: None,
                 auth: Some(&auth),
                 window: None,
-                record_oauth_scope_denials: true,
-                host_file_import_trust: HostFileImportTrust::Untrusted,
             },
         )
         .await;
@@ -769,7 +770,7 @@ async fn observe_jobs_kernel_model_surface_applies_compact_projection() {
     let schema = super::super::registry::output_schema_for_tool("observe_jobs");
     let value = serde_json::to_value(&result).unwrap();
     assert!(
-        super::super::startup_brief::validate_schema_instance_for_test(&value, &schema).is_ok(),
+        crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
         "kernel-projected observe_jobs result did not satisfy output schema: {value}"
     );
 }
@@ -992,14 +993,12 @@ fn observe_jobs_canonical_and_compact_success_both_match_output_schema() {
             assert_eq!(result.output["wait"]["update_kind"].as_str(), kind);
             let mut value = serde_json::to_value(&result).unwrap();
             assert!(
-                super::super::startup_brief::validate_schema_instance_for_test(&value, &schema)
-                    .is_ok(),
+                crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
                 "{label} observe_jobs result did not satisfy output schema: {value}"
             );
             value["output"]["wait"]["update_kind"] = json!("invalid");
             assert!(
-                super::super::startup_brief::validate_schema_instance_for_test(&value, &schema)
-                    .is_err()
+                crate::test_support::validate_schema_instance_for_test(&value, &schema).is_err()
             );
         }
     }
@@ -1345,7 +1344,7 @@ async fn observe_jobs_unknown_ref_is_item_isolated_from_valid_ref() {
     let schema = super::super::registry::output_schema_for_tool("observe_jobs");
     let value = serde_json::to_value(&result).unwrap();
     assert!(
-        super::super::startup_brief::validate_schema_instance_for_test(&value, &schema).is_ok(),
+        crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
         "mixed compact-ref result did not satisfy output schema: {value}"
     );
 }
@@ -1401,7 +1400,7 @@ async fn observe_jobs_mixed_success_result_matches_declared_output_schema_and_en
     let schema = super::super::registry::output_schema_for_tool("observe_jobs");
     let value = serde_json::to_value(&result).unwrap();
     assert!(
-        super::super::startup_brief::validate_schema_instance_for_test(&value, &schema).is_ok(),
+        crate::test_support::validate_schema_instance_for_test(&value, &schema).is_ok(),
         "mixed observe_jobs result did not satisfy output schema: {value}"
     );
 }
@@ -1763,38 +1762,6 @@ async fn observe_jobs_terminal_transition_wakes_shared_wait() {
     assert_item_has_no_wait_metadata(&result.output["items"][1]);
 }
 
-#[test]
-fn observe_jobs_session_sanitizer_removes_nested_token_bodies() {
-    let opaque = "wj3_privateepochbody.3f.0.0";
-    let summary = super::super::sessions::session_input_summary_for_tool(
-        "observe_jobs",
-        &json!({
-            "items": [
-                {"job_id": "job", "after_observation_token": opaque}
-            ],
-            "tail_lines": 40,
-            "wait_secs": 5,
-            "wake_on": "terminal"
-        }),
-    );
-    assert_eq!(summary["wake_on"], "terminal");
-    for policy in [
-        json!("private-unknown-value"),
-        json!(null),
-        json!({"bad": true}),
-    ] {
-        let sanitized = super::super::sessions::session_input_summary_for_tool(
-            "observe_jobs",
-            &json!({"wake_on": policy}),
-        );
-        assert!(sanitized.get("wake_on").is_none());
-    }
-    let serialized = serde_json::to_string(&summary).unwrap();
-    assert!(!serialized.contains(opaque));
-    assert_eq!(summary["items"][0]["job_id"], "job");
-    assert!(summary["items"][0].get("after_observation_token").is_none());
-}
-
 #[tokio::test]
 async fn ordinary_receipts_production_sqlite_dual_restart_observe_and_list_filters() {
     let temp = tempfile::tempdir().unwrap();
@@ -1816,22 +1783,24 @@ async fn ordinary_receipts_production_sqlite_dual_restart_observe_and_list_filte
     .await;
     let auth = bootstrap_auth_context();
     let project = agent_test_project_id(client);
-    let started = runtime
-        .dispatch_with_auth(
-            ToolCall::RunJob {
-                project: project.clone(),
-                command: "echo receipt".into(),
-                session_id: None,
-                timeout_secs: Some(60),
-                cwd: None,
-                purpose: Some(ExecutionPurpose::Diagnostic),
-                shell: None,
+    let job = runtime
+        .runner_registry
+        .start_job(
+            webcodex_runner_registry::JobStartRequest {
+                timeout_secs: 60,
+                context: webcodex_runner_registry::JobStartContext {
+                    project_id: Some(project.clone()),
+                    purpose: Some("diagnostic".into()),
+                    ..Default::default()
+                },
+                ..webcodex_runner_registry::JobStartRequest::shell(client, "echo receipt")
             },
-            Some(&auth),
+            "observe-test".into(),
+            None,
         )
-        .await;
-    assert!(started.success, "{:?}", started.error);
-    let job_id = started.output["job_id"].as_str().unwrap().to_string();
+        .await
+        .unwrap();
+    let job_id = job.job_id;
     let request = wait_for_patch_agent_request(&runtime, client).await;
     runtime
         .runner_registry
@@ -2488,14 +2457,9 @@ async fn observe_jobs_generic_failed_test_identity_survives_small_model_tail() {
             .as_str()
             .unwrap()
             .contains("outside_tail"));
-        assert_eq!(snapshot["detected_summary"]["tests_failed"], 1);
         assert_eq!(
-            snapshot["detected_summary"]["failed_test_details"][0]["name"],
-            "cases::outside_tail"
-        );
-        assert_eq!(
-            snapshot["detected_summary"]["failed_test_details_truncated"],
-            false
+            snapshot["detected_summary"],
+            json!({"kind": "test", "outcome": "failed"})
         );
         assert!(
             snapshot["validation"].is_null(),
@@ -2533,31 +2497,6 @@ async fn observe_jobs_metrics_sum_utf8_bytes_of_returned_producer_output() {
                 .lock()
                 .unwrap()
                 .push(observation.returned_bytes);
-        }
-
-        fn observe_skill_source(
-            &self,
-            _observation: crate::tool_runtime::runtime_metrics::SkillSourceMetricObservation,
-        ) {
-        }
-
-        fn observe_instruction_read_after_complete_bootstrap(
-            &self,
-            _target: crate::tool_runtime::model_ergonomics_telemetry::invocation::InstructionReadTarget,
-        ) {
-        }
-
-        fn observe_window_transition(
-            &self,
-            _transition: crate::tool_runtime::window_activity::WindowLoopTransition,
-        ) {
-        }
-
-        #[cfg(feature = "experimental-code-mode")]
-        fn observe_code_mode_composition(
-            &self,
-            _observation: &crate::tool_runtime::code_mode::CodeModeCompositionSummary,
-        ) {
         }
     }
 

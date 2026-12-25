@@ -14,13 +14,13 @@ fn request_policy_metadata_receipts_record_selection_not_client_brand_or_history
         let (_db_dir, db) = test_db();
         let runtime = Arc::new(test_runtime().with_mcp_host_policy(deployment()));
         let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
-        for (profile, budget) in [(None,None),(Some("direct"),Some("9")),(Some("host_code_mode"),Some("999999")),(None,Some("8"))] {
+        for (profile, budget) in [(None,None),(Some("direct"),Some("9")),(Some("direct"),Some("999999")),(None,Some("8"))] {
             let params = json!({"name":"read_tool_manifest","arguments":{"tool_name":"read_files"},
                 "_meta":{"io.modelcontextprotocol/clientInfo":{"name":"openai-mcp","version":"fixture"}}});
             let response = post(&service,"tools/call",params,profile,budget).await;
             assert_eq!(response.0,StatusCode::OK,"{}",response.1);
         }
-        let rejected = post(&service,"tools/call",context_call(false),Some("PRIVATE_BAD_PROFILE"),None).await;
+        let rejected = post(&service,"tools/call",policy_call(false),Some("PRIVATE_BAD_PROFILE"),None).await;
         assert_eq!(rejected.0,StatusCode::BAD_REQUEST);
     });
     crate::tool_request_trace::flush_full_trace_writer();
@@ -46,10 +46,10 @@ fn request_policy_metadata_receipts_record_selection_not_client_brand_or_history
     assert!(rejected);
     assert_eq!(selections.len(), 4);
     for (requested, source, profile, effective) in [
-        (Value::Null, "deployment", "host_code_mode", 55),
+        (Value::Null, "deployment", "direct", 60),
         (json!(9), "request_header", "direct", 9),
-        (json!(999999), "request_header", "host_code_mode", 55),
-        (json!(8), "deployment", "host_code_mode", 8),
+        (json!(999999), "request_header", "direct", 60),
+        (json!(8), "deployment", "direct", 8),
     ] {
         let found = selections
             .iter()
@@ -66,6 +66,6 @@ fn request_policy_metadata_receipts_record_selection_not_client_brand_or_history
         );
         assert_eq!(found["effective"]["profile"], profile);
         assert_eq!(found["effective"]["host_budget_secs"], effective);
-        assert_eq!(found["deployment_budget_secs"], 55);
+        assert_eq!(found["deployment_budget_secs"], 60);
     }
 }

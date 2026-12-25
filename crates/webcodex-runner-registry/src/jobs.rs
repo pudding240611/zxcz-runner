@@ -54,20 +54,8 @@ impl From<PendingRequestEnqueueError> for String {
     }
 }
 
-/// Bounded, body-free script summary used for activity and Session evidence.
-/// It is presentation metadata only and can never be replayed as execution.
-pub fn script_preview(language: &str, script_bytes: usize, arg_count: usize) -> String {
-    format!("{language} script ({script_bytes} bytes, {arg_count} args)")
-}
-
 pub(super) fn request_preview(request: &RunnerRequest) -> String {
-    if let Some(script) = request.script.as_ref() {
-        script_preview(
-            script.language.as_str(),
-            script.script.len(),
-            script.args.len(),
-        )
-    } else if let Some(process) = request.process.as_ref() {
+    if let Some(process) = request.process.as_ref() {
         process_preview(&process.executable, process.args.iter().map(String::as_str))
     } else {
         command_preview(&request.command)
@@ -273,13 +261,14 @@ pub(super) fn job_view(job: &ShellJobRecord) -> ShellJobInfo {
         kind: job.kind.clone(),
         project_id: job.project_id.clone(),
         session_id: job.session_id.clone(),
-        ssh_resource: job.ssh_resource.clone(),
+        ssh_resource: None,
         cwd: job.cwd.clone(),
         project_cwd: job.project_cwd.clone(),
         purpose: job.purpose.clone(),
         shell: job.shell.clone(),
         command_preview: job.command_preview.clone(),
         status: job.public_status().to_string(),
+        underlying_lifecycle: Some(job.lifecycle.as_wire().to_string()),
         created_at: job.created_at,
         started_at: job.started_at,
         ended_at: job.ended_at,
@@ -291,21 +280,12 @@ pub(super) fn job_view(job: &ShellJobRecord) -> ShellJobInfo {
         structured_execution: job.structured_execution.clone(),
         codex: job.codex.clone(),
         result,
-        validation_progress: job.validation_progress.clone(),
-        test_count_evidence: job.test_count_evidence.clone(),
-        build_artifacts: job.build_artifacts.clone(),
-        format_mutation: if job.kind == "project_format"
-            && !job
-                .observation
-                .receipt_persisted
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            Some(webcodex_core::project_format::ProjectFormatMutationReport::Unknown)
-        } else {
-            job.format_mutation
-        },
+        validation_progress: None,
+        test_count_evidence: None,
+        build_artifacts: None,
+        format_mutation: None,
         activity: job.activity,
-        validation: job.validation.clone(),
+        validation: None,
         recovery_state: job.recovery.public_state().map(str::to_string),
         recovered_after_server_restart: job.recovery.recovered_after_server_restart,
         reconciled_at: job.recovery.reconciled_at,

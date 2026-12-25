@@ -26,30 +26,6 @@ pub fn input_schema_for_tool(tool_name: &str) -> Value {
         .unwrap_or_else(|| panic!("{tool_name} is missing from canonical ToolCall request schema"))
 }
 
-/// Reuse one property from the canonical derived request schema in an output
-/// contract without reviving a hand-written input-schema registry.
-pub(crate) fn input_property_schema_for_tool(
-    tool_name: &str,
-    property: &str,
-    description: &str,
-) -> Value {
-    let mut schema = input_schema_for_tool(tool_name)
-        .get("properties")
-        .and_then(Value::as_object)
-        .and_then(|properties| properties.get(property))
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!("{tool_name}.{property} is missing from canonical ToolCall request schema")
-        });
-    if let Some(object) = schema.as_object_mut() {
-        object.insert(
-            "description".to_string(),
-            Value::String(description.to_string()),
-        );
-    }
-    schema
-}
-
 pub fn canonical_tool_input_schema_count() -> usize {
     tool_input_schemas().len()
 }
@@ -91,7 +67,6 @@ fn derive_tool_input_schemas() -> BTreeMap<String, Value> {
             .unwrap_or_else(empty_object_schema);
         normalize_host_schema(&mut input_schema);
         normalize_closed_object_unions(&mut input_schema);
-        project_compatibility_inputs(tool_name, &mut input_schema);
         decorate_model_wrapper_schema(tool_name, &mut input_schema);
         let previous = schemas.insert(tool_name.to_string(), input_schema);
         assert!(
@@ -102,45 +77,11 @@ fn derive_tool_input_schemas() -> BTreeMap<String, Value> {
     schemas
 }
 
-// Accepted legacy inputs remain in ToolCall serde. Model discovery advertises
-// only parameters that affect execution, using the same derived query schema.
-fn project_compatibility_inputs(tool_name: &str, schema: &mut Value) {
-    if tool_name == "work_on_project" {
-        // serde's empty string is an internal omission sentinel, not a valid
-        // caller value. Keep this optional field and its nonempty constraint.
-        schema["properties"]["project"]
-            .as_object_mut()
-            .unwrap()
-            .remove("default");
-    }
-    if tool_name == "search_file_context" {
-        schema["properties"]
-            .as_object_mut()
-            .unwrap()
-            .remove("query");
-        let query = &mut schema["properties"]["queries"]["items"]["properties"];
-        for key in ["result_mode", "context_before", "context_after"] {
-            query.as_object_mut().unwrap().remove(key);
-        }
-        schema["properties"]["queries"]["minItems"] = json!(1);
-        let required = schema
-            .as_object_mut()
-            .unwrap()
-            .entry("required")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .unwrap();
-        if !required.iter().any(|field| field == "queries") {
-            required.push(json!("queries"));
-        }
-    }
-}
-
 fn decorate_model_wrapper_schema(tool_name: &str, schema: &mut Value) {
     let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
         return;
     };
-    if matches!(tool_name, "run_process" | "run_detached_process") {
+    if tool_name == "run_process" {
         let mut alias = properties.get("args").expect("process args schema").clone();
         alias["description"] = Value::String(
             "Alternative accepted spelling for args to avoid a mechanical retry. It canonicalizes to args; if both are supplied they must be identical."
@@ -316,7 +257,7 @@ mod tests {
     #[test]
     fn all_canonical_tool_schemas_are_closed_objects_or_closed_unions() {
         let schemas = tool_input_schemas();
-        assert!(schemas.len() > 100);
+        assert_eq!(schemas.len(), 35);
         for (name, schema) in schemas {
             assert_closed_schema(name, schema);
             let encoded = serde_json::to_string(schema).unwrap();
@@ -352,18 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn business_session_schema_documents_short_ref_without_leaking_recorder_wrapper() {
-        let summary = input_schema_for_tool("read_session_summary");
-        let session = &summary["properties"]["session_id"];
-        assert_eq!(session["type"], "string");
-        assert!(
-            session.get("pattern").is_none(),
-            "model-facing business session_id must remain an unconstrained string selector; Runtime owns canonical/session_ref validation"
-        );
-        assert!(summary["properties"].get("recording_session_id").is_none());
-    }
-
-    #[test]
     fn shared_host_normalization_preserves_request_optional_and_closed_shape() {
         let run = input_schema_for_tool("run_process");
         let cwd = &run["properties"]["cwd"];
@@ -372,13 +301,6 @@ mod tests {
         assert!(cwd.get("nullable").is_none());
         assert!(!run["required"].as_array().unwrap().contains(&json!("cwd")));
         assert_eq!(run["additionalProperties"], false);
-
-        let artifact = input_schema_for_tool("inspect_project_artifact");
-        assert_eq!(artifact["additionalProperties"], false);
-        assert_eq!(
-            artifact["properties"]["action"]["enum"],
-            json!(["metadata", "inspect", "image", "export"])
-        );
     }
 
     #[test]
@@ -402,12 +324,6 @@ mod tests {
         assert_eq!(
             read["properties"]["items"]["items"]["additionalProperties"],
             false
-        );
-
-        let artifact = input_schema_for_tool("inspect_project_artifact");
-        assert_eq!(
-            artifact["properties"]["action"]["enum"],
-            json!(["metadata", "inspect", "image", "export"])
         );
     }
 }

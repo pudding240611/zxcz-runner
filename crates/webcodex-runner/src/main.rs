@@ -16,13 +16,9 @@ enum RunnerCliAction {
         server_url: Option<String>,
         once: bool,
         stop_on_stdin_eof: bool,
-        computer_session_dir: Option<PathBuf>,
     },
     CheckConfig {
         config_path: PathBuf,
-    },
-    ComputerSessionHelper {
-        session_state_dir: PathBuf,
     },
     Exit {
         code: i32,
@@ -32,7 +28,7 @@ enum RunnerCliAction {
 }
 
 fn usage() -> &'static str {
-    "Usage: webcodex-runner [--config PATH] [--server-url URL] [--once] [--stop-on-stdin-eof] [--computer-session-dir PATH]\n\n\
+    "Usage: webcodex-runner [--config PATH] [--server-url URL] [--once] [--stop-on-stdin-eof]\n\n\
      Options:\n\
        -h, --help                 Print help and exit\n\
        -V, --version              Print version and exit\n\
@@ -42,8 +38,6 @@ fn usage() -> &'static str {
        --profile NAME             Client config profile for default config path\n\
        --once                     Complete one successful poll, then exit (polling transport)\n\
        --stop-on-stdin-eof        Stop when the invoking parent closes stdin\n\n\
-       --computer-session-dir PATH  Route Computer calls to login-session helper\n\
-       --computer-session-helper --session-state-dir PATH  Run login-session helper\n\n\
      With --profile, the default config path is derived under\n\
      /etc/webcodex/clients/<profile> for root or\n\
      ~/.config/webcodex/clients/<profile> for non-root users. Explicit\n\
@@ -70,19 +64,6 @@ fn parse_args() -> Result<RunnerCliAction, String> {
     parse_runner_args(std::env::args().skip(1))
 }
 
-#[cfg(windows)]
-fn parse_service_runner_args(args: &[String]) -> Result<(PathBuf, PathBuf), String> {
-    if args.len() != 4
-        || args[0] != "--config"
-        || args[2] != "--computer-session-dir"
-        || args[1].is_empty()
-        || args[3].is_empty()
-    {
-        return Err("Runner service requires --config PATH --computer-session-dir PATH".into());
-    }
-    Ok((PathBuf::from(&args[1]), PathBuf::from(&args[3])))
-}
-
 fn parse_runner_args<I, S>(args: I) -> Result<RunnerCliAction, String>
 where
     I: IntoIterator<Item = S>,
@@ -92,19 +73,6 @@ where
         .into_iter()
         .map(|arg| arg.as_ref().to_string())
         .collect();
-    if args
-        .first()
-        .is_some_and(|arg| arg == "--computer-session-helper")
-    {
-        if args.len() != 3 || args[1] != "--session-state-dir" || args[2].is_empty() {
-            return Err(
-                "computer session helper requires only --session-state-dir PATH".to_string(),
-            );
-        }
-        return Ok(RunnerCliAction::ComputerSessionHelper {
-            session_state_dir: PathBuf::from(&args[2]),
-        });
-    }
     if args.len() == 1 {
         match args[0].as_str() {
             "--build-info-json" => {
@@ -138,7 +106,6 @@ where
     let mut check_config = false;
     let mut once = false;
     let mut stop_on_stdin_eof = false;
-    let mut computer_session_dir = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -165,12 +132,6 @@ where
             "--check-config" => check_config = true,
             "--once" => once = true,
             "--stop-on-stdin-eof" => stop_on_stdin_eof = true,
-            "--computer-session-dir" => {
-                let Some(path) = args.next() else {
-                    return Err("--computer-session-dir requires a path".to_string());
-                };
-                computer_session_dir = Some(PathBuf::from(path));
-            }
             "--config" | "-c" => {
                 let Some(path) = args.next() else {
                     return Err("--config requires a path".to_string());
@@ -201,7 +162,7 @@ where
             .unwrap_or_else(default_config_path)?
     };
     if check_config {
-        if once || stop_on_stdin_eof || computer_session_dir.is_some() || server_url.is_some() {
+        if once || stop_on_stdin_eof || server_url.is_some() {
             return Err("--check-config cannot be combined with runtime-only options".into());
         }
         return Ok(RunnerCliAction::CheckConfig { config_path });
@@ -211,74 +172,10 @@ where
         server_url,
         once,
         stop_on_stdin_eof,
-        computer_session_dir,
     })
 }
 
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let service = match webcodex_environment::runtime_entry::split_windows_service_args(&raw_args) {
-        Ok(service) => service,
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(2);
-        }
-    };
-    if let Some((name, args)) = service {
-        #[cfg(windows)]
-        {
-            let (config_path, computer_session_dir) = match parse_service_runner_args(&args) {
-                Ok(paths) => paths,
-                Err(error) => {
-                    eprintln!("{error}");
-                    std::process::exit(2);
-                }
-            };
-            let result =
-                webcodex_environment::service::runtime::run_windows_service(&name, move |stop| {
-                    let log_dir = config_path
-                        .parent()
-                        .ok_or("Runner config has no parent directory")?;
-                    let mut service_log = webcodex_environment::service::ServiceLogGuard::open(
-                        log_dir,
-                        webcodex_environment::service::Component::Runner,
-                    )?;
-                    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-                    let _ = tracing_subscriber::fmt()
-                        .with_env_filter(
-                            EnvFilter::try_from_default_env()
-                                .unwrap_or_else(|_| EnvFilter::new("info")),
-                        )
-                        .try_init();
-                    let cfg = load_config(&config_path)?;
-                    let result = run_runner(
-                        cfg,
-                        config_path,
-                        false,
-                        false,
-                        Some(computer_session_dir),
-                        Some(stop),
-                    );
-                    if result.is_ok() {
-                        service_log.stopped()?;
-                    }
-                    result
-                });
-            if let Err(error) = result {
-                eprintln!("webcodex-runner service failed: {error}");
-                std::process::exit(1);
-            }
-            return;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (name, args);
-            unreachable!("service prefix rejected on non-Windows");
-        }
-    }
-    if let Some(code) = webcodex_runner::detached_job::maybe_run_internal_mode(raw_args.iter()) {
-        std::process::exit(code);
-    }
     // Pin the process start timestamp before any transport work so register
     // payloads report real process identity even after reconnect loops.
     let _ = process_started_at();
@@ -296,20 +193,13 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (config_path, server_url, once, stop_on_stdin_eof, computer_session_dir) = match action {
+    let (config_path, server_url, once, stop_on_stdin_eof) = match action {
         RunnerCliAction::Run {
             config_path,
             server_url,
             once,
             stop_on_stdin_eof,
-            computer_session_dir,
-        } => (
-            config_path,
-            server_url,
-            once,
-            stop_on_stdin_eof,
-            computer_session_dir,
-        ),
+        } => (config_path, server_url, once, stop_on_stdin_eof),
         RunnerCliAction::CheckConfig { config_path } => {
             // Use exactly the native loader, before logs, providers or network
             // startup. Parse errors can quote secret TOML values: do not echo them.
@@ -318,13 +208,6 @@ fn main() {
                 std::process::exit(2);
             }
             println!("WebCodex Runner configuration valid");
-            return;
-        }
-        RunnerCliAction::ComputerSessionHelper { session_state_dir } => {
-            if let Err(error) = webcodex_runner::computer_session::run_helper(&session_state_dir) {
-                eprintln!("{error}");
-                std::process::exit(2);
-            }
             return;
         }
         RunnerCliAction::Exit {
@@ -341,7 +224,7 @@ fn main() {
             std::process::exit(code);
         }
     };
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     let mut service_log = match webcodex_environment::service::ServiceLogGuard::from_managed_env(
         webcodex_environment::service::Component::Runner,
     ) {
@@ -354,7 +237,7 @@ fn main() {
     let cfg = match load_config_with_server_url(&config_path, server_url.as_deref()) {
         Ok(cfg) => cfg,
         Err(e) => {
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(target_os = "macos")]
             drop(service_log);
             eprintln!("{}", e);
             std::process::exit(2);
@@ -365,21 +248,13 @@ fn main() {
             "webcodex-runner warning: agent token is empty; connecting without Authorization; the server must be started with --open"
         );
     }
-    if let Err(e) = run_runner(
-        cfg,
-        config_path,
-        once,
-        stop_on_stdin_eof,
-        computer_session_dir,
-        #[cfg(windows)]
-        None,
-    ) {
-        #[cfg(any(target_os = "macos", windows))]
+    if let Err(e) = run_runner(cfg, config_path, once, stop_on_stdin_eof) {
+        #[cfg(target_os = "macos")]
         drop(service_log);
         eprintln!("webcodex-runner failed: {}", e);
         std::process::exit(webcodex_runner::transport::failure_exit_code(&e));
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     if let Some(log) = service_log.as_mut() {
         let _ = log.stopped();
     }

@@ -3,32 +3,6 @@ use webcodex_core::runner_protocol::RunnerCapabilities;
 /// Server spelling of the core protocol identity; no separate wire mapping.
 pub use webcodex_core::runner_protocol::RunnerCapabilityId as RunnerFeature;
 
-pub(crate) fn is_computer(feature: RunnerFeature) -> bool {
-    matches!(
-        feature,
-        RunnerFeature::ComputerObserve
-            | RunnerFeature::ComputerApplicationDiscovery
-            | RunnerFeature::ComputerApplicationLaunch
-            | RunnerFeature::ComputerDisplayObserve
-            | RunnerFeature::ComputerPointerControl
-            | RunnerFeature::ComputerClipboardRead
-            | RunnerFeature::ComputerClipboardWrite
-            | RunnerFeature::ComputerSnapshotRegion
-            | RunnerFeature::ComputerAccessibilityObserve
-            | RunnerFeature::ComputerElementState
-            | RunnerFeature::ComputerControl
-            | RunnerFeature::ComputerSelection
-            | RunnerFeature::ComputerScroll
-            | RunnerFeature::ComputerScrollToElement
-            | RunnerFeature::ComputerKeyInput
-            | RunnerFeature::ComputerLetterShortcuts
-            | RunnerFeature::ComputerKeyChords
-            | RunnerFeature::ComputerWindowActivate
-            | RunnerFeature::ComputerMinimizedWindows
-            | RunnerFeature::ComputerTextInput
-    )
-}
-
 /// Canonical Server-side capability truth for one accepted Runner registration.
 ///
 /// There is intentionally no public mutation API. Every set is rebuilt from the

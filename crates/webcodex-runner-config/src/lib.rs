@@ -19,7 +19,7 @@ pub mod paths;
 
 /// Desktop injects provider credentials under these private source names. Only
 /// explicit MCP env_from_env mappings may inherit them, not ordinary job children.
-pub const DESKTOP_MCP_ENV_PREFIX: &str = "WEBCODEX_DESKTOP_MCP_";
+pub use webcodex_core::server_environment::DESKTOP_MCP_ENV_PREFIX;
 
 /// Default Runner project registry selected for a new system-level install.
 pub const DEFAULT_INIT_PROJECT_REGISTRY_DIR: &str = "/etc/webcodex/project-registry";
@@ -271,7 +271,7 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             // after it has installed the persistent-shell manager.
             persistent_shell: false,
             ssh_persistent_shell: false,
-            structured_validation_argv: true,
+            structured_validation_argv: false,
             // Durable assertion metadata is advertised by the running binary,
             // not inferred from generic validation argv support.
             structured_cargo_test_count_assertion: false,
@@ -335,8 +335,8 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             // Detached process authority is advertised only by a running binary
             // after its durable ownership-transfer backend is installed.
             detached_process_jobs: false,
-            lsp_read_only_navigation: true,
-            lsp_call_hierarchy: true,
+            lsp_read_only_navigation: false,
+            lsp_call_hierarchy: false,
             project_lifecycle: false,
             // Only an implementing Runner binary may advertise the new
             // revision-guarded project-settings operation.

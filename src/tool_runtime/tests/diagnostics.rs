@@ -1,6 +1,6 @@
 use super::super::kernel::{
-    check_runtime_tool_scope, HostFileImportTrust, ToolCallContext, ToolCallErrorStatus,
-    ToolCallRequest, ToolProtocolCapabilities, ToolTransport,
+    check_runtime_tool_scope, ToolCallContext, ToolCallErrorStatus, ToolCallRequest,
+    ToolProtocolCapabilities, ToolTransport,
 };
 use super::super::ToolRuntime;
 use serde_json::json;
@@ -17,25 +17,22 @@ fn admin_auth() -> crate::auth::AuthContext {
 fn runtime_reader_auth() -> crate::auth::AuthContext {
     crate::auth::AuthContext {
         scopes: vec![crate::auth::SCOPE_RUNTIME_READ.to_string()],
-        ..crate::auth::AuthContext::new(crate::auth::AuthKind::OAuth2Token)
+        ..crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken)
     }
 }
 
 fn context(auth: Option<&crate::auth::AuthContext>) -> ToolCallContext<'_> {
     ToolCallContext {
         transport: ToolTransport::Mcp,
-        session_id: None,
         auth,
         window: None,
-        record_oauth_scope_denials: false,
-        host_file_import_trust: HostFileImportTrust::Untrusted,
     }
 }
 
 fn missing_job_request() -> ToolCallRequest {
     ToolCallRequest {
-        tool_name: "read_job_tail".to_string(),
-        arguments: json!({"job_id": "missing-trace-ref-job"}),
+        tool_name: "get_runtime_status".to_string(),
+        arguments: json!({"client_id": "missing-runner"}),
     }
 }
 
@@ -157,7 +154,7 @@ async fn trace_manifest_and_call_require_authority_as_well_as_protocol_capabilit
     let tmp = tempfile::tempdir().unwrap();
     let db =
         std::sync::Arc::new(crate::Database::open(&tmp.path().join("diagnostics.db")).unwrap());
-    let runtime = ToolRuntime::new_for_tests().with_window_activity_database(db);
+    let runtime = ToolRuntime::new_for_tests().with_project_reference_database(db);
     let ordinary = runtime_reader_auth();
     let admin = admin_auth();
     for (auth, admitted) in [

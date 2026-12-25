@@ -1,4 +1,3 @@
-use base64::{engine::general_purpose, Engine as _};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -9,25 +8,22 @@ use tokio::time::Instant;
 use webcodex_workspace::file_read_range::{self, EffectiveRange, FileReadRange, ReadFileReason};
 
 #[cfg(test)]
+use super::file_listing;
+#[cfg(test)]
+use super::helpers::bounded_tail;
+#[cfg(test)]
 use super::helpers::run_command_sync;
 use super::helpers::{
-    bounded_tail, looks_like_command_timeout, shell_escape_simple, validate_limited_cleanup_paths,
+    looks_like_command_timeout, shell_escape_simple, validate_limited_cleanup_paths,
     validate_project_relative_path,
 };
-use super::project_resolution::ResolvedProject;
 use super::read_revisions::{ReadRevisionLookupError, MAX_JSON_SAFE_INTEGER};
 use super::shell::{dispatch_uncertainty_lifecycle, runner_command_lifecycle};
 use super::tool_inputs::{
     ApplyFileChangeInput, ApplyFileChangeKind, ApplyTextEditInput, ApplyTextEditKind,
 };
-use super::tool_result::{SuggestedToolCall, ToolResult};
-use super::{file_listing, project_instructions};
+use super::tool_result::ToolResult;
 use super::{SearchPatternMode, SearchProjectTextsQuery, SearchResultMode, ToolRuntime};
-use crate::artifact_policy::{
-    canonical_known_mime, export_presentation_mime, mime_is_compatible_with_path,
-    ooxml_extension_for_mime, GENERIC_BINARY_MIME, MAX_MCP_IMAGE_BYTES,
-};
-use crate::auth::AuthContext;
 use crate::project_overview::{
     effective_project_overview_limit, effective_project_overview_max_depth,
     normalize_project_overview_path,
@@ -38,23 +34,10 @@ use crate::runner_protocol::{
     EXTERNAL_SEARCH_REQUEST_PREFIX,
 };
 
-mod artifacts;
 mod inspection;
 mod mutations;
 mod search;
-mod spreadsheet;
 
-pub(crate) use artifacts::{
-    artifact_upload_begin_failure_is_definite, artifact_upload_failure_is_definite,
-    validate_artifact_file_path, validate_artifact_mime_for_path,
-    validate_project_artifact_export_snapshot, ProjectArtifactExportSnapshot,
-    INTERNAL_ARTIFACT_TRANSFER_CHUNK_BYTES, MAX_PROJECT_ARTIFACT_EXPORT_BYTES,
-    MAX_PROJECT_ARTIFACT_UPLOAD_BYTES, MAX_PROJECT_ARTIFACT_UPLOAD_CHUNK_BYTES,
-};
-#[cfg(test)]
-pub(crate) use artifacts::{MAX_PROJECT_ARTIFACT_BYTES, MAX_READ_PROJECT_ARTIFACT_LENGTH};
-#[cfg(all(test, windows))]
-pub(crate) use inspection::LIST_TRACKED_STDERR_MAX_CHARS;
 pub(crate) use inspection::{
     build_read_file_success, effective_read_file_range, slice_read_file_range, FileReadFailure,
     FileReadOutcome, ProjectFileReader,
@@ -65,24 +48,26 @@ pub(crate) use inspection::{
 };
 #[cfg(test)]
 pub(crate) use mutations::validate_edit_file_path;
+#[cfg(test)]
 use search::search_head_resolution_shell;
 #[cfg(all(test, unix))]
 pub(crate) use search::search_project_text_command_with_head_fallbacks;
+#[cfg(test)]
+pub(crate) use search::DEFAULT_SEARCH_HEAD_ABSOLUTE_CANDIDATES;
 #[cfg(test)]
 pub(crate) use search::{
     resolve_search_head_command, search_agent_timeout_budget, search_project_text_command,
     search_project_text_outcome, MAX_SEARCH_CONTEXT_LINES, MAX_SEARCH_GLOBS, MAX_SEARCH_GLOB_BYTES,
     SEARCH_OUTPUT_BYTE_BUDGET,
 };
-pub(crate) use search::{
-    SearchOptions, SearchOutcome, DEFAULT_SEARCH_HEAD_ABSOLUTE_CANDIDATES,
-    DEFAULT_SEARCH_TIMEOUT_SECS,
-};
+pub(crate) use search::{SearchOptions, SearchOutcome, DEFAULT_SEARCH_TIMEOUT_SECS};
 
 // Edit limits and the sensitive-path guard are shared with the Runner binary.
+#[cfg(test)]
+pub(crate) use crate::apply_edits_shared::is_lowercase_hex_sha256 as is_hex_sha256;
 pub(crate) use crate::apply_edits_shared::{
-    is_lowercase_hex_sha256 as is_hex_sha256, is_sensitive_edit_path, MAX_APPLY_FILE_CHANGES,
-    MAX_APPLY_TEXT_EDITS, MAX_APPLY_TEXT_EDIT_FIELD_BYTES,
+    is_sensitive_edit_path, MAX_APPLY_FILE_CHANGES, MAX_APPLY_TEXT_EDITS,
+    MAX_APPLY_TEXT_EDIT_FIELD_BYTES,
 };
 
 pub(crate) fn sha256_hex_bytes(bytes: &[u8]) -> String {
@@ -91,78 +76,4 @@ pub(crate) fn sha256_hex_bytes(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-impl ToolRuntime {
-    // Phase 4: native Runner JSON file ops
-    // -------------------------------------------------------------------------
-    //
-    // Structured edits and project artifact tools run through the owning Runner.
-    // The server never reads or writes the Runner project filesystem directly.
-    // Arguments travel as JSON in a native Runner file-op payload; the agent
-    // performs validation and returns one JSON object on stdout.
-
-    pub(crate) async fn run_runner_json_file_op(
-        &self,
-        client_id: String,
-        cwd: String,
-        path: String,
-        op: &str,
-        payload: Value,
-        tool_name: &str,
-    ) -> Result<Value, String> {
-        let serialized = serde_json::to_string(&payload)
-            .map_err(|e| format!("failed to serialize file-op payload: {}", e))?;
-        let wait_timeout = 60_u64;
-        let (request_id, rx) = self
-            .runner_registry
-            .enqueue_file_op(
-                ShellFileOpRequest {
-                    op: op.to_string(),
-                    client_id,
-                    path: path.clone(),
-                    cwd: Some(cwd),
-                    content: Some(serialized),
-                    max_bytes: None,
-                    old_text: None,
-                    pattern: None,
-                    expected_sha256: None,
-                    expected_prefix: None,
-                    start_line: None,
-                    end_line: None,
-                    line: None,
-                    create_dirs: false,
-                    wait_timeout_secs: wait_timeout,
-                },
-                "tool_runtime".to_string(),
-            )
-            .await?;
-        let resp = match tokio::time::timeout(Duration::from_secs(wait_timeout + 4), rx).await {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(_)) => {
-                self.runner_registry.cancel_request(&request_id).await;
-                return Err(format!("Runner {} request was dropped", tool_name));
-            }
-            Err(_) => {
-                self.runner_registry.cancel_request(&request_id).await;
-                return Err(format!("timed out waiting for Runner {}", tool_name));
-            }
-        };
-        if let Some(e) = resp.error {
-            return Err(e);
-        }
-        if resp.exit_code != Some(0) {
-            return Err(resp.stderr.unwrap_or_else(|| {
-                format!("Runner {} failed with code {:?}", tool_name, resp.exit_code)
-            }));
-        }
-        let stdout = resp.stdout.unwrap_or_default();
-        let stdout = stdout.trim();
-        serde_json::from_str(stdout).map_err(|e| {
-            format!(
-                "Runner {} returned invalid JSON: {} (got: {})",
-                tool_name,
-                e,
-                &stdout[..stdout.len().min(200)]
-            )
-        })
-    }
-}
+impl ToolRuntime {}

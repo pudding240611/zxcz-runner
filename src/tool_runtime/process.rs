@@ -999,17 +999,22 @@ impl ToolRuntime {
                     return result;
                 }
             };
-            if let Some((ref principal, ref req_id)) = admission_context {
+            let job_recorded = if let Some((ref principal, ref req_id)) = admission_context {
                 self.record_execution_admission_job_durable(
                     principal,
                     &project,
                     req_id,
                     &job.job_id,
-                );
+                )
+            } else {
+                true
+            };
+            if job_recorded {
+                // Release per-key lock only once job_id is durably recorded so concurrent
+                // same-key retries immediately receive duplicate_client_request_id + job_id
+                // instead of observing an unlinked admitted_uncertain row.
+                drop(admission_lock_guard.take());
             }
-            // Release per-key lock once job_id is durably recorded so concurrent
-            // same-key retries immediately receive duplicate_client_request_id + job_id.
-            drop(admission_lock_guard.take());
             let mut result = match await_structured_job_result(
                 self.runner_registry.clone(),
                 job.job_id,

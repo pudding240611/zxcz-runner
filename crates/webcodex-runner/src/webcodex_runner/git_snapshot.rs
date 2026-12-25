@@ -25,12 +25,24 @@ const GIT_SNAPSHOT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const GIT_SNAPSHOT_HEADER_HEADROOM: usize = 4096;
 const GIT_SNAPSHOT_STDERR_CAP: usize = 16 * 1024;
 const GIT_SNAPSHOT_HEAD_CAP: usize = 256;
+const GIT_SNAPSHOT_CONFIG_LIST_CAP: usize = 256 * 1024;
+const MAX_SAFE_GIT_CONFIG_PAIRS: usize = 128;
+#[cfg(not(unix))]
 const GIT_SNAPSHOT_FILTER_KEYS_CAP: usize = 16 * 1024;
+#[cfg(not(unix))]
 const MAX_SAFE_GIT_FILTER_OVERRIDES: usize = 64;
 const MAX_MULTI_REPO_SCAN_ENTRIES: usize = 1024;
 const GIT_FILE_MAX_BYTES: usize = 4096;
+const GIT_HEAD_FILE_MAX_BYTES: usize = 1024;
+const GIT_AUX_FILE_MAX_BYTES: usize = 64 * 1024;
 
 const IGNORED_MULTI_REPO_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "vendor"];
+
+struct ValidatedGitRepo {
+    toplevel: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+}
 
 struct CapturedPrefix {
     bytes: Vec<u8>,
@@ -88,10 +100,11 @@ fn terminate_git_tree_bounded(child: &mut ManagedChild, deadline: Instant) {
     }
 }
 
-fn run_git_bounded(
+fn run_git_bounded_with_env(
     dir: &Path,
     ceiling_dir: Option<&Path>,
     config_overrides: &[(String, String)],
+    extra_env: &[(&str, &std::ffi::OsStr)],
     args: &[String],
     stdout_retain_limit: usize,
     deadline: Instant,
@@ -116,6 +129,9 @@ fn run_git_bounded(
         let slot = idx + 1;
         cmd.env(format!("GIT_CONFIG_KEY_{slot}"), key)
             .env(format!("GIT_CONFIG_VALUE_{slot}"), val);
+    }
+    for (key, val) in extra_env {
+        cmd.env(key, val);
     }
     if let Some(ceiling) = ceiling_dir {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
@@ -211,10 +227,283 @@ fn run_git_bounded(
     })
 }
 
+fn run_git_bounded(
+    dir: &Path,
+    ceiling_dir: Option<&Path>,
+    config_overrides: &[(String, String)],
+    args: &[String],
+    stdout_retain_limit: usize,
+    deadline: Instant,
+) -> Result<GitExecOutput, String> {
+    run_git_bounded_with_env(
+        dir,
+        ceiling_dir,
+        config_overrides,
+        &[],
+        args,
+        stdout_retain_limit,
+        deadline,
+    )
+}
+
+/// Safely open and read a bounded regular file without following symlinks or
+/// blocking on a TOCTOU-swapped FIFO (using cross-platform `libc::O_NONBLOCK`
+/// on Unix, including Linux and Darwin/macOS).
+fn read_regular_file_nonblock(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    let open_res = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+    };
+    #[cfg(not(unix))]
+    let open_res = std::fs::File::open(path);
+    let mut file = open_res.ok()?;
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    Some(buf)
+}
+
+#[cfg(unix)]
+struct FrozenGitContext {
+    _tempdir: tempfile::TempDir,
+    frozen_git_dir: PathBuf,
+    work_tree: PathBuf,
+    objects_dir: PathBuf,
+    index_file: PathBuf,
+    config_pairs: Vec<(String, String)>,
+}
+
+#[cfg(unix)]
+fn parse_git_config_key(key: &str) -> Option<(String, Option<&str>, String)> {
+    let first_dot = key.find('.')?;
+    let last_dot = key.rfind('.')?;
+    if first_dot == 0 || last_dot + 1 >= key.len() {
+        return None;
+    }
+    let section = key[..first_dot].to_ascii_lowercase();
+    let var = key[last_dot + 1..].to_ascii_lowercase();
+    let subsection = if first_dot == last_dot {
+        None
+    } else {
+        Some(&key[first_dot + 1..last_dot])
+    };
+    Some((section, subsection, var))
+}
+
+/// Build an isolated, immutable `0700` `GIT_DIR` snapshot containing only
+/// allowlisted non-executable Git configuration (`GIT_CONFIG_KEY_n`/`VALUE_n`
+/// plus minimal `[core]`/`[extensions]` header). Because the subsequent
+/// `git status` process runs with `GIT_DIR=<frozen>`, `GIT_CONFIG_NOSYSTEM=1`,
+/// and `GIT_CONFIG_GLOBAL=/dev/null`, it never reads the mutable repository
+/// `.git/config` or `.git/info/attributes` at all, structurally preventing
+/// config-probe-to-status TOCTOU filter/fsmonitor execution.
+#[cfg(unix)]
+fn prepare_frozen_git_context(
+    dir: &Path,
+    repo: &ValidatedGitRepo,
+    ceiling_dir: Option<&Path>,
+    deadline: Instant,
+) -> Result<FrozenGitContext, String> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let head_bytes =
+        read_regular_file_nonblock(&repo.git_dir.join("HEAD"), GIT_HEAD_FILE_MAX_BYTES)
+            .ok_or_else(|| "git_head_unreadable".to_string())?;
+    let head_text = std::str::from_utf8(&head_bytes).unwrap_or_default().trim();
+    let current_branch = head_text.strip_prefix("ref: refs/heads/");
+
+    let null_path = std::ffi::OsStr::new("/dev/null");
+    let config_args = vec![
+        "config".to_string(),
+        "--list".to_string(),
+        "--null".to_string(),
+    ];
+    let cfg_out = run_git_bounded_with_env(
+        dir,
+        ceiling_dir,
+        &[],
+        &[
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_GLOBAL", null_path),
+        ],
+        &config_args,
+        GIT_SNAPSHOT_CONFIG_LIST_CAP,
+        deadline,
+    )?;
+    if cfg_out.exit_code != Some(0) || cfg_out.stdout.truncated {
+        return Err("git_config_list_failed".to_string());
+    }
+
+    let mut obj_fmt: Option<String> = None;
+    let mut ref_storage: Option<String> = None;
+    let mut branch_remote: Option<String> = None;
+    let mut config_pairs: Vec<(String, String)> = Vec::new();
+    let mut remote_fetches: Vec<(String, String, String)> = Vec::new();
+
+    for entry in cfg_out.stdout.bytes.split(|b| *b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Ok(entry_str) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let (raw_key, val) = match entry_str.split_once('\n') {
+            Some((k, v)) => (k, v),
+            None => (entry_str, "true"),
+        };
+        let Some((section, subsection, var)) = parse_git_config_key(raw_key) else {
+            continue;
+        };
+        match (section.as_str(), subsection, var.as_str()) {
+            ("extensions", None, "objectformat") if matches!(val, "sha1" | "sha256") => {
+                obj_fmt = Some(val.to_string());
+            }
+            ("extensions", None, "refstorage") if matches!(val, "files" | "reftable") => {
+                ref_storage = Some(val.to_string());
+            }
+            (
+                "core",
+                None,
+                "filemode" | "ignorecase" | "precomposeunicode" | "autocrlf" | "eol" | "symlinks"
+                | "quotepath" | "sparsecheckout" | "sparsecheckoutcone",
+            ) => {
+                if config_pairs.len() < MAX_SAFE_GIT_CONFIG_PAIRS {
+                    config_pairs.push((raw_key.to_string(), val.to_string()));
+                }
+            }
+            ("branch", Some(sub), "remote") if current_branch == Some(sub) => {
+                branch_remote = Some(val.to_string());
+                if config_pairs.len() < MAX_SAFE_GIT_CONFIG_PAIRS {
+                    config_pairs.push((raw_key.to_string(), val.to_string()));
+                }
+            }
+            ("branch", Some(sub), "merge") if current_branch == Some(sub) => {
+                if config_pairs.len() < MAX_SAFE_GIT_CONFIG_PAIRS {
+                    config_pairs.push((raw_key.to_string(), val.to_string()));
+                }
+            }
+            ("remote", Some(sub), "fetch") => {
+                if remote_fetches.len() < MAX_SAFE_GIT_CONFIG_PAIRS {
+                    remote_fetches.push((sub.to_string(), raw_key.to_string(), val.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(ref wanted_remote) = branch_remote {
+        for (rem_name, key, val) in remote_fetches {
+            if rem_name == *wanted_remote && config_pairs.len() < MAX_SAFE_GIT_CONFIG_PAIRS {
+                config_pairs.push((key, val));
+            }
+        }
+    }
+
+    let tempdir = tempfile::Builder::new()
+        .prefix("webcodex-git-snap-")
+        .tempdir()
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+    let frozen_git_dir = tempdir.path().to_path_buf();
+    std::fs::set_permissions(&frozen_git_dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+
+    let mut cfg_contents = String::from("[core]\n");
+    if obj_fmt.is_some() || ref_storage.is_some() {
+        cfg_contents.push_str("\trepositoryformatversion = 1\n[extensions]\n");
+        if let Some(fmt) = obj_fmt {
+            cfg_contents.push_str(&format!("\tobjectformat = {fmt}\n"));
+        }
+        if let Some(storage) = ref_storage {
+            cfg_contents.push_str(&format!("\trefstorage = {storage}\n"));
+        }
+    } else {
+        cfg_contents.push_str("\trepositoryformatversion = 0\n");
+    }
+    std::fs::write(frozen_git_dir.join("config"), cfg_contents)
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+    std::fs::write(frozen_git_dir.join("HEAD"), &head_bytes)
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+
+    for name in ["refs", "packed-refs", "shallow", "reftable"] {
+        let src = repo.common_dir.join(name);
+        if std::fs::symlink_metadata(&src).is_ok() {
+            let _ = symlink(&src, frozen_git_dir.join(name));
+        }
+    }
+    let info_dir = frozen_git_dir.join("info");
+    if std::fs::create_dir(&info_dir).is_ok() {
+        if let Some(exclude) = read_regular_file_nonblock(
+            &repo.common_dir.join("info/exclude"),
+            GIT_AUX_FILE_MAX_BYTES,
+        ) {
+            let _ = std::fs::write(info_dir.join("exclude"), exclude);
+        }
+        if let Some(sparse) = read_regular_file_nonblock(
+            &repo.git_dir.join("info/sparse-checkout"),
+            GIT_AUX_FILE_MAX_BYTES,
+        ) {
+            let _ = std::fs::write(info_dir.join("sparse-checkout"), sparse);
+        }
+    }
+
+    Ok(FrozenGitContext {
+        _tempdir: tempdir,
+        frozen_git_dir,
+        work_tree: repo.toplevel.clone(),
+        objects_dir: repo.common_dir.join("objects"),
+        index_file: repo.git_dir.join("index"),
+        config_pairs,
+    })
+}
+
+#[cfg(unix)]
+fn run_frozen_git_bounded(
+    dir: &Path,
+    ctx: &FrozenGitContext,
+    args: &[String],
+    stdout_retain_limit: usize,
+    deadline: Instant,
+) -> Result<GitExecOutput, String> {
+    let null_path = std::ffi::OsStr::new("/dev/null");
+    run_git_bounded_with_env(
+        dir,
+        None,
+        &ctx.config_pairs,
+        &[
+            ("GIT_DIR", ctx.frozen_git_dir.as_os_str()),
+            ("GIT_WORK_TREE", ctx.work_tree.as_os_str()),
+            ("GIT_OBJECT_DIRECTORY", ctx.objects_dir.as_os_str()),
+            ("GIT_INDEX_FILE", ctx.index_file.as_os_str()),
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_GLOBAL", null_path),
+            ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
+        ],
+        args,
+        stdout_retain_limit,
+        deadline,
+    )
+}
+
 /// Build `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` overrides neutralizing any
 /// configured Git `filter.*.clean`, `filter.*.process`, and `filter.*.required`
 /// hooks (including subsection names containing `=`) so read-only `git status`
-/// never executes arbitrary repository-configured commands.
+/// never executes arbitrary repository-configured commands on non-Unix hosts.
+#[cfg(not(unix))]
 fn safe_git_filter_overrides(
     dir: &Path,
     ceiling_dir: Option<&Path>,
@@ -293,40 +582,105 @@ fn resolve_contained_sub_repo(root: &Path, sub_repo: &str) -> Result<PathBuf, St
     Ok(canonical)
 }
 
-fn is_git_worktree_dir(
+/// Verify that `dir` is a Git worktree whose toplevel, absolute git-dir, and
+/// git-common-dir all resolve inside `policy` (`allowed_roots`) and satisfy
+/// worktree containment (`exact_dir_match` rejects `core.worktree` escapes and
+/// non-root subdirectories for `sub_repo` and multi-repo auto-discovery).
+fn resolve_validated_git_repo(
+    policy: &RunnerPolicy,
     dir: &Path,
     project_root: &Path,
-    sub_repo_targeted: bool,
+    exact_dir_match: bool,
     deadline: Instant,
-) -> Result<bool, String> {
-    let ceiling = if sub_repo_targeted {
+) -> Result<Option<ValidatedGitRepo>, String> {
+    let ceiling = if exact_dir_match {
         dir.parent()
     } else {
         project_root.parent()
     };
-    let args = vec!["rev-parse".to_string(), "--show-toplevel".to_string()];
-    let out = run_git_bounded(dir, ceiling, &[], &args, 4096, deadline)?;
+    let args = vec![
+        "rev-parse".to_string(),
+        "--show-toplevel".to_string(),
+        "--absolute-git-dir".to_string(),
+        "--git-common-dir".to_string(),
+    ];
+    let out = run_git_bounded(dir, ceiling, &[], &args, 8192, deadline)?;
     if out.exit_code != Some(0) {
-        return Ok(false);
+        return Ok(None);
     }
-    let raw_top = String::from_utf8_lossy(&out.stdout.bytes);
-    let top = raw_top.trim();
-    if top.is_empty() {
-        return Ok(false);
+    if out.stdout.truncated {
+        return Err("git_probe_invalid_output".to_string());
     }
-    let Ok(canonical_top) = Path::new(top).canonicalize() else {
-        return Ok(false);
+    let raw = String::from_utf8_lossy(&out.stdout.bytes);
+    let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
+    let (Some(top_str), Some(git_dir_str), Some(common_dir_str), None) =
+        (lines.next(), lines.next(), lines.next(), lines.next())
+    else {
+        return Err("git_probe_invalid_output".to_string());
     };
-    if sub_repo_targeted {
-        Ok(canonical_top == dir)
+    let canonical_top = Path::new(top_str)
+        .canonicalize()
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    let canonical_git_dir = Path::new(git_dir_str)
+        .canonicalize()
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    let common_path = Path::new(common_dir_str);
+    let resolved_common = if common_path.is_absolute() {
+        common_path.to_path_buf()
     } else {
-        Ok(
-            webcodex_runner_config::paths::path_is_within(&canonical_top, project_root)
-                || webcodex_runner_config::paths::path_is_within(project_root, &canonical_top),
-        )
+        dir.join(common_path)
+    };
+    let canonical_common_dir = resolved_common
+        .canonicalize()
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+
+    if validate_project_path_policy(policy, &canonical_top).is_err()
+        || validate_project_path_policy(policy, &canonical_git_dir).is_err()
+        || validate_project_path_policy(policy, &canonical_common_dir).is_err()
+    {
+        return Err("git_repo_path_denied".to_string());
+    }
+
+    let worktree_ok = if exact_dir_match {
+        canonical_top == dir
+            && webcodex_runner_config::paths::path_is_within(&canonical_top, project_root)
+    } else {
+        webcodex_runner_config::paths::path_is_within(&canonical_top, project_root)
+            || webcodex_runner_config::paths::path_is_within(project_root, &canonical_top)
+    };
+    if !worktree_ok {
+        return Err("git_worktree_outside_target".to_string());
+    }
+
+    Ok(Some(ValidatedGitRepo {
+        toplevel: canonical_top,
+        git_dir: canonical_git_dir,
+        common_dir: canonical_common_dir,
+    }))
+}
+
+#[cfg(unix)]
+fn read_head_sha_frozen(dir: &Path, ctx: &FrozenGitContext, deadline: Instant) -> Option<String> {
+    let args = vec![
+        "rev-parse".to_string(),
+        "--verify".to_string(),
+        "HEAD".to_string(),
+    ];
+    let out = run_frozen_git_bounded(dir, ctx, &args, GIT_SNAPSHOT_HEAD_CAP, deadline).ok()?;
+    if out.exit_code != Some(0) {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout.bytes)
+        .trim()
+        .to_string();
+    if (sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(sha)
+    } else {
+        None
     }
 }
 
+#[cfg(not(unix))]
 fn read_head_sha(dir: &Path, ceiling_dir: Option<&Path>, deadline: Instant) -> Option<String> {
     let args = vec![
         "rev-parse".to_string(),
@@ -348,7 +702,7 @@ fn read_head_sha(dir: &Path, ceiling_dir: Option<&Path>, deadline: Instant) -> O
     let sha = String::from_utf8_lossy(&out.stdout.bytes)
         .trim()
         .to_string();
-    if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if (sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         Some(sha)
     } else {
         None
@@ -373,31 +727,9 @@ fn has_valid_git_marker(policy: &RunnerPolicy, child_dir: &Path) -> bool {
     if !meta.file_type().is_file() {
         return false;
     }
-    #[cfg(unix)]
-    let open_res = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(0o4000) // O_NONBLOCK on Linux prevents FIFO blocking if swapped in TOCTOU
-            .open(&dot_git)
-    };
-    #[cfg(not(unix))]
-    let open_res = std::fs::File::open(&dot_git);
-    let Ok(mut file) = open_res else {
+    let Some(buf) = read_regular_file_nonblock(&dot_git, GIT_FILE_MAX_BYTES) else {
         return false;
     };
-    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
-        return false;
-    }
-    let mut buf = Vec::new();
-    if file
-        .by_ref()
-        .take(GIT_FILE_MAX_BYTES as u64)
-        .read_to_end(&mut buf)
-        .is_err()
-    {
-        return false;
-    }
     let Ok(text) = std::str::from_utf8(&buf) else {
         return false;
     };
@@ -480,37 +812,78 @@ fn discover_immediate_sub_repos(
             truncated = true;
             break;
         }
-        let ceiling = dir.parent();
-        let Ok(filter_overrides) = safe_git_filter_overrides(&dir, ceiling, deadline) else {
+        // Validate worktree toplevel (blocking crafted core.worktree escapes)
+        // and gitdir/commondir containment BEFORE running git status.
+        let Ok(Some(validated)) = resolve_validated_git_repo(policy, &dir, root, true, deadline)
+        else {
             if Instant::now() >= deadline {
                 truncated = true;
                 break;
             }
             continue;
         };
+        let ceiling = dir.parent();
+        // `--ignore-submodules=dirty` is load-bearing: it prevents git status
+        // from recursing into submodule worktrees or reading submodule configs.
         let status_args = vec![
             "status".to_string(),
             "--porcelain=v1".to_string(),
             "-b".to_string(),
             "--ignore-submodules=dirty".to_string(),
         ];
-        let Ok(status_out) = run_git_bounded(
-            &dir,
-            ceiling,
-            &filter_overrides,
-            &status_args,
-            64 * 1024,
-            deadline,
-        ) else {
-            if Instant::now() >= deadline {
-                truncated = true;
-                break;
+        #[cfg(unix)]
+        let (status_out, head) = {
+            let Ok(frozen) = prepare_frozen_git_context(&dir, &validated, ceiling, deadline) else {
+                if Instant::now() >= deadline {
+                    truncated = true;
+                    break;
+                }
+                continue;
+            };
+            let Ok(out) = run_frozen_git_bounded(&dir, &frozen, &status_args, 64 * 1024, deadline)
+            else {
+                if Instant::now() >= deadline {
+                    truncated = true;
+                    break;
+                }
+                continue;
+            };
+            if out.exit_code != Some(0) {
+                continue;
             }
-            continue;
+            let head = read_head_sha_frozen(&dir, &frozen, deadline);
+            (out, head)
         };
-        if status_out.exit_code != Some(0) {
-            continue;
-        }
+        #[cfg(not(unix))]
+        let (status_out, head) = {
+            let _ = &validated;
+            let Ok(filter_overrides) = safe_git_filter_overrides(&dir, ceiling, deadline) else {
+                if Instant::now() >= deadline {
+                    truncated = true;
+                    break;
+                }
+                continue;
+            };
+            let Ok(out) = run_git_bounded(
+                &dir,
+                ceiling,
+                &filter_overrides,
+                &status_args,
+                64 * 1024,
+                deadline,
+            ) else {
+                if Instant::now() >= deadline {
+                    truncated = true;
+                    break;
+                }
+                continue;
+            };
+            if out.exit_code != Some(0) {
+                continue;
+            }
+            let head = read_head_sha(&dir, ceiling, deadline);
+            (out, head)
+        };
         let raw_stdout = String::from_utf8_lossy(&status_out.stdout.bytes);
         let (header, body) = split_porcelain_v1_branch_output(&raw_stdout);
         let (branch, upstream, ahead, behind) = header
@@ -518,7 +891,6 @@ fn discover_immediate_sub_repos(
             .unwrap_or((None, None, 0, 0));
         let counts = count_porcelain_v1_lines(&body);
         let clean = counts.total == 0 && !status_out.stdout.truncated;
-        let head = read_head_sha(&dir, ceiling, deadline);
         sub_repos.push(SubRepoStatus {
             path: rel_path,
             branch,
@@ -535,12 +907,14 @@ fn discover_immediate_sub_repos(
 
 fn snapshot_git_repo(
     target_dir: &Path,
+    validated: &ValidatedGitRepo,
     ceiling_dir: Option<&Path>,
     sub_repo: Option<String>,
     max_output_bytes: usize,
     deadline: Instant,
 ) -> Result<GitSnapshotResponse, String> {
-    let filter_overrides = safe_git_filter_overrides(target_dir, ceiling_dir, deadline)?;
+    // `--ignore-submodules=dirty` is load-bearing: it prevents git status from
+    // recursing into submodule worktrees or reading submodule-local configs.
     let status_args = vec![
         "status".to_string(),
         "--porcelain=v1".to_string(),
@@ -548,14 +922,24 @@ fn snapshot_git_repo(
         "--ignore-submodules=dirty".to_string(),
     ];
     let retain_limit = max_output_bytes.saturating_add(GIT_SNAPSHOT_HEADER_HEADROOM);
-    let status_out = run_git_bounded(
-        target_dir,
-        ceiling_dir,
-        &filter_overrides,
-        &status_args,
-        retain_limit,
-        deadline,
-    )?;
+    #[cfg(unix)]
+    let frozen = prepare_frozen_git_context(target_dir, validated, ceiling_dir, deadline)?;
+    #[cfg(unix)]
+    let status_out =
+        run_frozen_git_bounded(target_dir, &frozen, &status_args, retain_limit, deadline)?;
+    #[cfg(not(unix))]
+    let status_out = {
+        let _ = validated;
+        let filter_overrides = safe_git_filter_overrides(target_dir, ceiling_dir, deadline)?;
+        run_git_bounded(
+            target_dir,
+            ceiling_dir,
+            &filter_overrides,
+            &status_args,
+            retain_limit,
+            deadline,
+        )?
+    };
     let raw_stdout = String::from_utf8_lossy(&status_out.stdout.bytes);
     let stderr = String::from_utf8_lossy(&status_out.stderr.bytes).into_owned();
     if status_out.exit_code != Some(0) {
@@ -601,6 +985,9 @@ fn snapshot_git_repo(
     } else {
         body_total_bytes
     };
+    #[cfg(unix)]
+    let head = read_head_sha_frozen(target_dir, &frozen, deadline);
+    #[cfg(not(unix))]
     let head = read_head_sha(target_dir, ceiling_dir, deadline);
 
     Ok(GitSnapshotResponse {
@@ -665,17 +1052,25 @@ pub(crate) fn handle_git_snapshot_operation(
         .unwrap_or(policy.max_output_bytes.max(1024));
 
     let single_deadline = Instant::now() + GIT_SNAPSHOT_SINGLE_TIMEOUT;
-    let is_git = match is_git_worktree_dir(
+    let validated_repo = match resolve_validated_git_repo(
+        policy,
         &target_dir,
         &canonical_root,
         normalized_sub_repo.is_some(),
         single_deadline,
     ) {
-        Ok(flag) => flag,
-        Err(_) => return project_error_cmd(start, "git_probe_failed"),
+        Ok(repo) => repo,
+        Err(code) => {
+            let err_code = match code.as_str() {
+                "git_repo_path_denied" => "git_repo_path_denied",
+                "git_worktree_outside_target" => "git_worktree_outside_target",
+                _ => "git_probe_failed",
+            };
+            return project_error_cmd(start, err_code);
+        }
     };
 
-    let response = if is_git {
+    let response = if let Some(ref validated) = validated_repo {
         let ceiling = if normalized_sub_repo.is_some() {
             target_dir.parent()
         } else {
@@ -683,6 +1078,7 @@ pub(crate) fn handle_git_snapshot_operation(
         };
         match snapshot_git_repo(
             &target_dir,
+            validated,
             ceiling,
             normalized_sub_repo,
             max_output_bytes,
@@ -1036,6 +1432,77 @@ mod tests {
         assert!(
             !sub_marker.exists(),
             "submodule-local filter.*.clean must NEVER execute during read-only git_snapshot"
+        );
+    }
+
+    #[test]
+    fn git_snapshot_rejects_external_gitdir_and_core_worktree_escape() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+
+        // Case 1: explicit snapshot where project/.git points to a gitdir outside allowed_roots.
+        let ext_repo = outside.path().join("ext_repo");
+        init_repo(&ext_repo, true);
+        let sneaky_project = workspace.path().join("sneaky_project");
+        std::fs::create_dir_all(&sneaky_project).unwrap();
+        std::fs::write(
+            sneaky_project.join(".git"),
+            format!("gitdir: {}\n", ext_repo.join(".git").display()),
+        )
+        .unwrap();
+
+        let policy = test_policy(workspace.path());
+        let res = run_op(
+            &policy,
+            &GitSnapshotRequest {
+                project_path: sneaky_project.to_string_lossy().into_owned(),
+                sub_repo: None,
+                max_output_bytes: None,
+            },
+        );
+        assert_eq!(res.exit_code, Some(1), "external gitdir must fail closed");
+        assert!(
+            res.stdout
+                .as_deref()
+                .unwrap_or_default()
+                .contains("git_repo_path_denied"),
+            "unexpected error payload: {:?}",
+            res.stdout
+        );
+
+        // Case 2: multi-repo auto-discovery skips child repo whose core.worktree
+        // redirects outside the child directory (even if inside workspace or outside).
+        let parent = workspace.path().join("multi_parent");
+        let good_child = parent.join("good");
+        init_repo(&good_child, true);
+
+        let escaped_child = parent.join("escaped_wt");
+        init_repo(&escaped_child, true);
+        let outside_wt = outside.path().join("outside_wt");
+        std::fs::create_dir_all(&outside_wt).unwrap();
+        std::fs::write(outside_wt.join("secret.txt"), "topsecret\n").unwrap();
+        git(
+            &escaped_child,
+            &["config", "core.worktree", outside_wt.to_str().unwrap()],
+        );
+
+        let multi_res = run_op(
+            &policy,
+            &GitSnapshotRequest {
+                project_path: parent.to_string_lossy().into_owned(),
+                sub_repo: None,
+                max_output_bytes: None,
+            },
+        );
+        assert_eq!(multi_res.exit_code, Some(0), "{multi_res:?}");
+        let snap: GitSnapshotResponse =
+            serde_json::from_str(multi_res.stdout.as_deref().unwrap()).unwrap();
+        assert!(!snap.is_git_repo);
+        let names: Vec<&str> = snap.sub_repos.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["good"],
+            "child repo with escaped core.worktree must be excluded from discovery"
         );
     }
 }

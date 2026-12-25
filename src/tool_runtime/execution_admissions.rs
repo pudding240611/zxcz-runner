@@ -747,10 +747,25 @@ impl ToolRuntime {
                 if let Ok(Some(existing)) =
                     self.lookup_execution_admission_durable(principal_partition, project_id, req_id)
                 {
-                    return execution_admission_rejected_result(
-                        req_id,
-                        &AdmitExecutionRejection::Existing(existing),
+                    if existing.state != "admitted_uncertain" {
+                        return execution_admission_rejected_result(
+                            req_id,
+                            &AdmitExecutionRejection::Existing(existing),
+                        );
+                    }
+                    let mut result = super::process::outcome_unknown_result(format!(
+                        "timed out waiting for concurrent execution admission lock on client_request_id '{req_id}'; admission is currently admitted_uncertain with no confirmed job_id and side effects may already be in flight. Do not generate a new client_request_id; inspect or fence '{req_id}' with fence_execution_requests first."
+                    ));
+                    if let Some(obj) = result.output.as_object_mut() {
+                        obj.insert("admission_state".to_string(), json!(existing.state));
+                        obj.insert("admission_seq".to_string(), json!(existing.admission_seq));
+                    }
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        Some(req_id),
+                        existing.current_admission_seq,
                     );
+                    return result;
                 }
                 let mut result = super::process::outcome_unknown_result(format!(
                     "timed out waiting for concurrent execution admission lock on client_request_id '{req_id}'; another request with the same key may have started. Do not generate a new client_request_id; inspect or fence '{req_id}' with fence_execution_requests first."
@@ -819,7 +834,7 @@ impl ToolRuntime {
         project_id: &str,
         client_request_id: &str,
         job_id: &str,
-    ) -> i64 {
+    ) -> bool {
         let now_ms = now_unix_ms();
         if let Some(db) = self.project_reference_db.as_ref() {
             db.record_execution_admission_job(
@@ -829,7 +844,7 @@ impl ToolRuntime {
                 job_id,
                 now_ms,
             )
-            .unwrap_or_else(|_| self.current_execution_admission_seq())
+            .is_ok()
         } else {
             self.execution_admissions_fallback.record_job(
                 principal_partition,
@@ -837,7 +852,8 @@ impl ToolRuntime {
                 client_request_id,
                 job_id,
                 now_ms,
-            )
+            );
+            true
         }
     }
 
@@ -1094,7 +1110,33 @@ mod key_lock_tests {
         assert_eq!(unknown.output["failure_kind"], "outcome_unknown");
         assert_eq!(unknown.output["client_request_id"], "req-in-flight");
 
-        // Case 2: durable admission already committed with job_id -> timeout resolves to duplicate_client_request_id with job_id.
+        // Case 2: durable admission exists as admitted_uncertain (no job_id yet) ->
+        // timeout must STILL fail closed as outcome_unknown (never not_started / command_started=false).
+        runtime
+            .admit_execution_request_durable(
+                "principal-a",
+                "agent:r1:p1",
+                "req-uncertain",
+                Some(0),
+                "fp-0",
+            )
+            .expect("store ok")
+            .expect("admitted");
+        let uncertain = runtime.admission_key_lock_error_result(
+            "principal-a",
+            "agent:r1:p1",
+            "req-uncertain",
+            AdmissionKeyLockError::Timeout,
+            "command",
+        );
+        assert!(!uncertain.success);
+        assert_eq!(uncertain.output["execution_state"], "outcome_unknown");
+        assert_eq!(uncertain.output["command_started"], true);
+        assert_eq!(uncertain.output["failure_kind"], "outcome_unknown");
+        assert_eq!(uncertain.output["admission_state"], "admitted_uncertain");
+        assert_eq!(uncertain.output["client_request_id"], "req-uncertain");
+
+        // Case 3: durable admission already committed with job_id -> timeout resolves to duplicate_client_request_id with job_id.
         runtime
             .admit_execution_request_durable(
                 "principal-a",
@@ -1105,12 +1147,12 @@ mod key_lock_tests {
             )
             .expect("store ok")
             .expect("admitted");
-        runtime.record_execution_admission_job_durable(
+        assert!(runtime.record_execution_admission_job_durable(
             "principal-a",
             "agent:r1:p1",
             "req-committed",
             "wc_job_existing_1",
-        );
+        ));
         let dup = runtime.admission_key_lock_error_result(
             "principal-a",
             "agent:r1:p1",

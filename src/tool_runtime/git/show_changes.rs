@@ -2668,7 +2668,7 @@ impl ToolRuntime {
                     max_hunks,
                     max_hunk_lines,
                     session_event_limit,
-                    false,
+                    true,
                     Some(&observed),
                 )
                 .await;

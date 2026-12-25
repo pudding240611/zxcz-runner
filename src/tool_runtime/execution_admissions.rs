@@ -527,29 +527,46 @@ pub(crate) fn execution_admission_rejected_result(
     match rejection {
         AdmitExecutionRejection::Existing(existing) => {
             let fenced = existing.state == "fenced_cancelled";
+            let uncertain = existing.state == "admitted_uncertain";
             let failure_kind = if fenced {
                 "execution_request_fenced"
             } else {
                 "duplicate_client_request_id"
             };
-            let message = if fenced {
-                format!(
-                    "execution_request_fenced: client_request_id '{client_request_id}' was already fenced before arrival; command was not started"
+            let (command_started, execution_state, message) = if fenced {
+                (
+                    false,
+                    "not_started",
+                    format!(
+                        "execution_request_fenced: client_request_id '{client_request_id}' was already fenced before arrival; command was not started"
+                    ),
+                )
+            } else if uncertain {
+                (
+                    true,
+                    "outcome_unknown",
+                    format!(
+                        "duplicate_client_request_id: client_request_id '{client_request_id}' was already admitted (state=admitted_uncertain) with no confirmed job_id; prior execution may have started and command was not redispatched. Inspect or fence '{client_request_id}' with fence_execution_requests before retrying."
+                    ),
                 )
             } else {
-                format!(
-                    "duplicate_client_request_id: client_request_id '{client_request_id}' was already admitted (state={}); command was not redispatched",
-                    existing.state
+                (
+                    false,
+                    "not_started",
+                    format!(
+                        "duplicate_client_request_id: client_request_id '{client_request_id}' was already admitted (state={}); command was not redispatched",
+                        existing.state
+                    ),
                 )
             };
             ToolResult::err_with_output(
                 message,
                 json!({
-                    "command_started": false,
+                    "command_started": command_started,
                     "command_completed": false,
                     "command_ok": false,
                     "exit_code": null,
-                    "execution_state": "not_started",
+                    "execution_state": execution_state,
                     "failure_kind": failure_kind,
                     "tool_failure": true,
                     "client_request_id": client_request_id,
@@ -747,25 +764,10 @@ impl ToolRuntime {
                 if let Ok(Some(existing)) =
                     self.lookup_execution_admission_durable(principal_partition, project_id, req_id)
                 {
-                    if existing.state != "admitted_uncertain" {
-                        return execution_admission_rejected_result(
-                            req_id,
-                            &AdmitExecutionRejection::Existing(existing),
-                        );
-                    }
-                    let mut result = super::process::outcome_unknown_result(format!(
-                        "timed out waiting for concurrent execution admission lock on client_request_id '{req_id}'; admission is currently admitted_uncertain with no confirmed job_id and side effects may already be in flight. Do not generate a new client_request_id; inspect or fence '{req_id}' with fence_execution_requests first."
-                    ));
-                    if let Some(obj) = result.output.as_object_mut() {
-                        obj.insert("admission_state".to_string(), json!(existing.state));
-                        obj.insert("admission_seq".to_string(), json!(existing.admission_seq));
-                    }
-                    annotate_execution_lifecycle_and_admission(
-                        &mut result,
-                        Some(req_id),
-                        existing.current_admission_seq,
+                    return execution_admission_rejected_result(
+                        req_id,
+                        &AdmitExecutionRejection::Existing(existing),
                     );
-                    return result;
                 }
                 let mut result = super::process::outcome_unknown_result(format!(
                     "timed out waiting for concurrent execution admission lock on client_request_id '{req_id}'; another request with the same key may have started. Do not generate a new client_request_id; inspect or fence '{req_id}' with fence_execution_requests first."
@@ -1111,7 +1113,8 @@ mod key_lock_tests {
         assert_eq!(unknown.output["client_request_id"], "req-in-flight");
 
         // Case 2: durable admission exists as admitted_uncertain (no job_id yet) ->
-        // timeout must STILL fail closed as outcome_unknown (never not_started / command_started=false).
+        // BOTH lock timeout AND post-lock duplicate rejection must fail closed with
+        // execution_state="outcome_unknown" and command_started=true (never not_started).
         runtime
             .admit_execution_request_durable(
                 "principal-a",
@@ -1132,9 +1135,31 @@ mod key_lock_tests {
         assert!(!uncertain.success);
         assert_eq!(uncertain.output["execution_state"], "outcome_unknown");
         assert_eq!(uncertain.output["command_started"], true);
-        assert_eq!(uncertain.output["failure_kind"], "outcome_unknown");
+        assert_eq!(
+            uncertain.output["failure_kind"],
+            "duplicate_client_request_id"
+        );
         assert_eq!(uncertain.output["admission_state"], "admitted_uncertain");
         assert_eq!(uncertain.output["client_request_id"], "req-uncertain");
+
+        let post_lock_rej = runtime
+            .admit_execution_request_durable(
+                "principal-a",
+                "agent:r1:p1",
+                "req-uncertain",
+                Some(0),
+                "fp-0",
+            )
+            .expect("store ok")
+            .expect_err("duplicate must reject");
+        let post_lock_res = execution_admission_rejected_result("req-uncertain", &post_lock_rej);
+        assert!(!post_lock_res.success);
+        assert_eq!(post_lock_res.output["execution_state"], "outcome_unknown");
+        assert_eq!(post_lock_res.output["command_started"], true);
+        assert_eq!(
+            post_lock_res.output["admission_state"],
+            "admitted_uncertain"
+        );
 
         // Case 3: durable admission already committed with job_id -> timeout resolves to duplicate_client_request_id with job_id.
         runtime

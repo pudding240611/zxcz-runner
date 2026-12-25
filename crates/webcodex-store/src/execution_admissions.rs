@@ -146,6 +146,41 @@ impl Database {
         Ok(seq)
     }
 
+    pub fn lookup_execution_admission(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+    ) -> anyhow::Result<Option<ExistingExecutionAdmission>> {
+        let conn = self.lock_connection(StoreDomain::Core);
+        let next_seq = conn
+            .query_row(
+                "SELECT next_seq FROM wc_execution_admission_meta WHERE singleton_id = 1",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let existing = conn
+            .query_row(
+                "SELECT state, admission_seq, request_fingerprint, job_id
+                 FROM wc_execution_admissions
+                 WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3",
+                params![principal_partition, project_id, client_request_id],
+                |row| {
+                    Ok(ExistingExecutionAdmission {
+                        state: row.get(0)?,
+                        admission_seq: row.get(1)?,
+                        request_fingerprint: row.get(2)?,
+                        job_id: row.get(3)?,
+                        current_admission_seq: next_seq,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(existing)
+    }
+
     pub fn admit_execution_request(
         &self,
         principal_partition: &str,

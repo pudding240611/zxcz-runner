@@ -682,7 +682,9 @@ impl ToolRuntime {
             );
             return result;
         }
-        let admission_context = if let Some(ref req_id) = client_request_id {
+        let (admission_context, mut admission_lock_guard) = if let Some(ref req_id) =
+            client_request_id
+        {
             let principal_partition = match execution_admission_principal_partition(auth) {
                 Ok(partition) => partition,
                 Err(error) => {
@@ -708,27 +710,13 @@ impl ToolRuntime {
             {
                 Ok(guard) => guard,
                 Err(err) => {
-                    let (failure_kind, message) = match err {
-                        super::execution_admissions::AdmissionKeyLockError::Busy => (
-                            "execution_admission_busy",
-                            "execution admission concurrency limit reached; command was not started.",
-                        ),
-                        super::execution_admissions::AdmissionKeyLockError::Timeout => (
-                            "execution_admission_lock_timeout",
-                            "timed out waiting for concurrent execution admission lock on the same client_request_id; command was not started.",
-                        ),
-                    };
-                    let mut result = process_tool_failure_result(
-                        message.to_string(),
-                        failure_kind,
-                        ShellCommandExecutionState::NotStarted,
+                    return self.admission_key_lock_error_result(
+                        &principal_partition,
+                        &project,
+                        req_id,
+                        err,
+                        "command",
                     );
-                    annotate_execution_lifecycle_and_admission(
-                        &mut result,
-                        Some(req_id),
-                        self.current_execution_admission_seq(),
-                    );
-                    return result;
                 }
             };
             let fingerprint = compute_execution_request_fingerprint(
@@ -749,7 +737,10 @@ impl ToolRuntime {
                 sent_after_seq,
                 &fingerprint,
             ) {
-                Ok(Ok(_seq)) => Some((principal_partition, req_id.clone(), lock_guard)),
+                Ok(Ok(_seq)) => (
+                    Some((principal_partition, req_id.clone())),
+                    Some(lock_guard),
+                ),
                 Ok(Err(rejection)) => {
                     return execution_admission_rejected_result(req_id, &rejection);
                 }
@@ -771,7 +762,7 @@ impl ToolRuntime {
                 }
             }
         } else {
-            None
+            (None, None)
         };
         if async_handoff_available {
             let codex_meta = client_request_id
@@ -818,7 +809,7 @@ impl ToolRuntime {
             let job = match job {
                 Ok(job) => job,
                 Err(error) => {
-                    if let Some((ref principal, ref req_id, _)) = admission_context {
+                    if let Some((ref principal, ref req_id)) = admission_context {
                         self.record_execution_admission_rejected_pre_dispatch_durable(
                             principal, &project, req_id,
                         );
@@ -849,7 +840,7 @@ impl ToolRuntime {
                     return result;
                 }
             };
-            if let Some((ref principal, ref req_id, _)) = admission_context {
+            if let Some((ref principal, ref req_id)) = admission_context {
                 self.record_execution_admission_job_durable(
                     principal,
                     &project,
@@ -857,6 +848,10 @@ impl ToolRuntime {
                     &job.job_id,
                 );
             }
+            // Release per-key lock once job_id is durably recorded so concurrent
+            // same-key retries immediately receive duplicate_client_request_id + job_id
+            // instead of blocking for sync_wait_secs.
+            drop(admission_lock_guard.take());
             let mut result = match await_structured_job_result(
                 self.runner_registry.clone(),
                 job.job_id,
@@ -888,7 +883,7 @@ impl ToolRuntime {
                     .get("job_id")
                     .is_none_or(serde_json::Value::is_null);
             if sync_terminal_without_promotion {
-                if let Some((ref principal, ref req_id, _)) = admission_context {
+                if let Some((ref principal, ref req_id)) = admission_context {
                     self.record_execution_admission_completed_sync_durable(
                         principal, &project, req_id,
                     );
@@ -931,7 +926,7 @@ impl ToolRuntime {
         {
             Ok(result) => result,
             Err(e) => {
-                if let Some((ref principal, ref req_id, _)) = admission_context {
+                if let Some((ref principal, ref req_id)) = admission_context {
                     self.record_execution_admission_rejected_pre_dispatch_durable(
                         principal, &project, req_id,
                     );
@@ -965,7 +960,7 @@ impl ToolRuntime {
                     .and_then(serde_json::Value::as_str)
                     == Some("not_started")
                 {
-                    if let Some((ref principal, ref req_id, _)) = admission_context {
+                    if let Some((ref principal, ref req_id)) = admission_context {
                         self.record_execution_admission_rejected_pre_dispatch_durable(
                             principal, &project, req_id,
                         );
@@ -981,7 +976,7 @@ impl ToolRuntime {
         };
         let mut result =
             structured_response_result(response, timeout, StructuredRequestKind::Shell);
-        if let Some((ref principal, ref req_id, _)) = admission_context {
+        if let Some((ref principal, ref req_id)) = admission_context {
             match result
                 .output
                 .get("execution_state")

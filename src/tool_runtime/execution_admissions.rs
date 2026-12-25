@@ -176,6 +176,30 @@ impl InMemoryExecutionAdmissions {
         self.state.lock().unwrap().next_seq
     }
 
+    pub(crate) fn lookup(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+    ) -> Option<ExistingExecutionAdmission> {
+        let state = self.state.lock().unwrap();
+        let key = (
+            principal_partition.to_string(),
+            project_id.to_string(),
+            client_request_id.to_string(),
+        );
+        state
+            .rows
+            .get(&key)
+            .map(|existing| ExistingExecutionAdmission {
+                state: existing.state.clone(),
+                admission_seq: existing.admission_seq,
+                request_fingerprint: existing.request_fingerprint.clone(),
+                job_id: existing.job_id.clone(),
+                current_admission_seq: state.next_seq,
+            })
+    }
+
     pub(crate) fn admit(
         &self,
         principal_partition: &str,
@@ -677,6 +701,70 @@ impl ToolRuntime {
         }
     }
 
+    pub(crate) fn lookup_execution_admission_durable(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+    ) -> Result<Option<ExistingExecutionAdmission>, String> {
+        if let Some(db) = self.project_reference_db.as_ref() {
+            db.lookup_execution_admission(principal_partition, project_id, client_request_id)
+                .map_err(|e| format!("execution admission store error: {e}"))
+        } else {
+            Ok(self.execution_admissions_fallback.lookup(
+                principal_partition,
+                project_id,
+                client_request_id,
+            ))
+        }
+    }
+
+    pub(crate) fn admission_key_lock_error_result(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        req_id: &str,
+        err: AdmissionKeyLockError,
+        subject: &str,
+    ) -> ToolResult {
+        match err {
+            AdmissionKeyLockError::Busy => {
+                let mut result = super::process::process_tool_failure_result(
+                    format!(
+                        "execution admission concurrency limit reached; {subject} was not started."
+                    ),
+                    "execution_admission_busy",
+                    crate::runner_protocol::ShellCommandExecutionState::NotStarted,
+                );
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    Some(req_id),
+                    self.current_execution_admission_seq(),
+                );
+                result
+            }
+            AdmissionKeyLockError::Timeout => {
+                if let Ok(Some(existing)) =
+                    self.lookup_execution_admission_durable(principal_partition, project_id, req_id)
+                {
+                    return execution_admission_rejected_result(
+                        req_id,
+                        &AdmitExecutionRejection::Existing(existing),
+                    );
+                }
+                let mut result = super::process::outcome_unknown_result(format!(
+                    "timed out waiting for concurrent execution admission lock on client_request_id '{req_id}'; another request with the same key may have started. Do not generate a new client_request_id; inspect or fence '{req_id}' with fence_execution_requests first."
+                ));
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    Some(req_id),
+                    self.current_execution_admission_seq(),
+                );
+                result
+            }
+        }
+    }
+
     pub(crate) async fn acquire_execution_admission_key_lock(
         &self,
         principal_partition: &str,
@@ -987,5 +1075,52 @@ mod key_lock_tests {
             .acquire_key_lock_with_bounds("p", "proj", "req-3", 2, Duration::from_secs(1))
             .await
             .expect("slot reclaimed after drop");
+    }
+
+    #[tokio::test]
+    async fn admission_key_lock_timeout_preserves_replay_safety() {
+        let runtime = ToolRuntime::new_for_tests();
+        // Case 1: no admission row yet -> timeout must fail closed as outcome_unknown (never NotStarted).
+        let unknown = runtime.admission_key_lock_error_result(
+            "principal-a",
+            "agent:r1:p1",
+            "req-in-flight",
+            AdmissionKeyLockError::Timeout,
+            "command",
+        );
+        assert!(!unknown.success);
+        assert_eq!(unknown.output["execution_state"], "outcome_unknown");
+        assert_eq!(unknown.output["command_started"], true);
+        assert_eq!(unknown.output["failure_kind"], "outcome_unknown");
+        assert_eq!(unknown.output["client_request_id"], "req-in-flight");
+
+        // Case 2: durable admission already committed with job_id -> timeout resolves to duplicate_client_request_id with job_id.
+        runtime
+            .admit_execution_request_durable(
+                "principal-a",
+                "agent:r1:p1",
+                "req-committed",
+                Some(0),
+                "fp-1",
+            )
+            .expect("store ok")
+            .expect("admitted");
+        runtime.record_execution_admission_job_durable(
+            "principal-a",
+            "agent:r1:p1",
+            "req-committed",
+            "wc_job_existing_1",
+        );
+        let dup = runtime.admission_key_lock_error_result(
+            "principal-a",
+            "agent:r1:p1",
+            "req-committed",
+            AdmissionKeyLockError::Timeout,
+            "command",
+        );
+        assert!(!dup.success);
+        assert_eq!(dup.output["failure_kind"], "duplicate_client_request_id");
+        assert_eq!(dup.output["job_id"], "wc_job_existing_1");
+        assert_eq!(dup.output["admission_state"], "job_assigned");
     }
 }

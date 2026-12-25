@@ -1309,7 +1309,11 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
             ),
             (
                 "server_recovery_state",
-                schema_type("string", "Orthogonal server recovery overlay: none or recovering."),
+                json!({
+                    "type": "string",
+                    "enum": ["none", "recovering"],
+                    "description": "Orthogonal server recovery overlay: none or recovering."
+                }),
             ),
             (
                 "error_kind",

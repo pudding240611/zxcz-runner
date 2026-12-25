@@ -491,9 +491,16 @@ async fn receipts_owner_is_fixed_before_runner_reregistration_and_groups_are_iso
             )
             .await
             .unwrap();
-        a.stop_job_for_auth(Some(&caller), &job.job_id, "tester".into())
+        let stopped = a
+            .stop_job_typed_for_auth(Some(&caller), &job.job_id, "tester".into())
             .await
             .unwrap();
+        assert_eq!(stopped.status, "stopped");
+        let repeated = a
+            .stop_job_typed_for_auth(Some(&caller), &job.job_id, "tester".into())
+            .await
+            .unwrap();
+        assert_eq!(repeated.status, "stopped");
         drop(a);
         let b = durable(&store).await;
         assert!(b.get_job_for_auth(Some(&caller), &job.job_id).await.is_ok());

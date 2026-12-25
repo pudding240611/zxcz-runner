@@ -101,6 +101,71 @@ fn runner_stream_default_info_filter_silences_routine_ping_envelopes_while_prese
     );
 }
 
+#[tokio::test]
+async fn runner_stream_liveness_timeout_closes_half_open_socket_for_reconnect() {
+    let cfg = test_runner_config("http://127.0.0.1:9".to_string());
+    let runtime = RunnerRuntimeState::new(&cfg, PathBuf::new());
+    let (_in_tx, in_rx) = mpsc::channel::<StreamRead>(4);
+    let (out_tx, mut out_rx) = mpsc::channel::<RunnerEnvelope>(4);
+    let writer_task = tokio::spawn(async move {
+        while out_rx.recv().await.is_some() {}
+        StreamWriterExit::ChannelClosed
+    });
+    let exit = tokio::time::timeout(
+        Duration::from_secs(2),
+        stream::serve_registered_stream_with_liveness(
+            StreamTransport::WebSocket,
+            &cfg,
+            "inst-liveness",
+            &ShellJobInventory::default(),
+            out_tx,
+            RegisteredStream::Test { reader: in_rx },
+            writer_task,
+            InitialProjectInventory::Disabled,
+            &runtime,
+            std::future::pending::<()>(),
+            Duration::from_millis(80),
+        ),
+    )
+    .await
+    .expect("half-open runner stream must exit on liveness timeout")
+    .expect("liveness timeout must return clean reconnect exit");
+    assert_eq!(exit, RunnerSessionExit::TransportDisconnected);
+
+    // Continuous malformed/non-text skipped frames must not starve liveness timeout.
+    let (skip_tx, skip_rx) = mpsc::channel::<StreamRead>(4);
+    let _spammer = tokio::spawn(async move {
+        while skip_tx.send(StreamRead::Skip).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let (out_tx2, mut out_rx2) = mpsc::channel::<RunnerEnvelope>(4);
+    let writer_task2 = tokio::spawn(async move {
+        while out_rx2.recv().await.is_some() {}
+        StreamWriterExit::ChannelClosed
+    });
+    let exit2 = tokio::time::timeout(
+        Duration::from_secs(2),
+        stream::serve_registered_stream_with_liveness(
+            StreamTransport::WebSocket,
+            &cfg,
+            "inst-liveness-2",
+            &ShellJobInventory::default(),
+            out_tx2,
+            RegisteredStream::Test { reader: skip_rx },
+            writer_task2,
+            InitialProjectInventory::Disabled,
+            &runtime,
+            std::future::pending::<()>(),
+            Duration::from_millis(80),
+        ),
+    )
+    .await
+    .expect("skipped frames must not starve liveness timeout")
+    .expect("liveness timeout must return clean reconnect exit");
+    assert_eq!(exit2, RunnerSessionExit::TransportDisconnected);
+}
+
 #[test]
 fn runner_stream_telemetry_dimensions_are_closed_and_payload_safe() {
     assert_eq!(

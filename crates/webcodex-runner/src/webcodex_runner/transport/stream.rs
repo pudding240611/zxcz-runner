@@ -7,6 +7,7 @@ pub(super) type RunnerWebSocket =
 
 pub(super) enum StreamRead {
     Envelope(RunnerEnvelope),
+    Skip,
     Closed,
 }
 
@@ -37,7 +38,7 @@ impl RegisteredStream {
         use futures_util::StreamExt;
 
         match self {
-            Self::WebSocket { reader, .. } => loop {
+            Self::WebSocket { reader, .. } => {
                 let message = match reader.next().await {
                     Some(Ok(message)) => message,
                     Some(Err(error)) => {
@@ -74,15 +75,16 @@ impl RegisteredStream {
                 }
                 let text = match message.into_text() {
                     Ok(text) => text,
-                    Err(_) => continue,
+                    Err(_) => return Ok(StreamRead::Skip),
                 };
                 match RunnerEnvelope::from_slice(text.as_bytes()) {
-                    Ok(envelope) => return Ok(StreamRead::Envelope(envelope)),
+                    Ok(envelope) => Ok(StreamRead::Envelope(envelope)),
                     Err(error) => {
                         eprintln!("webcodex-runner websocket malformed envelope: {}", error);
+                        Ok(StreamRead::Skip)
                     }
                 }
-            },
+            }
             Self::Quic { reader, .. } => match read_quic_frame(reader).await {
                 Ok(envelope) => Ok(StreamRead::Envelope(envelope)),
                 Err(QuicFrameError::EmptyStream) => {
@@ -232,11 +234,44 @@ pub(super) async fn serve_registered_stream<F>(
     runner_instance_id: &str,
     registered_jobs: &ShellJobInventory,
     out_tx: tokio::sync::mpsc::Sender<RunnerEnvelope>,
+    stream: RegisteredStream,
+    writer_task: tokio::task::JoinHandle<StreamWriterExit>,
+    initial_projects: InitialProjectInventory,
+    runtime: &RunnerRuntimeState,
+    shutdown: F,
+) -> Result<RunnerSessionExit, String>
+where
+    F: std::future::Future<Output = ()>,
+{
+    serve_registered_stream_with_liveness(
+        transport,
+        cfg,
+        runner_instance_id,
+        registered_jobs,
+        out_tx,
+        stream,
+        writer_task,
+        initial_projects,
+        runtime,
+        shutdown,
+        RUNNER_STREAM_LIVENESS_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn serve_registered_stream_with_liveness<F>(
+    transport: StreamTransport,
+    cfg: &RunnerConfig,
+    runner_instance_id: &str,
+    registered_jobs: &ShellJobInventory,
+    out_tx: tokio::sync::mpsc::Sender<RunnerEnvelope>,
     mut stream: RegisteredStream,
     mut writer_task: tokio::task::JoinHandle<StreamWriterExit>,
     initial_projects: InitialProjectInventory,
     runtime: &RunnerRuntimeState,
     shutdown: F,
+    liveness_timeout: Duration,
 ) -> Result<RunnerSessionExit, String>
 where
     F: std::future::Future<Output = ()>,
@@ -286,6 +321,9 @@ where
     let mut shutdown = Box::pin(shutdown);
     let mut shutdown_requested = false;
     let mut writer_observed = false;
+    let mut liveness_deadline = tokio::time::Instant::now() + liveness_timeout;
+    let mut last_clock_mono = tokio::time::Instant::now();
+    let mut last_clock_wall = chrono::Utc::now().timestamp();
 
     loop {
         if session_error.is_some() {
@@ -372,9 +410,18 @@ where
                 );
                 break;
             }
+            _ = tokio::time::sleep_until(liveness_deadline) => {
+                tracing::warn!(
+                    transport = transport.name(),
+                    timeout_secs = liveness_timeout.as_secs(),
+                    "webcodex-runner stream liveness timeout; closing stale session to reconnect"
+                );
+                break;
+            }
             read = stream.receive() => {
                 match read {
                     Ok(StreamRead::Envelope(envelope)) => {
+                        liveness_deadline = tokio::time::Instant::now() + liveness_timeout;
                         if let Some(error) = handle_stream_envelope(
                             transport,
                             envelope,
@@ -388,6 +435,11 @@ where
                             break;
                         }
                     }
+                    Ok(StreamRead::Skip) => {
+                        // Do not reset liveness_deadline on skipped/malformed frames;
+                        // yielding to select! ensures liveness timeout cannot be starved.
+                        continue;
+                    }
                     Ok(StreamRead::Closed) => break,
                     Err(error) => {
                         session_error = Some(error);
@@ -396,6 +448,26 @@ where
                 }
             }
             _ = ping_interval.tick() => {
+                let now_mono = tokio::time::Instant::now();
+                let now_wall = chrono::Utc::now().timestamp();
+                let wall_delta = now_wall.saturating_sub(last_clock_wall);
+                let mono_delta = now_mono.saturating_duration_since(last_clock_mono).as_secs() as i64;
+                last_clock_mono = now_mono;
+                last_clock_wall = now_wall;
+                if wall_delta.saturating_sub(mono_delta)
+                    >= RUNNER_SLEEP_WAKE_JUMP_THRESHOLD.as_secs() as i64
+                {
+                    tracing::warn!(
+                        transport = transport.name(),
+                        wall_delta_secs = wall_delta,
+                        mono_delta_secs = mono_delta,
+                        "webcodex-runner detected host sleep/wake clock jump; tightening liveness probe"
+                    );
+                    let post_wake_deadline = now_mono + RUNNER_POST_WAKE_PROBE_TIMEOUT;
+                    if post_wake_deadline < liveness_deadline {
+                        liveness_deadline = post_wake_deadline;
+                    }
+                }
                 tracing::debug!(
                     transport = transport.name(),
                     "webcodex-runner stream keepalive ping"
@@ -413,9 +485,7 @@ where
                 let _ = try_send_runner_stream_control(
                     transport,
                     &out_tx,
-                    RunnerEnvelope::Ping {
-                        ts: chrono::Utc::now().timestamp(),
-                    },
+                    RunnerEnvelope::Ping { ts: now_wall },
                 );
             }
         }

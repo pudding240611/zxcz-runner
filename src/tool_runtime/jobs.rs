@@ -654,6 +654,39 @@ fn job_session_unknown_warning() -> Value {
     })
 }
 
+fn job_runner_unavailable_stop_result(
+    project: &str,
+    status_before: &str,
+    latest: &ShellJobInfo,
+    reason: &str,
+) -> ToolResult {
+    let (lifecycle, terminal, server_recovery_state) =
+        orthogonal_job_lifecycle_fields(&latest.status, latest.underlying_lifecycle.as_deref());
+    let mut output = json!({
+        "error_kind": "runner_unavailable",
+        "failure_kind": "runner_unavailable",
+        "project": project,
+        "job_id": latest.job_id,
+        "status_before": status_before,
+        "status_after": latest.status,
+        "terminal": terminal,
+        "terminal_pending": is_stop_pending_job_status(&latest.status),
+        "server_recovery_state": server_recovery_state,
+        "already_finished": terminal,
+        "already_stop_requested": is_stop_pending_job_status(&latest.status),
+        "stop_request_accepted": false,
+        "target_was_active_at_request": is_lifecycle_active_status(status_before),
+        "final_status": if terminal { json!(latest.status) } else { Value::Null },
+        "stop_effect": "runner_unavailable",
+        "command_started": false,
+    });
+    if let (Some(lifecycle), Some(map)) = (lifecycle, output.as_object_mut()) {
+        map.insert("lifecycle".to_string(), json!(lifecycle));
+    }
+    ToolResult::err_with_output(format!("runner_unavailable: {reason}"), output)
+        .with_recovery(RecoveryKind::Wait)
+}
+
 fn job_recovering_stop_result(project: &str, job: &ShellJobInfo) -> ToolResult {
     ToolResult::err_with_output(
         "runner_unavailable_recovering: the runner must reconcile this job before it can be stopped"
@@ -1151,7 +1184,7 @@ impl ToolRuntime {
         }
         let stopped = match self
             .runner_registry
-            .stop_job_for_auth(
+            .stop_job_typed_for_auth(
                 crate::runner_http::runner_access_from_auth(auth).as_ref(),
                 &job_id,
                 "tool_runtime".to_string(),
@@ -1159,7 +1192,7 @@ impl ToolRuntime {
             .await
         {
             Ok(job) => job,
-            Err(error) if error.contains("runner_unavailable_recovering") => {
+            Err(webcodex_runner_registry::StopJobError::Recovering(_)) => {
                 let recovering = self
                     .runner_registry
                     .get_job_for_auth(
@@ -1170,7 +1203,28 @@ impl ToolRuntime {
                     .unwrap_or(job);
                 return job_recovering_stop_result(&request_project, &recovering);
             }
-            Err(_) => return job_not_found_result(&request_project, &job_id),
+            Err(webcodex_runner_registry::StopJobError::RunnerUnavailable(reason)) => {
+                let latest = self
+                    .runner_registry
+                    .get_job_for_auth(
+                        crate::runner_http::runner_access_from_auth(auth).as_ref(),
+                        &job_id,
+                    )
+                    .await
+                    .unwrap_or(job);
+                return job_runner_unavailable_stop_result(
+                    &request_project,
+                    &status_before,
+                    &latest,
+                    &reason,
+                );
+            }
+            Err(webcodex_runner_registry::StopJobError::NotFound(_)) => {
+                return job_not_found_result(&request_project, &job_id);
+            }
+            Err(webcodex_runner_registry::StopJobError::Invalid(reason)) => {
+                return ToolResult::err(reason);
+            }
         };
         ToolResult::ok(stop_job_output(
             &request_project,
@@ -1404,6 +1458,90 @@ mod recovery_projection_tests {
         assert!(structured.get("validation_tool").is_none());
         assert!(structured.get("assertion_name").is_none());
         assert!(!value.to_string().contains("historical-validation-secret"));
+    }
+
+    #[test]
+    fn stop_job_runner_unavailable_preserves_orthogonal_lifecycle_and_validates_schema() {
+        use crate::runner_protocol::ShellJobInfo;
+        let base_job = |status: &str, underlying: Option<&str>| ShellJobInfo {
+            job_id: "wc_job_1".to_string(),
+            request_id: Some("req-1".to_string()),
+            client_id: "seattle".to_string(),
+            kind: "shell".to_string(),
+            project_id: Some("agent:seattle:demo".to_string()),
+            session_id: None,
+            ssh_resource: None,
+            cwd: None,
+            project_cwd: None,
+            purpose: None,
+            shell: None,
+            command_preview: String::new(),
+            status: status.to_string(),
+            underlying_lifecycle: underlying.map(str::to_string),
+            created_at: 1,
+            started_at: Some(2),
+            ended_at: None,
+            exit_code: None,
+            duration_ms: None,
+            elapsed_secs: Some(1),
+            error: None,
+            command_execution_state: None,
+            structured_execution: None,
+            codex: None,
+            result: None,
+            validation_progress: None,
+            test_count_evidence: None,
+            format_mutation: None,
+            build_artifacts: None,
+            activity: None,
+            validation: None,
+            recovery_state: None,
+            recovered_after_server_restart: false,
+            reconciled_at: None,
+            recovery_reason_code: None,
+            observation_token: None,
+            last_update_seq: None,
+            stdout_retained_from_line: Some(1),
+            stderr_retained_from_line: Some(1),
+            stdout_log_truncated: false,
+            stderr_log_truncated: false,
+        };
+
+        // 1. Recovering without underlying_lifecycle must omit lifecycle (never "recovering").
+        let recovering = base_job("recovering", None);
+        let res = super::job_runner_unavailable_stop_result(
+            "agent:seattle:demo",
+            "running",
+            &recovering,
+            "runner offline",
+        );
+        assert!(!res.success);
+        assert!(res.output.get("lifecycle").is_none(), "{}", res.output);
+        assert_eq!(res.output["server_recovery_state"], "recovering");
+        assert_eq!(res.output["terminal"], false);
+        assert_eq!(res.output["stop_effect"], "runner_unavailable");
+        let schema = webcodex_tool_contracts::output_schema_for_tool("stop_job");
+        webcodex_tool_contracts::test_support::validate_schema_instance(
+            &serde_json::to_value(&res).unwrap(),
+            &schema,
+        )
+        .unwrap();
+
+        // 2. Running job keeps canonical lifecycle="running" and server_recovery_state="none".
+        let running = base_job("running", Some("running"));
+        let res2 = super::job_runner_unavailable_stop_result(
+            "agent:seattle:demo",
+            "running",
+            &running,
+            "runner disconnected",
+        );
+        assert_eq!(res2.output["lifecycle"], "running");
+        assert_eq!(res2.output["server_recovery_state"], "none");
+        webcodex_tool_contracts::test_support::validate_schema_instance(
+            &serde_json::to_value(&res2).unwrap(),
+            &schema,
+        )
+        .unwrap();
     }
 
     #[test]

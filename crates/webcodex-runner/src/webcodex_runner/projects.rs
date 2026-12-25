@@ -50,8 +50,29 @@ pub(crate) use registration::{
 
 static PROJECT_REGISTRY_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-pub(super) fn project_registry_write_lock() -> &'static Mutex<()> {
-    PROJECT_REGISTRY_WRITE_LOCK.get_or_init(|| Mutex::new(()))
+pub(super) fn lock_project_registry_write() -> std::sync::MutexGuard<'static, ()> {
+    PROJECT_REGISTRY_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| {
+            tracing::warn!("project registry write lock was poisoned; recovering");
+            poisoned.into_inner()
+        })
+}
+
+#[cfg(test)]
+mod write_lock_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn project_registry_write_lock_recovers_after_poison() {
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = lock_project_registry_write();
+            panic!("simulated panic while holding project registry write lock");
+        });
+        let guard = lock_project_registry_write();
+        drop(guard);
+    }
 }
 
 pub(super) fn project_error_cmd(start: Instant, error_code: &'static str) -> CommandResult {

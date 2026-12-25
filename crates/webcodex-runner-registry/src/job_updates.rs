@@ -1,6 +1,27 @@
 use super::access_control::{
     assert_runner_access_typed, job_visible_to_access as shell_job_visible_to_auth,
 };
+
+/// Typed failure classification for `stop_job` requests so adapters never
+/// conflate offline/recovering Runners with missing Jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopJobError {
+    NotFound(String),
+    Recovering(String),
+    RunnerUnavailable(String),
+    Invalid(String),
+}
+
+impl std::fmt::Display for StopJobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(msg)
+            | Self::Recovering(msg)
+            | Self::RunnerUnavailable(msg)
+            | Self::Invalid(msg) => f.write_str(msg),
+        }
+    }
+}
 use super::execution_admission::ExecutionAdmissionError;
 use super::jobs::{
     append_log_limited, assert_active_instance_locked, is_final_job_status, job_view,
@@ -1833,22 +1854,39 @@ impl RunnerRegistry {
         job_id: &str,
         requested_by: String,
     ) -> Result<ShellJobInfo, String> {
-        validate_id(job_id, "job_id")?;
+        self.stop_job_typed_for_auth(auth, job_id, requested_by)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    pub async fn stop_job_typed_for_auth(
+        &self,
+        auth: Option<&crate::RunnerAccess>,
+        job_id: &str,
+        requested_by: String,
+    ) -> Result<ShellJobInfo, StopJobError> {
+        validate_id(job_id, "job_id").map_err(StopJobError::Invalid)?;
         let mut inner = self.inner.lock().await;
         refresh_job_status_locked(&mut inner, job_id);
         let Some(job) = inner.jobs_by_id.get(job_id).cloned() else {
-            return Err(format!("unknown shell job: {}", job_id));
+            return Err(StopJobError::NotFound(format!(
+                "unknown shell job: {}",
+                job_id
+            )));
         };
         if job.visibility != ShellJobVisibility::Public
             || !shell_job_visible_to_auth(auth, &inner, &job)
         {
-            return Err(format!("unknown shell job: {}", job_id));
+            return Err(StopJobError::NotFound(format!(
+                "unknown shell job: {}",
+                job_id
+            )));
         }
         if job.recovery_active() {
-            return Err(
+            return Err(StopJobError::Recovering(
                 "runner_unavailable_recovering: wait for same-instance job reconciliation before retrying stop_job"
                     .to_string(),
-            );
+            ));
         }
         match job.lifecycle {
             JobLifecycleState::Queued => {
@@ -1883,7 +1921,8 @@ impl RunnerRegistry {
                     RunnerOperation::Job(RunnerJobOperation::Stop {
                         job_id: job_id.to_string(),
                     }),
-                )?;
+                )
+                .map_err(StopJobError::Invalid)?;
                 enqueue_pending_request_locked(
                     self.telemetry.as_ref(),
                     &mut inner,
@@ -1892,7 +1931,8 @@ impl RunnerRegistry {
                     request,
                     None,
                     Some(job_id.to_string()),
-                )?;
+                )
+                .map_err(|err| StopJobError::RunnerUnavailable(err.to_string()))?;
                 let job = inner.jobs_by_id.get_mut(job_id).expect("job exists");
                 job.lifecycle = JobLifecycleState::StopRequested;
                 job.error = Some("stop requested".to_string());

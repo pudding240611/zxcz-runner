@@ -702,9 +702,35 @@ impl ToolRuntime {
                     return result;
                 }
             };
-            let key_lock =
-                self.execution_admission_key_lock(&principal_partition, &project, req_id);
-            let lock_guard = key_lock.lock_owned().await;
+            let lock_guard = match self
+                .acquire_execution_admission_key_lock(&principal_partition, &project, req_id)
+                .await
+            {
+                Ok(guard) => guard,
+                Err(err) => {
+                    let (failure_kind, message) = match err {
+                        super::execution_admissions::AdmissionKeyLockError::Busy => (
+                            "execution_admission_busy",
+                            "execution admission concurrency limit reached; command was not started.",
+                        ),
+                        super::execution_admissions::AdmissionKeyLockError::Timeout => (
+                            "execution_admission_lock_timeout",
+                            "timed out waiting for concurrent execution admission lock on the same client_request_id; command was not started.",
+                        ),
+                    };
+                    let mut result = process_tool_failure_result(
+                        message.to_string(),
+                        failure_kind,
+                        ShellCommandExecutionState::NotStarted,
+                    );
+                    annotate_execution_lifecycle_and_admission(
+                        &mut result,
+                        Some(req_id),
+                        self.current_execution_admission_seq(),
+                    );
+                    return result;
+                }
+            };
             let fingerprint = compute_execution_request_fingerprint(
                 "run_shell",
                 &project,

@@ -13,7 +13,7 @@ use super::catalog::{
     effective_registration_source, parse_runner_project_toml, project_lineage, project_revision,
     project_root_fingerprint, project_wire_kind, AUTO_REGISTERED_REGISTRATION_SOURCE,
 };
-use super::{project_registry_write_lock, structured_project_error_cmd, RunnerProjectFile};
+use super::{lock_project_registry_write, structured_project_error_cmd, RunnerProjectFile};
 use crate::webcodex_runner::output::{ok_cmd, CommandResult};
 
 const AUTO_PROJECT_HASH_PREFIX_LENGTHS: &[usize] = &[8, 12, 16, 24, 32, 48, 64];
@@ -552,9 +552,7 @@ pub(crate) fn handle_probe_project_identity(
     let Ok(request) = serde_json::from_str::<Request>(&operation.payload) else {
         return fail("invalid_request");
     };
-    let Ok(_guard) = project_registry_write_lock().lock() else {
-        return fail("operation_failed");
-    };
+    let _guard = lock_project_registry_write();
     let projects = match load_project_files_for_path_resolution(project_registry_dir) {
         Ok(projects) => projects,
         Err(code) => return fail(code),
@@ -602,17 +600,7 @@ pub(crate) fn handle_resolve_or_register_project_operation(
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
     let start = Instant::now();
-    let _registry_guard = match project_registry_write_lock().lock() {
-        Ok(guard) => guard,
-        Err(_) => {
-            return structured_project_error_cmd(
-                start,
-                "operation_failed",
-                false,
-                serde_json::json!({}),
-            )
-        }
-    };
+    let _registry_guard = lock_project_registry_write();
     let payload = match serde_json::from_str::<serde_json::Value>(&operation.payload)
         .ok()
         .and_then(|payload| payload.as_object().cloned())

@@ -1301,7 +1301,23 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
             ),
             (
                 "stop_effect",
-                schema_type("string", "Precise stop outcome: requested, stopped, already_finished, already_stop_requested, not_found, forbidden, or confirmation_required."),
+                schema_type("string", "Precise stop outcome: requested, stopped, already_finished, already_stop_requested, not_found, forbidden, confirmation_required, or runner_unavailable."),
+            ),
+            (
+                "lifecycle",
+                schema_type("string", "Canonical Runner job lifecycle state when known; omitted if unparseable during recovery."),
+            ),
+            (
+                "server_recovery_state",
+                schema_type("string", "Orthogonal server recovery overlay: none or recovering."),
+            ),
+            (
+                "error_kind",
+                schema_type("string", "Stable error classification when stop_job could not apply (e.g. runner_unavailable, runner_unavailable_recovering, job_not_found)."),
+            ),
+            (
+                "failure_kind",
+                schema_type("string", "Stable failure classification matching error_kind when present."),
             ),
             ("job_id", schema_type("string", "Runtime job id.")),
             ("project", schema_type("string", "Project id.")),

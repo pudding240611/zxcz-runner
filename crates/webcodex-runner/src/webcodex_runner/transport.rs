@@ -78,8 +78,17 @@ use websocket_connect::{
 
 /// WebSocket outgoing envelope channel capacity.
 pub(crate) const WS_OUTGOING_CAPACITY: usize = 64;
-/// WebSocket ping interval.
-const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+/// WebSocket ping interval (kept well below Runner/Server liveness deadlines
+/// and the 60s Server online window so transient WAN packet loss is absorbed).
+const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
+/// Maximum silence from the Server (no inbound envelopes, including Pong)
+/// before the Runner treats the streaming socket as half-open and reconnects.
+const RUNNER_STREAM_LIVENESS_TIMEOUT: Duration = Duration::from_secs(45);
+/// Wall-clock jump ahead of monotonic time that indicates host sleep/wake.
+const RUNNER_SLEEP_WAKE_JUMP_THRESHOLD: Duration = Duration::from_secs(20);
+/// Short probe grace after detecting a host sleep/wake jump before forcing
+/// reconnect on a stale socket.
+const RUNNER_POST_WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 /// Bounded reconnect backoff after a transport disconnect or transient error.
 const RECONNECT_BACKOFF_STEPS: [Duration; 5] = [
     Duration::from_secs(1),
@@ -98,9 +107,10 @@ const RECONNECT_STABLE_RESET_AFTER: Duration = Duration::from_secs(60);
 /// the SendStream before closing the connection. Neither path may hang process
 /// shutdown on a non-responsive peer.
 const STREAM_WRITER_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
-/// Quinn's default peer idle timeout is 30 seconds. Keep this explicit on the
-/// Runner side so the configured QUIC keepalive contract has a stable bound.
-const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Explicit QUIC peer idle timeout kept strictly above Runner ping & liveness
+/// deadlines and below the 60s Server online window so keepalives never race
+/// QUIC idle teardown.
+const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(50);
 /// Process-shutdown control frames are best effort, but enqueueing them must
 /// never wait behind a permanently full transport channel.
 const TRANSPORT_CONTROL_SEND_TIMEOUT: Duration = Duration::from_millis(250);
@@ -185,7 +195,14 @@ impl StreamTransport {
 // shared by the stream and stream_envelopes modules.
 
 /// Interval between agent-initiated keepalive Pings.
-const QUIC_PING_INTERVAL: Duration = Duration::from_secs(30);
+const QUIC_PING_INTERVAL: Duration = Duration::from_secs(15);
+
+const _: () = assert!(
+    WS_PING_INTERVAL.as_secs() * 3 <= RUNNER_STREAM_LIVENESS_TIMEOUT.as_secs()
+        && QUIC_PING_INTERVAL.as_secs() * 3 <= RUNNER_STREAM_LIVENESS_TIMEOUT.as_secs()
+        && RUNNER_STREAM_LIVENESS_TIMEOUT.as_secs() < QUIC_IDLE_TIMEOUT.as_secs()
+        && QUIC_IDLE_TIMEOUT.as_secs() < 60
+);
 
 mod backoff;
 mod bootstrap;

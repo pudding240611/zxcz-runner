@@ -434,14 +434,14 @@ fn quic_transport_config_applies_keepalive_without_changing_application_ping() {
     let transport = build_quic_transport_config(&quic).unwrap();
     let rendered = format!("{transport:?}");
     assert!(
-        rendered.contains("max_idle_timeout: Some(30000)"),
+        rendered.contains("max_idle_timeout: Some(50000)"),
         "{rendered}"
     );
     assert!(
         rendered.contains("keep_alive_interval: Some(17s)"),
         "{rendered}"
     );
-    assert_eq!(QUIC_PING_INTERVAL, Duration::from_secs(30));
+    assert_eq!(QUIC_PING_INTERVAL, Duration::from_secs(15));
 }
 
 #[tokio::test]

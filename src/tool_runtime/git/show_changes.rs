@@ -2675,6 +2675,7 @@ impl ToolRuntime {
                 apply_show_changes_session(&mut payload, session_id.as_deref());
                 return ToolResult::ok(payload);
             }
+            let parent_project_path = observed.config.path.clone();
             observed.config.path = std::path::Path::new(&observed.config.path)
                 .join(&sub)
                 .to_string_lossy()
@@ -2689,6 +2690,7 @@ impl ToolRuntime {
                     session_event_limit,
                     true,
                     Some(&observed),
+                    Some(&parent_project_path),
                 )
                 .await;
             if let Some(obj) = result.output.as_object_mut() {
@@ -2705,6 +2707,7 @@ impl ToolRuntime {
                 max_hunk_lines,
                 session_event_limit,
                 false,
+                None,
                 None,
             )
             .await;
@@ -2740,10 +2743,21 @@ impl ToolRuntime {
         &self,
         project: String,
     ) -> ToolResult {
-        self.show_changes_observation(project, None, Some(false), None, None, None, true, None)
-            .await
+        self.show_changes_observation(
+            project,
+            None,
+            Some(false),
+            None,
+            None,
+            None,
+            true,
+            None,
+            None,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::tool_runtime) async fn show_changes_observation(
         &self,
         project: String,
@@ -2754,6 +2768,7 @@ impl ToolRuntime {
         session_event_limit: Option<usize>,
         read_only_presentation: bool,
         observed: Option<&crate::tool_runtime::ResolvedProject>,
+        parent_project_root: Option<&str>,
     ) -> ToolResult {
         let include_diff = include_diff.unwrap_or(false);
         let max_hunks = max_hunks
@@ -2772,14 +2787,20 @@ impl ToolRuntime {
             .min(SHOW_CHANGES_MAX_SESSION_EVENT_LIMIT);
         let mut command = show_changes_command(include_diff, max_hunks, max_hunk_lines);
         if read_only_presentation {
-            let exact_sub_repo_guard = if observed.is_some() {
-                r#"changes_cwd_phys=$(pwd -P)
+            let exact_sub_repo_guard = if let Some(parent_root) = parent_project_root {
+                let escaped_parent = shell_escape_simple(parent_root);
+                format!(
+                    r#"changes_cwd_phys=$(pwd -P)
+changes_proj_phys=$(cd -- {escaped_parent} && pwd -P)
 GIT_CEILING_DIRECTORIES=$(dirname "$changes_cwd_phys"); export GIT_CEILING_DIRECTORIES"#
+                )
             } else {
-                ""
+                String::from("changes_proj_phys=")
             };
             let exact_top_check = if observed.is_some() {
-                r#"  if [ "$changes_real_top" != "$changes_cwd_phys" ]; then exit 72; fi"#
+                r#"  if [ "$changes_real_top" != "$changes_cwd_phys" ]; then exit 72; fi
+  changes_require_within_proj "$changes_real_gd"
+  changes_require_within_proj "$changes_real_cd""#
             } else {
                 ""
             };
@@ -2799,14 +2820,60 @@ changes_git_cleanup() {{
   rm -rf -- "$changes_frozen_gd"
 }}
 trap changes_git_cleanup 0 HUP INT TERM
+changes_dd_nofollow=0
+if dd if=/dev/null of=/dev/null iflag=nofollow,nonblock 2>/dev/null; then
+  changes_dd_nofollow=1
+fi
+changes_require_within_proj() {{
+  if [ -z "$changes_proj_phys" ]; then return 0; fi
+  case "$1/" in
+    "$changes_proj_phys/"*) return 0 ;;
+    *) exit 72 ;;
+  esac
+}}
+changes_copy_bounded() {{
+  __src=$1
+  __dst=$2
+  __max=$3
+  if [ -L "$__src" ] || [ ! -f "$__src" ]; then exit 72; fi
+  __limit=$((__max + 1))
+  if [ "$changes_dd_nofollow" = 1 ]; then
+    dd if="$__src" of="$__dst" bs="$__limit" count=1 iflag=nofollow,nonblock 2>/dev/null || exit 72
+  else
+    dd if="$__src" of="$__dst" bs="$__limit" count=1 2>/dev/null || exit 72
+    if [ -L "$__src" ] || [ ! -f "$__src" ]; then rm -f -- "$__dst"; exit 72; fi
+  fi
+  __sz=$(wc -c < "$__dst" | tr -d '[:space:]')
+  if [ "$__sz" -gt "$__max" ]; then
+    rm -f -- "$__dst"
+    exit 72
+  fi
+}}
 changes_real_top=$(command git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null || true)
 changes_real_gd=$(command git -c core.fsmonitor=false rev-parse --absolute-git-dir 2>/dev/null || true)
 changes_real_cd=$(command git -c core.fsmonitor=false rev-parse --git-common-dir 2>/dev/null || true)
 if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_real_cd" ] && [ -f "$changes_real_gd/HEAD" ] && [ ! -L "$changes_real_gd/HEAD" ]; then
   case "$changes_real_cd" in /*) ;; *) changes_real_cd=$(cd -- "$changes_real_cd" && pwd -P) ;; esac
+  changes_real_gd=$(cd -- "$changes_real_gd" && pwd -P)
   changes_real_top=$(cd -- "$changes_real_top" && pwd -P)
 {exact_top_check}
-  if [ -L "$changes_real_cd/objects" ] || [ -L "$changes_real_gd/index" ] || [ -L "$changes_real_cd/refs" ]; then exit 72; fi
+  if [ -L "$changes_real_gd/commondir" ] || [ -L "$changes_real_cd/objects" ] || [ -L "$changes_real_gd/index" ] || [ -L "$changes_real_cd/refs" ] || [ -L "$changes_real_cd/reftable" ]; then exit 72; fi
+  if [ -d "$changes_real_cd/objects" ]; then
+    changes_obj_phys=$(cd -- "$changes_real_cd/objects" && pwd -P)
+    changes_require_within_proj "$changes_obj_phys"
+    if [ -e "$changes_obj_phys/info/alternates" ] || [ -L "$changes_obj_phys/info/alternates" ]; then
+      changes_copy_bounded "$changes_obj_phys/info/alternates" "$changes_frozen_gd/alternates.check" 65536
+      while IFS= read -r __alt || [ -n "$__alt" ]; do
+        case "$__alt" in ''|'#'*) continue ;; esac
+        case "$__alt" in /*) __alt_path=$__alt ;; *) __alt_path="$changes_obj_phys/$__alt" ;; esac
+        __alt_phys=$(cd -- "$__alt_path" 2>/dev/null && pwd -P) || exit 72
+        changes_require_within_proj "$__alt_phys"
+      done < "$changes_frozen_gd/alternates.check"
+      rm -f -- "$changes_frozen_gd/alternates.check"
+    fi
+  else
+    exit 72
+  fi
   changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.objectformat 2>/dev/null || true)
   changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.refstorage 2>/dev/null || true)
   {{
@@ -2819,23 +2886,27 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
       printf '\trepositoryformatversion = 0\n'
     fi
   }} >"$changes_frozen_gd/config"
-  cp -- "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD"
+  changes_copy_bounded "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD" 1024
   for __gdir in refs reftable; do
-    if [ -d "$changes_real_cd/$__gdir" ] && [ ! -L "$changes_real_cd/$__gdir" ]; then
-      ln -s -- "$changes_real_cd/$__gdir" "$changes_frozen_gd/$__gdir"
+    if [ -e "$changes_real_cd/$__gdir" ] || [ -L "$changes_real_cd/$__gdir" ]; then
+      if [ -L "$changes_real_cd/$__gdir" ] || [ ! -d "$changes_real_cd/$__gdir" ]; then exit 72; fi
+      __gdir_phys=$(cd -- "$changes_real_cd/$__gdir" && pwd -P)
+      changes_require_within_proj "$__gdir_phys"
+      ln -s -- "$__gdir_phys" "$changes_frozen_gd/$__gdir"
     fi
   done
-  for __gfile in packed-refs shallow; do
-    if [ -f "$changes_real_cd/$__gfile" ] && [ ! -L "$changes_real_cd/$__gfile" ]; then
-      cp -- "$changes_real_cd/$__gfile" "$changes_frozen_gd/$__gfile"
-    fi
-  done
-  mkdir -p "$changes_frozen_gd/info"
-  if [ -f "$changes_real_cd/info/exclude" ] && [ ! -L "$changes_real_cd/info/exclude" ]; then
-    cp -- "$changes_real_cd/info/exclude" "$changes_frozen_gd/info/exclude"
+  if [ -e "$changes_real_cd/packed-refs" ] || [ -L "$changes_real_cd/packed-refs" ]; then
+    changes_copy_bounded "$changes_real_cd/packed-refs" "$changes_frozen_gd/packed-refs" 1048576
   fi
-  if [ -f "$changes_real_gd/info/sparse-checkout" ] && [ ! -L "$changes_real_gd/info/sparse-checkout" ]; then
-    cp -- "$changes_real_gd/info/sparse-checkout" "$changes_frozen_gd/info/sparse-checkout"
+  if [ -e "$changes_real_cd/shallow" ] || [ -L "$changes_real_cd/shallow" ]; then
+    changes_copy_bounded "$changes_real_cd/shallow" "$changes_frozen_gd/shallow" 65536
+  fi
+  mkdir -p "$changes_frozen_gd/info"
+  if [ -e "$changes_real_cd/info/exclude" ] || [ -L "$changes_real_cd/info/exclude" ]; then
+    changes_copy_bounded "$changes_real_cd/info/exclude" "$changes_frozen_gd/info/exclude" 65536
+  fi
+  if [ -e "$changes_real_gd/info/sparse-checkout" ] || [ -L "$changes_real_gd/info/sparse-checkout" ]; then
+    changes_copy_bounded "$changes_real_gd/info/sparse-checkout" "$changes_frozen_gd/info/sparse-checkout" 65536
   fi
   changes_cur_br=$(sed -n 's|^ref: refs/heads/||p' "$changes_frozen_gd/HEAD")
   if [ -n "$changes_cur_br" ]; then
@@ -2850,7 +2921,7 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
   fi
   GIT_DIR="$changes_frozen_gd"; export GIT_DIR
   GIT_WORK_TREE="$changes_real_top"; export GIT_WORK_TREE
-  GIT_OBJECT_DIRECTORY="$changes_real_cd/objects"; export GIT_OBJECT_DIRECTORY
+  GIT_OBJECT_DIRECTORY="$changes_obj_phys"; export GIT_OBJECT_DIRECTORY
   GIT_INDEX_FILE="$changes_real_gd/index"; export GIT_INDEX_FILE
   GIT_CONFIG_NOSYSTEM=1; export GIT_CONFIG_NOSYSTEM
   GIT_CONFIG_GLOBAL=/dev/null; export GIT_CONFIG_GLOBAL

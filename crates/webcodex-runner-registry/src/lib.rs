@@ -34,6 +34,7 @@ pub use receipts::{
 mod registry;
 mod requests;
 mod runners;
+pub use runners::RunnerHandshakeProjectMetadata;
 mod state;
 mod telemetry;
 mod validation;

@@ -5,6 +5,97 @@ use crate::runner_protocol::{RunnerProjectLineage, RunnerProjectSummary, RunnerV
 use serde_json::{json, Value};
 
 const MODEL_PROJECT_REFERENCE_PREFIX: &str = "~p";
+const DEFAULT_HANDSHAKE_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HandshakeRunnerMetadata {
+    pub(crate) os: String,
+    pub(crate) arch: String,
+    pub(crate) max_output_bytes: usize,
+}
+
+fn os_from_target_triple(target: &str) -> Option<&'static str> {
+    let lower = target.to_ascii_lowercase();
+    if lower.contains("darwin") || lower.contains("macos") {
+        Some("macos")
+    } else if lower.contains("linux") {
+        Some("linux")
+    } else if lower.contains("windows") {
+        Some("windows")
+    } else if lower.contains("freebsd") {
+        Some("freebsd")
+    } else if lower.contains("openbsd") {
+        Some("openbsd")
+    } else if lower.contains("netbsd") {
+        Some("netbsd")
+    } else {
+        None
+    }
+}
+
+fn arch_from_target_triple(target: &str) -> Option<String> {
+    let prefix = target.split('-').next()?.trim();
+    (!prefix.is_empty()).then(|| prefix.to_string())
+}
+
+impl ToolRuntime {
+    /// Strictly read-only, non-probing Runner metadata lookup for `zxcz-v1`
+    /// `initialize` / `server/discover`. Never triggers Runner I/O or clones
+    /// the full project inventory; falls back to `None` (server metadata) on
+    /// any unauthorized, offline, unknown, disabled, or deferred-unverified root.
+    pub(crate) async fn resolve_handshake_runner_metadata(
+        &self,
+        default_project: Option<&str>,
+        auth: Option<&AuthContext>,
+    ) -> Option<HandshakeRunnerMetadata> {
+        let raw = default_project?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let (canonical_project_id, expected_root_fingerprint) =
+            if let Some(reference_index) = project_reference_index(raw) {
+                let reference_index = reference_index.ok()?;
+                let reference = self.lookup_project_reference(reference_index, auth)?;
+                (
+                    reference.canonical_project_id,
+                    Some(reference.root_fingerprint),
+                )
+            } else {
+                (raw.to_string(), None)
+            };
+        let rest = canonical_project_id.strip_prefix("agent:")?;
+        let (client_id, project_id) = rest.split_once(':')?;
+        if client_id.is_empty() || project_id.is_empty() || project_id.contains(':') {
+            return None;
+        }
+        let access = crate::runner_http::runner_access_from_auth(auth);
+        let metadata = self
+            .runner_registry
+            .get_handshake_project_metadata_for_auth(
+                client_id,
+                project_id,
+                expected_root_fingerprint.as_deref(),
+                access.as_ref(),
+            )
+            .await?;
+        let build = metadata.build.as_ref()?;
+        let os = build.target.as_deref().and_then(os_from_target_triple)?;
+        let arch = build
+            .architecture
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| build.target.as_deref().and_then(arch_from_target_triple))?;
+        Some(HandshakeRunnerMetadata {
+            os: os.to_string(),
+            arch,
+            max_output_bytes: metadata
+                .max_output_bytes
+                .unwrap_or(DEFAULT_HANDSHAKE_MAX_OUTPUT_BYTES),
+        })
+    }
+}
 
 /// Derive the Runner-local project id from a server-resolved runtime id.
 /// Never derived from model-supplied free-form ids.

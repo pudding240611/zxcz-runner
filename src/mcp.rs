@@ -984,13 +984,40 @@ async fn handle_mcp_request_with_lifecycle(
     .await
 }
 
-fn attach_zxcz_v1_capabilities(payload: &mut Value, runtime: &ToolRuntime) {
+const ZXCZ_V1_PROTOCOL_VERSION: &str = "1.1";
+const ZXCZ_V1_DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
+async fn attach_zxcz_v1_capabilities(
+    payload: &mut Value,
+    runtime: &ToolRuntime,
+    auth: Option<&AuthContext>,
+    exposure: tool_exposure::ToolExposure,
+    default_project: Option<&str>,
+) {
     let Some(capabilities) = payload
         .get_mut("capabilities")
         .and_then(Value::as_object_mut)
     else {
         return;
     };
+    let (metadata_source, os, arch, max_output_bytes) = match runtime
+        .resolve_handshake_runner_metadata(default_project, auth)
+        .await
+    {
+        Some(runner) => ("runner", runner.os, runner.arch, runner.max_output_bytes),
+        None => (
+            "server",
+            std::env::consts::OS.to_string(),
+            std::env::consts::ARCH.to_string(),
+            ZXCZ_V1_DEFAULT_MAX_OUTPUT_BYTES,
+        ),
+    };
+    let supported_tools = cli::supported_tool_names_for_surface(
+        auth,
+        default_project.is_some(),
+        exposure,
+        request_policy::McpSurface::ZxczV1,
+    );
     let experimental = capabilities
         .entry("experimental".to_string())
         .or_insert_with(|| json!({}));
@@ -999,7 +1026,15 @@ fn attach_zxcz_v1_capabilities(payload: &mut Value, runtime: &ToolRuntime) {
             "zxcz".to_string(),
             json!({
                 "surface": "zxcz-v1",
+                "protocol_version": ZXCZ_V1_PROTOCOL_VERSION,
                 "current_admission_seq": runtime.current_execution_admission_seq(),
+                "metadata_source": metadata_source,
+                "os": os,
+                "arch": arch,
+                "max_output_bytes": max_output_bytes,
+                "supported_tools": supported_tools,
+                "git_snapshot": false,
+                "multi_repo": false,
             }),
         );
     }
@@ -1128,7 +1163,8 @@ async fn handle_mcp_request_for_surface_inner(
                     cli::initialize_instructions_for_surface(surface, default_project);
             }
             if surface == request_policy::McpSurface::ZxczV1 {
-                attach_zxcz_v1_capabilities(&mut payload, runtime);
+                attach_zxcz_v1_capabilities(&mut payload, runtime, auth, exposure, default_project)
+                    .await;
             }
             rpc_result(id, payload)
         }
@@ -1139,7 +1175,8 @@ async fn handle_mcp_request_for_surface_inner(
                     cli::initialize_instructions_for_surface(surface, default_project);
             }
             if surface == request_policy::McpSurface::ZxczV1 {
-                attach_zxcz_v1_capabilities(&mut payload, runtime);
+                attach_zxcz_v1_capabilities(&mut payload, runtime, auth, exposure, default_project)
+                    .await;
             }
             rpc_result(id, payload)
         }

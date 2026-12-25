@@ -23,6 +23,14 @@ use super::{
 use crate::RunnerAccessGroup;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
+
+/// Read-only Runner metadata projected for `zxcz-v1` capability handshakes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerHandshakeProjectMetadata {
+    pub runner_instance_id: String,
+    pub build: Option<webcodex_core::runner_protocol::RunnerBuildInfo>,
+    pub max_output_bytes: Option<usize>,
+}
 use tokio::sync::{watch, Notify};
 use webcodex_core::runner_protocol::{
     RunnerFileAccessPolicy, RunnerRegisterRequest, RunnerView, RUNNER_JOB_CONCURRENCY_MAX,
@@ -1248,6 +1256,46 @@ impl RunnerRegistry {
                     && now.saturating_sub(runner.last_seen) <= RUNNER_ONLINE_WINDOW_SECS
             })
             .count()
+    }
+
+    /// Targeted, read-only lookup for MCP handshake capability metadata.
+    /// Performs no Runner I/O, takes only a read lock, never clones the full
+    /// project inventory, and fails closed (`None`) whenever the Runner is
+    /// unauthorized, offline, the project is disabled/missing, or a pinned
+    /// root fingerprint cannot be verified locally without probing.
+    pub async fn get_handshake_project_metadata_for_auth(
+        &self,
+        client_id: &str,
+        project_id: &str,
+        expected_root_fingerprint: Option<&str>,
+        auth: Option<&crate::RunnerAccess>,
+    ) -> Option<RunnerHandshakeProjectMetadata> {
+        let now = now_ts();
+        let inner = self.inner.read().await;
+        let runner = inner.runners.get(client_id)?;
+        if !self.runner_visible_for_snapshot(auth, &inner, runner, now) {
+            return None;
+        }
+        if now.saturating_sub(runner.last_seen) > RUNNER_ONLINE_WINDOW_SECS {
+            return None;
+        }
+        let project = runner
+            .projects
+            .iter()
+            .find(|row| row.id == project_id && !row.disabled)?;
+        if project.deferred_root_path.is_some() && project.root_fingerprint.is_none() {
+            return None;
+        }
+        if let Some(expected_root) = expected_root_fingerprint {
+            if project.root_fingerprint.as_deref() != Some(expected_root) {
+                return None;
+            }
+        }
+        Some(RunnerHandshakeProjectMetadata {
+            runner_instance_id: runner.runner_instance_id.clone(),
+            build: runner.build.clone(),
+            max_output_bytes: runner.policy.as_ref().map(|policy| policy.max_output_bytes),
+        })
     }
 
     pub async fn get_runner_view_for_auth(

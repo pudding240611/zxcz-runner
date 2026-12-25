@@ -5,6 +5,7 @@ pub(crate) mod execution_io;
 pub(crate) mod external_tools;
 pub(crate) mod file_access;
 pub(crate) mod file_dispatch;
+pub(crate) mod file_write_lock;
 pub(crate) mod files;
 pub(crate) mod git_snapshot;
 pub(crate) mod job_manager;

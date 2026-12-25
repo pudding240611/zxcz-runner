@@ -77,7 +77,11 @@ fn write_file_atomic_strict(path: &Path, content: &str, tmp_prefix: &str) -> Res
         .map(|metadata| metadata.permissions());
     let mut last_error = None;
     for attempt in 0..16 {
-        let tmp = parent.join(format!("{tmp_prefix}-{}-{}", std::process::id(), attempt));
+        let nonce = uuid::Uuid::new_v4().simple();
+        let tmp = parent.join(format!(
+            "{tmp_prefix}-{}-{nonce}-{attempt}",
+            std::process::id()
+        ));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1143,7 +1147,11 @@ fn write_new_file_atomic(path: &Path, content: &str) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "target path has no parent directory".to_string())?;
     for attempt in 0..16 {
-        let temporary = parent.join(format!(".pd-batch-new-{}-{attempt}", std::process::id()));
+        let nonce = uuid::Uuid::new_v4().simple();
+        let temporary = parent.join(format!(
+            ".pd-batch-new-{}-{nonce}-{attempt}",
+            std::process::id()
+        ));
         let mut file = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

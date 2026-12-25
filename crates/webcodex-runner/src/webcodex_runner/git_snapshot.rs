@@ -35,6 +35,8 @@ const MAX_MULTI_REPO_SCAN_ENTRIES: usize = 1024;
 const GIT_FILE_MAX_BYTES: usize = 4096;
 const GIT_HEAD_FILE_MAX_BYTES: usize = 1024;
 const GIT_AUX_FILE_MAX_BYTES: usize = 64 * 1024;
+#[cfg(unix)]
+const GIT_PACKED_REFS_COPY_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 const IGNORED_MULTI_REPO_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "vendor"];
 
@@ -247,7 +249,7 @@ fn run_git_bounded(
 }
 
 /// Safely open and read a bounded regular file without following symlinks or
-/// blocking on a TOCTOU-swapped FIFO (using cross-platform `libc::O_NONBLOCK`
+/// blocking on a TOCTOU-swapped FIFO (using atomic `libc::O_NONBLOCK | libc::O_NOFOLLOW`
 /// on Unix, including Linux and Darwin/macOS).
 fn read_regular_file_nonblock(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
     let meta = std::fs::symlink_metadata(path).ok()?;
@@ -259,7 +261,7 @@ fn read_regular_file_nonblock(path: &Path, max_bytes: usize) -> Option<Vec<u8>> 
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(path)
     };
     #[cfg(not(unix))]
@@ -277,6 +279,60 @@ fn read_regular_file_nonblock(path: &Path, max_bytes: usize) -> Option<Vec<u8>> 
         return None;
     }
     Some(buf)
+}
+
+#[cfg(unix)]
+fn validate_no_symlink_contained(
+    policy: &RunnerPolicy,
+    path: &Path,
+    expect_dir: bool,
+) -> Result<PathBuf, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "git_repo_path_denied".to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("git_repo_path_denied".to_string());
+    }
+    if expect_dir && !meta.file_type().is_dir() {
+        return Err("git_repo_path_denied".to_string());
+    }
+    if !expect_dir && !meta.file_type().is_file() {
+        return Err("git_repo_path_denied".to_string());
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    validate_project_path_policy(policy, &canonical)
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    Ok(canonical)
+}
+
+#[cfg(unix)]
+fn validate_objects_alternates(policy: &RunnerPolicy, objects_dir: &Path) -> Result<(), String> {
+    let alt_path = objects_dir.join("info/alternates");
+    if std::fs::symlink_metadata(&alt_path).is_err() {
+        return Ok(());
+    }
+    let bytes = read_regular_file_nonblock(&alt_path, GIT_AUX_FILE_MAX_BYTES)
+        .ok_or_else(|| "git_repo_path_denied".to_string())?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "git_repo_path_denied".to_string())?;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let candidate = Path::new(line);
+        let resolved = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            objects_dir.join(candidate)
+        };
+        let canonical = resolved
+            .canonicalize()
+            .map_err(|_| "git_repo_path_denied".to_string())?;
+        if !canonical.is_dir() || validate_project_path_policy(policy, &canonical).is_err() {
+            return Err("git_repo_path_denied".to_string());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -315,12 +371,23 @@ fn parse_git_config_key(key: &str) -> Option<(String, Option<&str>, String)> {
 /// config-probe-to-status TOCTOU filter/fsmonitor execution.
 #[cfg(unix)]
 fn prepare_frozen_git_context(
+    policy: &RunnerPolicy,
     dir: &Path,
     repo: &ValidatedGitRepo,
     ceiling_dir: Option<&Path>,
     deadline: Instant,
 ) -> Result<FrozenGitContext, String> {
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let objects_dir =
+        validate_no_symlink_contained(policy, &repo.common_dir.join("objects"), true)?;
+    validate_objects_alternates(policy, &objects_dir)?;
+    let raw_index = repo.git_dir.join("index");
+    let index_file = if std::fs::symlink_metadata(&raw_index).is_ok() {
+        validate_no_symlink_contained(policy, &raw_index, false)?
+    } else {
+        raw_index
+    };
 
     let head_bytes =
         read_regular_file_nonblock(&repo.git_dir.join("HEAD"), GIT_HEAD_FILE_MAX_BYTES)
@@ -439,10 +506,27 @@ fn prepare_frozen_git_context(
     std::fs::write(frozen_git_dir.join("HEAD"), &head_bytes)
         .map_err(|_| "git_frozen_dir_failed".to_string())?;
 
-    for name in ["refs", "packed-refs", "shallow", "reftable"] {
-        let src = repo.common_dir.join(name);
+    for dir_name in ["refs", "reftable"] {
+        let src = repo.common_dir.join(dir_name);
         if std::fs::symlink_metadata(&src).is_ok() {
-            let _ = symlink(&src, frozen_git_dir.join(name));
+            let validated_dir = validate_no_symlink_contained(policy, &src, true)?;
+            symlink(&validated_dir, frozen_git_dir.join(dir_name))
+                .map_err(|_| "git_frozen_dir_failed".to_string())?;
+        }
+    }
+    for file_name in ["packed-refs", "shallow"] {
+        let src = repo.common_dir.join(file_name);
+        if std::fs::symlink_metadata(&src).is_ok() {
+            let validated_file = validate_no_symlink_contained(policy, &src, false)?;
+            if let Some(bytes) =
+                read_regular_file_nonblock(&validated_file, GIT_PACKED_REFS_COPY_MAX_BYTES)
+            {
+                std::fs::write(frozen_git_dir.join(file_name), bytes)
+                    .map_err(|_| "git_frozen_dir_failed".to_string())?;
+            } else {
+                symlink(&validated_file, frozen_git_dir.join(file_name))
+                    .map_err(|_| "git_frozen_dir_failed".to_string())?;
+            }
         }
     }
     let info_dir = frozen_git_dir.join("info");
@@ -465,8 +549,8 @@ fn prepare_frozen_git_context(
         _tempdir: tempdir,
         frozen_git_dir,
         work_tree: repo.toplevel.clone(),
-        objects_dir: repo.common_dir.join("objects"),
-        index_file: repo.git_dir.join("index"),
+        objects_dir,
+        index_file,
         config_pairs,
     })
 }
@@ -833,7 +917,9 @@ fn discover_immediate_sub_repos(
         ];
         #[cfg(unix)]
         let (status_out, head) = {
-            let Ok(frozen) = prepare_frozen_git_context(&dir, &validated, ceiling, deadline) else {
+            let Ok(frozen) =
+                prepare_frozen_git_context(policy, &dir, &validated, ceiling, deadline)
+            else {
                 if Instant::now() >= deadline {
                     truncated = true;
                     break;
@@ -906,6 +992,7 @@ fn discover_immediate_sub_repos(
 }
 
 fn snapshot_git_repo(
+    policy: &RunnerPolicy,
     target_dir: &Path,
     validated: &ValidatedGitRepo,
     ceiling_dir: Option<&Path>,
@@ -923,7 +1010,7 @@ fn snapshot_git_repo(
     ];
     let retain_limit = max_output_bytes.saturating_add(GIT_SNAPSHOT_HEADER_HEADROOM);
     #[cfg(unix)]
-    let frozen = prepare_frozen_git_context(target_dir, validated, ceiling_dir, deadline)?;
+    let frozen = prepare_frozen_git_context(policy, target_dir, validated, ceiling_dir, deadline)?;
     #[cfg(unix)]
     let status_out =
         run_frozen_git_bounded(target_dir, &frozen, &status_args, retain_limit, deadline)?;
@@ -1077,6 +1164,7 @@ pub(crate) fn handle_git_snapshot_operation(
             canonical_root.parent()
         };
         match snapshot_git_repo(
+            policy,
             &target_dir,
             validated,
             ceiling,
@@ -1085,6 +1173,9 @@ pub(crate) fn handle_git_snapshot_operation(
             single_deadline,
         ) {
             Ok(resp) => resp,
+            Err(code) if code == "git_repo_path_denied" => {
+                return project_error_cmd(start, "git_repo_path_denied");
+            }
             Err(_) => return project_error_cmd(start, "git_snapshot_failed"),
         }
     } else if normalized_sub_repo.is_some() {
@@ -1504,5 +1595,39 @@ mod tests {
             vec!["good"],
             "child repo with escaped core.worktree must be excluded from discovery"
         );
+
+        // Case 3 (Unix): symlinked .git/objects pointing outside allowed_roots must fail closed.
+        #[cfg(unix)]
+        {
+            let sym_obj_repo = workspace.path().join("symlink_objects_repo");
+            init_repo(&sym_obj_repo, true);
+            let ext_objects = outside.path().join("ext_objects");
+            std::fs::create_dir_all(&ext_objects).unwrap();
+            let repo_objects = sym_obj_repo.join(".git/objects");
+            std::fs::remove_dir_all(&repo_objects).unwrap();
+            std::os::unix::fs::symlink(&ext_objects, &repo_objects).unwrap();
+            let sym_res = run_op(
+                &policy,
+                &GitSnapshotRequest {
+                    project_path: sym_obj_repo.to_string_lossy().into_owned(),
+                    sub_repo: None,
+                    max_output_bytes: None,
+                },
+            );
+            assert_eq!(
+                sym_res.exit_code,
+                Some(1),
+                "symlinked .git/objects outside allowed_roots must fail closed"
+            );
+            assert!(
+                sym_res
+                    .stdout
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("git_repo_path_denied"),
+                "unexpected error payload: {:?}",
+                sym_res.stdout
+            );
+        }
     }
 }

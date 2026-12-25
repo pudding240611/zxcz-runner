@@ -2651,10 +2651,29 @@ impl ToolRuntime {
                     "capability_unavailable: Runner does not support git_snapshot_v1 for sub_repo targeting",
                 );
             }
-            // Validate pure-Rust symlink containment on the Runner before running
-            // the workspace changes script inside the sub-repository.
-            if let Err(err) = self.fetch_git_snapshot(proj, Some(sub.clone())).await {
-                return ToolResult::err(err);
+            // Validate pure-Rust symlink containment and repository identity on
+            // the Runner BEFORE dispatching any workspace changes script.
+            let snap = match self.fetch_git_snapshot(proj, Some(sub.clone())).await {
+                Ok(snap) => snap,
+                Err(err) => return ToolResult::err(err),
+            };
+            if !snap.is_git_repo {
+                let mut payload = non_git_show_changes_payload_with_observation(
+                    &project,
+                    include_diff.unwrap_or(false),
+                    ShowChangesStatusObservation {
+                        kind: ShowChangesStatusObservationKind::NonGit,
+                        reason_code: Some("not_a_git_repository"),
+                        exit_code: snap.exit_code,
+                        repository_probe: "outside_worktree",
+                        repository_probe_exit_code: snap.exit_code,
+                        git_available: false,
+                    },
+                );
+                payload["sub_repo"] = json!(sub);
+                payload["truncated"] = json!(false);
+                apply_show_changes_session(&mut payload, session_id.as_deref());
+                return ToolResult::ok(payload);
             }
             observed.config.path = std::path::Path::new(&observed.config.path)
                 .join(&sub)
@@ -2753,26 +2772,107 @@ impl ToolRuntime {
             .min(SHOW_CHANGES_MAX_SESSION_EVENT_LIMIT);
         let mut command = show_changes_command(include_diff, max_hunks, max_hunk_lines);
         if read_only_presentation {
+            let exact_sub_repo_guard = if observed.is_some() {
+                r#"changes_cwd_phys=$(pwd -P)
+GIT_CEILING_DIRECTORIES=$(dirname "$changes_cwd_phys"); export GIT_CEILING_DIRECTORIES"#
+            } else {
+                ""
+            };
+            let exact_top_check = if observed.is_some() {
+                r#"  if [ "$changes_real_top" != "$changes_cwd_phys" ]; then exit 72; fi"#
+            } else {
+                ""
+            };
+            let exact_missing_repo_guard = if observed.is_some() {
+                "else\n  exit 72\nfi"
+            } else {
+                "fi"
+            };
             command = format!(
                 r#"set -eu
 umask 077
 GIT_OPTIONAL_LOCKS=0; export GIT_OPTIONAL_LOCKS
-{safe_config}
+GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
+{exact_sub_repo_guard}
+changes_frozen_gd=$(mktemp -d "${{TMPDIR:-/tmp}}/webcodex-changes-gitdir.XXXXXX")
+changes_git_cleanup() {{
+  rm -rf -- "$changes_frozen_gd"
+}}
+trap changes_git_cleanup 0 HUP INT TERM
+changes_real_top=$(command git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null || true)
+changes_real_gd=$(command git -c core.fsmonitor=false rev-parse --absolute-git-dir 2>/dev/null || true)
+changes_real_cd=$(command git -c core.fsmonitor=false rev-parse --git-common-dir 2>/dev/null || true)
+if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_real_cd" ] && [ -f "$changes_real_gd/HEAD" ] && [ ! -L "$changes_real_gd/HEAD" ]; then
+  case "$changes_real_cd" in /*) ;; *) changes_real_cd=$(cd -- "$changes_real_cd" && pwd -P) ;; esac
+  changes_real_top=$(cd -- "$changes_real_top" && pwd -P)
+{exact_top_check}
+  if [ -L "$changes_real_cd/objects" ] || [ -L "$changes_real_gd/index" ] || [ -L "$changes_real_cd/refs" ]; then exit 72; fi
+  changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.objectformat 2>/dev/null || true)
+  changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.refstorage 2>/dev/null || true)
+  {{
+    printf '[core]\n'
+    if [ "$changes_obj_fmt" = sha1 ] || [ "$changes_obj_fmt" = sha256 ] || [ "$changes_ref_st" = files ] || [ "$changes_ref_st" = reftable ]; then
+      printf '\trepositoryformatversion = 1\n[extensions]\n'
+      if [ "$changes_obj_fmt" = sha1 ] || [ "$changes_obj_fmt" = sha256 ]; then printf '\tobjectformat = %s\n' "$changes_obj_fmt"; fi
+      if [ "$changes_ref_st" = files ] || [ "$changes_ref_st" = reftable ]; then printf '\trefstorage = %s\n' "$changes_ref_st"; fi
+    else
+      printf '\trepositoryformatversion = 0\n'
+    fi
+  }} >"$changes_frozen_gd/config"
+  cp -- "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD"
+  for __gdir in refs reftable; do
+    if [ -d "$changes_real_cd/$__gdir" ] && [ ! -L "$changes_real_cd/$__gdir" ]; then
+      ln -s -- "$changes_real_cd/$__gdir" "$changes_frozen_gd/$__gdir"
+    fi
+  done
+  for __gfile in packed-refs shallow; do
+    if [ -f "$changes_real_cd/$__gfile" ] && [ ! -L "$changes_real_cd/$__gfile" ]; then
+      cp -- "$changes_real_cd/$__gfile" "$changes_frozen_gd/$__gfile"
+    fi
+  done
+  mkdir -p "$changes_frozen_gd/info"
+  if [ -f "$changes_real_cd/info/exclude" ] && [ ! -L "$changes_real_cd/info/exclude" ]; then
+    cp -- "$changes_real_cd/info/exclude" "$changes_frozen_gd/info/exclude"
+  fi
+  if [ -f "$changes_real_gd/info/sparse-checkout" ] && [ ! -L "$changes_real_gd/info/sparse-checkout" ]; then
+    cp -- "$changes_real_gd/info/sparse-checkout" "$changes_frozen_gd/info/sparse-checkout"
+  fi
+  changes_cur_br=$(sed -n 's|^ref: refs/heads/||p' "$changes_frozen_gd/HEAD")
+  if [ -n "$changes_cur_br" ]; then
+    changes_br_rem=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.remote" 2>/dev/null || true)
+    changes_br_mrg=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.merge" 2>/dev/null || true)
+    if [ -n "$changes_br_rem" ]; then command git config --file "$changes_frozen_gd/config" "branch.$changes_cur_br.remote" "$changes_br_rem"; fi
+    if [ -n "$changes_br_mrg" ]; then command git config --file "$changes_frozen_gd/config" "branch.$changes_cur_br.merge" "$changes_br_mrg"; fi
+    if [ -n "$changes_br_rem" ]; then
+      changes_rem_fetch=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "remote.$changes_br_rem.fetch" 2>/dev/null || true)
+      if [ -n "$changes_rem_fetch" ]; then command git config --file "$changes_frozen_gd/config" "remote.$changes_br_rem.fetch" "$changes_rem_fetch"; fi
+    fi
+  fi
+  GIT_DIR="$changes_frozen_gd"; export GIT_DIR
+  GIT_WORK_TREE="$changes_real_top"; export GIT_WORK_TREE
+  GIT_OBJECT_DIRECTORY="$changes_real_cd/objects"; export GIT_OBJECT_DIRECTORY
+  GIT_INDEX_FILE="$changes_real_gd/index"; export GIT_INDEX_FILE
+  GIT_CONFIG_NOSYSTEM=1; export GIT_CONFIG_NOSYSTEM
+  GIT_CONFIG_GLOBAL=/dev/null; export GIT_CONFIG_GLOBAL
+  GIT_ATTR_NOSYSTEM=1; export GIT_ATTR_NOSYSTEM
+{exact_missing_repo_guard}
 git() {{
   if [ "$1" = diff ]; then
     shift
     diff_base=HEAD
-    if ! command git -c include.path="$changes_git_overlay" -c core.fsmonitor=false rev-parse --verify HEAD >/dev/null 2>&1; then
-      diff_base=$(printf '' | command git -c include.path="$changes_git_overlay" -c core.fsmonitor=false hash-object -t tree --stdin)
+    if ! command git -c core.fsmonitor=false rev-parse --verify HEAD >/dev/null 2>&1; then
+      diff_base=$(printf '' | command git -c core.fsmonitor=false hash-object -t tree --stdin)
     fi
-    command git -c include.path="$changes_git_overlay" -c core.fsmonitor=false diff --no-ext-diff --no-textconv "$diff_base" "$@"
+    command git -c core.fsmonitor=false diff --no-ext-diff --no-textconv "$diff_base" "$@"
+  elif [ "$1" = status ]; then
+    shift
+    command git -c core.fsmonitor=false status --ignore-submodules=dirty "$@"
   else
-    command git -c include.path="$changes_git_overlay" -c core.fsmonitor=false "$@"
+    command git -c core.fsmonitor=false "$@"
   fi
 }}
 set +e
 {command}"#,
-                safe_config = super::super::changes::CHANGES_GIT_SAFE_CONFIG_SETUP,
             );
         }
         let capture = match observed {

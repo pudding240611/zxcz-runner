@@ -91,6 +91,7 @@ fn terminate_git_tree_bounded(child: &mut ManagedChild, deadline: Instant) {
 fn run_git_bounded(
     dir: &Path,
     ceiling_dir: Option<&Path>,
+    config_overrides: &[(String, String)],
     args: &[String],
     stdout_retain_limit: usize,
     deadline: Instant,
@@ -102,14 +103,20 @@ fn run_git_bounded(
     webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut cmd);
     cmd.arg("-C")
         .arg(dir)
-        .arg("-c")
-        .arg("core.fsmonitor=false")
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_COUNT", (config_overrides.len() + 1).to_string())
+        .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_0", "false")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (idx, (key, val)) in config_overrides.iter().enumerate() {
+        let slot = idx + 1;
+        cmd.env(format!("GIT_CONFIG_KEY_{slot}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{slot}"), val);
+    }
     if let Some(ceiling) = ceiling_dir {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
     }
@@ -204,14 +211,15 @@ fn run_git_bounded(
     })
 }
 
-/// Build command-scoped `-c` overrides neutralizing any configured Git
-/// `filter.*.clean`, `filter.*.process`, and `filter.*.required` hooks so
-/// read-only `git status` never executes arbitrary repository-configured commands.
-fn safe_git_filter_override_args(
+/// Build `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` overrides neutralizing any
+/// configured Git `filter.*.clean`, `filter.*.process`, and `filter.*.required`
+/// hooks (including subsection names containing `=`) so read-only `git status`
+/// never executes arbitrary repository-configured commands.
+fn safe_git_filter_overrides(
     dir: &Path,
     ceiling_dir: Option<&Path>,
     deadline: Instant,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<(String, String)>, String> {
     let query_args = vec![
         "config".to_string(),
         "--null".to_string(),
@@ -222,6 +230,7 @@ fn safe_git_filter_override_args(
     let out = run_git_bounded(
         dir,
         ceiling_dir,
+        &[],
         &query_args,
         GIT_SNAPSHOT_FILTER_KEYS_CAP,
         deadline,
@@ -235,7 +244,6 @@ fn safe_git_filter_override_args(
         return Err("git_filter_config_too_large".to_string());
     }
     let mut overrides = Vec::new();
-    let mut override_count = 0usize;
     for raw_key in out.stdout.bytes.split(|b| *b == 0) {
         if raw_key.is_empty() {
             continue;
@@ -254,12 +262,10 @@ fn safe_git_filter_override_args(
             None
         };
         if let Some(val) = value {
-            override_count += 1;
-            if override_count > MAX_SAFE_GIT_FILTER_OVERRIDES {
+            if overrides.len() >= MAX_SAFE_GIT_FILTER_OVERRIDES {
                 return Err("git_filter_config_too_many_keys".to_string());
             }
-            overrides.push("-c".to_string());
-            overrides.push(format!("{key}={val}"));
+            overrides.push((key.to_string(), val.to_string()));
         }
     }
     Ok(overrides)
@@ -299,7 +305,7 @@ fn is_git_worktree_dir(
         project_root.parent()
     };
     let args = vec!["rev-parse".to_string(), "--show-toplevel".to_string()];
-    let out = run_git_bounded(dir, ceiling, &args, 4096, deadline)?;
+    let out = run_git_bounded(dir, ceiling, &[], &args, 4096, deadline)?;
     if out.exit_code != Some(0) {
         return Ok(false);
     }
@@ -327,7 +333,15 @@ fn read_head_sha(dir: &Path, ceiling_dir: Option<&Path>, deadline: Instant) -> O
         "--verify".to_string(),
         "HEAD".to_string(),
     ];
-    let out = run_git_bounded(dir, ceiling_dir, &args, GIT_SNAPSHOT_HEAD_CAP, deadline).ok()?;
+    let out = run_git_bounded(
+        dir,
+        ceiling_dir,
+        &[],
+        &args,
+        GIT_SNAPSHOT_HEAD_CAP,
+        deadline,
+    )
+    .ok()?;
     if out.exit_code != Some(0) {
         return None;
     }
@@ -467,20 +481,27 @@ fn discover_immediate_sub_repos(
             break;
         }
         let ceiling = dir.parent();
-        let Ok(mut status_args) = safe_git_filter_override_args(&dir, ceiling, deadline) else {
+        let Ok(filter_overrides) = safe_git_filter_overrides(&dir, ceiling, deadline) else {
             if Instant::now() >= deadline {
                 truncated = true;
                 break;
             }
             continue;
         };
-        status_args.extend([
+        let status_args = vec![
             "status".to_string(),
             "--porcelain=v1".to_string(),
             "-b".to_string(),
-        ]);
-        let Ok(status_out) = run_git_bounded(&dir, ceiling, &status_args, 64 * 1024, deadline)
-        else {
+            "--ignore-submodules=dirty".to_string(),
+        ];
+        let Ok(status_out) = run_git_bounded(
+            &dir,
+            ceiling,
+            &filter_overrides,
+            &status_args,
+            64 * 1024,
+            deadline,
+        ) else {
             if Instant::now() >= deadline {
                 truncated = true;
                 break;
@@ -519,16 +540,18 @@ fn snapshot_git_repo(
     max_output_bytes: usize,
     deadline: Instant,
 ) -> Result<GitSnapshotResponse, String> {
-    let mut status_args = safe_git_filter_override_args(target_dir, ceiling_dir, deadline)?;
-    status_args.extend([
+    let filter_overrides = safe_git_filter_overrides(target_dir, ceiling_dir, deadline)?;
+    let status_args = vec![
         "status".to_string(),
         "--porcelain=v1".to_string(),
         "-b".to_string(),
-    ]);
+        "--ignore-submodules=dirty".to_string(),
+    ];
     let retain_limit = max_output_bytes.saturating_add(GIT_SNAPSHOT_HEADER_HEADROOM);
     let status_out = run_git_bounded(
         target_dir,
         ceiling_dir,
+        &filter_overrides,
         &status_args,
         retain_limit,
         deadline,
@@ -916,6 +939,39 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(&filter_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+        // Commit eqfile and submodule BEFORE installing malicious hooks/filters so
+        // test-setup git commands themselves do not trigger them.
+        std::fs::write(
+            tmp.path().join(".gitattributes"),
+            "README.md filter=evil\neqfile.txt filter=a=b\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("eqfile.txt"), "12345\n").unwrap();
+        git(tmp.path(), &["add", ".gitattributes", "eqfile.txt"]);
+        git(tmp.path(), &["commit", "-m", "add eqfile"]);
+
+        let sub_src = tempfile::tempdir().unwrap();
+        init_repo(sub_src.path(), true);
+        let sub_marker = tmp.path().join("sub_filter_executed");
+        let sub_script = tmp.path().join("evil_sub_filter.sh");
+        std::fs::write(
+            &sub_script,
+            format!("#!/bin/sh\ntouch '{}'\ncat\n", sub_marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&sub_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(
+            tmp.path(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                sub_src.path().to_str().unwrap(),
+                "submod",
+            ],
+        );
+
         git(
             tmp.path(),
             &[
@@ -932,8 +988,32 @@ mod tests {
                 filter_script.to_str().unwrap(),
             ],
         );
-        std::fs::write(tmp.path().join(".gitattributes"), "README.md filter=evil\n").unwrap();
-        std::fs::write(tmp.path().join("README.md"), "touched\n").unwrap();
+        // Also test a filter subsection containing '=' (which breaks `-c key=val`).
+        git(
+            tmp.path(),
+            &[
+                "config",
+                "filter.a=b.clean",
+                filter_script.to_str().unwrap(),
+            ],
+        );
+        let submod_dir = tmp.path().join("submod");
+        git(
+            &submod_dir,
+            &[
+                "config",
+                "filter.subevil.clean",
+                sub_script.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(
+            submod_dir.join(".gitattributes"),
+            "README.md filter=subevil\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("README.md"), "12345\n").unwrap();
+        std::fs::write(tmp.path().join("eqfile.txt"), "67890\n").unwrap();
+        std::fs::write(submod_dir.join("README.md"), "99999\n").unwrap();
 
         let policy = test_policy(tmp.path());
         let res = run_op(
@@ -951,7 +1031,11 @@ mod tests {
         );
         assert!(
             !filter_marker.exists(),
-            "filter.*.clean hook must NEVER execute during read-only git_snapshot"
+            "filter.*.clean (including '=' in filter name) must NEVER execute during read-only git_snapshot"
+        );
+        assert!(
+            !sub_marker.exists(),
+            "submodule-local filter.*.clean must NEVER execute during read-only git_snapshot"
         );
     }
 }

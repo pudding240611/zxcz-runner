@@ -39,6 +39,7 @@ pub(crate) struct ProjectCommandOutput {
     pub(crate) stderr: String,
     pub(crate) stdout_truncated: bool,
     pub(crate) stderr_truncated: bool,
+    pub(crate) stdout_total_bytes: Option<u64>,
     #[allow(dead_code)]
     pub(crate) duration_ms: u64,
     pub(crate) error: Option<String>,
@@ -211,6 +212,7 @@ impl ToolRuntime {
                     stderr,
                     stdout_truncated: response.stdout_truncated,
                     stderr_truncated: response.stderr_truncated,
+                    stdout_total_bytes: response.stdout_total_bytes,
                     duration_ms: response.duration_ms.unwrap_or_default(),
                     execution_state,
                     error: response.error,
@@ -228,6 +230,7 @@ impl ToolRuntime {
                     stderr: String::new(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: None,
                     duration_ms: 0,
                     error: Some(
                         if execution_state == ShellCommandExecutionState::NotStarted {
@@ -253,6 +256,7 @@ impl ToolRuntime {
                     stderr: String::new(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: None,
                     duration_ms: wait_timeout.saturating_mul(1_000),
                     error: Some(format!(
                         "timed out waiting {wait_timeout} seconds for agent shell result"
@@ -330,6 +334,11 @@ impl ToolRuntime {
         if job.stderr_log_truncated {
             result.output["stderr_truncated"] = json!(true);
         }
+        super::process::apply_output_truncation_metadata(
+            &mut result.output,
+            job.stdout_total_bytes,
+            job.stderr_total_bytes,
+        );
         result
     }
 
@@ -1078,6 +1087,8 @@ mod lifecycle_tests {
             stderr: None,
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             duration_ms: None,
             error: Some("Rejected before starting command".to_string()),
             request_dispatched: Some(true),

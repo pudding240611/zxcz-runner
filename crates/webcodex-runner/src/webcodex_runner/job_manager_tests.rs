@@ -766,6 +766,7 @@ fn job_reconciliation_inventory_drops_terminal_payload_before_active_jobs() {
             first_retained_line: 1,
             next_line: 1 + tail.lines().count(),
             truncated: false,
+            total_bytes: None,
         };
         job.snapshot.stderr = job.snapshot.stdout.clone();
         lock_unpoison(&manager.jobs).insert(job_id, job);

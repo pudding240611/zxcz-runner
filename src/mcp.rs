@@ -1000,16 +1000,23 @@ async fn attach_zxcz_v1_capabilities(
     else {
         return;
     };
-    let (metadata_source, os, arch, max_output_bytes) = match runtime
+    let (metadata_source, os, arch, max_output_bytes, git_snapshot_supported) = match runtime
         .resolve_handshake_runner_metadata(default_project, auth)
         .await
     {
-        Some(runner) => ("runner", runner.os, runner.arch, runner.max_output_bytes),
+        Some(runner) => (
+            "runner",
+            runner.os,
+            runner.arch,
+            runner.max_output_bytes,
+            runner.git_snapshot_v1,
+        ),
         None => (
             "server",
             std::env::consts::OS.to_string(),
             std::env::consts::ARCH.to_string(),
             ZXCZ_V1_DEFAULT_MAX_OUTPUT_BYTES,
+            true,
         ),
     };
     let supported_tools = cli::supported_tool_names_for_surface(
@@ -1033,8 +1040,8 @@ async fn attach_zxcz_v1_capabilities(
                 "arch": arch,
                 "max_output_bytes": max_output_bytes,
                 "supported_tools": supported_tools,
-                "git_snapshot": false,
-                "multi_repo": false,
+                "git_snapshot": git_snapshot_supported,
+                "multi_repo": git_snapshot_supported,
             }),
         );
     }

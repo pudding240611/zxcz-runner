@@ -53,6 +53,7 @@ pub(super) fn read_bounded_search_prefix(
     Ok(BoundedPipeTail {
         bytes: output,
         raw_truncated: false,
+        total_bytes: None,
         encoding: CapturedOutputEncoding {
             full_stream_utf8: validator.finish(),
             leading_bom: LeadingBom::None,

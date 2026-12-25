@@ -109,6 +109,8 @@ impl JobManager {
                     status: status.to_string(),
                     stdout_chunk: result.result.stdout,
                     stderr_chunk: result.result.stderr,
+                    stdout_total_bytes: result.stdout_total_bytes,
+                    stderr_total_bytes: result.stderr_total_bytes,
                     exit_code: result.result.exit_code,
                     duration_ms: result.result.duration_ms,
                     error: result.result.error,

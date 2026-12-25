@@ -1683,6 +1683,8 @@ mod tests {
             stderr: None,
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             duration_ms: Some(1),
             error: Some(message.to_string()),
             request_dispatched: Some(true),

@@ -70,8 +70,67 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                 "exit_code",
                 nullable_schema("integer", "Git command exit code."),
             ),
-            ("stdout", schema_type("string", "Git command stdout.")),
+            ("stdout", schema_type("string", "Git porcelain status stdout (without branch header line).")),
             ("stderr", schema_type("string", "Git command stderr.")),
+            (
+                "is_git_repo",
+                schema_type("boolean", "Whether the target directory is inside a Git worktree."),
+            ),
+            (
+                "sub_repo",
+                nullable_schema("string", "Normalized relative sub-repository path when targeted."),
+            ),
+            (
+                "branch",
+                nullable_schema("string", "Current branch name when attached; null when detached or non-Git."),
+            ),
+            (
+                "head",
+                nullable_schema("string", "Current 40-hex HEAD commit SHA when present."),
+            ),
+            (
+                "upstream",
+                nullable_schema("string", "Configured upstream tracking branch when present."),
+            ),
+            (
+                "ahead",
+                schema_type("integer", "Commits ahead of upstream (0 when absent)."),
+            ),
+            (
+                "behind",
+                schema_type("integer", "Commits behind upstream (0 when absent)."),
+            ),
+            (
+                "clean",
+                schema_type("boolean", "True when the repository worktree has no dirty/untracked entries."),
+            ),
+            (
+                "counts",
+                open_object_schema("Structured porcelain status counts (total, staged, unstaged, untracked, conflicted, modified, added, deleted, renamed, copied)."),
+            ),
+            (
+                "truncated",
+                schema_type("boolean", "Whether stdout was truncated by max_output_bytes."),
+            ),
+            (
+                "total_bytes",
+                nullable_schema("integer", "Exact total raw bytes of porcelain status output before truncation, when known."),
+            ),
+            (
+                "returned_bytes",
+                schema_type("integer", "Returned byte length of stdout."),
+            ),
+            (
+                "sub_repos",
+                array_schema(
+                    open_object_schema("Immediate child Git repository summary discovered under a non-Git parent root."),
+                    "Immediate child Git repositories discovered when the project root is not itself a Git worktree.",
+                ),
+            ),
+            (
+                "sub_repos_truncated",
+                schema_type("boolean", "True when immediate child repository discovery hit its count or deadline cap."),
+            ),
         ])),
         "review_changes" => Some(wrapped_output_schema(vec![
             ("project", schema_type("string", "Runtime project input.")),
@@ -474,6 +533,29 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                 nullable_schema("integer", "Git inspection command exit code."),
             ),
             ("stderr", schema_type("string", "Bounded Git inspection stderr.")),
+            (
+                "sub_repo",
+                nullable_schema("string", "Normalized relative sub-repository path when targeted."),
+            ),
+            (
+                "sub_repos",
+                array_schema(
+                    open_object_schema("Immediate child Git repository summary discovered under a non-Git parent root."),
+                    "Immediate child Git repositories discovered when the project root is not itself a Git worktree.",
+                ),
+            ),
+            (
+                "sub_repos_truncated",
+                schema_type("boolean", "True when immediate child repository discovery hit its count or deadline cap."),
+            ),
+            (
+                "truncated",
+                schema_type("boolean", "Normalized alias for whether workspace summary output was truncated."),
+            ),
+            (
+                "total_bytes",
+                nullable_schema("integer", "Exact raw stdout byte length reported by the Runner before truncation, when known."),
+            ),
         ])),
         _ => None,
     }

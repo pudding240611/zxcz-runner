@@ -279,6 +279,7 @@ impl JobManager {
                     stream_limit_bytes: None,
                     activity: None,
                     finished: true,
+                    ..Default::default()
                 },
             );
             manager.start_available_queued();

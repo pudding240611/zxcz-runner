@@ -1191,6 +1191,7 @@ async fn run_process_fast_terminal_projection_bounds_lines_with_explicit_loss_no
                         first_retained_line,
                         next_line: first_retained_line + 300,
                         truncated: first_retained_line > 1,
+                        total_bytes: None,
                     },
                     stderr: Default::default(),
                 }),

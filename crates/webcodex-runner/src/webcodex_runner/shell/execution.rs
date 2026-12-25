@@ -209,6 +209,8 @@ fn execute_configured_command_impl(
             let duration_ms = start.elapsed().as_millis() as u64;
             return match terminate_and_collect_pipes(child, drains) {
                 Ok((_status, stdout, stderr)) => {
+                    let stdout_total_bytes = stdout.total_bytes;
+                    let stderr_total_bytes = stderr.total_bytes;
                     let (stdout, stdout_truncated) =
                         stdout.normalize_with_truncation(policy.max_output_bytes);
                     let (mut stderr, mut stderr_truncated) =
@@ -226,6 +228,7 @@ fn execute_configured_command_impl(
                         error: Some("job stopped".to_string()),
                     })
                     .with_stream_truncation(stdout_truncated, stderr_truncated)
+                    .with_stream_total_bytes(stdout_total_bytes, stderr_total_bytes)
                 }
                 Err(e) => ShellCommandResult::outcome_unknown(CommandResult {
                     exit_code: Some(-1),
@@ -247,6 +250,8 @@ fn execute_configured_command_impl(
                     let duration_ms = start.elapsed().as_millis() as u64;
                     return match terminate_and_collect_pipes(child, drains) {
                         Ok((_status, stdout, stderr)) => {
+                            let stdout_total_bytes = stdout.total_bytes;
+                            let stderr_total_bytes = stderr.total_bytes;
                             let (stdout, stdout_truncated) =
                                 stdout.normalize_with_truncation(policy.max_output_bytes);
                             let (mut stderr, mut stderr_truncated) =
@@ -267,6 +272,7 @@ fn execute_configured_command_impl(
                                 error: Some("command timed out".to_string()),
                             })
                             .with_stream_truncation(stdout_truncated, stderr_truncated)
+                            .with_stream_total_bytes(stdout_total_bytes, stderr_total_bytes)
                         }
                         Err(e) => ShellCommandResult::outcome_unknown(CommandResult {
                             exit_code: Some(-1),
@@ -363,6 +369,8 @@ fn execute_configured_command_impl(
                     error: None,
                 });
             }
+            let stdout_total_bytes = stdout.total_bytes;
+            let stderr_total_bytes = stderr.total_bytes;
             let (stdout, stdout_truncated) =
                 stdout.normalize_with_truncation(policy.max_output_bytes);
             let (stderr, stderr_truncated) =
@@ -390,6 +398,18 @@ fn execute_configured_command_impl(
                 error: None,
             })
             .with_stream_truncation(stdout_truncated, stderr_truncated)
+            .with_stream_total_bytes(
+                if output_bounded {
+                    None
+                } else {
+                    stdout_total_bytes
+                },
+                if output_bounded {
+                    None
+                } else {
+                    stderr_total_bytes
+                },
+            )
         }
         Err(e) => spawned_output_failure(start, e),
     }

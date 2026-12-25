@@ -193,11 +193,15 @@ pub enum ToolCall {
         session_id: Option<String>,
     },
 
-    /// Run `git status` on a project.
+    /// Run `git status` on a project (or optional relative `sub_repo` under a multi-repo root).
     #[serde(rename = "get_git_status")]
     GitStatus {
         /// Configured project id.
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
@@ -453,6 +457,10 @@ pub enum ToolCall {
     ShowChanges {
         /// Runner-registered project id.
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,

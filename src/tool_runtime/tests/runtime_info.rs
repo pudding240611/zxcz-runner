@@ -71,6 +71,8 @@ fn runner_concurrency_counts_jobs_across_projects_for_one_client() {
             stderr_retained_from_line: None,
             stdout_log_truncated: false,
             stderr_log_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         }
     }
 

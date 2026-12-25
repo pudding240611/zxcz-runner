@@ -312,6 +312,8 @@ impl RunnerSink {
                 duration_ms: result.duration_ms,
                 error: result.error,
             },
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             command_execution_state: None,
             mcp_gateway: None,
             plugin_gateway: None,
@@ -401,6 +403,8 @@ impl RunnerSink {
             execution_state,
             stdout_truncated,
             stderr_truncated,
+            stdout_total_bytes,
+            stderr_total_bytes,
         } = shell_result;
         let body = RunnerResultPayload {
             result: RunnerResultRequest {
@@ -415,6 +419,8 @@ impl RunnerSink {
                 duration_ms: result.duration_ms,
                 error: result.error,
             },
+            stdout_total_bytes,
+            stderr_total_bytes,
             command_execution_state: Some(execution_state),
             mcp_gateway: None,
             plugin_gateway: None,

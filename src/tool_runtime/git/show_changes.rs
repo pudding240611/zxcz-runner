@@ -2417,11 +2417,104 @@ impl ToolRuntime {
         (previews, truncated)
     }
 
-    pub(crate) async fn git_status(&self, project: String) -> ToolResult {
+    async fn fetch_git_snapshot(
+        &self,
+        proj: &crate::projects::ProjectConfig,
+        sub_repo: Option<String>,
+    ) -> Result<webcodex_core::git_snapshot::GitSnapshotResponse, String> {
+        let req = webcodex_core::git_snapshot::GitSnapshotRequest {
+            project_path: proj.path.clone(),
+            sub_repo,
+            max_output_bytes: None,
+        };
+        let payload = serde_json::to_string(&req)
+            .map_err(|e| format!("failed to serialize git snapshot request: {e}"))?;
+        let (req_id, rx) = self
+            .runner_registry
+            .enqueue_project_git_snapshot(
+                proj.client_id.clone(),
+                payload,
+                "tool_runtime".to_string(),
+            )
+            .await?;
+        match tokio::time::timeout(Duration::from_secs(34), rx).await {
+            Ok(Ok(resp)) => {
+                if resp.exit_code == Some(0) {
+                    let stdout = resp.stdout.unwrap_or_default();
+                    serde_json::from_str::<webcodex_core::git_snapshot::GitSnapshotResponse>(
+                        &stdout,
+                    )
+                    .map_err(|e| format!("invalid git snapshot response from runner: {e}"))
+                } else {
+                    let code = resp
+                        .stdout
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                        .and_then(|v| v.get("error_code")?.as_str().map(str::to_string))
+                        .or(resp.error)
+                        .unwrap_or_else(|| "git_snapshot_failed".to_string());
+                    Err(code)
+                }
+            }
+            Ok(Err(_)) => {
+                self.runner_registry.cancel_request(&req_id).await;
+                Err("request dropped".to_string())
+            }
+            Err(_) => {
+                self.runner_registry.cancel_request(&req_id).await;
+                Err("timed out".to_string())
+            }
+        }
+    }
+
+    pub(crate) async fn git_status(&self, project: String, sub_repo: Option<String>) -> ToolResult {
+        let normalized_sub_repo = match sub_repo.as_deref() {
+            Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
+                Ok(norm) => Some(norm),
+                Err(err) => return ToolResult::err(err),
+            },
+            None => None,
+        };
         let proj = match self.resolve_project(&project).await {
             Ok(p) => p,
             Err(e) => return ToolResult::err(e),
         };
+        let supports_snapshot = self
+            .runner_registry
+            .get_runner_feature_set(&proj.client_id)
+            .await
+            .is_ok_and(|features| {
+                features.supports(crate::runner_http::RunnerFeature::GitSnapshotV1)
+            });
+        if supports_snapshot {
+            return match self.fetch_git_snapshot(&proj, normalized_sub_repo).await {
+                Ok(snap) => ToolResult::ok(json!({
+                    "exit_code": snap.exit_code,
+                    "stdout": snap.stdout,
+                    "stderr": snap.stderr,
+                    "is_git_repo": snap.is_git_repo,
+                    "sub_repo": snap.sub_repo,
+                    "branch": snap.branch,
+                    "head": snap.head,
+                    "upstream": snap.upstream,
+                    "ahead": snap.ahead,
+                    "behind": snap.behind,
+                    "clean": snap.clean,
+                    "counts": snap.counts,
+                    "truncated": snap.truncated,
+                    "total_bytes": snap.total_bytes,
+                    "returned_bytes": snap.returned_bytes,
+                    "sub_repos": snap.sub_repos,
+                    "sub_repos_truncated": snap.sub_repos_truncated,
+                })),
+                Err(err) => ToolResult::err(err),
+            };
+        }
+        if normalized_sub_repo.is_some() {
+            return ToolResult::err(
+                "runner_capability_missing: Runner does not support git_snapshot_v1 for sub_repo targeting",
+            );
+        }
         let client_id = proj.client_id.clone();
         let (req_id, rx) = match self
             .runner_registry
@@ -2443,11 +2536,18 @@ impl ToolRuntime {
             Err(e) => return ToolResult::err(e),
         };
         match tokio::time::timeout(Duration::from_secs(34), rx).await {
-            Ok(Ok(resp)) => ToolResult::ok(json!({
-                "stdout": resp.stdout,
-                "stderr": resp.stderr,
-                "exit_code": resp.exit_code,
-            })),
+            Ok(Ok(resp)) => {
+                let mut payload = json!({
+                    "stdout": resp.stdout,
+                    "stderr": resp.stderr,
+                    "exit_code": resp.exit_code,
+                    "truncated": resp.stdout_truncated,
+                });
+                if let Some(total) = resp.stdout_total_bytes {
+                    payload["total_bytes"] = json!(total);
+                }
+                ToolResult::ok(payload)
+            }
             Ok(Err(_)) => {
                 self.runner_registry.cancel_request(&req_id).await;
                 ToolResult::err("request dropped")
@@ -2519,23 +2619,99 @@ impl ToolRuntime {
     pub(crate) async fn show_changes(
         &self,
         project: String,
+        sub_repo: Option<String>,
         session_id: Option<String>,
         include_diff: Option<bool>,
         max_hunks: Option<usize>,
         max_hunk_lines: Option<usize>,
         session_event_limit: Option<usize>,
     ) -> ToolResult {
-        self.show_changes_observation(
-            project,
-            session_id,
-            include_diff,
-            max_hunks,
-            max_hunk_lines,
-            session_event_limit,
-            false,
-            None,
-        )
-        .await
+        let normalized_sub_repo = match sub_repo.as_deref() {
+            Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
+                Ok(norm) => Some(norm),
+                Err(err) => return ToolResult::err(err),
+            },
+            None => None,
+        };
+        if let Some(sub) = normalized_sub_repo {
+            let mut observed = match self.resolve_project_input(&project).await {
+                Ok(resolved) => resolved,
+                Err(e) => return e.into_tool_result(),
+            };
+            let proj = &observed.config;
+            let supports_snapshot = self
+                .runner_registry
+                .get_runner_feature_set(&proj.client_id)
+                .await
+                .is_ok_and(|features| {
+                    features.supports(crate::runner_http::RunnerFeature::GitSnapshotV1)
+                });
+            if !supports_snapshot {
+                return ToolResult::err(
+                    "runner_capability_missing: Runner does not support git_snapshot_v1 for sub_repo targeting",
+                );
+            }
+            // Validate pure-Rust symlink containment on the Runner before running
+            // the workspace changes script inside the sub-repository.
+            if let Err(err) = self.fetch_git_snapshot(proj, Some(sub.clone())).await {
+                return ToolResult::err(err);
+            }
+            observed.config.path = std::path::Path::new(&observed.config.path)
+                .join(&sub)
+                .to_string_lossy()
+                .into_owned();
+            let mut result = self
+                .show_changes_observation(
+                    project,
+                    session_id,
+                    include_diff,
+                    max_hunks,
+                    max_hunk_lines,
+                    session_event_limit,
+                    false,
+                    Some(&observed),
+                )
+                .await;
+            if let Some(obj) = result.output.as_object_mut() {
+                obj.insert("sub_repo".to_string(), json!(sub));
+            }
+            return result;
+        }
+        let mut result = self
+            .show_changes_observation(
+                project.clone(),
+                session_id,
+                include_diff,
+                max_hunks,
+                max_hunk_lines,
+                session_event_limit,
+                false,
+                None,
+            )
+            .await;
+        if result.output.get("non_git_project") == Some(&json!(true)) {
+            if let Ok(proj) = self.resolve_project(&project).await {
+                let supports_snapshot = self
+                    .runner_registry
+                    .get_runner_feature_set(&proj.client_id)
+                    .await
+                    .is_ok_and(|features| {
+                        features.supports(crate::runner_http::RunnerFeature::GitSnapshotV1)
+                    });
+                if supports_snapshot {
+                    if let Ok(snap) = self.fetch_git_snapshot(&proj, None).await {
+                        if let Some(obj) = result.output.as_object_mut() {
+                            obj.insert("sub_repos".to_string(), json!(snap.sub_repos));
+                            obj.insert(
+                                "sub_repos_truncated".to_string(),
+                                json!(snap.sub_repos_truncated),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        result
     }
 
     /// Passive card refresh is metadata-only; file content is explicitly lazy.
@@ -2657,6 +2833,10 @@ set +e
                 include_diff,
                 status_observation,
             );
+            payload["truncated"] = json!(false);
+            if let Some(total) = output.stdout_total_bytes {
+                payload["total_bytes"] = json!(total);
+            }
             apply_show_changes_session(&mut payload, session_id);
             return ToolResult::ok(payload);
         }
@@ -2683,6 +2863,15 @@ set +e
             payload["untracked_previews_truncated"] = json!(truncated);
         }
         apply_show_changes_session(&mut payload, session_id);
+        let output_truncated = payload
+            .get("output_truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || output.stdout_truncated;
+        payload["truncated"] = json!(output_truncated);
+        if let Some(total) = output.stdout_total_bytes {
+            payload["total_bytes"] = json!(total);
+        }
         // Success requires the command/result envelope, status, diff-stat, and
         // (when requested) full diff inspections all to be proven successful.
         // `transport_safe` is a legacy field name: it describes bounded

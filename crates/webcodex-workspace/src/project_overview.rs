@@ -5,7 +5,8 @@
 //! contents, follows symlinks, invokes a shell, or consults environment values.
 
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 pub const PROJECT_OVERVIEW_DEFAULT_MAX_DEPTH: usize = 2;
@@ -15,7 +16,7 @@ pub const PROJECT_OVERVIEW_DEFAULT_LIMIT: usize = 200;
 pub const PROJECT_OVERVIEW_MIN_LIMIT: usize = 20;
 pub const PROJECT_OVERVIEW_MAX_LIMIT: usize = 500;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum EntryKind {
     File,
     Directory,
@@ -163,7 +164,7 @@ pub fn build_project_overview(
     let mut skipped_unreadable = false;
     let mut skipped_non_utf8 = false;
 
-    'directories: while let Some(directory) = queue.pop_front() {
+    while let Some(directory) = queue.pop_front() {
         if entries.len() >= limit {
             limit_truncated = true;
             break;
@@ -178,21 +179,29 @@ pub fn build_project_overview(
                 continue;
             }
         };
-        let mut children = Vec::new();
+        // Keep the name-ordered prefix plus one eligible entry to detect
+        // truncation and retain warnings only through the same cutoff.
+        let remaining = limit - entries.len();
+        let capacity = remaining + 1;
+        let mut children = BinaryHeap::<(OsString, EntryKind)>::new();
+        let mut first_unreadable = None;
+        let mut first_non_utf8 = None;
+        let mut first_symlink = None;
         for child in read_dir {
-            match child {
-                Ok(child) => children.push(child),
-                Err(_) => skipped_unreadable = true,
-            }
-        }
-        children.sort_by_key(|left| left.file_name());
-
-        for child in children {
-            let Some(name) = child.file_name().to_str().map(str::to_string) else {
-                skipped_non_utf8 = true;
+            let Ok(child) = child else {
+                skipped_unreadable = true;
                 continue;
             };
-            let scoped_path = join_relative(&directory.scoped_path, &name);
+            let file_name = child.file_name();
+            if children.len() == capacity && children.peek().is_some_and(|last| file_name > last.0)
+            {
+                continue;
+            }
+            let Some(name) = file_name.to_str() else {
+                record_first_name(&mut first_non_utf8, file_name);
+                continue;
+            };
+            let scoped_path = join_relative(&directory.scoped_path, name);
             let project_path = join_relative(&path, &scoped_path);
             if project_overview_scan_excluded(&project_path, &scoped_path, explicit_scope) {
                 continue;
@@ -200,12 +209,12 @@ pub fn build_project_overview(
             let file_type = match child.file_type() {
                 Ok(file_type) => file_type,
                 Err(_) => {
-                    skipped_unreadable = true;
+                    record_first_name(&mut first_unreadable, file_name);
                     continue;
                 }
             };
             if file_type.is_symlink() {
-                skipped_symlink = true;
+                record_first_name(&mut first_symlink, file_name);
                 continue;
             }
             let kind = if file_type.is_dir() {
@@ -224,10 +233,28 @@ pub fn build_project_overview(
                     continue;
                 }
             }
-            if entries.len() >= limit {
-                limit_truncated = true;
-                break 'directories;
+            if children.len() < capacity {
+                children.push((file_name, kind));
+            } else if let Some(mut last) = children.peek_mut() {
+                *last = (file_name, kind);
             }
+        }
+
+        let cutoff = if children.len() > remaining {
+            limit_truncated = true;
+            children.pop().map(|(name, _)| name)
+        } else {
+            None
+        };
+        let within_cutoff = |name: OsString| cutoff.as_ref().is_none_or(|cutoff| &name < cutoff);
+        skipped_unreadable |= first_unreadable.is_some_and(within_cutoff);
+        skipped_non_utf8 |= first_non_utf8.is_some_and(within_cutoff);
+        skipped_symlink |= first_symlink.is_some_and(within_cutoff);
+
+        for (file_name, kind) in children.into_sorted_vec() {
+            let name = file_name.to_str().expect("candidate names are valid UTF-8");
+            let scoped_path = join_relative(&directory.scoped_path, name);
+            let project_path = join_relative(&path, &scoped_path);
             let depth = directory.depth + 1;
             entries.push(ScanEntry {
                 path: project_path,
@@ -236,14 +263,14 @@ pub fn build_project_overview(
                 kind,
             });
             if kind == EntryKind::Directory {
-                if depth < max_depth {
+                if depth >= max_depth {
+                    depth_truncated = true;
+                } else if !limit_truncated {
                     queue.push_back(PendingDirectory {
-                        absolute_path: child.path(),
+                        absolute_path: directory.absolute_path.join(file_name),
                         scoped_path,
                         depth,
                     });
-                } else {
-                    depth_truncated = true;
                 }
             }
         }
@@ -291,6 +318,12 @@ pub fn build_project_overview(
         },
         "warnings": warnings,
     }))
+}
+
+fn record_first_name(first: &mut Option<OsString>, name: OsString) {
+    if first.as_ref().is_none_or(|first| &name < first) {
+        *first = Some(name);
+    }
 }
 
 fn join_relative(prefix: &str, name: &str) -> String {
@@ -1488,6 +1521,44 @@ mod tests {
         assert_eq!(output["top_level"].as_array().unwrap().len(), 20);
         let normalized = validate_project_overview(&output, "", 4, 20).unwrap();
         assert_eq!(output, normalized);
+    }
+
+    #[test]
+    fn project_overview_wide_directory_keeps_the_earliest_eligible_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        touch(root, "a_scope/a_first.rs");
+        for index in (0..512).rev() {
+            touch(root, &format!("a_scope/file_{index:03}.rs"));
+        }
+        touch(root, "a_scope/.env");
+        touch(root, "a_scope/node_modules/package.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("a_first.rs", root.join("a_scope/.alias")).unwrap();
+
+        let output = build_project_overview(root, "a_scope", Some(2), Some(20)).unwrap();
+        assert_eq!(output["scan"]["truncation_reason"], "limit");
+        let expected: Vec<_> = std::iter::once("a_scope/a_first.rs".to_string())
+            .chain((0..19).map(|index| format!("a_scope/file_{index:03}.rs")))
+            .collect();
+        let actual: Vec<_> = output["top_level"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(actual, expected);
+        #[cfg(unix)]
+        {
+            assert_eq!(output["warnings"], json!(["symlinks_skipped"]));
+            std::fs::rename(root.join("a_scope/.alias"), root.join("a_scope/z_alias")).unwrap();
+            let output = build_project_overview(root, "a_scope", Some(2), Some(20)).unwrap();
+            assert_eq!(output["warnings"], json!([]));
+        }
+        assert_eq!(
+            validate_project_overview(&output, "a_scope", 2, 20).unwrap(),
+            output
+        );
     }
 
     #[test]

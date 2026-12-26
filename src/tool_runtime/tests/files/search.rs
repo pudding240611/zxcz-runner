@@ -588,7 +588,7 @@ fn search_project_text_grep_fallback_keeps_literal_patterns_literal() {
 
 #[cfg(unix)]
 #[test]
-fn search_project_text_grep_fallback_excludes_ignored_claude_worktrees() {
+fn search_project_text_grep_fallback_excludes_generated_and_private_trees() {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     let root = tmp.path().join("project");
@@ -600,6 +600,19 @@ fn search_project_text_grep_fallback_excludes_ignored_claude_worktrees() {
     std::fs::write(root.join("src/live.txt"), "needle active\n").unwrap();
     std::fs::write(stale.join("old.txt"), "needle stale\n").unwrap();
 
+    let ignored_text = "needle excluded tree\n".repeat(128);
+    for dir in ["node_modules", ".venv", "dist", "target", "project-registry", "projects.d"] {
+        let nested = root.join("packages/web").join(dir);
+        std::fs::create_dir_all(&nested).unwrap();
+        for file in 0..16 {
+            std::fs::write(nested.join(format!("ignored-{file:02}.txt")), &ignored_text).unwrap();
+        }
+    }
+    for file in ["deploy.env", "worker.toml.bak"] {
+        std::fs::write(root.join("packages").join(file), &ignored_text).unwrap();
+    }
+    // An unquoted grep exclusion option would expand to this filename.
+    std::fs::write(root.join("--exclude=fixture.env"), "").unwrap();
     let git_init = std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(&root)
@@ -638,6 +651,8 @@ fn search_project_text_grep_fallback_excludes_ignored_claude_worktrees() {
     );
     let (exit_code, stdout, stderr, _) = run_command_sync(&cmd, &root, 10);
     assert_eq!(exit_code, 0, "stderr: {stderr}");
+    assert!(!stdout.contains("needle excluded tree"), "{stdout}");
+    assert!(stdout.len() < 256);
     let result = search_project_text_output("demo", &options, &stdout, Some(exit_code), "");
 
     assert!(result.success, "{:?}", result.error);
@@ -646,7 +661,7 @@ fn search_project_text_grep_fallback_excludes_ignored_claude_worktrees() {
     assert_eq!(
         matches.len(),
         1,
-        "stale ignored worktree must not be searched"
+        "generated trees and private configuration must not consume the result budget"
     );
     assert_eq!(matches[0]["path"], "src/live.txt");
     assert_eq!(matches[0]["preview"], "needle active");
@@ -2465,6 +2480,7 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
             .as_array()
             .is_some_and(Vec::is_empty));
         assert_eq!(diagnostic_payload["limit"], 1);
+        assert_eq!(diagnostic_payload["result_mode"], "files_with_matches");
         assert_eq!(diagnostic_payload["pattern"], scoped_payload["pattern"]);
         assert_eq!(
             diagnostic.command.contains("--fixed-strings"),
@@ -2477,8 +2493,7 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
             0,
             concat!(
                 "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
-                "src/private.rs\0",
-                "1:SCOPE_NEEDLE.*\n"
+                "123\n"
             ),
             "",
         )
@@ -2493,7 +2508,7 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
         );
         assert!(!serde_json::to_string(&result.output)
             .unwrap()
-            .contains("src/private.rs"));
+            .contains("123"));
         assert_search_output_keys_are_declared(&result.output);
         assert!(
             probe_agent_request_for_instance(&runtime, client_id, "inst")

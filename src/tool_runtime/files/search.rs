@@ -20,8 +20,12 @@ const SEARCH_PROJECT_TEXT_EXCLUDES: &[&str] = &[
     "--exclude-dir=.next",
     "--exclude-dir=secrets",
     "--exclude-dir=tokens",
+    "--exclude-dir=project-registry",
+    "--exclude-dir=projects.d",
     "--exclude=.env",
     "--exclude=.env.*",
+    "--exclude=*.env",
+    "--exclude=*.toml.bak",
     "--exclude=runner.toml",
     "--exclude=agent.toml",
     "--exclude=webcodex.env",
@@ -241,7 +245,11 @@ fn include_glob_explicitly_targets_protected_path(glob: &str) -> bool {
 }
 
 fn search_project_text_exclude_args() -> String {
-    SEARCH_PROJECT_TEXT_EXCLUDES.join(" ")
+    SEARCH_PROJECT_TEXT_EXCLUDES
+        .iter()
+        .map(|arg| shell_escape_simple(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn search_project_text_marker_command(backend: &str, feature_unavailable: bool) -> String {
@@ -1015,11 +1023,8 @@ impl SearchSuccess {
         }
     }
 
-    pub(crate) fn matches(&self) -> Option<&[SearchMatch]> {
-        match &self.result.data {
-            SearchResultData::Matches(matches) => Some(matches),
-            _ => None,
-        }
+    pub(crate) fn has_records(&self) -> bool {
+        search_result_has_records(&self.result)
     }
 
     pub(crate) fn is_complete_and_empty(&self) -> bool {
@@ -1244,13 +1249,13 @@ fn bounded_search_stdout(stdout: &str) -> (&str, bool) {
     let payload_start = search_payload_start(stdout);
     let payload = &stdout[payload_start..];
     if payload.len() <= SEARCH_OUTPUT_BYTE_BUDGET {
-        return (stdout, false);
+        return (payload, false);
     }
     let mut payload_end = SEARCH_OUTPUT_BYTE_BUDGET;
     while payload_end > 0 && !payload.is_char_boundary(payload_end) {
         payload_end -= 1;
     }
-    (&stdout[..payload_start + payload_end], true)
+    (&payload[..payload_end], true)
 }
 
 /// Split stdout into its complete newline-terminated lines plus a flag that is
@@ -1363,9 +1368,6 @@ fn parse_file_paths(stdout: &str, limit: usize) -> (Vec<SearchFile>, bool, bool)
     let (lines, bytes_truncated) = split_complete_search_lines(stdout);
     let mut paths = Vec::<String>::new();
     for line in lines {
-        if serde_json::from_str::<Value>(line).is_ok() {
-            continue;
-        }
         let path = line.trim_end_matches('\r');
         let Some(path) = normalize_search_record_path(path) else {
             continue;

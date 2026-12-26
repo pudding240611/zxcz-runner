@@ -647,9 +647,7 @@ fn warn_empty_hook_commands(source: &Path, project: &RunnerProjectFile) {
 /// On any write failure the Project stays undiscoverable, rather than exposing
 /// an ephemeral incarnation that would rotate on every refresh.
 fn load_runner_project_with_incarnation(file: &Path) -> Result<RunnerProjectFile, String> {
-    let _guard = super::project_registry_write_lock()
-        .lock()
-        .map_err(|_| "project registry lock poisoned".to_string())?;
+    let _guard = super::lock_project_registry_write();
     let content = std::fs::read_to_string(file).map_err(|error| format!("read failed: {error}"))?;
     let project = parse_runner_project_toml(&content)?;
     if project.registration_incarnation.is_some() {

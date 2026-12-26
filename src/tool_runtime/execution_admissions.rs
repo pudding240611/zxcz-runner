@@ -104,6 +104,18 @@ impl InMemoryAdmissionsState {
     }
 }
 
+/// Strict upper bound on simultaneously active execution-admission key locks.
+pub(crate) const MAX_ADMISSION_KEY_LOCKS: usize = 512;
+/// Maximum wait to acquire a per-`client_request_id` admission serialization lock.
+pub(crate) const ADMISSION_KEY_LOCK_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdmissionKeyLockError {
+    Busy,
+    Timeout,
+}
+
 #[derive(Default)]
 pub(crate) struct InMemoryExecutionAdmissions {
     state: Mutex<InMemoryAdmissionsState>,
@@ -111,28 +123,81 @@ pub(crate) struct InMemoryExecutionAdmissions {
 }
 
 impl InMemoryExecutionAdmissions {
-    pub(crate) fn key_lock(
+    pub(crate) fn try_key_lock_with_cap(
         &self,
         principal_partition: &str,
         project_id: &str,
         client_request_id: &str,
-    ) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.key_locks.lock().unwrap();
-        if locks.len() > 256 {
-            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        max_locks: usize,
+    ) -> Result<Arc<tokio::sync::Mutex<()>>, AdmissionKeyLockError> {
+        let mut locks = self.key_locks.lock().unwrap_or_else(|poisoned| {
+            tracing::warn!("execution admission key_locks mutex poisoned; recovering");
+            poisoned.into_inner()
+        });
+        let key = (
+            principal_partition.to_string(),
+            project_id.to_string(),
+            client_request_id.to_string(),
+        );
+        if let Some(existing) = locks.get(&key) {
+            return Ok(existing.clone());
         }
-        locks
-            .entry((
-                principal_partition.to_string(),
-                project_id.to_string(),
-                client_request_id.to_string(),
-            ))
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+        if locks.len() >= max_locks {
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            if locks.len() >= max_locks {
+                return Err(AdmissionKeyLockError::Busy);
+            }
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(key, lock.clone());
+        Ok(lock)
+    }
+
+    pub(crate) async fn acquire_key_lock_with_bounds(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+        max_locks: usize,
+        timeout: std::time::Duration,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, AdmissionKeyLockError> {
+        let lock = self.try_key_lock_with_cap(
+            principal_partition,
+            project_id,
+            client_request_id,
+            max_locks,
+        )?;
+        tokio::time::timeout(timeout, lock.lock_owned())
+            .await
+            .map_err(|_| AdmissionKeyLockError::Timeout)
     }
 
     pub(crate) fn current_seq(&self) -> i64 {
         self.state.lock().unwrap().next_seq
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+    ) -> Option<ExistingExecutionAdmission> {
+        let state = self.state.lock().unwrap();
+        let key = (
+            principal_partition.to_string(),
+            project_id.to_string(),
+            client_request_id.to_string(),
+        );
+        state
+            .rows
+            .get(&key)
+            .map(|existing| ExistingExecutionAdmission {
+                state: existing.state.clone(),
+                admission_seq: existing.admission_seq,
+                request_fingerprint: existing.request_fingerprint.clone(),
+                job_id: existing.job_id.clone(),
+                current_admission_seq: state.next_seq,
+            })
     }
 
     pub(crate) fn admit(
@@ -636,17 +701,85 @@ impl ToolRuntime {
         }
     }
 
-    pub(crate) fn execution_admission_key_lock(
+    pub(crate) fn lookup_execution_admission_durable(
         &self,
         principal_partition: &str,
         project_id: &str,
         client_request_id: &str,
-    ) -> Arc<tokio::sync::Mutex<()>> {
-        self.execution_admissions_fallback.key_lock(
-            principal_partition,
-            project_id,
-            client_request_id,
-        )
+    ) -> Result<Option<ExistingExecutionAdmission>, String> {
+        if let Some(db) = self.project_reference_db.as_ref() {
+            db.lookup_execution_admission(principal_partition, project_id, client_request_id)
+                .map_err(|e| format!("execution admission store error: {e}"))
+        } else {
+            Ok(self.execution_admissions_fallback.lookup(
+                principal_partition,
+                project_id,
+                client_request_id,
+            ))
+        }
+    }
+
+    pub(crate) fn admission_key_lock_error_result(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        req_id: &str,
+        err: AdmissionKeyLockError,
+        subject: &str,
+    ) -> ToolResult {
+        match err {
+            AdmissionKeyLockError::Busy => {
+                let mut result = super::process::process_tool_failure_result(
+                    format!(
+                        "execution admission concurrency limit reached; {subject} was not started."
+                    ),
+                    "execution_admission_busy",
+                    crate::runner_protocol::ShellCommandExecutionState::NotStarted,
+                );
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    Some(req_id),
+                    self.current_execution_admission_seq(),
+                );
+                result
+            }
+            AdmissionKeyLockError::Timeout => {
+                if let Ok(Some(existing)) =
+                    self.lookup_execution_admission_durable(principal_partition, project_id, req_id)
+                {
+                    return execution_admission_rejected_result(
+                        req_id,
+                        &AdmitExecutionRejection::Existing(existing),
+                    );
+                }
+                let mut result = super::process::outcome_unknown_result(format!(
+                    "timed out waiting for concurrent execution admission lock on client_request_id '{req_id}'; another request with the same key may have started. Do not generate a new client_request_id; inspect or fence '{req_id}' with fence_execution_requests first."
+                ));
+                annotate_execution_lifecycle_and_admission(
+                    &mut result,
+                    Some(req_id),
+                    self.current_execution_admission_seq(),
+                );
+                result
+            }
+        }
+    }
+
+    pub(crate) async fn acquire_execution_admission_key_lock(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, AdmissionKeyLockError> {
+        self.execution_admissions_fallback
+            .acquire_key_lock_with_bounds(
+                principal_partition,
+                project_id,
+                client_request_id,
+                MAX_ADMISSION_KEY_LOCKS,
+                ADMISSION_KEY_LOCK_TIMEOUT,
+            )
+            .await
     }
 
     pub(crate) fn admit_execution_request_durable(
@@ -899,5 +1032,95 @@ impl ToolRuntime {
             "min_retained_seq": outcome.min_retained_seq,
             "items": items_json,
         }))
+    }
+}
+
+#[cfg(test)]
+mod key_lock_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn admission_key_locks_enforce_strict_cap_eviction_and_acquisition_timeout() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let g1 = admissions
+            .acquire_key_lock_with_bounds("p", "proj", "req-1", 2, Duration::from_secs(1))
+            .await
+            .expect("first lock");
+        let _g2 = admissions
+            .acquire_key_lock_with_bounds("p", "proj", "req-2", 2, Duration::from_secs(1))
+            .await
+            .expect("second lock");
+
+        // Cap is saturated while both locks are held.
+        assert_eq!(
+            admissions
+                .try_key_lock_with_cap("p", "proj", "req-3", 2)
+                .unwrap_err(),
+            AdmissionKeyLockError::Busy
+        );
+
+        // Concurrent acquisition on an already-held key times out cleanly.
+        assert_eq!(
+            admissions
+                .acquire_key_lock_with_bounds("p", "proj", "req-1", 2, Duration::from_millis(30))
+                .await
+                .unwrap_err(),
+            AdmissionKeyLockError::Timeout
+        );
+
+        // Dropping g1 lets eviction reclaim the idle slot for req-3.
+        drop(g1);
+        let _g3 = admissions
+            .acquire_key_lock_with_bounds("p", "proj", "req-3", 2, Duration::from_secs(1))
+            .await
+            .expect("slot reclaimed after drop");
+    }
+
+    #[tokio::test]
+    async fn admission_key_lock_timeout_preserves_replay_safety() {
+        let runtime = ToolRuntime::new_for_tests();
+        // Case 1: no admission row yet -> timeout must fail closed as outcome_unknown (never NotStarted).
+        let unknown = runtime.admission_key_lock_error_result(
+            "principal-a",
+            "agent:r1:p1",
+            "req-in-flight",
+            AdmissionKeyLockError::Timeout,
+            "command",
+        );
+        assert!(!unknown.success);
+        assert_eq!(unknown.output["execution_state"], "outcome_unknown");
+        assert_eq!(unknown.output["command_started"], true);
+        assert_eq!(unknown.output["failure_kind"], "outcome_unknown");
+        assert_eq!(unknown.output["client_request_id"], "req-in-flight");
+
+        // Case 2: durable admission already committed with job_id -> timeout resolves to duplicate_client_request_id with job_id.
+        runtime
+            .admit_execution_request_durable(
+                "principal-a",
+                "agent:r1:p1",
+                "req-committed",
+                Some(0),
+                "fp-1",
+            )
+            .expect("store ok")
+            .expect("admitted");
+        runtime.record_execution_admission_job_durable(
+            "principal-a",
+            "agent:r1:p1",
+            "req-committed",
+            "wc_job_existing_1",
+        );
+        let dup = runtime.admission_key_lock_error_result(
+            "principal-a",
+            "agent:r1:p1",
+            "req-committed",
+            AdmissionKeyLockError::Timeout,
+            "command",
+        );
+        assert!(!dup.success);
+        assert_eq!(dup.output["failure_kind"], "duplicate_client_request_id");
+        assert_eq!(dup.output["job_id"], "wc_job_existing_1");
+        assert_eq!(dup.output["admission_state"], "job_assigned");
     }
 }

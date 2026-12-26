@@ -19,7 +19,7 @@ use super::registration::{
     validate_project_path_policy, validate_windows_project_root, write_project_toml_atomic,
     ProjectTomlWriteError,
 };
-use super::{project_registry_write_lock, structured_project_error_cmd, RunnerProjectFile};
+use super::{lock_project_registry_write, structured_project_error_cmd, RunnerProjectFile};
 use crate::webcodex_runner::output::{ok_cmd, CommandResult};
 
 const MANAGED_WORKTREE_GIT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -562,12 +562,7 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
     let start = Instant::now();
-    let _registry_guard = match project_registry_write_lock().lock() {
-        Ok(guard) => guard,
-        Err(_) => {
-            return managed_worktree_error(start, "operation_failed", false, None, None, None)
-        }
-    };
+    let _registry_guard = lock_project_registry_write();
     let Some(payload) = serde_json::from_str::<serde_json::Value>(&operation.payload)
         .ok()
         .and_then(|payload| payload.as_object().cloned())

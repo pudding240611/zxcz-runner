@@ -34,6 +34,17 @@ pub(crate) const OUTGOING_CHANNEL_CAPACITY: usize = 64;
 /// Bound post-session joins for the request pump and transport writer.
 const STREAM_TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Maximum silence from a connected streaming Runner before the Server closes
+/// the half-open session and triggers disconnect reconciliation. Strictly below
+/// `RUNNER_ONLINE_WINDOW_SECS` (60s) so half-open teardown runs before passive
+/// status probes report the Runner stale.
+pub(crate) const SERVER_STREAM_LIVENESS_TIMEOUT: Duration = Duration::from_secs(55);
+
+const _: () = assert!(
+    SERVER_STREAM_LIVENESS_TIMEOUT.as_secs()
+        < webcodex_runner_registry::RUNNER_ONLINE_WINDOW_SECS as u64
+);
+
 /// Transport writer completion without retaining an unsent envelope or error body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriterExit {
@@ -232,9 +243,28 @@ fn spawn_request_pump(
 async fn run_runner_session_with_pump(
     ctx: SessionContext<'_>,
     out_tx: mpsc::Sender<RunnerEnvelope>,
+    reader: impl RunnerReader,
+    writer_task: JoinHandle<WriterExit>,
+    pump_task: JoinHandle<PumpExit>,
+) {
+    run_runner_session_with_pump_and_liveness(
+        ctx,
+        out_tx,
+        reader,
+        writer_task,
+        pump_task,
+        SERVER_STREAM_LIVENESS_TIMEOUT,
+    )
+    .await;
+}
+
+async fn run_runner_session_with_pump_and_liveness(
+    ctx: SessionContext<'_>,
+    out_tx: mpsc::Sender<RunnerEnvelope>,
     mut reader: impl RunnerReader,
     writer_task: JoinHandle<WriterExit>,
     pump_task: JoinHandle<PumpExit>,
+    liveness_timeout: Duration,
 ) {
     let SessionContext {
         registry,
@@ -251,9 +281,19 @@ async fn run_runner_session_with_pump(
     let mut writer_task = writer_task;
     let mut pump_observed = false;
     let mut writer_observed = false;
+    let mut liveness_deadline = tokio::time::Instant::now() + liveness_timeout;
 
     loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(liveness_deadline) => {
+                tracing::warn!(
+                    client_id = client_id,
+                    transport = transport_label,
+                    timeout_secs = liveness_timeout.as_secs(),
+                    "runner stream liveness timeout; closing half-open session"
+                );
+                break;
+            }
             pump = &mut pump_task => {
                 pump_observed = true;
                 let reason_code = match pump {
@@ -307,6 +347,7 @@ async fn run_runner_session_with_pump(
             received = reader.recv() => {
                 match received {
                     RecvOutcome::Envelope(env) => {
+                        liveness_deadline = tokio::time::Instant::now() + liveness_timeout;
                         let is_goodbye = matches!(&env, RunnerEnvelope::Goodbye { .. });
                         dispatch_inbound(
                             env,

@@ -19,7 +19,7 @@ use super::registration::{
     validate_windows_project_root, write_project_toml_atomic, ProjectTomlWriteError,
 };
 use super::{
-    project_error_cmd, project_registry_write_lock, structured_project_error_cmd, RunnerProjectFile,
+    lock_project_registry_write, project_error_cmd, structured_project_error_cmd, RunnerProjectFile,
 };
 use crate::webcodex_runner::output::{err_cmd, ok_cmd, CommandResult};
 
@@ -217,10 +217,7 @@ pub(crate) fn handle_project_lifecycle_operation(
     project_registry_dir: &Path,
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
-    let _registry_guard = match project_registry_write_lock().lock() {
-        Ok(guard) => guard,
-        Err(_) => return project_error_cmd(Instant::now(), "operation_failed"),
-    };
+    let _registry_guard = lock_project_registry_write();
     let start = Instant::now();
     let action = match operation.kind {
         RunnerProjectOperationKind::LifecycleEnable => "enable",
@@ -721,10 +718,7 @@ pub(crate) fn handle_project_operation(
     client_id: &str,
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
-    let _registry_guard = match project_registry_write_lock().lock() {
-        Ok(guard) => guard,
-        Err(_) => return project_error_cmd(Instant::now(), "operation_failed"),
-    };
+    let _registry_guard = lock_project_registry_write();
     let start = Instant::now();
     let kind = operation.kind.wire_kind();
     let create = operation.kind == RunnerProjectOperationKind::Create;

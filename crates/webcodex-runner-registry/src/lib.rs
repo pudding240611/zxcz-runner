@@ -17,6 +17,7 @@ pub use execution_admission::ExecutionAdmissionError;
 mod job_index;
 mod job_status;
 mod job_updates;
+pub use job_updates::StopJobError;
 mod jobs;
 mod maintenance;
 mod polling;

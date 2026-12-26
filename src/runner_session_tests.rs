@@ -341,3 +341,48 @@ async fn stale_writer_failure_cannot_reconcile_replacement_connection() {
     assert!(replacement.connected);
     assert_eq!(replacement.transport, TRANSPORT_WEBSOCKET);
 }
+
+#[tokio::test]
+async fn server_stream_liveness_timeout_closes_half_open_session_and_reconciles() {
+    let registry = Arc::new(RunnerRegistry::default());
+    let (notify, cancel) =
+        register_streaming(&registry, "half-open-runner", "inst-1", "conn-1").await;
+    let (out_tx, mut out_rx) = mpsc::channel(OUTGOING_CHANNEL_CAPACITY);
+    let writer_task = tokio::spawn(async move {
+        while out_rx.recv().await.is_some() {}
+        WriterExit::ChannelClosed
+    });
+    let ctx = SessionContext {
+        registry: &registry,
+        client_id: "half-open-runner",
+        runner_instance_id: "inst-1",
+        connection_id: "conn-1",
+        notify,
+        cancel,
+        transport: RunnerTransport::WebSocket,
+    };
+    let pump_task = spawn_request_pump(&ctx, out_tx.clone());
+
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        run_runner_session_with_pump_and_liveness(
+            ctx,
+            out_tx,
+            PendingReader,
+            writer_task,
+            pump_task,
+            Duration::from_millis(80),
+        ),
+    )
+    .await
+    .expect("half-open session must terminate on liveness timeout");
+
+    let view = registry
+        .get_runner_view("half-open-runner")
+        .await
+        .expect("runner view");
+    assert!(
+        !view.connected,
+        "liveness timeout must reconcile half-open disconnect: {view:?}"
+    );
+}

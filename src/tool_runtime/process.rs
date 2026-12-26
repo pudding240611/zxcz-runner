@@ -804,7 +804,9 @@ impl ToolRuntime {
             );
             return result;
         }
-        let admission_context = if let Some(ref req_id) = client_request_id {
+        let (admission_context, mut admission_lock_guard) = if let Some(ref req_id) =
+            client_request_id
+        {
             let principal_partition = match execution_admission_principal_partition(auth) {
                 Ok(partition) => partition,
                 Err(error) => {
@@ -824,9 +826,21 @@ impl ToolRuntime {
                     return result;
                 }
             };
-            let key_lock =
-                self.execution_admission_key_lock(&principal_partition, &project, req_id);
-            let lock_guard = key_lock.lock_owned().await;
+            let lock_guard = match self
+                .acquire_execution_admission_key_lock(&principal_partition, &project, req_id)
+                .await
+            {
+                Ok(guard) => guard,
+                Err(err) => {
+                    return self.admission_key_lock_error_result(
+                        &principal_partition,
+                        &project,
+                        req_id,
+                        err,
+                        "process",
+                    );
+                }
+            };
             let fingerprint = compute_execution_request_fingerprint(
                 "run_process",
                 &project,
@@ -844,7 +858,10 @@ impl ToolRuntime {
                 sent_after_seq,
                 &fingerprint,
             ) {
-                Ok(Ok(_seq)) => Some((principal_partition, req_id.clone(), lock_guard)),
+                Ok(Ok(_seq)) => (
+                    Some((principal_partition, req_id.clone())),
+                    Some(lock_guard),
+                ),
                 Ok(Err(rejection)) => {
                     return execution_admission_rejected_result(req_id, &rejection);
                 }
@@ -866,7 +883,7 @@ impl ToolRuntime {
                 }
             }
         } else {
-            None
+            (None, None)
         };
         if async_handoff_available && timeout > budget.sync_wait_secs {
             let codex_meta = client_request_id
@@ -925,7 +942,7 @@ impl ToolRuntime {
             let job = match job {
                 Ok(job) => job,
                 Err(error) => {
-                    if let Some((ref principal, ref req_id, _)) = admission_context {
+                    if let Some((ref principal, ref req_id)) = admission_context {
                         self.record_execution_admission_rejected_pre_dispatch_durable(
                             principal, &project, req_id,
                         );
@@ -955,7 +972,7 @@ impl ToolRuntime {
                     return result;
                 }
             };
-            if let Some((ref principal, ref req_id, _)) = admission_context {
+            if let Some((ref principal, ref req_id)) = admission_context {
                 self.record_execution_admission_job_durable(
                     principal,
                     &project,
@@ -963,6 +980,9 @@ impl ToolRuntime {
                     &job.job_id,
                 );
             }
+            // Release per-key lock once job_id is durably recorded so concurrent
+            // same-key retries immediately receive duplicate_client_request_id + job_id.
+            drop(admission_lock_guard.take());
             let mut result = match await_structured_job_result(
                 self.runner_registry.clone(),
                 job.job_id,
@@ -994,7 +1014,7 @@ impl ToolRuntime {
                     .get("job_id")
                     .is_none_or(serde_json::Value::is_null);
             if sync_terminal_without_promotion {
-                if let Some((ref principal, ref req_id, _)) = admission_context {
+                if let Some((ref principal, ref req_id)) = admission_context {
                     self.record_execution_admission_completed_sync_durable(
                         principal, &project, req_id,
                     );
@@ -1031,7 +1051,7 @@ impl ToolRuntime {
         let (request_id, receiver) = match enqueued {
             Ok(enqueued) => enqueued,
             Err(error) => {
-                if let Some((ref principal, ref req_id, _)) = admission_context {
+                if let Some((ref principal, ref req_id)) = admission_context {
                     self.record_execution_admission_rejected_pre_dispatch_durable(
                         principal, &project, req_id,
                     );
@@ -1056,7 +1076,7 @@ impl ToolRuntime {
             StructuredRequestKind::Process,
         )
         .await;
-        if let Some((ref principal, ref req_id, _)) = admission_context {
+        if let Some((ref principal, ref req_id)) = admission_context {
             match result
                 .output
                 .get("execution_state")

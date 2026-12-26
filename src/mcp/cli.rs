@@ -185,22 +185,47 @@ pub(super) fn tools_list_with_exposure(
     )
 }
 
+fn filtered_direct_descriptors_for_surface(
+    auth: Option<&AuthContext>,
+    default_project: bool,
+    exposure: super::tool_exposure::ToolExposure,
+    surface: super::request_policy::McpSurface,
+) -> Vec<webcodex_tool_contracts::registry::ToolDescriptor> {
+    let specs = webcodex_tool_contracts::registry::registered_tool_descriptors()
+        .into_iter()
+        .filter(|spec| exposure.is_direct(surface, &spec.name))
+        .filter(|spec| !default_project || spec.name != "list_projects")
+        .collect();
+    super::tools::filter_descriptors_for_oauth(specs, auth)
+}
+
+pub(super) fn supported_tool_names_for_surface(
+    auth: Option<&AuthContext>,
+    default_project: bool,
+    exposure: super::tool_exposure::ToolExposure,
+    surface: super::request_policy::McpSurface,
+) -> Vec<String> {
+    let mut names =
+        filtered_direct_descriptors_for_surface(auth, default_project, exposure, surface)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
 pub(super) fn tools_list_with_exposure_for_surface(
     auth: Option<&AuthContext>,
     default_project: bool,
     exposure: super::tool_exposure::ToolExposure,
     surface: super::request_policy::McpSurface,
 ) -> Value {
-    let specs = webcodex_tool_contracts::registry::registered_tool_descriptors()
-        .into_iter()
-        .filter(|spec| exposure.is_direct(surface, &spec.name))
-        .filter(|spec| !default_project || spec.name != "list_projects")
-        .collect();
     let is_zxcz_v1 = surface == super::request_policy::McpSurface::ZxczV1;
-    let mut tools: Vec<Value> = super::tools::filter_descriptors_for_oauth(specs, auth)
-        .into_iter()
-        .map(|spec| super::tools::mcp_tool_descriptor_json(spec, true, false))
-        .collect();
+    let mut tools: Vec<Value> =
+        filtered_direct_descriptors_for_surface(auth, default_project, exposure, surface)
+            .into_iter()
+            .map(|spec| super::tools::mcp_tool_descriptor_json(spec, true, false))
+            .collect();
     if !is_zxcz_v1 {
         tools.push(super::tools::adaptive_runtime_gateway_tool_json(true));
     }

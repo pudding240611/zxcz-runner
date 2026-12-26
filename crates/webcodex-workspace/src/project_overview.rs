@@ -5,9 +5,11 @@
 //! contents, follows symlinks, invokes a shell, or consults environment values.
 
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashSet, VecDeque};
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Stdio};
 
 pub const PROJECT_OVERVIEW_DEFAULT_MAX_DEPTH: usize = 2;
 pub const PROJECT_OVERVIEW_MIN_MAX_DEPTH: usize = 1;
@@ -15,6 +17,17 @@ pub const PROJECT_OVERVIEW_MAX_MAX_DEPTH: usize = 4;
 pub const PROJECT_OVERVIEW_DEFAULT_LIMIT: usize = 200;
 pub const PROJECT_OVERVIEW_MIN_LIMIT: usize = 20;
 pub const PROJECT_OVERVIEW_MAX_LIMIT: usize = 500;
+
+/// Strict streaming and retention budgets for `git ls-files -z` in
+/// `build_project_overview`. Bounding both raw streamed bytes/entries and
+/// depth-pruned retained sets guarantees bounded memory and early child
+/// termination on mega-repositories without truncating partial sets silently.
+const GIT_TRACKED_INDEX_STREAM_BUF_BYTES: usize = 16 * 1024;
+const GIT_TRACKED_INDEX_MAX_STREAM_BYTES: usize = 8 * 1024 * 1024;
+const GIT_TRACKED_INDEX_MAX_STREAM_ENTRIES: usize = 200_000;
+const GIT_TRACKED_INDEX_MAX_RETAINED_ENTRIES: usize = 16_384;
+const GIT_TRACKED_INDEX_MAX_RETAINED_BYTES: usize = 2 * 1024 * 1024;
+const GIT_TRACKED_INDEX_MAX_RECORD_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum EntryKind {
@@ -149,7 +162,7 @@ pub fn build_project_overview(
     let tracked = if explicit_scope {
         None
     } else {
-        git_tracked_index(&canonical_root)
+        git_tracked_index(&canonical_root, max_depth)
     };
 
     let mut queue = VecDeque::from([PendingDirectory {
@@ -411,39 +424,280 @@ fn git_tracked_index_command(root: &std::path::Path) -> std::process::Command {
     command
 }
 
-/// Tracked files and their ancestor directories from `git ls-files -z`,
-/// project-root-relative with `/` separators. `None` when the directory is
-/// not a usable git checkout or the index is empty, so the caller falls back
-/// to the plain filesystem walk.
-fn git_tracked_index(
-    root: &std::path::Path,
-) -> Option<(
-    std::collections::HashSet<String>,
-    std::collections::HashSet<String>,
-)> {
-    let output = git_tracked_index_command(root).output().ok()?;
-    if !output.status.success() {
-        return None;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GitTrackedIndexBudget {
+    max_stream_bytes: usize,
+    max_stream_entries: usize,
+    max_retained_entries: usize,
+    max_retained_bytes: usize,
+    max_record_bytes: usize,
+}
+
+impl Default for GitTrackedIndexBudget {
+    fn default() -> Self {
+        Self {
+            max_stream_bytes: GIT_TRACKED_INDEX_MAX_STREAM_BYTES,
+            max_stream_entries: GIT_TRACKED_INDEX_MAX_STREAM_ENTRIES,
+            max_retained_entries: GIT_TRACKED_INDEX_MAX_RETAINED_ENTRIES,
+            max_retained_bytes: GIT_TRACKED_INDEX_MAX_RETAINED_BYTES,
+            max_record_bytes: GIT_TRACKED_INDEX_MAX_RECORD_BYTES,
+        }
     }
-    let mut files = std::collections::HashSet::new();
-    let mut dirs = std::collections::HashSet::new();
-    for path in String::from_utf8_lossy(&output.stdout).split('\0') {
-        if path.is_empty() {
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct GitTrackedIndexStats {
+    stream_bytes: usize,
+    stream_entries: usize,
+    retained_files: usize,
+    retained_dirs: usize,
+    retained_bytes: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum GitTrackedIndexOutcome {
+    Tracked {
+        files: HashSet<String>,
+        dirs: HashSet<String>,
+        stats: GitTrackedIndexStats,
+    },
+    BudgetExceeded(GitTrackedIndexStats),
+    Unavailable,
+}
+
+struct ChildReaper(Option<Child>);
+
+impl ChildReaper {
+    fn terminate(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn wait_success(&mut self) -> bool {
+        let Some(mut child) = self.0.take() else {
+            return false;
+        };
+        child.wait().is_ok_and(|status| status.success())
+    }
+}
+
+impl Drop for ChildReaper {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+fn retain_bounded_path(
+    set: &mut HashSet<String>,
+    candidate: &str,
+    stats: &mut GitTrackedIndexStats,
+    budget: GitTrackedIndexBudget,
+) -> Result<bool, ()> {
+    if set.contains(candidate) {
+        return Ok(false);
+    }
+    let next_entries = stats
+        .retained_files
+        .saturating_add(stats.retained_dirs)
+        .saturating_add(1);
+    let next_bytes = stats.retained_bytes.saturating_add(candidate.len());
+    if next_entries > budget.max_retained_entries || next_bytes > budget.max_retained_bytes {
+        return Err(());
+    }
+    set.insert(candidate.to_string());
+    stats.retained_bytes = next_bytes;
+    Ok(true)
+}
+
+fn ingest_git_tracked_record(
+    record: &[u8],
+    max_depth: usize,
+    budget: GitTrackedIndexBudget,
+    files: &mut HashSet<String>,
+    dirs: &mut HashSet<String>,
+    stats: &mut GitTrackedIndexStats,
+) -> Result<(), ()> {
+    if record.is_empty() {
+        return Ok(());
+    }
+    stats.stream_entries = stats.stream_entries.saturating_add(1);
+    if stats.stream_entries > budget.max_stream_entries {
+        return Err(());
+    }
+
+    // Walk ancestor directory prefixes from shallowest to `max_depth`.
+    // `build_project_overview` only queries depths `1..=max_depth`, so deeper
+    // files and deeper directories never need to be retained in memory.
+    let mut slash_count = 0usize;
+    for (idx, &byte) in record.iter().enumerate() {
+        if byte != b'/' {
             continue;
         }
-        files.insert(path.to_string());
-        let mut ancestor = path;
-        while let Some((parent, _)) = ancestor.rsplit_once('/') {
-            if !dirs.insert(parent.to_string()) {
-                break;
-            }
-            ancestor = parent;
+        slash_count += 1;
+        if slash_count > max_depth {
+            return Ok(());
+        }
+        let Ok(prefix) = std::str::from_utf8(&record[..idx]) else {
+            return Ok(());
+        };
+        if prefix.is_empty() {
+            return Ok(());
+        }
+        if dirs.contains(prefix) {
+            continue;
+        }
+        if project_overview_scan_excluded(prefix, prefix, false) {
+            return Ok(());
+        }
+        if retain_bounded_path(dirs, prefix, stats, budget)? {
+            stats.retained_dirs += 1;
         }
     }
-    if files.is_empty() {
-        return None;
+
+    let file_depth = slash_count + 1;
+    if file_depth <= max_depth {
+        if let Ok(path) = std::str::from_utf8(record) {
+            if !files.contains(path)
+                && !project_overview_scan_excluded(path, path, false)
+                && retain_bounded_path(files, path, stats, budget)?
+            {
+                stats.retained_files += 1;
+            }
+        }
     }
-    Some((files, dirs))
+    Ok(())
+}
+
+fn read_git_tracked_index_from_reader<R: BufRead>(
+    mut reader: R,
+    max_depth: usize,
+    budget: GitTrackedIndexBudget,
+) -> GitTrackedIndexOutcome {
+    let mut files = HashSet::new();
+    let mut dirs = HashSet::new();
+    let mut stats = GitTrackedIndexStats::default();
+    let mut record = Vec::with_capacity(256);
+
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return GitTrackedIndexOutcome::Unavailable,
+        };
+        if chunk.is_empty() {
+            if !record.is_empty()
+                && ingest_git_tracked_record(
+                    &record, max_depth, budget, &mut files, &mut dirs, &mut stats,
+                )
+                .is_err()
+            {
+                return GitTrackedIndexOutcome::BudgetExceeded(stats);
+            }
+            break;
+        }
+        if let Some(nul_pos) = chunk.iter().position(|&b| b == 0) {
+            let consume_len = nul_pos + 1;
+            stats.stream_bytes = stats.stream_bytes.saturating_add(consume_len);
+            if stats.stream_bytes > budget.max_stream_bytes
+                || record.len().saturating_add(nul_pos) > budget.max_record_bytes
+            {
+                reader.consume(consume_len);
+                return GitTrackedIndexOutcome::BudgetExceeded(stats);
+            }
+            let ingested = if record.is_empty() {
+                ingest_git_tracked_record(
+                    &chunk[..nul_pos],
+                    max_depth,
+                    budget,
+                    &mut files,
+                    &mut dirs,
+                    &mut stats,
+                )
+            } else {
+                record.extend_from_slice(&chunk[..nul_pos]);
+                let res = ingest_git_tracked_record(
+                    &record, max_depth, budget, &mut files, &mut dirs, &mut stats,
+                );
+                record.clear();
+                res
+            };
+            reader.consume(consume_len);
+            if ingested.is_err() {
+                return GitTrackedIndexOutcome::BudgetExceeded(stats);
+            }
+        } else {
+            let len = chunk.len();
+            stats.stream_bytes = stats.stream_bytes.saturating_add(len);
+            if stats.stream_bytes > budget.max_stream_bytes
+                || record.len().saturating_add(len) > budget.max_record_bytes
+            {
+                reader.consume(len);
+                return GitTrackedIndexOutcome::BudgetExceeded(stats);
+            }
+            record.extend_from_slice(chunk);
+            reader.consume(len);
+        }
+    }
+
+    if stats.stream_entries == 0 {
+        return GitTrackedIndexOutcome::Unavailable;
+    }
+    GitTrackedIndexOutcome::Tracked { files, dirs, stats }
+}
+
+fn git_tracked_index_with_budget(
+    root: &std::path::Path,
+    max_depth: usize,
+    budget: GitTrackedIndexBudget,
+) -> GitTrackedIndexOutcome {
+    let mut command = git_tracked_index_command(root);
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return GitTrackedIndexOutcome::Unavailable,
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let mut guard = ChildReaper(Some(child));
+        guard.terminate();
+        return GitTrackedIndexOutcome::Unavailable;
+    };
+    let mut guard = ChildReaper(Some(child));
+    let reader = BufReader::with_capacity(GIT_TRACKED_INDEX_STREAM_BUF_BYTES, stdout);
+    let outcome = read_git_tracked_index_from_reader(reader, max_depth, budget);
+    match outcome {
+        GitTrackedIndexOutcome::Tracked { files, dirs, stats } => {
+            if guard.wait_success() {
+                GitTrackedIndexOutcome::Tracked { files, dirs, stats }
+            } else {
+                GitTrackedIndexOutcome::Unavailable
+            }
+        }
+        GitTrackedIndexOutcome::BudgetExceeded(stats) => {
+            guard.terminate();
+            GitTrackedIndexOutcome::BudgetExceeded(stats)
+        }
+        GitTrackedIndexOutcome::Unavailable => {
+            guard.terminate();
+            GitTrackedIndexOutcome::Unavailable
+        }
+    }
+}
+
+/// Tracked files and their ancestor directories up to `max_depth` from a
+/// streaming, memory-bounded `git ls-files -z` scan, project-root-relative
+/// with `/` separators. Returns `None` when the directory is not a usable git
+/// checkout, the index is empty, or the streaming/retention budget is exceeded,
+/// so the caller falls back cleanly to the bounded deterministic filesystem walk.
+fn git_tracked_index(
+    root: &std::path::Path,
+    max_depth: usize,
+) -> Option<(HashSet<String>, HashSet<String>)> {
+    match git_tracked_index_with_budget(root, max_depth, GitTrackedIndexBudget::default()) {
+        GitTrackedIndexOutcome::Tracked { files, dirs, .. } => Some((files, dirs)),
+        GitTrackedIndexOutcome::BudgetExceeded(_) | GitTrackedIndexOutcome::Unavailable => None,
+    }
 }
 
 fn project_types(entries: &[ScanEntry]) -> Vec<Value> {
@@ -1700,6 +1954,260 @@ mod git_index_tests {
         assert!(
             kinds.contains(&"node"),
             "fallback scan must still detect: {kinds:?}"
+        );
+    }
+
+    #[test]
+    fn depth_bounded_git_index_prunes_deep_files_and_keeps_deep_only_ancestors() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        touch(root, "crates/sub/src/deep/file.rs");
+        assert!(std::process::Command::new("git")
+            .args(["add", "crates/sub/src/deep/file.rs"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        // Untracked root tool state should still be filtered out even when all
+        // tracked files live deeper than `max_depth`.
+        touch(root, ".opencode/package.json");
+
+        let outcome = git_tracked_index_with_budget(root, 2, GitTrackedIndexBudget::default());
+        let GitTrackedIndexOutcome::Tracked { files, dirs, stats } = outcome else {
+            panic!("expected Tracked outcome, got {outcome:?}");
+        };
+        assert!(
+            files.is_empty(),
+            "deep file must not be retained: {files:?}"
+        );
+        assert_eq!(
+            dirs,
+            HashSet::from(["crates".to_string(), "crates/sub".to_string()])
+        );
+        assert_eq!(stats.stream_entries, 1);
+
+        let overview = build_project_overview(root, "", Some(2), Some(50)).unwrap();
+        let serialized = overview.to_string();
+        assert_eq!(overview["roots"]["source"], json!(["crates"]));
+        assert_eq!(overview["scan"]["returned_entry_count"], 2);
+        assert!(!serialized.contains(".opencode"), "{serialized}");
+        assert_eq!(overview["scan"]["truncation_reason"], "max_depth");
+        validate_project_overview(&overview, "", 2, 50).unwrap();
+    }
+
+    #[test]
+    fn streaming_git_index_enforces_all_budgets_and_stops_early() {
+        // 1. Stream byte budget stops early without reading remaining bytes.
+        let mut payload = Vec::new();
+        for i in 0..500 {
+            payload.extend_from_slice(format!("pkg_{i:03}/src/deep/file_{i:03}.rs\0").as_bytes());
+        }
+        let mut cursor = std::io::Cursor::new(&payload);
+        let reader = BufReader::with_capacity(64, &mut cursor);
+        let outcome = read_git_tracked_index_from_reader(
+            reader,
+            2,
+            GitTrackedIndexBudget {
+                max_stream_bytes: 256,
+                ..GitTrackedIndexBudget::default()
+            },
+        );
+        let GitTrackedIndexOutcome::BudgetExceeded(stats) = outcome else {
+            panic!("expected BudgetExceeded on max_stream_bytes, got {outcome:?}");
+        };
+        assert!(stats.stream_bytes <= 320, "stopped too late: {stats:?}");
+        assert!(
+            (cursor.position() as usize) < payload.len() / 2,
+            "reader must stop early instead of draining stream: pos={} len={}",
+            cursor.position(),
+            payload.len()
+        );
+
+        // 2. Stream entry budget stops at max_stream_entries + 1.
+        let outcome = read_git_tracked_index_from_reader(
+            BufReader::new(std::io::Cursor::new(&payload)),
+            2,
+            GitTrackedIndexBudget {
+                max_stream_entries: 12,
+                ..GitTrackedIndexBudget::default()
+            },
+        );
+        let GitTrackedIndexOutcome::BudgetExceeded(stats) = outcome else {
+            panic!("expected BudgetExceeded on max_stream_entries, got {outcome:?}");
+        };
+        assert_eq!(stats.stream_entries, 13);
+
+        // 3. Retained entry budget stops when unique shallow paths exceed cap.
+        let outcome = read_git_tracked_index_from_reader(
+            BufReader::new(std::io::Cursor::new(&payload)),
+            2,
+            GitTrackedIndexBudget {
+                max_retained_entries: 5,
+                ..GitTrackedIndexBudget::default()
+            },
+        );
+        assert!(matches!(outcome, GitTrackedIndexOutcome::BudgetExceeded(_)));
+
+        // 4. Retained byte budget stops when retained string bytes exceed cap.
+        let outcome = read_git_tracked_index_from_reader(
+            BufReader::new(std::io::Cursor::new(&payload)),
+            2,
+            GitTrackedIndexBudget {
+                max_retained_bytes: 40,
+                ..GitTrackedIndexBudget::default()
+            },
+        );
+        assert!(matches!(outcome, GitTrackedIndexOutcome::BudgetExceeded(_)));
+
+        // 5. Single oversized record without NUL stops without OOM.
+        let huge_no_nul = vec![b'a'; 128 * 1024];
+        let mut cursor = std::io::Cursor::new(&huge_no_nul);
+        let outcome = read_git_tracked_index_from_reader(
+            BufReader::with_capacity(1024, &mut cursor),
+            2,
+            GitTrackedIndexBudget {
+                max_record_bytes: 4096,
+                ..GitTrackedIndexBudget::default()
+            },
+        );
+        assert!(matches!(outcome, GitTrackedIndexOutcome::BudgetExceeded(_)));
+        assert!(
+            (cursor.position() as usize) <= 8192,
+            "oversized record must abort early: pos={}",
+            cursor.position()
+        );
+    }
+
+    #[test]
+    fn early_stop_terminates_real_git_ls_files_child_cleanly() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        for i in 0..80 {
+            touch(root, &format!("crates/mod_{i:02}/src/lib.rs"));
+        }
+        assert!(std::process::Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+
+        let outcome = git_tracked_index_with_budget(
+            root,
+            2,
+            GitTrackedIndexBudget {
+                max_stream_entries: 10,
+                ..GitTrackedIndexBudget::default()
+            },
+        );
+        let GitTrackedIndexOutcome::BudgetExceeded(stats) = outcome else {
+            panic!("expected BudgetExceeded, got {outcome:?}");
+        };
+        assert_eq!(stats.stream_entries, 11);
+    }
+
+    #[test]
+    fn large_repo_git_ls_files_memory_and_early_stop_benchmark() {
+        // Synthetic 50,000-file monorepo (40 packages x 5 subdirs x 250 files at depth 4)
+        // plus root manifests. Compare legacy unbounded full-set retention vs
+        // streaming depth-bounded retention (`max_depth = 2`).
+        let mut repo_50k = Vec::with_capacity(3 * 1024 * 1024);
+        for root_file in ["AGENTS.md", "Cargo.toml", "README.md"] {
+            repo_50k.extend_from_slice(root_file.as_bytes());
+            repo_50k.push(0);
+        }
+        let mut legacy_files = 3usize;
+        let mut legacy_dirs = HashSet::new();
+        let mut legacy_string_bytes = "AGENTS.md".len() + "Cargo.toml".len() + "README.md".len();
+        for pkg in 0..40 {
+            for module in 0..5 {
+                let d1 = format!("packages/pkg_{pkg:02}");
+                let d2 = format!("{d1}/src");
+                let d3 = format!("{d2}/mod_{module:02}");
+                for d in [&"packages".to_string(), &d1, &d2, &d3] {
+                    if legacy_dirs.insert(d.clone()) {
+                        legacy_string_bytes += d.len();
+                    }
+                }
+                for f in 0..250 {
+                    let path = format!("{d3}/file_{f:04}.rs");
+                    legacy_files += 1;
+                    legacy_string_bytes += path.len();
+                    repo_50k.extend_from_slice(path.as_bytes());
+                    repo_50k.push(0);
+                }
+            }
+        }
+        let raw_50k_bytes = repo_50k.len();
+        let legacy_entries = legacy_files + legacy_dirs.len();
+        // Legacy also buffered full raw stdout + UTF-8 lossy String alongside the HashSets.
+        let legacy_peak_bytes = raw_50k_bytes + legacy_string_bytes;
+
+        let started = std::time::Instant::now();
+        let outcome = read_git_tracked_index_from_reader(
+            BufReader::with_capacity(
+                GIT_TRACKED_INDEX_STREAM_BUF_BYTES,
+                std::io::Cursor::new(&repo_50k),
+            ),
+            PROJECT_OVERVIEW_DEFAULT_MAX_DEPTH,
+            GitTrackedIndexBudget::default(),
+        );
+        let elapsed_50k_us = started.elapsed().as_micros();
+        let GitTrackedIndexOutcome::Tracked { files, dirs, stats } = outcome else {
+            panic!("50k monorepo must stay within default budget, got {outcome:?}");
+        };
+        let retained_entries = files.len() + dirs.len();
+        let bounded_peak_bytes = GIT_TRACKED_INDEX_STREAM_BUF_BYTES + stats.retained_bytes;
+        assert_eq!(stats.stream_entries, legacy_files);
+        assert_eq!(files.len(), 3);
+        assert_eq!(dirs.len(), 41); // "packages" + 40 "packages/pkg_XX"
+        assert!(retained_entries * 100 < legacy_entries);
+        assert!(bounded_peak_bytes * 50 < legacy_peak_bytes);
+
+        // Mega-repo stream exceeding 8 MiB stdout budget triggers early stop.
+        let mut mega_250k = Vec::with_capacity(14 * 1024 * 1024);
+        for pkg in 0..250 {
+            for f in 0..1000 {
+                let path = format!("packages/service_{pkg:03}/internal/components/file_{f:04}.ts");
+                mega_250k.extend_from_slice(path.as_bytes());
+                mega_250k.push(0);
+            }
+        }
+        let mega_total_bytes = mega_250k.len();
+        let mut mega_cursor = std::io::Cursor::new(&mega_250k);
+        let mega_started = std::time::Instant::now();
+        let mega_outcome = read_git_tracked_index_from_reader(
+            BufReader::with_capacity(GIT_TRACKED_INDEX_STREAM_BUF_BYTES, &mut mega_cursor),
+            PROJECT_OVERVIEW_DEFAULT_MAX_DEPTH,
+            GitTrackedIndexBudget::default(),
+        );
+        let mega_elapsed_us = mega_started.elapsed().as_micros();
+        let GitTrackedIndexOutcome::BudgetExceeded(mega_stats) = mega_outcome else {
+            panic!("250k mega-repo stream must early-stop on budget, got {mega_outcome:?}");
+        };
+        let mega_read_bytes = mega_cursor.position() as usize;
+        assert!(mega_read_bytes < mega_total_bytes);
+        assert!(mega_stats.stream_bytes <= GIT_TRACKED_INDEX_MAX_STREAM_BYTES + 128);
+        eprintln!(
+            "PROJECT_OVERVIEW_LS_FILES_BENCH \
+             50k_raw_bytes={raw_50k_bytes} legacy_entries={legacy_entries} bounded_entries={retained_entries} \
+             legacy_peak_bytes={legacy_peak_bytes} bounded_peak_bytes={bounded_peak_bytes} \
+             elapsed_50k_us={elapsed_50k_us} \
+             mega_total_bytes={mega_total_bytes} mega_read_bytes={mega_read_bytes} \
+             mega_entries_before_stop={} mega_elapsed_us={mega_elapsed_us}",
+            mega_stats.stream_entries
         );
     }
 }

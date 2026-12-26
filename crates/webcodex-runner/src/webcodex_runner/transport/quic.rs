@@ -376,7 +376,7 @@ pub(super) async fn quic_session(
         &registered_jobs,
         out_tx,
         RegisteredStream::Quic {
-            reader: recv,
+            reader: QuicFrameReader::new(recv),
             connection: conn,
             endpoint: client_endpoint,
         },

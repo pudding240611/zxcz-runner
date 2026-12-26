@@ -13,7 +13,7 @@ use super::shutdown::{
     PROVIDER_SHUTDOWN_BUDGET,
 };
 use webcodex_core::runner_protocol::{
-    read_quic_frame, write_quic_frame, write_quic_register_frame, QuicFrameError,
+    read_quic_frame, write_quic_frame, write_quic_register_frame, QuicFrameError, QuicFrameReader,
     QuicRegisterFrame, RunnerEnvelope, RunnerOfflineRequest, RunnerProjectSummary,
     ShellJobInventory, ShellProjectInventoryStatus,
 };

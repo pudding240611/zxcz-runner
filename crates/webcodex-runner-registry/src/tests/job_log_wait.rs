@@ -1460,3 +1460,68 @@ async fn job_log_live_tail_and_explicit_pages_share_tokens_without_losing_termin
     assert_eq!(stdout.as_deref(), Some(""));
     assert_eq!(stderr.as_deref(), Some(""));
 }
+
+#[tokio::test]
+async fn job_log_wait_does_not_lose_notify_waiters_wakeup_under_concurrent_updates() {
+    let registry = Arc::new(RunnerRegistry::default());
+
+    for round in 0..25 {
+        let job = start_wait_job(&registry).await;
+        registry
+            .update_job(wait_job_update(
+                "inst-wait",
+                &job.job_id,
+                1,
+                "running",
+                None,
+                false,
+            ))
+            .await
+            .unwrap();
+        let (initial, _, _, _, _, _) = registry
+            .job_log_with_paging_for_auth(None, &job.job_id, None, None, Some(10), None, None, true)
+            .await
+            .unwrap();
+        let token = initial.observation_token.unwrap();
+
+        let waiter_registry = registry.clone();
+        let waiter_job_id = job.job_id.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_registry
+                .job_log_with_paging_for_auth(
+                    None,
+                    &waiter_job_id,
+                    None,
+                    None,
+                    Some(10),
+                    Some(&token),
+                    Some(10),
+                    true,
+                )
+                .await
+        });
+
+        // Yield once so the waiter locks, enables its Notify waiter, and drops
+        // the lock before the terminal update fires notify_waiters().
+        tokio::task::yield_now().await;
+        let mut terminal = wait_job_update(
+            "inst-wait",
+            &job.job_id,
+            2,
+            "completed",
+            Some(&format!("done-{round}\n")),
+            true,
+        );
+        terminal.exit_code = Some(0);
+        registry.update_job(terminal).await.unwrap();
+
+        let (done, _, _, _, _, observed) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+                .await
+                .expect("waiter must wake immediately without losing notification")
+                .unwrap()
+                .unwrap();
+        assert_eq!(done.status, "completed");
+        assert!(observed.terminal);
+    }
+}

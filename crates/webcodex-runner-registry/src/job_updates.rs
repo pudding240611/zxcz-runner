@@ -1751,44 +1751,10 @@ impl RunnerRegistry {
 
             let update_notify = job.observation.notify.clone();
             let notified = update_notify.notified();
-            drop(inner);
-
-            inner = self.inner.lock().await;
-            refresh_job_status_locked(&mut inner, job_id);
-            let Some(job) = inner.jobs_by_id.get(job_id) else {
-                return Err(format!("unknown shell job: {}", job_id));
-            };
-            if job.visibility != ShellJobVisibility::Public
-                || !shell_job_visible_to_auth(auth, &inner, job)
-            {
-                return Err(format!("unknown shell job: {}", job_id));
-            }
-            let (changed, meaningful_changed, heartbeat_changed) =
-                observation_change_flags(job, after.as_ref());
-            let terminal = job.lifecycle.is_terminal();
-            if changed || terminal {
-                let wait = JobLogWait {
-                    wait_outcome: if terminal {
-                        JobLogWaitOutcome::Terminal
-                    } else {
-                        JobLogWaitOutcome::Updated
-                    },
-                    waited_ms,
-                    changed,
-                    meaningful_changed,
-                    heartbeat_changed,
-                    terminal,
-                };
-                return Ok(frozen_shell_job_log_projection(
-                    job,
-                    after.as_ref(),
-                    since_stdout_line,
-                    since_stderr_line,
-                    tail_lines,
-                    wait,
-                    page,
-                ));
-            }
+            tokio::pin!(notified);
+            // Register waiter while still holding `inner` so notify_waiters()
+            // cannot fire in the gap between releasing the lock and polling.
+            notified.as_mut().enable();
             drop(inner);
 
             let wait_started = tokio::time::Instant::now();

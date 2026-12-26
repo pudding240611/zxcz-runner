@@ -335,6 +335,7 @@ impl InMemoryExecutionAdmissions {
         if let Some(row) = state.rows.get_mut(&key) {
             if matches!(row.state.as_str(), "admitted_uncertain" | "job_assigned") {
                 row.state = "completed_sync".to_string();
+                row.job_id = None;
                 row.updated_at_ms = now_ms;
             }
         }
@@ -1189,5 +1190,34 @@ mod key_lock_tests {
         assert_eq!(dup.output["failure_kind"], "duplicate_client_request_id");
         assert_eq!(dup.output["job_id"], "wc_job_existing_1");
         assert_eq!(dup.output["admission_state"], "job_assigned");
+    }
+
+    #[test]
+    fn in_memory_record_completed_sync_clears_deleted_hidden_job_id() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let seq = admissions
+            .admit("principal-a", "agent:r1:p1", "req-hidden", None, "fp-1", 10)
+            .expect("admitted");
+        assert_eq!(seq, 1);
+        admissions.record_job(
+            "principal-a",
+            "agent:r1:p1",
+            "req-hidden",
+            "wc_job_hidden_mem",
+            11,
+        );
+        admissions.record_completed_sync("principal-a", "agent:r1:p1", "req-hidden", 12);
+
+        let outcome = admissions
+            .fence(
+                "principal-a",
+                "agent:r1:p1",
+                &[("req-hidden".to_string(), 0)],
+                13,
+            )
+            .expect("fence ok");
+        assert_eq!(outcome.items.len(), 1);
+        assert_eq!(outcome.items[0].status, "completed_sync");
+        assert_eq!(outcome.items[0].job_id, None);
     }
 }

@@ -335,13 +335,22 @@ fn run_git_bounded(
     )
 }
 
+enum NonblockReadOutcome {
+    Ok(Vec<u8>),
+    TooLarge,
+    Failed,
+}
+
 /// Safely open and read a bounded regular file without following symlinks or
 /// blocking on a TOCTOU-swapped FIFO (using atomic `libc::O_NONBLOCK | libc::O_NOFOLLOW`
-/// on Unix, including Linux and Darwin/macOS).
-fn read_regular_file_nonblock(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+/// on Unix, including Linux and Darwin/macOS), distinguishing size-budget overflow
+/// from open/type/read failures.
+fn read_regular_file_nonblock_outcome(path: &Path, max_bytes: usize) -> NonblockReadOutcome {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return NonblockReadOutcome::Failed;
+    };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return None;
+        return NonblockReadOutcome::Failed;
     }
     #[cfg(unix)]
     let open_res = {
@@ -353,19 +362,32 @@ fn read_regular_file_nonblock(path: &Path, max_bytes: usize) -> Option<Vec<u8>> 
     };
     #[cfg(not(unix))]
     let open_res = std::fs::File::open(path);
-    let mut file = open_res.ok()?;
+    let Ok(mut file) = open_res else {
+        return NonblockReadOutcome::Failed;
+    };
     if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
-        return None;
+        return NonblockReadOutcome::Failed;
     }
     let mut buf = Vec::new();
-    file.by_ref()
+    if file
+        .by_ref()
         .take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > max_bytes {
-        return None;
+        .is_err()
+    {
+        return NonblockReadOutcome::Failed;
     }
-    Some(buf)
+    if buf.len() > max_bytes {
+        return NonblockReadOutcome::TooLarge;
+    }
+    NonblockReadOutcome::Ok(buf)
+}
+
+fn read_regular_file_nonblock(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    match read_regular_file_nonblock_outcome(path, max_bytes) {
+        NonblockReadOutcome::Ok(buf) => Some(buf),
+        NonblockReadOutcome::TooLarge | NonblockReadOutcome::Failed => None,
+    }
 }
 
 #[cfg(unix)]
@@ -425,7 +447,10 @@ fn try_copy_subdir_regular_files(
         .map_err(|_| "git_frozen_dir_failed".to_string())?;
     let entries = std::fs::read_dir(src_dir).map_err(|_| "git_repo_path_denied".to_string())?;
     for (idx, entry_res) in entries.enumerate() {
-        if idx >= MAX_OBJECTS_PACK_SCAN_ENTRIES || Instant::now() >= deadline {
+        if Instant::now() >= deadline {
+            return Err("git_snapshot_timeout".to_string());
+        }
+        if idx >= MAX_OBJECTS_PACK_SCAN_ENTRIES {
             return Ok(false);
         }
         let entry = entry_res.map_err(|_| "git_repo_path_denied".to_string())?;
@@ -438,8 +463,10 @@ fn try_copy_subdir_regular_files(
         if *remaining_files == 0 || meta.len() as usize > *remaining_bytes {
             return Ok(false);
         }
-        let Some(bytes) = read_regular_file_nonblock(&path, *remaining_bytes) else {
-            return Ok(false);
+        let bytes = match read_regular_file_nonblock_outcome(&path, *remaining_bytes) {
+            NonblockReadOutcome::Ok(bytes) => bytes,
+            NonblockReadOutcome::TooLarge => return Ok(false),
+            NonblockReadOutcome::Failed => return Err("git_repo_path_denied".to_string()),
         };
         *remaining_files -= 1;
         *remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
@@ -986,10 +1013,14 @@ fn prepare_frozen_git_context(
             _ => {}
         }
     }
+    let mut wanted_remote_fetch_specs: Vec<String> = Vec::new();
     if let Some(ref wanted_remote) = branch_remote {
         for (rem_name, key, val) in remote_fetches {
-            if rem_name == *wanted_remote && config_pairs.len() < MAX_SAFE_GIT_CONFIG_PAIRS {
-                config_pairs.push((key, val));
+            if rem_name == *wanted_remote {
+                wanted_remote_fetch_specs.push(val.clone());
+                if config_pairs.len() < MAX_SAFE_GIT_CONFIG_PAIRS {
+                    config_pairs.push((key, val));
+                }
             }
         }
     }
@@ -1044,19 +1075,16 @@ fn prepare_frozen_git_context(
                 )?;
             }
             if let (Some(rem), Some(merge)) = (branch_remote.as_deref(), branch_merge.as_deref()) {
-                let upstream_rel = if rem == "." {
-                    merge.to_string()
-                } else if let Some(short) = merge.strip_prefix("refs/heads/") {
-                    format!("refs/remotes/{rem}/{short}")
-                } else {
-                    format!("refs/remotes/{rem}/{merge}")
-                };
-                copy_single_ref_if_present(
-                    policy,
-                    &canonical_common,
-                    &frozen_git_dir,
-                    &upstream_rel,
-                )?;
+                for upstream_rel in
+                    map_merge_ref_via_fetch_specs(rem, merge, &wanted_remote_fetch_specs)
+                {
+                    copy_single_ref_if_present(
+                        policy,
+                        &canonical_common,
+                        &frozen_git_dir,
+                        &upstream_rel,
+                    )?;
+                }
             }
         }
     }
@@ -1373,6 +1401,60 @@ fn find_validated_git_marker(
 }
 
 #[cfg(unix)]
+fn parse_git_bool(raw: &str) -> Option<bool> {
+    let v = raw.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "true" | "yes" | "on" => Some(true),
+        "false" | "no" | "off" | "" => Some(false),
+        other => other.parse::<i64>().ok().map(|n| n != 0),
+    }
+}
+
+#[cfg(unix)]
+fn map_merge_ref_via_fetch_specs(rem: &str, merge: &str, fetch_specs: &[String]) -> Vec<String> {
+    if rem == "." {
+        return vec![merge.to_string()];
+    }
+    let mut mapped = Vec::new();
+    for raw_spec in fetch_specs {
+        let spec = raw_spec.trim();
+        if spec.starts_with('^') {
+            continue;
+        }
+        let spec = spec.strip_prefix('+').unwrap_or(spec);
+        let Some((src, dst)) = spec.split_once(':') else {
+            continue;
+        };
+        if dst.is_empty() {
+            continue;
+        }
+        if src == merge {
+            mapped.push(dst.to_string());
+        } else if let (Some((sp, ss)), Some((dp, ds))) = (src.split_once('*'), dst.split_once('*'))
+        {
+            if !ss.contains('*')
+                && !ds.contains('*')
+                && merge.len() >= sp.len() + ss.len()
+                && merge.starts_with(sp)
+                && merge.ends_with(ss)
+            {
+                let mid = &merge[sp.len()..merge.len() - ss.len()];
+                mapped.push(format!("{dp}{mid}{ds}"));
+            }
+        }
+    }
+    if mapped.is_empty() {
+        let fallback = if let Some(short) = merge.strip_prefix("refs/heads/") {
+            format!("refs/remotes/{rem}/{short}")
+        } else {
+            format!("refs/remotes/{rem}/{merge}")
+        };
+        mapped.push(fallback);
+    }
+    mapped
+}
+
+#[cfg(unix)]
 fn probe_configured_worktree_safe(
     policy: &RunnerPolicy,
     git_dir: &Path,
@@ -1429,7 +1511,9 @@ fn probe_configured_worktree_safe(
             if section == "core" && var == "worktree" && !val.trim().is_empty() {
                 worktree = Some(val.trim().to_string());
             } else if section == "core" && var == "bare" {
-                is_bare = val.trim().eq_ignore_ascii_case("true");
+                if let Some(parsed) = parse_git_bool(val) {
+                    is_bare = parsed;
+                }
             }
         }
     }

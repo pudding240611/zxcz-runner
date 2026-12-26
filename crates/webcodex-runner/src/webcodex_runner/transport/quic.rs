@@ -75,12 +75,10 @@ pub(super) fn rustls_provider() -> Arc<rustls::crypto::CryptoProvider> {
 /// (webpki-roots) using `server_name` as the SNI/verification name — TLS is
 /// transport security, not authentication; the agent token still authenticates
 /// the agent.
-pub(super) fn build_quic_client_crypto(
+fn build_quic_client_crypto(
     quic: &QuicClientConfig,
+    roots: rustls::RootCertStore,
 ) -> Result<quinn::crypto::rustls::QuicClientConfig, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    // `RootCertStore` implements `Extend<TrustAnchor>` (in-place, infallible).
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut client_crypto = rustls::ClientConfig::builder_with_provider(rustls_provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("failed to select rustls protocol versions: {}", e))?
@@ -136,8 +134,38 @@ pub(super) async fn quic_session(
     once: bool,
     runtime: &RunnerRuntimeState,
 ) -> Result<RunnerSessionExit, String> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    quic_session_with_roots(cfg, projects, runner_instance_id, once, runtime, roots).await
+}
+
+#[cfg(test)]
+pub(super) async fn quic_session_with_test_roots(
+    cfg: &RunnerConfig,
+    runner_instance_id: &str,
+    runtime: &RunnerRuntimeState,
+    roots: rustls::RootCertStore,
+) -> Result<RunnerSessionExit, String> {
+    quic_session_with_roots(
+        cfg,
+        InitialProjectInventory::Disabled,
+        runner_instance_id,
+        false,
+        runtime,
+        roots,
+    )
+    .await
+}
+
+async fn quic_session_with_roots(
+    cfg: &RunnerConfig,
+    projects: InitialProjectInventory,
+    runner_instance_id: &str,
+    once: bool,
+    runtime: &RunnerRuntimeState,
+    roots: rustls::RootCertStore,
+) -> Result<RunnerSessionExit, String> {
     let quic = resolve_quic_config(cfg)?;
-    let client_crypto = build_quic_client_crypto(&quic)?;
+    let client_crypto = build_quic_client_crypto(&quic, roots)?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(client_crypto));
     client_config.transport_config(Arc::new(build_quic_transport_config(&quic)?));
     let server_addrs = resolve_quic_server_addrs(&quic.server_addr)?;

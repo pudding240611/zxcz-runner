@@ -56,15 +56,29 @@ retains **34 canonical tools** (`read_files`, `list_project_files`,
     "arch": "aarch64",
     "max_output_bytes": 262144,
     "supported_tools": ["apply_patch", "..."],
-    "git_snapshot": false,
-    "multi_repo": false
+    "git_snapshot": true,
+    "multi_repo": true
   }
   ```
   When `X-WebCodex-MCP-Project` names an authorized, online Runner project whose
   identity can be verified without probing, `metadata_source` becomes `"runner"`
-  and `os`, `arch`, and `max_output_bytes` reflect that target Runner's build
-  and policy metadata; otherwise the handshake fails closed to server metadata.
+  and `os`, `arch`, `max_output_bytes`, `git_snapshot`, and `multi_repo` reflect
+  that target Runner's build, policy, and advertised `git_snapshot_v1` capability;
+  otherwise the handshake fails closed to server metadata.
   `cli` and `adaptive` surfaces do not emit `capabilities.experimental.zxcz`.
+- **Single-RTT compound Git snapshot & multi-repo discovery**: when the target
+  Runner advertises `git_snapshot_v1`, `get_git_status` executes a read-only
+  `project_git_snapshot` operation that returns pure porcelain `stdout` (stripped
+  of the `## ` header for `v0.6.0` compatibility) alongside structured `branch`,
+  `head`, `upstream`, `ahead`, `behind`, `clean`, `counts`, `truncated`,
+  `total_bytes`, and `returned_bytes` in one round trip. When the root is not a
+  Git worktree and `sub_repo` is omitted, the Runner performs a bounded depth-1
+  scan (`<= 1024` entries, `<= 32` repos, 15s deadline, symlinks excluded) and
+  returns `sub_repos` / `sub_repos_truncated`. Both `get_git_status` and
+  `read_workspace_changes` accept an optional validated relative `sub_repo`
+  target. Large outputs across `run_shell`, `run_process`, `get_git_status`, and
+  `read_workspace_changes` emit additive `truncated` and exact `total_bytes`
+  (omitted when unknown, e.g. legacy Runners or prefix-limited drains).
 - `GET /metrics` exposes bounded Prometheus text exposition (`v0.0.4`) for
   `tool_runtime_duration_seconds`, `tool_outcomes_total`, `tool_result_bytes`,
   `mcp_call_duration_seconds` (with `client_id` and `surface` labels), and

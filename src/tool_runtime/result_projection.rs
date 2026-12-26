@@ -32,10 +32,17 @@ fn sparsify_empty_execution_streams(output: &mut serde_json::Map<String, Value>)
             output.remove(key);
         }
     }
-    for key in ["stdout_truncated", "stderr_truncated"] {
+    for key in ["stdout_truncated", "stderr_truncated", "truncated"] {
         if output.get(key).and_then(Value::as_bool) == Some(false) {
             output.remove(key);
         }
+    }
+    if output.get("total_bytes").is_some_and(Value::is_null)
+        || (output.get("truncated").is_none()
+            && output.get("stdout_truncated").is_none()
+            && output.get("stderr_truncated").is_none())
+    {
+        output.remove("total_bytes");
     }
 }
 

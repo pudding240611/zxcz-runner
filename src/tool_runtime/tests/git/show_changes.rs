@@ -1212,6 +1212,7 @@ async fn show_changes_include_diff_agent_command_does_not_enqueue_python_helper(
                 .dispatch_with_auth(
                     ToolCall::ShowChanges {
                         project,
+                        sub_repo: None,
                         session_id: None,
                         include_diff: Some(true),
                         max_hunks: None,
@@ -1620,6 +1621,7 @@ async fn show_changes_accepts_unique_short_id() {
                 .dispatch_with_auth(
                     ToolCall::ShowChanges {
                         project: "other-repo".to_string(),
+                        sub_repo: None,
                         session_id: None,
                         include_diff: Some(false),
                         max_hunks: None,
@@ -1648,4 +1650,241 @@ async fn show_changes_accepts_unique_short_id() {
     let result = task.await.unwrap();
     assert!(result.success, "{:?}", result.error);
     assert_eq!(result.output["project"], "other-repo");
+}
+
+#[tokio::test]
+async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capability() {
+    let runtime = std::sync::Arc::new(test_runtime());
+    let client_id = "snap-runner";
+    let reg = crate::test_support::runner_registration(
+        client_id,
+        "inst-snap-runner",
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1: true,
+            ..Default::default()
+        },
+    );
+    runtime.runner_registry.register(reg).await.unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        client_id,
+        "inst-snap-runner",
+        vec![named_registered_project(
+            client_id,
+            "demo",
+            "Demo",
+            "/srv/demo",
+            1,
+        )],
+    )
+    .await;
+
+    let bootstrap = auth_context(None, true);
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        let bootstrap = bootstrap.clone();
+        async move {
+            runtime
+                .dispatch_with_auth(
+                    ToolCall::GitStatus {
+                        project: format!("agent:{client_id}:demo"),
+                        sub_repo: Some("frontend".to_string()),
+                        session_id: None,
+                    },
+                    Some(&bootstrap),
+                )
+                .await
+        }
+    });
+
+    let req = wait_for_runner_request_for_client(&runtime, client_id).await;
+    assert_eq!(req.kind, "project_git_snapshot");
+    let snap_req: webcodex_core::git_snapshot::GitSnapshotRequest =
+        serde_json::from_str(req.stdin.as_deref().unwrap()).unwrap();
+    assert_eq!(snap_req.project_path, "/srv/demo");
+    assert_eq!(snap_req.sub_repo.as_deref(), Some("frontend"));
+
+    let snap_resp = webcodex_core::git_snapshot::GitSnapshotResponse {
+        is_git_repo: true,
+        sub_repo: Some("frontend".to_string()),
+        exit_code: Some(0),
+        stdout: " M src/App.tsx\n".to_string(),
+        stderr: String::new(),
+        branch: Some("main".to_string()),
+        head: Some("a".repeat(40)),
+        upstream: Some("origin/main".to_string()),
+        ahead: 2,
+        behind: 1,
+        clean: false,
+        counts: webcodex_core::git_snapshot::GitStatusCounts {
+            total: 1,
+            unstaged: 1,
+            modified: 1,
+            ..Default::default()
+        },
+        truncated: false,
+        total_bytes: 15,
+        returned_bytes: 15,
+        sub_repos: Vec::new(),
+        sub_repos_truncated: false,
+    };
+    runtime
+        .runner_registry
+        .complete(RunnerResultRequest {
+            exit_code: Some(0),
+            stdout: Some(serde_json::to_string(&snap_resp).unwrap()),
+            stderr: Some(String::new()),
+            duration_ms: Some(2),
+            ..runner_result_request(
+                client_id.to_string(),
+                "inst-snap-runner".to_string(),
+                req.request_id,
+            )
+        })
+        .await
+        .unwrap();
+
+    let result = task.await.unwrap();
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(result.output["branch"], "main");
+    assert_eq!(result.output["ahead"], 2);
+    assert_eq!(result.output["behind"], 1);
+    assert_eq!(result.output["stdout"], " M src/App.tsx\n");
+    assert_eq!(result.output["sub_repo"], "frontend");
+    assert_eq!(result.output["truncated"], false);
+    assert_eq!(result.output["total_bytes"], 15);
+    let schema = webcodex_tool_contracts::output_schema_for_tool("get_git_status");
+    webcodex_tool_contracts::test_support::validate_schema_instance(
+        &serde_json::to_value(&result).unwrap(),
+        &schema,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn get_git_status_rejects_invalid_sub_repo_and_fails_closed_on_legacy_runner() {
+    let runtime = std::sync::Arc::new(test_runtime());
+    let client_id = "legacy-runner";
+    let reg = crate::test_support::runner_registration(
+        client_id,
+        "inst-legacy",
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1: false,
+            ..Default::default()
+        },
+    );
+    runtime.runner_registry.register(reg).await.unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        client_id,
+        "inst-legacy",
+        vec![named_registered_project(
+            client_id,
+            "demo",
+            "Demo",
+            "/srv/demo",
+            1,
+        )],
+    )
+    .await;
+
+    let bootstrap = auth_context(None, true);
+    let bad = runtime
+        .dispatch_with_auth(
+            ToolCall::GitStatus {
+                project: format!("agent:{client_id}:demo"),
+                sub_repo: Some("../escape".to_string()),
+                session_id: None,
+            },
+            Some(&bootstrap),
+        )
+        .await;
+    assert!(!bad.success);
+    assert!(bad
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("invalid_sub_repo"));
+
+    let missing_cap = runtime
+        .dispatch_with_auth(
+            ToolCall::GitStatus {
+                project: format!("agent:{client_id}:demo"),
+                sub_repo: Some("alpha".to_string()),
+                session_id: None,
+            },
+            Some(&bootstrap),
+        )
+        .await;
+    assert!(!missing_cap.success);
+    assert!(missing_cap
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("capability_unavailable"));
+}
+
+#[test]
+fn structured_response_result_propagates_truncated_and_exact_total_bytes() {
+    let resp = crate::runner_protocol::ShellRunResponse {
+        success: true,
+        request_id: "req-trunc".to_string(),
+        client_id: "runner-1".to_string(),
+        cwd: Some("/srv/demo".to_string()),
+        command_preview: "cat big.log".to_string(),
+        exit_code: Some(0),
+        stdout: Some("tail...".to_string()),
+        stderr: Some(String::new()),
+        stdout_truncated: true,
+        stderr_truncated: false,
+        stdout_total_bytes: Some(300_000),
+        stderr_total_bytes: Some(128),
+        duration_ms: Some(12),
+        error: None,
+        request_dispatched: Some(true),
+        command_execution_state: Some(
+            crate::runner_protocol::ShellCommandExecutionState::Completed,
+        ),
+    };
+    let res = crate::tool_runtime::structured_execution::structured_response_result(
+        resp,
+        30,
+        crate::tool_runtime::structured_execution::StructuredRequestKind::Shell,
+    );
+    assert!(res.success);
+    assert_eq!(res.output["truncated"], true);
+    assert_eq!(res.output["total_bytes"], 300_128);
+
+    let legacy_resp = crate::runner_protocol::ShellRunResponse {
+        success: true,
+        request_id: "req-legacy".to_string(),
+        client_id: "runner-1".to_string(),
+        cwd: Some("/srv/demo".to_string()),
+        command_preview: "echo hi".to_string(),
+        exit_code: Some(0),
+        stdout: Some("hi\n".to_string()),
+        stderr: Some(String::new()),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        stdout_total_bytes: None,
+        stderr_total_bytes: None,
+        duration_ms: Some(3),
+        error: None,
+        request_dispatched: Some(true),
+        command_execution_state: Some(
+            crate::runner_protocol::ShellCommandExecutionState::Completed,
+        ),
+    };
+    let legacy_res = crate::tool_runtime::structured_execution::structured_response_result(
+        legacy_resp,
+        30,
+        crate::tool_runtime::structured_execution::StructuredRequestKind::Shell,
+    );
+    assert!(legacy_res.success);
+    assert_eq!(legacy_res.output["truncated"], false);
+    assert!(legacy_res.output.get("total_bytes").is_none());
 }

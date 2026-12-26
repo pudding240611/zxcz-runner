@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct BoundedPipeTail {
     pub(super) bytes: Vec<u8>,
     pub(super) raw_truncated: bool,
+    pub(super) total_bytes: Option<u64>,
     pub(super) encoding: CapturedOutputEncoding,
 }
 
@@ -129,6 +130,7 @@ pub(super) fn read_bounded_pipe_tail(
             return Ok(BoundedPipeTail {
                 bytes: output,
                 raw_truncated,
+                total_bytes: Some(total_bytes as u64),
                 encoding,
             });
         }

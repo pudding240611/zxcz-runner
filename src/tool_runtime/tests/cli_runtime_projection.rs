@@ -752,6 +752,8 @@ async fn cli_runtime_timeout_and_lost_completion_snapshots() {
                 error: Some("runner timeout".to_owned()),
                 ..runner_result_request(f.client.to_owned(), "inst".to_owned(), request.request_id)
             },
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             command_execution_state: Some(ShellCommandExecutionState::TimedOut),
             mcp_gateway: None,
             plugin_gateway: None,

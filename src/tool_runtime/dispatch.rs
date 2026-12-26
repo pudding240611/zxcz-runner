@@ -174,6 +174,7 @@ mod tests {
 
         let mut show_changes = ToolCall::ShowChanges {
             project: "~p7".to_string(),
+            sub_repo: None,
             session_id: None,
             include_diff: Some(false),
             max_hunks: None,

@@ -905,6 +905,7 @@ async fn git_or_shell_tools_rejected_without_git_or_shell_capability() {
 
     let calls = [ToolCall::ShowChanges {
         project: agent_test_project_id("oe"),
+        sub_repo: None,
         session_id: None,
         include_diff: None,
         max_hunks: None,
@@ -988,7 +989,7 @@ async fn run_show_changes_via_agent(
     let runtime_for_task = runtime.clone();
     let task = tokio::spawn(async move {
         runtime_for_task
-            .show_changes(project, session_id, Some(include_diff), None, None, None)
+            .show_changes(project, None, session_id, Some(include_diff), None, None, None)
             .await
     });
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2223,7 +2224,7 @@ async fn show_changes_runtime_rejects_stat_only_failure_for_both_diff_modes() {
             let project = project.clone();
             async move {
                 runtime
-                    .show_changes(project, None, Some(include_diff), None, None, None)
+                    .show_changes(project, None, None, Some(include_diff), None, None, None)
                     .await
             }
         });
@@ -2336,7 +2337,7 @@ async fn show_changes_runtime_rejects_unavailable_diff_stat_observation() {
         let project = project.clone();
         async move {
             runtime
-                .show_changes(project, None, Some(false), None, None, None)
+                .show_changes(project, None, None, Some(false), None, None, None)
                 .await
         }
     });
@@ -2590,7 +2591,7 @@ async fn show_changes_runtime_propagates_full_diff_failure_as_tool_failure() {
         let project = project.clone();
         async move {
             runtime
-                .show_changes(project, None, Some(true), None, None, None)
+                .show_changes(project, None, None, Some(true), None, None, None)
                 .await
         }
     });

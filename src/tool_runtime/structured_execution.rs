@@ -432,7 +432,11 @@ pub(crate) fn structured_response_result(
     let exit_code = response.exit_code;
     let stdout = response.stdout.unwrap_or_default();
     let stderr = response.stderr.unwrap_or_default();
-    match state {
+    let stdout_truncated = response.stdout_truncated;
+    let stderr_truncated = response.stderr_truncated;
+    let stdout_total_bytes = response.stdout_total_bytes;
+    let stderr_total_bytes = response.stderr_total_bytes;
+    let mut result = match state {
         ShellCommandExecutionState::NotStarted => {
             let fallback = match kind {
                 StructuredRequestKind::Shell => {
@@ -441,7 +445,7 @@ pub(crate) fn structured_response_result(
                 _ => format!("Runner rejected the {} before spawn", kind.name()),
             };
             let reason = response.error.as_deref().unwrap_or(&fallback);
-            process_tool_failure_result(
+            return process_tool_failure_result(
                 command_rejected_message(reason, kind.rejection_hint()),
                 match kind {
                     StructuredRequestKind::Shell => {
@@ -450,14 +454,16 @@ pub(crate) fn structured_response_result(
                     _ => classify_process_failure(reason),
                 },
                 state,
-            )
+            );
         }
-        ShellCommandExecutionState::OutcomeUnknown => outcome_unknown_result(
-            response
-                .error
-                .as_deref()
-                .unwrap_or("the Runner did not return a trustworthy terminal result"),
-        ),
+        ShellCommandExecutionState::OutcomeUnknown => {
+            return outcome_unknown_result(
+                response
+                    .error
+                    .as_deref()
+                    .unwrap_or("the Runner did not return a trustworthy terminal result"),
+            );
+        }
         ShellCommandExecutionState::Completed
             if response.error.is_none() && exit_code == Some(0) =>
         {
@@ -473,7 +479,19 @@ pub(crate) fn structured_response_result(
                 state,
             )
         }
+    };
+    if stdout_truncated {
+        result.output["stdout_truncated"] = json!(true);
     }
+    if stderr_truncated {
+        result.output["stderr_truncated"] = json!(true);
+    }
+    super::process::apply_output_truncation_metadata(
+        &mut result.output,
+        stdout_total_bytes,
+        stderr_total_bytes,
+    );
+    result
 }
 
 pub(crate) enum HiddenStructuredJobWait {

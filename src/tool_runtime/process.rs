@@ -265,6 +265,28 @@ pub(crate) fn add_structured_continuation_facts(
     result.output["async_handoff_available"] = json!(async_handoff_available);
 }
 
+pub(crate) fn apply_output_truncation_metadata(
+    output: &mut serde_json::Value,
+    stdout_total_bytes: Option<u64>,
+    stderr_total_bytes: Option<u64>,
+) {
+    let Some(obj) = output.as_object_mut() else {
+        return;
+    };
+    let stdout_trunc = obj
+        .get("stdout_truncated")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let stderr_trunc = obj
+        .get("stderr_truncated")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    obj.insert("truncated".to_string(), json!(stdout_trunc || stderr_trunc));
+    if let (Some(a), Some(b)) = (stdout_total_bytes, stderr_total_bytes) {
+        obj.insert("total_bytes".to_string(), json!(a.saturating_add(b)));
+    }
+}
+
 pub(crate) fn terminal_structured_job_result(
     job: &ShellJobInfo,
     stdout: String,
@@ -322,6 +344,11 @@ pub(crate) fn terminal_structured_job_result(
     if job.stderr_log_truncated {
         result.output["stderr_truncated"] = json!(true);
     }
+    apply_output_truncation_metadata(
+        &mut result.output,
+        job.stdout_total_bytes,
+        job.stderr_total_bytes,
+    );
     result
 }
 

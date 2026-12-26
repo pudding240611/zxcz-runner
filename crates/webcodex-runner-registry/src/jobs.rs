@@ -307,6 +307,8 @@ pub(super) fn job_view(job: &ShellJobRecord) -> ShellJobInfo {
         stderr_retained_from_line: Some(job.stderr.first_retained_line),
         stdout_log_truncated: job.stdout.truncated,
         stderr_log_truncated: job.stderr.truncated,
+        stdout_total_bytes: job.stdout.total_bytes,
+        stderr_total_bytes: job.stderr.total_bytes,
     }
 }
 
@@ -349,6 +351,9 @@ pub(super) fn append_log_limited(target: &mut ShellJobLogState, chunk: Option<St
     let Some(chunk) = chunk else {
         return;
     };
+    if let Some(total) = target.total_bytes.as_mut() {
+        *total = total.saturating_add(chunk.len() as u64);
+    }
     target.tail.push_str(&chunk);
     if target.tail.len() > LIVE_JOB_STREAM_RETENTION_BYTES {
         let observed_next = target
@@ -403,8 +408,20 @@ fn has_leading_result_retention_truncation_marker(value: &str) -> bool {
     !byte_count.is_empty() && byte_count.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+#[cfg(test)]
 pub(super) fn replace_log_limited(target: &mut ShellJobLogState, value: Option<String>) {
+    replace_log_limited_with_total(target, value, None);
+}
+
+pub(super) fn replace_log_limited_with_total(
+    target: &mut ShellJobLogState,
+    value: Option<String>,
+    reported_total_bytes: Option<u64>,
+) {
     let Some(value) = value else {
+        if reported_total_bytes.is_some() {
+            target.total_bytes = reported_total_bytes;
+        }
         return;
     };
     let value = retain_live_job_stream(Some(value)).unwrap_or_default();
@@ -412,6 +429,7 @@ pub(super) fn replace_log_limited(target: &mut ShellJobLogState, value: Option<S
     target.first_retained_line = 1;
     target.next_line = 1usize.saturating_add(retained_line_count(&target.tail));
     target.truncated = has_leading_result_retention_truncation_marker(&target.tail);
+    target.total_bytes = reported_total_bytes;
 }
 
 #[cfg(test)]
@@ -449,6 +467,7 @@ pub(super) fn replace_log_from_snapshot(
     target.first_retained_line = snapshot.first_retained_line;
     target.next_line = snapshot.next_line;
     target.truncated = snapshot.truncated;
+    target.total_bytes = snapshot.total_bytes;
 }
 
 pub(super) fn select_log_lines(

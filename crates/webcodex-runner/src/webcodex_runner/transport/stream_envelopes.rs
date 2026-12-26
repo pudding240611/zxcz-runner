@@ -53,7 +53,9 @@ pub(super) fn handle_stream_envelope(
                 webcodex_core::runner_operation::RunnerProjectOperationKind::from_wire(
                     &request.kind,
                 )
-                .is_some();
+                .is_some_and(
+                    webcodex_core::runner_operation::RunnerProjectOperationKind::is_mutating,
+                );
             tokio::task::spawn_blocking(move || {
                 let _dispatch_guard = dispatch_guard;
                 observe_runner_stream_request_dispatch_wait(transport, received_at.elapsed());

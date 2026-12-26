@@ -1236,6 +1236,14 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub instruction_runtime: bool = false;
     }
+    /// Single-RTT read-only Git snapshot & immediate-child multi-repo discovery.
+    /// Missing on older Runners is false.
+    GitSnapshotV1 => RUNNER_CAPABILITY_GIT_SNAPSHOT_V1("git_snapshot_v1"),
+    v2_baseline = false {
+        /// Runner implements typed read-only Git snapshot + bounded multi-repo scan.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub git_snapshot_v1: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -2338,6 +2346,12 @@ pub struct ShellRunResponse {
     pub stdout_truncated: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub stderr_truncated: bool,
+    /// Total raw bytes observed by the Runner before per-stream retention
+    /// truncation. `None` when unknown (older Runners or early-stopped prefix reads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_total_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2539,6 +2553,10 @@ pub struct RunnerResultPayload {
     #[serde(flatten)]
     pub result: RunnerResultRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_execution_state: Option<ShellCommandExecutionState>,
     /// Typed MCP gateway result. Present only for a request whose
     /// `mcp_gateway` field was present.
@@ -2558,6 +2576,8 @@ impl From<RunnerResultRequest> for RunnerResultPayload {
     fn from(result: RunnerResultRequest) -> Self {
         Self {
             result,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
             command_execution_state: None,
             mcp_gateway: None,
             plugin_gateway: None,
@@ -3110,6 +3130,7 @@ mod envelope_tests {
                 managed_ssh_resources: false,
                 runner_config_control: false,
                 instruction_runtime: false,
+                git_snapshot_v1: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),
@@ -3541,6 +3562,7 @@ mod envelope_tests {
                     first_retained_line: 1,
                     next_line: 2,
                     truncated: false,
+                    total_bytes: None,
                 },
                 stderr: ShellJobStreamSnapshot::default(),
                 validation_progress: None,
@@ -4202,6 +4224,8 @@ mod envelope_tests {
                     duration_ms: Some(5),
                     error: None,
                 },
+                stdout_total_bytes: None,
+                stderr_total_bytes: None,
                 command_execution_state: Some(ShellCommandExecutionState::Completed),
                 mcp_gateway: None,
                 plugin_gateway: None,

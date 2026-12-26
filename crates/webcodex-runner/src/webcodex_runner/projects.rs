@@ -42,10 +42,10 @@ use registration::sync_parent_dir;
 #[cfg(test)]
 pub(crate) use registration::{
     fail_next_project_parent_sync_after_rename, fail_next_project_publish_before_rename,
-    validate_project_path_policy,
 };
 pub(crate) use registration::{
     handle_probe_project_identity, handle_resolve_or_register_project_operation,
+    validate_project_path_policy,
 };
 
 static PROJECT_REGISTRY_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();

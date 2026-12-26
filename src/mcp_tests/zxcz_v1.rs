@@ -127,8 +127,8 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
     assert_eq!(zxcz["os"], std::env::consts::OS);
     assert_eq!(zxcz["arch"], std::env::consts::ARCH);
     assert_eq!(zxcz["max_output_bytes"], 256 * 1024);
-    assert_eq!(zxcz["git_snapshot"], false);
-    assert_eq!(zxcz["multi_repo"], false);
+    assert_eq!(zxcz["git_snapshot"], true);
+    assert_eq!(zxcz["multi_repo"], true);
     let supported = zxcz["supported_tools"].as_array().expect("supported_tools");
     assert_eq!(supported.len(), 19, "{zxcz}");
     assert!(supported.iter().any(|tool| tool == "list_projects"));
@@ -174,6 +174,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
         "inst-x64-1",
         RunnerCapabilities {
             shell: true,
+            git_snapshot_v1: true,
             ..Default::default()
         },
     );
@@ -264,6 +265,8 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     assert_eq!(alice_zxcz["os"], "linux");
     assert_eq!(alice_zxcz["arch"], "x86_64");
     assert_eq!(alice_zxcz["max_output_bytes"], 512 * 1024);
+    assert_eq!(alice_zxcz["git_snapshot"], true);
+    assert_eq!(alice_zxcz["multi_repo"], true);
     assert!(
         !alice_zxcz["supported_tools"]
             .as_array()
@@ -604,6 +607,8 @@ async fn zxcz_v1_http_tools_call_retains_pre_sparsification_structured_content_w
                                 duration_ms: Some(5),
                                 error: None,
                             },
+                            stdout_total_bytes: None,
+                            stderr_total_bytes: None,
                             command_execution_state: Some(ShellCommandExecutionState::Completed),
                             mcp_gateway: None,
                             plugin_gateway: None,

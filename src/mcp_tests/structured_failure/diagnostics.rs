@@ -242,6 +242,8 @@ async fn http_command_failure_diagnostics_preserve_client_and_execution_contract
                                     duration_ms: Some(7),
                                     error: None,
                                 },
+                                stdout_total_bytes: None,
+                                stderr_total_bytes: None,
                                 command_execution_state: Some(if timed_out {
                                     ShellCommandExecutionState::TimedOut
                                 } else {

@@ -1,8 +1,8 @@
 use super::external_tools::ExternalRoute;
 use super::job_manager::{decode_failure_prestart_lifecycle, JobManager, PendingJobStart};
 use super::{
-    handle_prepare_managed_worktree_operation, handle_probe_project_identity,
-    handle_project_lifecycle_operation, handle_project_operation,
+    handle_git_snapshot_operation, handle_prepare_managed_worktree_operation,
+    handle_probe_project_identity, handle_project_lifecycle_operation, handle_project_operation,
     handle_resolve_or_register_project_operation, handle_runner_instruction_request, CommandResult,
     HotRunnerConfig, ReloadableRunnerConfig, RunnerSink, ShellCommandResult, SubmitResultError,
 };
@@ -280,8 +280,10 @@ pub(crate) fn dispatch_request_with_outcome(
             })
         }
     };
-    let project_cache_invalidation_required =
-        matches!(&invocation.operation, RunnerOperation::Project(_));
+    let project_cache_invalidation_required = matches!(
+        &invocation.operation,
+        RunnerOperation::Project(op) if op.kind.is_mutating()
+    );
     let invocation_metadata = invocation.metadata.clone();
     let request_id = invocation.metadata.request_id.clone();
     let client_id = invocation.metadata.client_id.clone();
@@ -483,6 +485,9 @@ pub(crate) fn dispatch_request_with_outcome(
                 | RunnerProjectOperationKind::LifecycleUnregister
                 | RunnerProjectOperationKind::UpdateAllowPatch => {
                     handle_project_lifecycle_operation(policy, project_registry_dir, &operation)
+                }
+                RunnerProjectOperationKind::GitSnapshot => {
+                    handle_git_snapshot_operation(policy, &operation)
                 }
             };
             sink.submit_result_with_metadata(request_id, result, config, runtime)

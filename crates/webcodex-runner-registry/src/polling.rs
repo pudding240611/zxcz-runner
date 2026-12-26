@@ -1,6 +1,6 @@
 use super::jobs::{
     assert_active_instance_locked, combine_result_stream_truncation, observe_job_terminal,
-    replace_log_limited, request_preview, retain_ordinary_result_stream_with_evidence,
+    replace_log_limited_with_total, request_preview, retain_ordinary_result_stream_with_evidence,
     retain_result_stream_to_with_evidence,
 };
 use super::requests::take_pending_request_locked;
@@ -129,6 +129,8 @@ impl RunnerRegistry {
                         stderr: None,
                         stdout_truncated: false,
                         stderr_truncated: false,
+                        stdout_total_bytes: None,
+                        stderr_total_bytes: None,
                         duration_ms: None,
                         error: Some(error),
                         request_dispatched: Some(false),
@@ -262,6 +264,8 @@ impl RunnerRegistry {
         let trace_request_id = body.request_id.clone();
         let RunnerResultPayload {
             result: body,
+            stdout_total_bytes,
+            stderr_total_bytes,
             command_execution_state,
             mcp_gateway: _,
             plugin_gateway: _,
@@ -321,8 +325,8 @@ impl RunnerRegistry {
                 job.ended_at = Some(terminal_now);
                 job.exit_code = body.exit_code;
                 job.duration_ms = body.duration_ms;
-                replace_log_limited(&mut job.stdout, raw_stdout);
-                replace_log_limited(&mut job.stderr, raw_stderr);
+                replace_log_limited_with_total(&mut job.stdout, raw_stdout, stdout_total_bytes);
+                replace_log_limited_with_total(&mut job.stderr, raw_stderr, stderr_total_bytes);
                 job.error = error.clone();
                 super::jobs::notify_job_update(job);
             }
@@ -339,6 +343,8 @@ impl RunnerRegistry {
             stderr,
             stdout_truncated,
             stderr_truncated,
+            stdout_total_bytes,
+            stderr_total_bytes,
             duration_ms: body.duration_ms,
             error,
             request_dispatched: Some(pending.dispatched),

@@ -16,6 +16,8 @@ pub(crate) struct ShellCommandResult {
     pub(crate) execution_state: ShellCommandExecutionState,
     pub(crate) stdout_truncated: bool,
     pub(crate) stderr_truncated: bool,
+    pub(crate) stdout_total_bytes: Option<u64>,
+    pub(crate) stderr_total_bytes: Option<u64>,
 }
 
 impl ShellCommandResult {
@@ -25,6 +27,8 @@ impl ShellCommandResult {
             execution_state: ShellCommandExecutionState::NotStarted,
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         }
     }
 
@@ -34,6 +38,8 @@ impl ShellCommandResult {
             execution_state: ShellCommandExecutionState::OutcomeUnknown,
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         }
     }
 
@@ -43,6 +49,8 @@ impl ShellCommandResult {
             execution_state: ShellCommandExecutionState::TimedOut,
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         }
     }
 
@@ -52,6 +60,8 @@ impl ShellCommandResult {
             execution_state: ShellCommandExecutionState::Completed,
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
         }
     }
 
@@ -62,6 +72,16 @@ impl ShellCommandResult {
     ) -> Self {
         self.stdout_truncated = stdout_truncated;
         self.stderr_truncated = stderr_truncated;
+        self
+    }
+
+    pub(crate) fn with_stream_total_bytes(
+        mut self,
+        stdout_total_bytes: Option<u64>,
+        stderr_total_bytes: Option<u64>,
+    ) -> Self {
+        self.stdout_total_bytes = stdout_total_bytes;
+        self.stderr_total_bytes = stderr_total_bytes;
         self
     }
 }

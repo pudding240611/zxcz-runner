@@ -17,6 +17,7 @@ fn show_changes_tool_is_known_and_parses() {
         call,
         ToolCall::ShowChanges {
             project,
+            sub_repo: None,
             session_id: Some(session_id),
             include_diff: Some(true),
             max_hunks: Some(4),

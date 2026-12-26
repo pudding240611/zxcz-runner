@@ -135,7 +135,7 @@ pub(super) async fn supervise_stream_transports(
                     tracing::debug!("{}", auto_trying_log_line(transport.name()));
                 }
             }
-            let session_started = Instant::now();
+            runtime.clear_stream_registered_at();
             let result = run_stream_session(
                 transport,
                 cfg,
@@ -145,6 +145,18 @@ pub(super) async fn supervise_stream_transports(
                 runtime,
             )
             .await;
+            // Measure stable session duration strictly from post-registration
+            // ack (never dial/handshake timeout) and apply before branching on
+            // `decide_stream_session` so Auto-mode `TryNext` after a healthy
+            // session resets state just like Strict-mode `Reconnect`.
+            if runtime
+                .take_stream_registered_at()
+                .is_some_and(|registered_at| {
+                    reset_backoff_after_elapsed(&mut backoff, registered_at.elapsed())
+                })
+            {
+                log_throttle.reset();
+            }
             match decide_stream_session(mode, transport, once, result) {
                 StreamSessionDecision::Complete { shutdown } => {
                     if shutdown {
@@ -153,9 +165,6 @@ pub(super) async fn supervise_stream_transports(
                     return Ok(StreamSupervisorExit::Completed);
                 }
                 StreamSessionDecision::Reconnect(error) => {
-                    if reset_backoff_after_stable_session(&mut backoff, session_started) {
-                        log_throttle.reset();
-                    }
                     let emit_stderr = if let Some(error) = error {
                         let log_error = concise_log_error(&error.to_string(), &cfg.token);
                         let key = format!("reconnect:{}:{log_error}", transport.name());
@@ -367,5 +376,30 @@ transport = "websocket"
             ),
             StreamSessionDecision::Reconnect(Some(RunnerTransportError::Transient(_)))
         ));
+    }
+
+    #[test]
+    fn unregistered_dial_attempt_does_not_record_session_start_for_backoff_reset() {
+        let (_dir, runtime) = test_runtime();
+        let mut backoff = RetryBackoff::new(&RECONNECT_BACKOFF_STEPS);
+        let _ = backoff.next_delay();
+        let _ = backoff.next_delay();
+        assert_eq!(backoff.attempts, 2);
+
+        // Before registration ack (e.g. long dial timeout), no timestamp is recorded.
+        runtime.clear_stream_registered_at();
+        assert!(runtime.take_stream_registered_at().is_none());
+        assert_eq!(backoff.attempts, 2);
+
+        // Once registration ack sets the inventory contract, the post-ack start is recorded.
+        runtime.set_inventory_contract(&ShellProjectInventoryStatus::pending(0));
+        let registered_at = runtime
+            .take_stream_registered_at()
+            .expect("registration ack must record session start");
+        assert!(registered_at.elapsed() < Duration::from_secs(5));
+        assert!(
+            runtime.take_stream_registered_at().is_none(),
+            "timestamp must be consumed once per session"
+        );
     }
 }

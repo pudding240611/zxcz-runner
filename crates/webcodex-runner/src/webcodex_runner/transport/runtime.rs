@@ -29,6 +29,7 @@ impl RunnerRuntimeState {
             initial_project_scan: Arc::new(std::sync::Mutex::new(
                 InitialProjectScanState::default(),
             )),
+            last_stream_registered_at: Arc::new(std::sync::Mutex::new(None)),
             dispatches: ActivityTracker::default(),
         }
     }
@@ -76,7 +77,25 @@ impl RunnerRuntimeState {
         )
     }
 
+    pub(super) fn clear_stream_registered_at(&self) {
+        *self
+            .last_stream_registered_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(super) fn take_stream_registered_at(&self) -> Option<Instant> {
+        self.last_stream_registered_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     pub(super) fn set_inventory_contract(&self, status: &ShellProjectInventoryStatus) {
+        *self
+            .last_stream_registered_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let mut scan = self
             .initial_project_scan
             .lock()

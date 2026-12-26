@@ -161,6 +161,7 @@ pub(crate) struct RunnerRuntimeState {
     reload_threads: Arc<BackgroundThreads>,
     background_threads: Arc<BackgroundThreads>,
     initial_project_scan: Arc<std::sync::Mutex<InitialProjectScanState>>,
+    last_stream_registered_at: Arc<std::sync::Mutex<Option<Instant>>>,
     dispatches: ActivityTracker,
 }
 
@@ -218,8 +219,8 @@ mod supervisor;
 mod websocket;
 
 use backoff::{
-    format_delay, next_lease_conflict_delay, polling_idle_delay,
-    reset_backoff_after_stable_session, schedule_reconnect, PollingIdleBackoff, RetryBackoff,
+    format_delay, next_lease_conflict_delay, polling_idle_delay, reset_backoff_after_elapsed,
+    schedule_reconnect, PollingIdleBackoff, RetryBackoff,
 };
 use bootstrap::send_provider_metadata;
 pub(crate) use bootstrap::{auto_transport_plan, effective_transport, non_empty_token, run_runner};

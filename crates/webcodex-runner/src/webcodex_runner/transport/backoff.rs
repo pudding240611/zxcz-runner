@@ -103,12 +103,19 @@ pub(super) fn format_delay(delay: Duration) -> String {
 }
 
 /// Apply bounded non-negative jitter (`0..=+20%`) for reconnect and polling
-/// recovery sleeps. Spreads multi-container retries without ever sleeping less
-/// than the configured base backoff step.
+/// recovery sleeps. Uses exact nanosecond arithmetic added onto `delay` so the
+/// result always stays within `[delay, delay * 1.20]` (saturating at
+/// `Duration::MAX`) and never shrinks below `delay` for sub-millisecond, zero,
+/// or extreme durations.
 pub(super) fn apply_positive_jitter_percent(delay: Duration, offset_percent: u8) -> Duration {
-    let factor = u128::from(100_u16 + u16::from(offset_percent.min(20)));
-    let adjusted = delay.as_millis().saturating_mul(factor) / 100;
-    Duration::from_millis(adjusted.clamp(1, u64::MAX as u128) as u64)
+    let pct = u128::from(offset_percent.min(20));
+    if pct == 0 || delay.is_zero() {
+        return delay;
+    }
+    let extra_nanos = delay.as_nanos().saturating_mul(pct) / 100;
+    let extra_secs = (extra_nanos / 1_000_000_000).min(u64::MAX as u128) as u64;
+    let extra_subsec_nanos = (extra_nanos % 1_000_000_000) as u32;
+    delay.saturating_add(Duration::new(extra_secs, extra_subsec_nanos))
 }
 
 fn jittered_reconnect_delay(delay: Duration) -> Duration {
@@ -149,9 +156,14 @@ impl RepeatedErrorLogThrottle {
             return LogEmission::Emit { suppressed: 0 };
         }
         self.repeat_count = self.repeat_count.saturating_add(1);
-        let should_emit = self.repeat_count <= 2
-            || (self.repeat_count <= 16 && self.repeat_count.is_power_of_two())
-            || self.repeat_count.is_multiple_of(16);
+        let should_emit = if self.repeat_count <= 2 {
+            true
+        } else if self.repeat_count <= 16 {
+            self.repeat_count.is_power_of_two()
+        } else {
+            // Emit every 16th repeat even if `repeat_count` saturates at `u64::MAX`.
+            self.suppressed_since_last_emit >= 15
+        };
         if should_emit {
             let suppressed = self.suppressed_since_last_emit;
             self.suppressed_since_last_emit = 0;
@@ -209,13 +221,6 @@ pub(super) fn reset_backoff_after_elapsed(backoff: &mut RetryBackoff, elapsed: D
     } else {
         false
     }
-}
-
-pub(super) fn reset_backoff_after_stable_session(
-    backoff: &mut RetryBackoff,
-    started_at: Instant,
-) -> bool {
-    reset_backoff_after_elapsed(backoff, started_at.elapsed())
 }
 
 #[cfg(test)]
@@ -362,18 +367,29 @@ mod jitter_tests {
         );
         assert_eq!(
             apply_positive_jitter_percent(Duration::ZERO, 0),
-            Duration::from_millis(1)
+            Duration::ZERO
+        );
+        assert_eq!(
+            apply_positive_jitter_percent(Duration::ZERO, 20),
+            Duration::ZERO
+        );
+        // Sub-millisecond durations must never be truncated below their base.
+        let sub_ms = Duration::from_micros(1500);
+        assert_eq!(apply_positive_jitter_percent(sub_ms, 0), sub_ms);
+        assert_eq!(
+            apply_positive_jitter_percent(sub_ms, 20),
+            Duration::from_micros(1800)
         );
         assert_eq!(
             apply_positive_jitter_percent(Duration::from_millis(1), 0),
             Duration::from_millis(1)
         );
-        // Extreme u64-ms durations must saturate upward instead of shrinking below base.
+        // Extreme durations must saturate at Duration::MAX rather than shrinking below base.
         let near_max = Duration::from_millis(u64::MAX);
-        assert_eq!(apply_positive_jitter_percent(near_max, 20), near_max);
+        assert!(apply_positive_jitter_percent(near_max, 20) >= near_max);
         assert_eq!(
             apply_positive_jitter_percent(Duration::MAX, u8::MAX),
-            Duration::from_millis(u64::MAX)
+            Duration::MAX
         );
     }
 
@@ -395,11 +411,17 @@ mod jitter_tests {
         }
         assert_eq!(retriggered, vec![(1, 0), (2, 0), (4, 1), (8, 3)]);
 
-        // Saturating repeat_count near u64::MAX must never overflow.
-        throttle.repeat_count = u64::MAX - 1;
-        throttle.suppressed_since_last_emit = u64::MAX - 1;
-        let _ = throttle.record("poll:503 service unavailable");
-        let _ = throttle.record("poll:503 service unavailable");
+        // Saturating repeat_count at u64::MAX must never overflow or go permanently silent.
+        throttle.repeat_count = u64::MAX;
+        throttle.suppressed_since_last_emit = 14;
+        assert_eq!(
+            throttle.record("poll:503 service unavailable"),
+            LogEmission::Suppress
+        );
+        assert_eq!(
+            throttle.record("poll:503 service unavailable"),
+            LogEmission::Emit { suppressed: 15 }
+        );
         assert_eq!(throttle.repeat_count, u64::MAX);
     }
 

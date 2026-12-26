@@ -1778,4 +1778,167 @@ mod tests {
         );
         assert_eq!(SERVER_QUIC_MAX_IDLE_TIMEOUT, Duration::from_secs(55));
     }
+
+    #[tokio::test]
+    async fn quic_long_output_job_disconnect_and_same_instance_reconnect_preserves_stream() {
+        use crate::runner_protocol::ShellJobInventory;
+        use crate::test_support::{reconcile_job_update, reconcile_running_job_snapshot};
+
+        let (cert_der, key_der) = self_signed_cert();
+        let registry = Arc::new(RunnerRegistry::default());
+        let addr = start_quic_server(
+            registry.clone(),
+            test_config(Some(TEST_BOOTSTRAP_TOKEN)),
+            cert_der.clone(),
+            key_der,
+        )
+        .await;
+        let make_reg = |jobs| {
+            let mut caps = RunnerCapabilities::default();
+            caps.async_jobs = true;
+            caps.async_shell_jobs = true;
+            caps.job_state_reconciliation = true;
+            QuicRegisterFrame::new(
+                RunnerRegisterRequest {
+                    runner_protocol_generation: RUNNER_PROTOCOL_GENERATION_V2,
+                    display_name: Some("quic-reconcile".to_string()),
+                    owner: Some("tester".to_string()),
+                    job_inventory: Some(ShellJobInventory {
+                        active_complete: true,
+                        jobs,
+                    }),
+                    ..crate::test_support::runner_registration("quic-long-out", "inst-q-long", caps)
+                },
+                Some(TEST_BOOTSTRAP_TOKEN.to_string()),
+            )
+        };
+        let make_lines = |a: usize, b: usize| -> String {
+            (a..=b)
+                .map(|i| format!("quic-line-{i:04}-payload-0123456789abcdef\n"))
+                .collect()
+        };
+
+        let (ep1, conn1, mut send1, mut recv1) = connect_quic_client(&cert_der, addr).await;
+        write_quic_register_frame(&mut send1, &make_reg(vec![]))
+            .await
+            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), read_quic_frame(&mut recv1))
+                .await
+                .unwrap()
+                .unwrap(),
+            RunnerEnvelope::Registered { success: true, .. }
+        ));
+
+        let job = registry
+            .start_job(
+                JobStartRequest {
+                    timeout_secs: 30,
+                    ..JobStartRequest::shell("quic-long-out", "seq 1 180")
+                },
+                "tester".to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+        let RunnerEnvelope::Request { request } =
+            tokio::time::timeout(Duration::from_secs(5), read_quic_frame(&mut recv1))
+                .await
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("expected start_job request");
+        };
+
+        for (seq, range) in [(1, 1..=40), (2, 41..=80)] {
+            let chunk = make_lines(*range.start(), *range.end());
+            write_quic_frame(
+                &mut send1,
+                &reconcile_job_update(
+                    "quic-long-out",
+                    "inst-q-long",
+                    &job.job_id,
+                    &request.request_id,
+                    seq,
+                    "running",
+                    &chunk,
+                    false,
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        wait_for_quic_job_status(&registry, &job.job_id, "running").await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let (_, stdout, _, next_stdout, _) = registry
+                .job_log(&job.job_id, None, None, None)
+                .await
+                .unwrap();
+            if next_stdout == 81 {
+                assert_eq!(stdout.as_deref(), Some(make_lines(1, 80).as_str()));
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "pre-disconnect cursor stuck at {next_stdout}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let _ = send1.finish();
+        ep1.close(quinn::VarInt::from_u32(0), b"drop");
+        conn1.close(quinn::VarInt::from_u32(0), b"drop");
+        wait_for_quic_job_status(&registry, &job.job_id, "recovering").await;
+
+        let replayed_lines = make_lines(1, 140);
+        let snapshot =
+            reconcile_running_job_snapshot(&job, &request, 3, replayed_lines.clone(), 141);
+        let (ep2, conn2, mut send2, mut recv2) = connect_quic_client(&cert_der, addr).await;
+        write_quic_register_frame(&mut send2, &make_reg(vec![snapshot]))
+            .await
+            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), read_quic_frame(&mut recv2))
+                .await
+                .unwrap()
+                .unwrap(),
+            RunnerEnvelope::Registered { success: true, .. }
+        ));
+        wait_for_quic_job_status(&registry, &job.job_id, "running").await;
+        let (_, replayed_stdout, _, replayed_next, _) = registry
+            .job_log(&job.job_id, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(replayed_next, 141);
+        assert_eq!(replayed_stdout.as_deref(), Some(replayed_lines.as_str()));
+
+        write_quic_frame(
+            &mut send2,
+            &reconcile_job_update(
+                "quic-long-out",
+                "inst-q-long",
+                &job.job_id,
+                &request.request_id,
+                4,
+                "completed",
+                &make_lines(141, 180),
+                true,
+            ),
+        )
+        .await
+        .unwrap();
+        wait_for_quic_job_status(&registry, &job.job_id, "completed").await;
+
+        let (done, stdout, _, final_next, _) = registry
+            .job_log(&job.job_id, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!((done.exit_code, final_next), (Some(0), 181));
+        assert_eq!(stdout.as_deref(), Some(make_lines(1, 180).as_str()));
+
+        let _ = send2.finish();
+        ep2.close(quinn::VarInt::from_u32(0), b"");
+        conn2.close(quinn::VarInt::from_u32(0), b"done");
+    }
 }

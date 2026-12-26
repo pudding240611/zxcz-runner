@@ -312,3 +312,75 @@ pub(crate) fn seed_user_token_with_scopes(
     db.insert_api_key(&record, &hash).unwrap();
     plaintext
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconcile_job_update(
+    client_id: &str,
+    runner_instance_id: &str,
+    job_id: &str,
+    request_id: &str,
+    update_seq: u64,
+    status: &str,
+    stdout_chunk: &str,
+    finished: bool,
+) -> crate::runner_protocol::RunnerEnvelope {
+    crate::runner_protocol::RunnerEnvelope::JobUpdate {
+        payload: crate::runner_protocol::RunnerJobUpdateRequest {
+            client_id: client_id.to_string(),
+            runner_instance_id: runner_instance_id.to_string(),
+            update_seq: Some(update_seq),
+            job_id: job_id.to_string(),
+            request_id: Some(request_id.to_string()),
+            status: status.to_string(),
+            stdout_chunk: Some(stdout_chunk.to_string()),
+            stderr_chunk: None,
+            log_snapshot: None,
+            exit_code: finished.then_some(0),
+            duration_ms: finished.then_some(150),
+            error: None,
+            command_execution_state: None,
+            validation_progress: None,
+            test_count_evidence: None,
+            format_mutation: None,
+            build_artifacts: None,
+            activity: None,
+            finished,
+        },
+    }
+}
+
+pub(crate) fn reconcile_running_job_snapshot(
+    job: &crate::runner_protocol::ShellJobInfo,
+    request: &crate::runner_protocol::RunnerRequest,
+    update_seq: u64,
+    stdout_tail: String,
+    next_line: usize,
+) -> crate::runner_protocol::ShellJobSnapshot {
+    crate::runner_protocol::ShellJobSnapshot {
+        job_id: job.job_id.clone(),
+        request_id: request.request_id.clone(),
+        status: "running".to_string(),
+        update_seq,
+        created_at: job.created_at,
+        started_at: Some(job.created_at + 1),
+        ended_at: None,
+        exit_code: None,
+        duration_ms: None,
+        error: None,
+        command_execution_state: None,
+        context: request.job_context.clone().expect("job context"),
+        stdout: crate::runner_protocol::ShellJobStreamSnapshot {
+            tail: stdout_tail,
+            first_retained_line: 1,
+            next_line,
+            truncated: false,
+            total_bytes: None,
+        },
+        stderr: crate::runner_protocol::ShellJobStreamSnapshot::default(),
+        validation_progress: None,
+        test_count_evidence: None,
+        format_mutation: None,
+        build_artifacts: None,
+        activity: None,
+    }
+}

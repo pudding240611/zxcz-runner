@@ -1631,4 +1631,141 @@ mod tests {
             "replaced WebSocket A must close instead of receiving application traffic"
         );
     }
+
+    #[tokio::test]
+    async fn ws_long_output_job_disconnect_and_same_instance_reconnect_preserves_stream() {
+        use crate::runner_protocol::ShellJobInventory;
+        use crate::test_support::{reconcile_job_update, reconcile_running_job_snapshot};
+
+        let registry = Arc::new(RunnerRegistry::default());
+        let addr = start_server(registry.clone()).await;
+        let url = format!("ws://{}/api/agents/ws", addr);
+        let make_reg = |jobs| {
+            let mut caps = RunnerCapabilities::default();
+            caps.async_jobs = true;
+            caps.async_shell_jobs = true;
+            caps.job_state_reconciliation = true;
+            RunnerEnvelope::Register {
+                payload: RunnerRegisterRequest {
+                    display_name: Some("ws-reconcile".to_string()),
+                    owner: Some("tester".to_string()),
+                    job_inventory: Some(ShellJobInventory {
+                        active_complete: true,
+                        jobs,
+                    }),
+                    ..crate::test_support::runner_registration("ws-long-out", "inst-long", caps)
+                },
+            }
+        };
+        let make_lines = |a: usize, b: usize| -> String {
+            (a..=b)
+                .map(|i| format!("ws-line-{i:04}-payload-0123456789abcdef\n"))
+                .collect()
+        };
+        let send_env =
+            |env: RunnerEnvelope| TungsteniteMessage::Text(env.to_json().unwrap().into());
+
+        let (mut ws1, _) = connect_async(url.clone()).await.unwrap();
+        ws1.send(send_env(make_reg(vec![]))).await.unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), recv_envelope(&mut ws1))
+                .await
+                .unwrap(),
+            RunnerEnvelope::Registered { success: true, .. }
+        ));
+
+        let job = registry
+            .start_job(
+                JobStartRequest {
+                    timeout_secs: 30,
+                    ..JobStartRequest::shell("ws-long-out", "seq 1 180")
+                },
+                "tester".to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+        let RunnerEnvelope::Request { request } =
+            tokio::time::timeout(Duration::from_secs(2), recv_envelope(&mut ws1))
+                .await
+                .unwrap()
+        else {
+            panic!("expected start_job request");
+        };
+
+        for (seq, range) in [(1, 1..=40), (2, 41..=80)] {
+            let chunk = make_lines(*range.start(), *range.end());
+            ws1.send(send_env(reconcile_job_update(
+                "ws-long-out",
+                "inst-long",
+                &job.job_id,
+                &request.request_id,
+                seq,
+                "running",
+                &chunk,
+                false,
+            )))
+            .await
+            .unwrap();
+        }
+        wait_for_ws_job_status(&registry, &job.job_id, "running").await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let (_, stdout, _, next_stdout, _) = registry
+                .job_log(&job.job_id, None, None, None)
+                .await
+                .unwrap();
+            if next_stdout == 81 {
+                assert_eq!(stdout.as_deref(), Some(make_lines(1, 80).as_str()));
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "pre-disconnect cursor stuck at {next_stdout}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        drop(ws1);
+        wait_for_ws_job_status(&registry, &job.job_id, "recovering").await;
+
+        let replayed = make_lines(1, 140);
+        let snapshot = reconcile_running_job_snapshot(&job, &request, 3, replayed.clone(), 141);
+        let (mut ws2, _) = connect_async(url).await.unwrap();
+        ws2.send(send_env(make_reg(vec![snapshot]))).await.unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), recv_envelope(&mut ws2))
+                .await
+                .unwrap(),
+            RunnerEnvelope::Registered { success: true, .. }
+        ));
+        wait_for_ws_job_status(&registry, &job.job_id, "running").await;
+        let (_, replayed_stdout, _, replayed_next, _) = registry
+            .job_log(&job.job_id, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(replayed_next, 141);
+        assert_eq!(replayed_stdout.as_deref(), Some(replayed.as_str()));
+
+        ws2.send(send_env(reconcile_job_update(
+            "ws-long-out",
+            "inst-long",
+            &job.job_id,
+            &request.request_id,
+            4,
+            "completed",
+            &make_lines(141, 180),
+            true,
+        )))
+        .await
+        .unwrap();
+        wait_for_ws_job_status(&registry, &job.job_id, "completed").await;
+
+        let (done, stdout, _, final_next, _) = registry
+            .job_log(&job.job_id, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!((done.exit_code, final_next), (Some(0), 181));
+        assert_eq!(stdout.as_deref(), Some(make_lines(1, 180).as_str()));
+    }
 }

@@ -2251,6 +2251,14 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     )
     .await;
     let deferred_project = format!("agent:{deferred_cid}:multi");
+    // Mint continuation token for the SAME deferred project (bound to `sub_repo = "alpha"`)
+    // so only `sub_repo` differs in the replay below.
+    let deferred_alpha_token = crate::tool_runtime::git::log::encode_git_log_continuation(
+        &deferred_project,
+        Some("alpha"),
+        &alpha_head,
+        false,
+    );
     for (tool, args, expected_kind) in [
         (
             "read_git_log",
@@ -2260,7 +2268,7 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
                 "head_commit": alpha_head,
                 "limit": 1,
                 "skip": 1,
-                "continuation": log_next["arguments"]["continuation"],
+                "continuation": deferred_alpha_token,
             }),
             Some("continuation_mismatch"),
         ),
@@ -2274,6 +2282,16 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
                 "skip": 1,
             }),
             Some("continuation_mismatch"),
+        ),
+        (
+            "get_git_status",
+            json!({"project": deferred_project, "sub_repo": ".env.example"}),
+            None,
+        ),
+        (
+            "get_git_status",
+            json!({"project": deferred_project, "sub_repo": "../outside"}),
+            None,
         ),
         (
             "read_workspace_changes",

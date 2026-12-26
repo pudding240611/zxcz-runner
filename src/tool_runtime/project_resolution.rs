@@ -644,18 +644,19 @@ impl ToolRuntime {
         Ok((path.to_owned(), fingerprint.to_owned()))
     }
 
-    pub(crate) async fn resolve_project_input_for_auth(
+    pub(in crate::tool_runtime) async fn complete_deferred_project_root_for_auth(
         &self,
-        project: &str,
+        mut resolved: ResolvedProject,
+        reference_root: Option<String>,
         auth: Option<&AuthContext>,
     ) -> Result<ResolvedProject, ProjectResolverError> {
-        let (mut resolved, reference_root) = self.select_project_for_auth(project, auth).await?;
         if !resolved.root_probe_deferred {
             return Ok(resolved);
         }
+        let project_input = resolved.input.clone();
         let unavailable = || ProjectResolverError {
             kind: ProjectResolverErrorKind::IdentityUnavailable,
-            project: project.to_owned(),
+            project: project_input.clone(),
             candidates: Vec::new(),
         };
         if !resolved.runner_connected {
@@ -695,6 +696,16 @@ impl ToolRuntime {
         resolved.config.path = path;
         resolved.root_fingerprint = Some(fingerprint);
         Ok(resolved)
+    }
+
+    pub(crate) async fn resolve_project_input_for_auth(
+        &self,
+        project: &str,
+        auth: Option<&AuthContext>,
+    ) -> Result<ResolvedProject, ProjectResolverError> {
+        let (resolved, reference_root) = self.select_project_for_auth(project, auth).await?;
+        self.complete_deferred_project_root_for_auth(resolved, reference_root, auth)
+            .await
     }
 
     // The optional root belongs to the principal's durable Ref. It is a pin to

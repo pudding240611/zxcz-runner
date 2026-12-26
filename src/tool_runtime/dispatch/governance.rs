@@ -17,7 +17,10 @@ struct AuthorizedDispatch<'a, 'caller> {
 fn defers_root_probe_for_git_preflight(call: &ToolCall) -> bool {
     matches!(
         call,
-        ToolCall::GitLog {
+        ToolCall::GitStatus {
+            sub_repo: Some(_),
+            ..
+        } | ToolCall::GitLog {
             sub_repo: Some(_),
             ..
         } | ToolCall::GitLog {
@@ -41,7 +44,8 @@ fn preflight_git_sub_repo_or_log_continuation(
     resolved_project: Option<&ResolvedProject>,
 ) -> Option<ToolResult> {
     let sub_repo_raw = match call {
-        ToolCall::GitLog { sub_repo, .. }
+        ToolCall::GitStatus { sub_repo, .. }
+        | ToolCall::GitLog { sub_repo, .. }
         | ToolCall::ReadGitBlob { sub_repo, .. }
         | ToolCall::ReviewChanges { sub_repo, .. }
         | ToolCall::ShowChanges { sub_repo, .. } => sub_repo.as_deref(),
@@ -148,12 +152,17 @@ impl ToolRuntime {
             self.mcp_host_policy,
         );
         let defer_root_probe = defers_root_probe_for_git_preflight(&call);
+        let mut deferred_reference_root = None;
         let mut project_resolution = match call.project() {
-            Some(project) if defer_root_probe => Some(
-                self.select_project_for_auth(project, auth)
-                    .await
-                    .map(|(resolved, _)| resolved),
-            ),
+            Some(project) if defer_root_probe => {
+                match self.select_project_for_auth(project, auth).await {
+                    Ok((resolved, reference_root)) => {
+                        deferred_reference_root = reference_root;
+                        Some(Ok(resolved))
+                    }
+                    Err(error) => Some(Err(error)),
+                }
+            }
             Some(project) => Some(self.resolve_project_input_for_auth(project, auth).await),
             None => None,
         };
@@ -263,8 +272,14 @@ impl ToolRuntime {
                 return denied;
             }
             if selected.is_some_and(|resolved| resolved.root_probe_deferred) {
-                if let Some(project) = call.project() {
-                    let observed = self.resolve_project_input_for_auth(project, auth).await;
+                if let Some(Ok(selected_resolved)) = project_resolution.take() {
+                    let observed = self
+                        .complete_deferred_project_root_for_auth(
+                            selected_resolved,
+                            deferred_reference_root.take(),
+                            auth,
+                        )
+                        .await;
                     result_projection.bind_resolved_project(observed.as_ref().ok());
                     project_resolution = Some(observed);
                 }

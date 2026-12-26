@@ -2595,9 +2595,9 @@ impl ToolRuntime {
 
     pub(crate) async fn git_status(&self, project: String, sub_repo: Option<String>) -> ToolResult {
         let normalized_sub_repo = match sub_repo.as_deref() {
-            Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
+            Some(raw) => match validate_sub_repo_for_git_target(raw) {
                 Ok(norm) => Some(norm),
-                Err(err) => return ToolResult::err(err),
+                Err(err) => return err.into_tool_result(),
             },
             None => None,
         };

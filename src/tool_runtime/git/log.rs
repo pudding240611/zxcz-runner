@@ -15,7 +15,7 @@ const GIT_LOG_SNAPSHOT_MARKER: &str = "__WEBCODEX_GIT_LOG_HEAD__=";
 const GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT: i32 = 42;
 const GIT_LOG_CONTINUATION_PREFIX: &str = "wclg1.";
 
-fn encode_git_log_continuation(
+pub(crate) fn encode_git_log_continuation(
     resolved_project: &str,
     sub_repo: Option<&str>,
     head_commit: &str,

@@ -37,6 +37,12 @@ pub const MAX_SERIALIZED_OUTPUT_BYTES: usize =
     webcodex_core::runtime_contract::FILE_READ_MAX_SERIALIZED_OUTPUT_BYTES;
 
 const RAW_READ_BUFFER_BYTES: usize = 64 * 1024;
+const INITIAL_CONTENT_CAPACITY_BYTES: usize = 4 * 1024;
+
+#[inline]
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b == b'\n').count()
+}
 
 /// Effective request range after applying the shared `read_file` defaults and
 /// clamps. `start_line` defaults to 1 (min 1); `limit` defaults to 2000 and is
@@ -312,9 +318,9 @@ struct RangeScan {
 }
 
 impl RangeScan {
-    fn new(content_budget: usize, policy: BudgetPolicy) -> Self {
+    fn new(policy: BudgetPolicy) -> Self {
         Self {
-            content: Vec::with_capacity(content_budget),
+            content: Vec::new(),
             sha256: String::new(),
             total_lines: 0,
             wrote_any_line: false,
@@ -334,26 +340,69 @@ impl RangeScan {
         line >= start_line && line <= end_line
     }
 
+    fn handle_budget_overflow(&mut self) {
+        match self.policy {
+            BudgetPolicy::Strict => {
+                // Release retained memory immediately while trailing UTF-8 validation finishes.
+                self.content = Vec::new();
+                self.range_too_large = true;
+            }
+            BudgetPolicy::WholeLinePage => {
+                // Discard this incomplete line, including its separator.
+                self.content.truncate(self.line_start);
+                self.page_full = true;
+                self.range_too_large = self.returned_lines == 0;
+                if self.range_too_large {
+                    self.content = Vec::new();
+                }
+            }
+        }
+    }
+
+    fn reserve_bounded(&mut self, additional: usize, content_budget: usize) {
+        let required = self.content.len().saturating_add(additional);
+        if required <= self.content.capacity() {
+            return;
+        }
+        let target = if self.content.capacity() == 0 {
+            required
+                .max(INITIAL_CONTENT_CAPACITY_BYTES)
+                .min(content_budget)
+        } else {
+            self.content
+                .capacity()
+                .saturating_mul(2)
+                .max(required)
+                .min(content_budget)
+        };
+        let extra = target.saturating_sub(self.content.len());
+        if extra > 0 {
+            self.content.reserve_exact(extra);
+        }
+    }
+
     fn push_selected_byte(&mut self, byte: u8, content_budget: usize) {
         if self.range_too_large || self.page_full {
             return;
         }
         if self.content.len() >= content_budget {
-            match self.policy {
-                BudgetPolicy::Strict => {
-                    self.content.clear();
-                    self.range_too_large = true;
-                }
-                BudgetPolicy::WholeLinePage => {
-                    // Discard this incomplete line, including its separator.
-                    self.content.truncate(self.line_start);
-                    self.page_full = true;
-                    self.range_too_large = self.returned_lines == 0;
-                }
-            }
+            self.handle_budget_overflow();
             return;
         }
+        self.reserve_bounded(1, content_budget);
         self.content.push(byte);
+    }
+
+    fn push_selected_slice(&mut self, slice: &[u8], content_budget: usize) {
+        if self.range_too_large || self.page_full || slice.is_empty() {
+            return;
+        }
+        if self.content.len().saturating_add(slice.len()) > content_budget {
+            self.handle_budget_overflow();
+            return;
+        }
+        self.reserve_bounded(slice.len(), content_budget);
+        self.content.extend_from_slice(slice);
     }
 
     fn start_selected_line(&mut self, content_budget: usize) {
@@ -383,37 +432,75 @@ impl RangeScan {
 
     fn scan_chunk(
         &mut self,
-        bytes: &[u8],
+        mut bytes: &[u8],
         start_line: usize,
         end_line: usize,
         content_budget: usize,
     ) {
-        for &byte in bytes {
-            let selected = self.current_line_selected(start_line, end_line);
-            if byte == b'\n' {
-                if selected {
-                    self.start_selected_line(content_budget);
-                    self.pending_selected_cr = false;
-                    self.finish_selected_line();
+        while !bytes.is_empty() && !self.range_too_large {
+            let current_line = self.total_lines.saturating_add(1);
+            // Outside the selected window (past end_line or page already full):
+            // only newline counts and trailing-line presence remain needed.
+            if current_line > end_line || self.page_full {
+                self.total_lines = self.total_lines.saturating_add(count_newlines(bytes));
+                self.current_line_has_bytes = bytes.last() != Some(&b'\n');
+                return;
+            }
+
+            // Before start_line: skip whole chunks that do not reach start_line.
+            if current_line < start_line {
+                let lines_to_skip = start_line - current_line;
+                let chunk_newlines = count_newlines(bytes);
+                if chunk_newlines < lines_to_skip {
+                    self.total_lines = self.total_lines.saturating_add(chunk_newlines);
+                    self.current_line_has_bytes = bytes.last() != Some(&b'\n');
+                    return;
                 }
-                self.total_lines = self.total_lines.saturating_add(1);
+                let mut skipped = 0usize;
+                let mut offset = 0usize;
+                while skipped < lines_to_skip {
+                    let rel = bytes[offset..]
+                        .iter()
+                        .position(|&b| b == b'\n')
+                        .expect("chunk_newlines >= lines_to_skip guarantees newline");
+                    offset += rel + 1;
+                    skipped += 1;
+                }
+                self.total_lines = self.total_lines.saturating_add(lines_to_skip);
                 self.current_line_has_bytes = false;
-                self.selected_line_started = false;
-                self.pending_selected_cr = false;
+                bytes = &bytes[offset..];
                 continue;
             }
 
-            self.current_line_has_bytes = true;
-            if !selected {
+            // Selected window: bulk-copy contiguous runs without CR/LF.
+            let next_special = bytes
+                .iter()
+                .position(|&b| b == b'\n' || b == b'\r')
+                .unwrap_or(bytes.len());
+            if next_special > 0 {
+                let run = &bytes[..next_special];
+                self.current_line_has_bytes = true;
+                self.start_selected_line(content_budget);
+                self.flush_pending_cr(content_budget);
+                self.push_selected_slice(run, content_budget);
+                bytes = &bytes[next_special..];
                 continue;
             }
-            self.start_selected_line(content_budget);
-            if byte == b'\r' {
+
+            let byte = bytes[0];
+            bytes = &bytes[1..];
+            if byte == b'\n' {
+                self.start_selected_line(content_budget);
+                self.pending_selected_cr = false;
+                self.finish_selected_line();
+                self.total_lines = self.total_lines.saturating_add(1);
+                self.current_line_has_bytes = false;
+                self.selected_line_started = false;
+            } else {
+                self.current_line_has_bytes = true;
+                self.start_selected_line(content_budget);
                 self.flush_pending_cr(content_budget);
                 self.pending_selected_cr = true;
-            } else {
-                self.flush_pending_cr(content_budget);
-                self.push_selected_byte(byte, content_budget);
             }
         }
     }
@@ -436,11 +523,22 @@ impl RangeScan {
                 break;
             }
             let chunk = &raw[..bytes_read];
-            hasher.update(chunk);
+            // Validate UTF-8 first so binary/non-UTF-8 files fail immediately
+            // without wasting SHA-256 or line-scan work.
             utf8.validate_chunk(chunk)?;
-            self.scan_chunk(chunk, start_line, end_line, content_budget);
+            if !self.range_too_large {
+                self.scan_chunk(chunk, start_line, end_line, content_budget);
+                // Skip SHA-256 once RangeTooLarge is certain; only trailing
+                // UTF-8 validation can still supersede the error reason.
+                if !self.range_too_large {
+                    hasher.update(chunk);
+                }
+            }
         }
         utf8.finish()?;
+        if self.range_too_large {
+            return Err(ReadFileError::new(ReadFileReason::RangeTooLarge));
+        }
         if self.current_line_has_bytes {
             if self.current_line_selected(start_line, end_line) {
                 self.finish_selected_line();
@@ -449,9 +547,6 @@ impl RangeScan {
             self.total_lines = self.total_lines.saturating_add(1);
         }
         self.sha256 = format!("{:x}", hasher.finalize());
-        if self.range_too_large {
-            return Err(ReadFileError::new(ReadFileReason::RangeTooLarge));
-        }
         Ok(self)
     }
 }
@@ -535,8 +630,9 @@ fn read_with_policy(
     policy: BudgetPolicy,
 ) -> Result<FileReadRange, ReadFileError> {
     let budget = clamp_budget(content_budget);
-    let scan =
-        RangeScan::new(budget, policy).run(reader, range.start_line, range.end_line(), budget)?;
+    let mut scan =
+        RangeScan::new(policy).run(reader, range.start_line, range.end_line(), budget)?;
+    scan.content.shrink_to_fit();
     let content = String::from_utf8(scan.content)
         .map_err(|_| ReadFileError::new(ReadFileReason::InvalidUtf8))?;
     Ok(FileReadRange::new(
@@ -1059,5 +1155,135 @@ mod tests {
         assert!(!is_valid_sha256_hex(
             "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
         ));
+    }
+
+    #[test]
+    fn small_and_out_of_range_reads_do_not_retain_full_budget_capacity() {
+        let f = write_tmp(b"alpha\nbeta\ngamma\n");
+        let single_line = read_range(f.path(), EffectiveRange::new(Some(2), Some(1))).unwrap();
+        assert_eq!(single_line.content, "beta");
+        assert!(
+            single_line.content.capacity() < 1024,
+            "small read retained {} bytes of capacity",
+            single_line.content.capacity()
+        );
+
+        let past_eof = read_range(f.path(), EffectiveRange::new(Some(10), Some(5))).unwrap();
+        assert_eq!(past_eof.content, "");
+        assert_eq!(past_eof.content.capacity(), 0);
+    }
+
+    #[test]
+    fn binary_header_invalid_utf8_fails_on_first_chunk_without_reading_rest() {
+        struct BinaryPrefixReader {
+            remaining: usize,
+            reads: usize,
+            bytes_served: usize,
+        }
+
+        impl Read for BinaryPrefixReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 {
+                    return Ok(0);
+                }
+                self.reads += 1;
+                let count = self.remaining.min(buf.len());
+                buf[..count].fill(b'a');
+                if self.reads == 1 {
+                    // PNG/binary magic prefix with invalid UTF-8 bytes at offset 0.
+                    buf[0] = 0x89;
+                    buf[1] = 0x50;
+                    buf[2] = 0x4E;
+                    buf[3] = 0x47;
+                }
+                self.remaining -= count;
+                self.bytes_served += count;
+                Ok(count)
+            }
+        }
+
+        let mut reader = BinaryPrefixReader {
+            remaining: 16 * 1024 * 1024,
+            reads: 0,
+            bytes_served: 0,
+        };
+        let err = read_range_from(&mut reader, EffectiveRange::new(Some(1), Some(20))).unwrap_err();
+        assert_eq!(err.reason, ReadFileReason::InvalidUtf8);
+        assert_eq!(reader.reads, 1, "binary file must stop after first chunk");
+        assert!(reader.bytes_served <= RAW_READ_BUFFER_BYTES);
+    }
+
+    #[test]
+    fn whole_line_page_multibyte_utf8_every_byte_boundary_never_splits_codepoints() {
+        let body = "你好世界🦀\n第二行🚀\n第三行✨\n";
+        let line1_len = "你好世界🦀".len();
+        let line12_len = "你好世界🦀\n第二行🚀".len();
+        for budget in 0..=body.len() + 4 {
+            let res = read_page_from_with_budget(
+                body.as_bytes(),
+                EffectiveRange::new(Some(1), Some(3)),
+                budget,
+            );
+            if budget < line1_len {
+                assert_eq!(res.unwrap_err().reason, ReadFileReason::RangeTooLarge);
+            } else {
+                let page = res.unwrap();
+                assert!(page.content.len() <= budget);
+                if budget < line12_len {
+                    assert_eq!(page.content, "你好世界🦀");
+                    assert_eq!(page.returned_lines, 1);
+                    assert_eq!(page.next_start_line, Some(2));
+                } else if budget < body.len() - 1 {
+                    assert_eq!(page.content, "你好世界🦀\n第二行🚀");
+                    assert_eq!(page.returned_lines, 2);
+                    assert_eq!(page.next_start_line, Some(3));
+                } else {
+                    assert_eq!(page.content, "你好世界🦀\n第二行🚀\n第三行✨");
+                    assert_eq!(page.returned_lines, 3);
+                    assert!(!page.has_more);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slice_scanner_matches_across_arbitrary_chunk_sizes_and_crlf() {
+        let body = b"zero\r\n\r\nalpha\rbeta\n\xe4\xbd\xa0\xe5\xa5\xbd\r\r\n\nlast\r";
+        let expected_sha = full_sha(body);
+        for chunk_size in [1, 2, 3, 5, 7, 13, 64] {
+            for (start, limit, expected_text, expected_returned) in [
+                (1, 6, "zero\n\nalpha\rbeta\n你好\r\n\nlast", 6),
+                (3, 2, "alpha\rbeta\n你好\r", 2),
+                (5, 2, "\nlast", 2),
+                (6, 1, "last", 1),
+            ] {
+                let chunks = body.chunks(chunk_size).map(|c| c.to_vec());
+                let res = read_range_from(
+                    ChunkedReader::new(chunks),
+                    EffectiveRange::new(Some(start), Some(limit)),
+                )
+                .unwrap();
+                assert_eq!(
+                    res.content, expected_text,
+                    "chunk_size={chunk_size} start={start} limit={limit}"
+                );
+                assert_eq!(res.returned_lines, expected_returned);
+                assert_eq!(res.total_lines, 6);
+                assert_eq!(res.sha256, expected_sha);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_selected_line_with_trailing_invalid_utf8_still_fails_as_invalid_utf8() {
+        let mut chunks = vec![vec![b'x'; RAW_READ_BUFFER_BYTES]; 4];
+        chunks.push(vec![b'y', 0xFF, b'\n']);
+        let err = read_range_from_with_budget(
+            ChunkedReader::new(chunks),
+            EffectiveRange::new(Some(1), Some(1)),
+            64 * 1024,
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, ReadFileReason::InvalidUtf8);
     }
 }

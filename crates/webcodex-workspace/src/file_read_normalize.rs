@@ -8,6 +8,8 @@
 
 use crate::file_read_range::{FileReadRange, MAX_SERIALIZED_OUTPUT_BYTES};
 use serde_json::{json, Value};
+use std::fmt::Write as _;
+use std::io;
 
 /// Space reserved inside the final 256 KiB model-result budget for the outer
 /// `ToolResult` envelope and bounded model-facing Session metadata added after
@@ -57,15 +59,22 @@ fn numbered_text(content: &str, start_line: usize, returned_lines: usize) -> Str
     if returned_lines == 0 {
         return String::new();
     }
+    let end_line = start_line.saturating_add(returned_lines).saturating_sub(1);
+    let prefix_width = end_line.checked_ilog10().map_or(1, |d| d as usize + 1) + 3;
+    let mut out = String::with_capacity(
+        content
+            .len()
+            .saturating_add(returned_lines.saturating_mul(prefix_width)),
+    );
     // For returned_lines > 0 the content has exactly `returned_lines`
     // `\n`-joined segments (one segment even when the single line is blank).
-    content
-        .split('\n')
-        .take(returned_lines)
-        .enumerate()
-        .map(|(idx, line)| format!("{} | {}", start_line + idx, line))
-        .collect::<Vec<_>>()
-        .join("\n")
+    for (idx, line) in content.split('\n').take(returned_lines).enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let _ = write!(&mut out, "{} | {}", start_line + idx, line);
+    }
+    out
 }
 
 /// Hard limit on the serialized model output. Exposed for callers that want to
@@ -75,14 +84,46 @@ pub fn max_serialized_output_bytes() -> usize {
     MAX_SERIALIZED_OUTPUT_BYTES
 }
 
+struct BoundedCountingWriter {
+    len: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl io::Write for BoundedCountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.len.checked_add(buf.len()) {
+            Some(next) if next <= self.limit => {
+                self.len = next;
+                Ok(buf.len())
+            }
+            _ => {
+                self.exceeded = true;
+                Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "serialized output exceeded budget",
+                ))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Serialize the inner `output` object and report whether it leaves the fixed
 /// reserve required by the outer result envelope and bounded Session telemetry.
 /// This is enforced after JSON escaping and optional line numbering, not just
-/// against raw content length.
+/// against raw content length. Uses a zero-allocation counting writer that
+/// stops immediately once the budget is exceeded.
 pub fn serialized_fits(output: &Value) -> bool {
-    serde_json::to_vec(output)
-        .map(|bytes| bytes.len() <= MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES)
-        .unwrap_or(false)
+    let mut writer = BoundedCountingWriter {
+        len: 0,
+        limit: MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES,
+        exceeded: false,
+    };
+    serde_json::to_writer(&mut writer, output).is_ok() && !writer.exceeded
 }
 
 #[cfg(test)]
@@ -180,5 +221,44 @@ mod tests {
         assert_eq!(ReadFileReason::InvalidPath.as_str(), "invalid_path");
         assert_eq!(ReadFileReason::RangeTooLarge.as_str(), "range_too_large");
         assert_eq!(ReadFileReason::InvalidUtf8.as_str(), "invalid_utf8");
+    }
+
+    #[test]
+    fn serialized_fits_matches_exact_payload_budget_boundary() {
+        let base = json!({ "text": "" });
+        let base_len = serde_json::to_vec(&base).unwrap().len();
+        let exact_text = "a".repeat(MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES - base_len);
+        let exact = json!({ "text": exact_text });
+        assert_eq!(
+            serde_json::to_vec(&exact).unwrap().len(),
+            MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES
+        );
+        assert!(serialized_fits(&exact));
+
+        let over = json!({ "text": format!("{exact_text}b") });
+        assert_eq!(
+            serde_json::to_vec(&over).unwrap().len(),
+            MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES + 1
+        );
+        assert!(!serialized_fits(&over));
+
+        // Escaped control byte expands 1 -> 6 bytes and must fail closed too.
+        let escaped_over = json!({
+            "text": format!("{}\u{0001}", "a".repeat(MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES - base_len - 5))
+        });
+        assert_eq!(
+            serde_json::to_vec(&escaped_over).unwrap().len(),
+            MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES + 1
+        );
+        assert!(!serialized_fits(&escaped_over));
+    }
+
+    #[test]
+    fn numbered_text_preserves_multidigit_transitions_blank_lines_and_utf8() {
+        assert_eq!(numbered_text("", 7, 1), "7 | ");
+        assert_eq!(
+            numbered_text("九\n\n十一🦀", 9, 3),
+            "9 | 九\n10 | \n11 | 十一🦀"
+        );
     }
 }

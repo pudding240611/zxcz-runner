@@ -247,3 +247,79 @@ fn snapshot_budget_counts_retained_capacity_and_escaped_content() {
     assert!(state.bytes <= MAX_SNAPSHOT_BYTES);
     assert!(state.snapshots.len() < 8);
 }
+
+#[test]
+fn single_oversized_snapshot_is_rejected_without_evicting_session_entries() {
+    let cache = ReadCache::default();
+    let existing = key();
+    cache.remember(existing.snapshot.clone(), range("hot\nfile\n"));
+
+    let mut oversized_key = existing.snapshot.clone();
+    oversized_key.target.path = "huge.rs".into();
+    let mut oversized = range("small");
+    oversized.content.reserve(MAX_SINGLE_SNAPSHOT_BYTES + 1024);
+    cache.remember(oversized_key.clone(), oversized);
+
+    assert!(
+        cache.snapshot(&existing).is_some(),
+        "oversized entry must not evict existing session entries"
+    );
+    let mut probe_huge = existing.clone();
+    probe_huge.snapshot = oversized_key;
+    assert!(cache.snapshot(&probe_huge).is_none());
+}
+
+#[test]
+fn snapshot_hit_promotes_lru_and_superset_subsumes_smaller_ranges() {
+    let cache = ReadCache::default();
+    let hot = key();
+    cache.remember(hot.snapshot.clone(), range("one\ntwo\nthree\nfour\n"));
+    let mut cold = key();
+    cold.snapshot.target.path = "cold.rs".into();
+    cache.remember(cold.snapshot.clone(), range("cold\n"));
+
+    // Promote `hot` via a cache hit before filling remaining capacity.
+    assert_eq!(cache.snapshot(&hot).unwrap().content, "one\ntwo\nthree");
+    for index in 0..(MAX_SNAPSHOTS - 1) {
+        let mut filler = hot.snapshot.clone();
+        filler.target.path = format!("fill-{index}.rs");
+        cache.remember(filler, range("x"));
+    }
+    assert!(
+        cache.snapshot(&cold).is_none(),
+        "unaccessed cold entry should be evicted first"
+    );
+    assert!(
+        cache.snapshot(&hot).is_some(),
+        "recently hit hot entry should survive eviction"
+    );
+
+    // Subsumption: storing a narrower range when a superset exists keeps 1 entry;
+    // storing a wider range drops the subsumed narrower entry.
+    let sub_cache = ReadCache::default();
+    let body = "l1\nl2\nl3\nl4\nl5\n";
+    let narrow = webcodex_workspace::file_read_range::read_range_from(
+        body.as_bytes(),
+        EffectiveRange::new(Some(2), Some(2)),
+    )
+    .unwrap();
+    let wide = webcodex_workspace::file_read_range::read_range_from(
+        body.as_bytes(),
+        EffectiveRange::new(Some(1), Some(5)),
+    )
+    .unwrap();
+    sub_cache.remember(hot.snapshot.clone(), narrow.clone());
+    assert_eq!(sub_cache.state.lock().unwrap().snapshots.len(), 1);
+    sub_cache.remember(hot.snapshot.clone(), wide);
+    assert_eq!(
+        sub_cache.state.lock().unwrap().snapshots.len(),
+        1,
+        "wider range must subsume narrower cached range for the same SHA"
+    );
+    sub_cache.remember(hot.snapshot.clone(), narrow);
+    assert_eq!(
+        sub_cache.state.lock().unwrap().snapshots.len(),
+        1,
+        "narrower range already covered by cached superset must not duplicate"
+    );
+}

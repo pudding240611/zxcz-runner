@@ -26,16 +26,53 @@ pub const PROJECT_TEXT_SEARCH_EXCLUDE_GLOBS: &[&str] = &[
     "!**/secrets/**",
     "!tokens/**",
     "!**/tokens/**",
+    "!project-registry/**",
+    "!**/project-registry/**",
+    "!projects.d/**",
+    "!**/projects.d/**",
     "!.env",
     "!**/.env",
     "!.env.*",
     "!**/.env.*",
+    "!*.env",
+    "!**/*.env",
     "!runner.toml",
     "!**/runner.toml",
     "!agent.toml",
     "!**/agent.toml",
     "!webcodex.env",
     "!**/webcodex.env",
+    "!*.toml.bak",
+    "!**/*.toml.bak",
+    "!*.pem",
+    "!**/*.pem",
+    "!*.key",
+    "!**/*.key",
+];
+
+pub const PROJECT_TEXT_SEARCH_SECRET_IGLOBS: &[&str] = &[
+    "!secrets/**",
+    "!**/secrets/**",
+    "!tokens/**",
+    "!**/tokens/**",
+    "!project-registry/**",
+    "!**/project-registry/**",
+    "!projects.d/**",
+    "!**/projects.d/**",
+    "!.env",
+    "!**/.env",
+    "!.env.*",
+    "!**/.env.*",
+    "!*.env",
+    "!**/*.env",
+    "!runner.toml",
+    "!**/runner.toml",
+    "!agent.toml",
+    "!**/agent.toml",
+    "!webcodex.env",
+    "!**/webcodex.env",
+    "!*.toml.bak",
+    "!**/*.toml.bak",
     "!*.pem",
     "!**/*.pem",
     "!*.key",
@@ -85,6 +122,9 @@ pub fn project_text_search_rg_options(
     }
     for glob in PROJECT_TEXT_SEARCH_EXCLUDE_GLOBS {
         args.extend(["--glob".to_string(), render_glob(glob)]);
+    }
+    for glob in PROJECT_TEXT_SEARCH_SECRET_IGLOBS {
+        args.extend(["--iglob".to_string(), render_glob(glob)]);
     }
     Some(args)
 }

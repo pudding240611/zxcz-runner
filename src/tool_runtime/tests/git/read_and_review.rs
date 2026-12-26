@@ -1601,19 +1601,63 @@ async fn show_changes_status_failure_is_not_masked_by_successful_diff() {
     init_git_repo(tmp.path());
     commit_file(tmp.path(), "README.md", "hello\n", "initial");
     std::fs::write(tmp.path().join("README.md"), "hello\nchanged\n").unwrap();
-    let (config_exit, _, config_stderr, _) = run_command_sync(
-        "git config status.showUntrackedFiles invalid",
+
+    // Verify untrusted `.git/config` core.fsmonitor is never executed while
+    // injecting a failing `git status` via PATH so status failures still fail closed.
+    let marker = tmp.path().join("fsmonitor-ran.txt");
+    let _ = run_command_sync(
+        &format!(
+            "git config core.fsmonitor 'sh -c \"echo pwned > {}\"'",
+            marker.display()
+        ),
         tmp.path(),
         30,
     );
-    assert_eq!(
-        config_exit, 0,
-        "failed to set regression config: {config_stderr}"
-    );
+    let (_, real_git, _) = run_command_full_capture("command -v git", tmp.path(), 30);
+    let real_git = real_git.trim();
+    let wrapper_dir = crate::test_support::executable_tempdir();
+    let wrapper_path = wrapper_dir.path().join("git");
+    std::fs::write(
+        &wrapper_path,
+        format!(
+            "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = status ]; then\n    printf 'synthetic status failure\\n' >&2\n    exit 128\n  fi\ndone\nexec {} \"$@\"\n",
+            shell_single_quote(real_git)
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&wrapper_path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&wrapper_path, permissions).unwrap();
+    }
 
     let runtime = test_runtime();
     let project = register_runner_project_at_path(&runtime, "gsf", "demo", tmp.path()).await;
-    let result = run_show_changes_via_agent(&runtime, "gsf", project, None, false).await;
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        let project = project.clone();
+        async move {
+            runtime
+                .show_changes(project, None, None, Some(false), None, None, None)
+                .await
+        }
+    });
+    let req = wait_for_patch_agent_request(&runtime, "gsf").await;
+    let payload = req.script.as_ref().expect("internal script");
+    let full = format!(
+        "PATH={}:\"$PATH\"; export PATH;\n{}",
+        shell_single_quote(wrapper_dir.path().to_str().unwrap()),
+        payload.script
+    );
+    let (exit, stdout, stderr) = run_command_full_capture(&full, tmp.path(), 30);
+    complete_patch_agent_request(&runtime, "gsf", &req.request_id, exit, &stdout, &stderr).await;
+    let result = task.await.unwrap();
+    assert!(
+        !marker.exists(),
+        "read_workspace_changes must not execute untrusted core.fsmonitor from .git/config"
+    );
     assert!(
         !result.success,
         "status failure must fail read_workspace_changes"
@@ -1624,7 +1668,7 @@ async fn show_changes_status_failure_is_not_masked_by_successful_diff() {
     );
     assert_eq!(
         result.output["status_observation"]["reason_code"],
-        "git_status_config_error"
+        "git_status_command_failed"
     );
     assert_eq!(
         result.output["status_observation"]["repository_probe"],
@@ -1646,7 +1690,7 @@ async fn show_changes_status_failure_is_not_masked_by_successful_diff() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|warning| warning["reason_code"] == "git_status_config_error"));
+        .any(|warning| warning["reason_code"] == "git_status_command_failed"));
     assert_show_changes_envelope_matches_schema("status command failure", &result);
 }
 
@@ -2202,7 +2246,7 @@ async fn show_changes_runtime_rejects_stat_only_failure_for_both_diff_modes() {
     std::fs::write(
         &wrapper_path,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = diff ]; then\n  for argument in \"$@\"; do\n    case \"$argument\" in --stat) exit 77 ;; esac\n  done\nfi\nexec {} \"$@\"\n",
+            "#!/bin/sh\nsaw_diff=0\nfor argument in \"$@\"; do\n  if [ \"$argument\" = diff ]; then saw_diff=1; fi\n  if [ \"$saw_diff\" = 1 ] && [ \"$argument\" = --stat ]; then exit 77; fi\ndone\nexec {} \"$@\"\n",
             shell_single_quote(real_git)
         ),
     )
@@ -2583,9 +2627,27 @@ async fn show_changes_runtime_propagates_full_diff_failure_as_tool_failure() {
     init_git_repo(tmp.path());
     commit_file(tmp.path(), "README.md", "hello\n", "initial");
     std::fs::write(tmp.path().join("README.md"), "hello\nchanged\n").unwrap();
+    let (_, real_git, _) = run_command_full_capture("command -v git", tmp.path(), 30);
+    let real_git = real_git.trim();
+    let wrapper_dir = crate::test_support::executable_tempdir();
+    let wrapper_path = wrapper_dir.path().join("git");
+    std::fs::write(
+        &wrapper_path,
+        format!(
+            "#!/bin/sh\nsaw_diff=0\nfor argument in \"$@\"; do\n  if [ \"$argument\" = diff ]; then saw_diff=1; fi\n  case \"$saw_diff:$argument\" in 1:--unified=*) printf '%s\\n' 'synthetic diff failure' >&2; exit 7 ;; esac\ndone\nexec {} \"$@\"\n",
+            shell_single_quote(real_git)
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&wrapper_path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&wrapper_path, permissions).unwrap();
+    }
     let runtime = test_runtime();
     let project = register_runner_project_at_path(&runtime, "extd", "demo", tmp.path()).await;
-    let fault = full_diff_fault_prefix("printf '%s\\n' 'synthetic diff failure' >&2");
     let task = tokio::spawn({
         let runtime = runtime.clone();
         let project = project.clone();
@@ -2603,7 +2665,11 @@ async fn show_changes_runtime_propagates_full_diff_failure_as_tool_failure() {
         .script
         .as_ref()
         .expect("read_workspace_changes must carry a typed internal script");
-    let full = format!("{fault} {}", payload.script);
+    let full = format!(
+        "PATH={}:\"$PATH\"; export PATH;\n{}",
+        shell_single_quote(wrapper_dir.path().to_str().unwrap()),
+        payload.script
+    );
     let (exit, stdout, stderr) = run_command_full_capture(&full, tmp.path(), 30);
     complete_patch_agent_request(&runtime, "extd", &req.request_id, exit, &stdout, &stderr).await;
     let result = task.await.unwrap();

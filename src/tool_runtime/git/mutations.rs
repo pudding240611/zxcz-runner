@@ -14,7 +14,11 @@ impl ToolRuntime {
             Ok(paths) => paths,
             Err(e) => return ToolResult::err(e),
         };
-        let mut args = vec!["restore".to_string(), "--".to_string()];
+        let mut args = vec![
+            "--literal-pathspecs".to_string(),
+            "restore".to_string(),
+            "--".to_string(),
+        ];
         args.extend(paths.iter().cloned());
         let result = self
             .run_internal_process_sync(project, "git".to_string(), args, 30)
@@ -38,7 +42,12 @@ impl ToolRuntime {
             Ok(paths) => paths,
             Err(e) => return ToolResult::err(e),
         };
-        let mut args = vec!["clean".to_string(), "-f".to_string(), "--".to_string()];
+        let mut args = vec![
+            "--literal-pathspecs".to_string(),
+            "clean".to_string(),
+            "-f".to_string(),
+            "--".to_string(),
+        ];
         args.extend(paths.iter().cloned());
         let result = self
             .run_internal_process_sync(project, "git".to_string(), args, 30)

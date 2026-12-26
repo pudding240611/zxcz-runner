@@ -195,6 +195,31 @@ fn handle_delete_project_files_request(
                         "delete_project_files target is outside the project",
                     );
                 }
+                if let Some(candidate) = containment.as_ref() {
+                    if let Ok(rel) = candidate.strip_prefix(&canonical_root) {
+                        let canonical_rel = if metadata.file_type().is_symlink() {
+                            target
+                                .file_name()
+                                .map(|name| rel.join(name))
+                                .unwrap_or_else(|| rel.to_path_buf())
+                        } else {
+                            rel.to_path_buf()
+                        };
+                        let rel_str = canonical_rel
+                            .components()
+                            .filter_map(|c| c.as_os_str().to_str())
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        if !rel_str.is_empty()
+                            && webcodex_core::apply_edits_shared::is_sensitive_edit_path(&rel_str)
+                        {
+                            return delete_project_files_error(
+                                start,
+                                "delete_project_files request contains a refused path",
+                            );
+                        }
+                    }
+                }
                 match std::fs::remove_file(&target) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

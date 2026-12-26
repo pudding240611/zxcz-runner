@@ -280,7 +280,11 @@ async fn git_path_mutations_pass_shell_sensitive_paths_as_literal_argv() {
     assert_eq!(request.kind, "run_process");
     let process = request.process.as_ref().expect("typed git restore process");
     assert_eq!(process.executable, "git");
-    let mut expected = vec!["restore".to_string(), "--".to_string()];
+    let mut expected = vec![
+        "--literal-pathspecs".to_string(),
+        "restore".to_string(),
+        "--".to_string(),
+    ];
     expected.extend(restore_paths.iter().cloned());
     assert_eq!(process.args, expected);
     complete_agent_request_by_running_locally(&runtime, "literal-git-paths", request).await;
@@ -314,7 +318,12 @@ async fn git_path_mutations_pass_shell_sensitive_paths_as_literal_argv() {
     assert_eq!(request.kind, "run_process");
     let process = request.process.as_ref().expect("typed git clean process");
     assert_eq!(process.executable, "git");
-    let mut expected = vec!["clean".to_string(), "-f".to_string(), "--".to_string()];
+    let mut expected = vec![
+        "--literal-pathspecs".to_string(),
+        "clean".to_string(),
+        "-f".to_string(),
+        "--".to_string(),
+    ];
     expected.extend(discard_paths.iter().cloned());
     assert_eq!(process.args, expected);
     complete_agent_request_by_running_locally(&runtime, "literal-git-paths", request).await;

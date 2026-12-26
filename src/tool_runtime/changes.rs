@@ -42,7 +42,7 @@ if [ -s "$changes_git_filter_keys" ]; then
       *.required) value=false ;;
       *) exit 0 ;;
     esac
-    git config --file "$CHANGES_GIT_OVERLAY" "$key" "$value"
+    git config --file "$CHANGES_GIT_OVERLAY" -- "$key" "$value"
   ' sh <"$changes_git_filter_keys"
 fi
 changes_git() {

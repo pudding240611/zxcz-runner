@@ -169,7 +169,8 @@ mod tests {
 
     #[test]
     fn path_policy_handles_trailing_slashes_mixed_separators_traversal_and_special_chars() {
-        // Trailing slashes and mixed separators on protected directories/files stay blocked.
+        // Trailing slashes and mixed separators on protected directories/files stay blocked
+        // specifically by the sensitive-path policy (distinct from OS traversal semantics).
         for protected in [
             ".env/",
             ".ssh/",
@@ -179,31 +180,40 @@ mod tests {
             r"a/b\secrets/key.txt",
             r"sub\.env.local/",
             r"pkg/..\.aws\config",
+            r"src\..\secret",
             r"nested/dir\tokens\api/",
         ] {
             assert!(
                 project_overview_protected_path(protected),
                 "expected protected path: {protected}"
             );
+            let err = crate::project_overview::normalize_project_overview_path(protected)
+                .expect_err(&format!(
+                    "overview path must reject protected path: {protected}"
+                ));
             assert!(
-                crate::project_overview::normalize_project_overview_path(protected).is_err(),
-                "overview path must reject protected path: {protected}"
+                err.contains("sensitive-path policy") || err.contains("parent traversal"),
+                "unexpected error for protected path {protected}: {err}"
             );
         }
 
-        // Parent traversal (`..`) escapes are always rejected by overview path normalization.
-        for escape in [
-            "../outside",
-            "src/../../outside",
-            "a/..",
-            r"src\..\secret",
-            "/etc/passwd",
-        ] {
+        // POSIX parent traversal (`..`) escapes are rejected with the parent-traversal error.
+        for escape in ["../outside", "src/../../outside", "a/.."] {
+            let err = crate::project_overview::normalize_project_overview_path(escape)
+                .expect_err(&format!("overview path must reject escape: {escape}"));
             assert!(
-                crate::project_overview::normalize_project_overview_path(escape).is_err(),
-                "overview path must reject escape: {escape}"
+                err.contains("parent traversal"),
+                "expected parent traversal error for {escape}, got: {err}"
             );
         }
+
+        // Absolute paths and NUL bytes are rejected with explicit normalization errors.
+        let abs_err = crate::project_overview::normalize_project_overview_path("/etc/passwd")
+            .expect_err("absolute path must fail");
+        assert!(abs_err.contains("project-relative"), "got: {abs_err}");
+        let nul_err = crate::project_overview::normalize_project_overview_path("src/a\0b.rs")
+            .expect_err("NUL path must fail");
+        assert!(nul_err.contains("NUL"), "got: {nul_err}");
 
         // Deep legitimate subpaths containing spaces, Unicode, and punctuation remain allowed.
         for benign_deep in [

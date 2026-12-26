@@ -4249,8 +4249,10 @@ async fn read_git_blob_enforces_path_commit_symlink_binary_oversize_and_preslice
     assert_eq!(sliced.output["total_lines"], 4500);
     assert_eq!(sliced.output["truncated"], true);
     let sliced_text = sliced.output["text"].as_str().unwrap();
-    assert!(sliced_text.contains("line-0100:") && sliced_text.contains("line-0102:"));
-    assert!(!sliced_text.contains("line-0103:"));
+    let expected_ascii_slice: String = (100..=102)
+        .map(|i| format!("line-{i:04}: {}\n", "x".repeat(36)))
+        .collect();
+    assert_eq!(sliced_text, expected_ascii_slice);
 
     // 4b. Pre-sliced (>180 KiB) multi-line multi-byte UTF-8 blob slices exact line range.
     let utf8_sliced = collect_review_task(
@@ -4275,11 +4277,10 @@ async fn read_git_blob_enforces_path_commit_symlink_binary_oversize_and_preslice
     assert_eq!(utf8_sliced.output["total_lines"], 3200);
     assert_eq!(utf8_sliced.output["truncated"], true);
     let utf8_sliced_text = utf8_sliced.output["text"].as_str().unwrap();
-    assert!(
-        utf8_sliced_text.contains("第1200行：你好世界🚀")
-            && utf8_sliced_text.contains("第1202行：你好世界🚀")
-            && !utf8_sliced_text.contains("第1203行")
-    );
+    let expected_utf8_slice: String = (1200..=1202)
+        .map(|i| format!("第{i:04}行：你好世界🚀 {}\n", "字".repeat(12)))
+        .collect();
+    assert_eq!(utf8_sliced_text, expected_utf8_slice);
 
     // 4c. Inverted or zero line ranges fail closed before Runner dispatch.
     for bad_range in [

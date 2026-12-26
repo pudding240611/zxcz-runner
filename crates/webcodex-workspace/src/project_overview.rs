@@ -124,6 +124,16 @@ pub fn build_project_overview(
     if !canonical_scope.starts_with(&canonical_root) {
         return Err("path is outside project directory".to_string());
     }
+    if let Ok(rel) = canonical_scope.strip_prefix(&canonical_root) {
+        let rel_str = rel
+            .components()
+            .filter_map(|c| c.as_os_str().to_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        if !rel_str.is_empty() && crate::path_policy::project_overview_protected_path(&rel_str) {
+            return Err("path is protected".to_string());
+        }
+    }
     if !canonical_scope.is_dir() {
         return Err("path is not a directory".to_string());
     }
@@ -351,7 +361,18 @@ fn git_tracked_index_command(root: &std::path::Path) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut command);
     command
-        .args(["ls-files", "-z"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "ls-files",
+            "-z",
+        ])
         .current_dir(root)
         .stdin(std::process::Stdio::null());
     command

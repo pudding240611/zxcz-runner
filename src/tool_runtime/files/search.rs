@@ -548,12 +548,37 @@ pub(crate) fn search_project_text_command(options: &SearchOptions) -> String {
     )
 }
 
+fn search_target_symlink_guard_shell(path: &str) -> String {
+    let trimmed = path.trim_start_matches("./").trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        return String::new();
+    }
+    let marker = search_project_text_marker_command("rg", false);
+    let mut checks = String::new();
+    let mut prefix = String::new();
+    for segment in trimmed
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(segment);
+        let escaped = shell_escape_simple(&prefix);
+        checks.push_str(&format!(
+            "if [ -L {escaped} ]; then\n  {marker}\n  exit 1\nfi\n"
+        ));
+    }
+    checks
+}
+
 /// Like [`search_project_text_command`], but absolute `head` fallbacks are
 /// injectable so tests can simulate environments without a system head.
 pub(crate) fn search_project_text_command_with_head_fallbacks(
     options: &SearchOptions,
     absolute_head_candidates: &[&str],
 ) -> String {
+    let symlink_guard = search_target_symlink_guard_shell(&options.path);
     let head = search_output_line_budget(options);
     let head_setup = search_head_resolution_shell(absolute_head_candidates);
     let head_bytes = SEARCH_OUTPUT_BYTE_BUDGET;
@@ -573,7 +598,9 @@ pub(crate) fn search_project_text_command_with_head_fallbacks(
             head_bytes,
         )
     };
-    format!("{head_setup}if command -v rg >/dev/null 2>&1; then\n{rg}\nelse\n{fallback}\nfi")
+    format!(
+        "{symlink_guard}{head_setup}if command -v rg >/dev/null 2>&1; then\n{rg}\nelse\n{fallback}\nfi"
+    )
 }
 
 /// Search records and failure provenance remain typed through batching and

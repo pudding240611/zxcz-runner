@@ -2706,7 +2706,7 @@ impl ToolRuntime {
                 max_hunks,
                 max_hunk_lines,
                 session_event_limit,
-                false,
+                true,
                 None,
                 None,
             )
@@ -2912,11 +2912,11 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
   if [ -n "$changes_cur_br" ]; then
     changes_br_rem=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.remote" 2>/dev/null || true)
     changes_br_mrg=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.merge" 2>/dev/null || true)
-    if [ -n "$changes_br_rem" ]; then command git config --file "$changes_frozen_gd/config" "branch.$changes_cur_br.remote" "$changes_br_rem"; fi
-    if [ -n "$changes_br_mrg" ]; then command git config --file "$changes_frozen_gd/config" "branch.$changes_cur_br.merge" "$changes_br_mrg"; fi
+    if [ -n "$changes_br_rem" ]; then command git config --file "$changes_frozen_gd/config" -- "branch.$changes_cur_br.remote" "$changes_br_rem"; fi
+    if [ -n "$changes_br_mrg" ]; then command git config --file "$changes_frozen_gd/config" -- "branch.$changes_cur_br.merge" "$changes_br_mrg"; fi
     if [ -n "$changes_br_rem" ]; then
       changes_rem_fetch=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "remote.$changes_br_rem.fetch" 2>/dev/null || true)
-      if [ -n "$changes_rem_fetch" ]; then command git config --file "$changes_frozen_gd/config" "remote.$changes_br_rem.fetch" "$changes_rem_fetch"; fi
+      if [ -n "$changes_rem_fetch" ]; then command git config --file "$changes_frozen_gd/config" -- "remote.$changes_br_rem.fetch" "$changes_rem_fetch"; fi
     fi
   fi
   GIT_DIR="$changes_frozen_gd"; export GIT_DIR

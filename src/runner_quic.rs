@@ -246,24 +246,36 @@ async fn handle_quic_connection(
     // is needed; a mismatch fails the handshake (logged in the accept loop).
     let _ = alpn;
 
+    // Bound the entire unauthenticated registration handshake (stream open,
+    // first register frame read, and ack write) under one deadline so slow
+    // peers cannot hold tasks indefinitely.
+    let register_deadline = tokio::time::Instant::now() + REGISTER_TIMEOUT;
+
     // The Runner opens one bidirectional stream for all frames. Multiplexing
     // is intentionally left to a later phase.
-    let (mut send, mut recv) = match conn.accept_bi().await {
-        Ok(pair) => pair,
-        Err(e) => {
-            tracing::debug!(
-                error = ?e,
-                "QUIC Runner accept_bi failed before register frame"
-            );
-            return;
-        }
-    };
+    let (mut send, mut recv) =
+        match tokio::time::timeout_at(register_deadline, conn.accept_bi()).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                tracing::debug!(
+                    error = ?e,
+                    "QUIC Runner accept_bi failed before register frame"
+                );
+                return;
+            }
+            Err(_) => {
+                tracing::debug!("QUIC Runner timed out opening bidirectional stream");
+                conn.close(quinn::VarInt::from_u32(0), b"register timed out");
+                return;
+            }
+        };
 
     // 1. QUIC owns its credential-bearing first-register wire. The codec keeps
     //    the current QUIC-v1 JSON shape for rolling compatibility, but the
     //    shared RunnerEnvelope lifecycle never sees the credential.
     let register_frame =
-        match tokio::time::timeout(REGISTER_TIMEOUT, read_quic_register_frame(&mut recv)).await {
+        match tokio::time::timeout_at(register_deadline, read_quic_register_frame(&mut recv)).await
+        {
             Ok(Ok(frame)) => frame,
             Ok(Err(e)) => {
                 tracing::debug!(
@@ -374,16 +386,38 @@ async fn handle_quic_connection(
         client: Some(view),
         error: None,
     };
-    if let Err(e) = write_quic_frame(&mut send, &ack).await {
-        tracing::debug!(
-            client_id = %client_id,
-            error = %e,
-            "QUIC Runner registered ack send failed"
-        );
-        registry
-            .reconcile_disconnect_for_connection(&client_id, &runner_instance_id, &connection_id)
-            .await;
-        return;
+    match tokio::time::timeout_at(register_deadline, write_quic_frame(&mut send, &ack)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            tracing::debug!(
+                client_id = %client_id,
+                error = %e,
+                "QUIC Runner registered ack send failed"
+            );
+            registry
+                .reconcile_disconnect_for_connection(
+                    &client_id,
+                    &runner_instance_id,
+                    &connection_id,
+                )
+                .await;
+            return;
+        }
+        Err(_) => {
+            tracing::debug!(
+                client_id = %client_id,
+                "QUIC Runner registered ack send timed out"
+            );
+            registry
+                .reconcile_disconnect_for_connection(
+                    &client_id,
+                    &runner_instance_id,
+                    &connection_id,
+                )
+                .await;
+            conn.close(quinn::VarInt::from_u32(0), b"register ack timed out");
+            return;
+        }
     }
 
     // 6. After the registration handshake, all writes go through one writer

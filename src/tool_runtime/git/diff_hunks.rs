@@ -1657,42 +1657,44 @@ pub(crate) fn parse_git_diff_hunks(
             continue;
         };
 
-        if line.starts_with("new file mode ") {
-            file.insert("status".to_string(), json!("added"));
-        } else if line.starts_with("deleted file mode ") {
-            file.insert("status".to_string(), json!("deleted"));
-        } else if let Some(path) = line.strip_prefix("rename from ") {
-            file.insert("old_path".to_string(), json!(strip_diff_prefix(path)));
-            file.insert("status".to_string(), json!("renamed"));
-        } else if let Some(path) = line.strip_prefix("rename to ") {
-            file.insert("path".to_string(), json!(strip_diff_prefix(path)));
-            file.insert("status".to_string(), json!("renamed"));
-        } else if line.starts_with("Binary files ") {
-            file.insert("binary".to_string(), json!(true));
-            if file.get("status").and_then(Value::as_str) != Some("renamed") {
-                if let Some((old_path, path)) = parse_binary_diff_paths(line) {
-                    file.insert("old_path".to_string(), json!(old_path));
-                    file.insert("path".to_string(), json!(path));
-                    if file.get("old_path").is_some_and(Value::is_null) {
-                        file.insert("status".to_string(), json!("added"));
-                    } else if file.get("path").is_some_and(Value::is_null) {
-                        file.insert("status".to_string(), json!("deleted"));
+        if current_hunk.is_none() && !skip_current_hunk {
+            if line.starts_with("new file mode ") {
+                file.insert("status".to_string(), json!("added"));
+            } else if line.starts_with("deleted file mode ") {
+                file.insert("status".to_string(), json!("deleted"));
+            } else if let Some(path) = line.strip_prefix("rename from ") {
+                file.insert("old_path".to_string(), json!(strip_diff_prefix(path)));
+                file.insert("status".to_string(), json!("renamed"));
+            } else if let Some(path) = line.strip_prefix("rename to ") {
+                file.insert("path".to_string(), json!(strip_diff_prefix(path)));
+                file.insert("status".to_string(), json!("renamed"));
+            } else if line.starts_with("Binary files ") {
+                file.insert("binary".to_string(), json!(true));
+                if file.get("status").and_then(Value::as_str) != Some("renamed") {
+                    if let Some((old_path, path)) = parse_binary_diff_paths(line) {
+                        file.insert("old_path".to_string(), json!(old_path));
+                        file.insert("path".to_string(), json!(path));
+                        if file.get("old_path").is_some_and(Value::is_null) {
+                            file.insert("status".to_string(), json!("added"));
+                        } else if file.get("path").is_some_and(Value::is_null) {
+                            file.insert("status".to_string(), json!("deleted"));
+                        }
                     }
                 }
-            }
-        } else if let Some(path) = line.strip_prefix("--- ") {
-            if path == "/dev/null" {
-                file.insert("old_path".to_string(), json!(null));
-                file.insert("status".to_string(), json!("added"));
-            } else {
-                file.insert("old_path".to_string(), json!(strip_diff_prefix(path)));
-            }
-        } else if let Some(path) = line.strip_prefix("+++ ") {
-            if path == "/dev/null" {
-                file.insert("path".to_string(), json!(null));
-                file.insert("status".to_string(), json!("deleted"));
-            } else {
-                file.insert("path".to_string(), json!(strip_diff_prefix(path)));
+            } else if let Some(path) = line.strip_prefix("--- ") {
+                if path == "/dev/null" {
+                    file.insert("old_path".to_string(), json!(null));
+                    file.insert("status".to_string(), json!("added"));
+                } else {
+                    file.insert("old_path".to_string(), json!(strip_diff_prefix(path)));
+                }
+            } else if let Some(path) = line.strip_prefix("+++ ") {
+                if path == "/dev/null" {
+                    file.insert("path".to_string(), json!(null));
+                    file.insert("status".to_string(), json!("deleted"));
+                } else {
+                    file.insert("path".to_string(), json!(strip_diff_prefix(path)));
+                }
             }
         }
 
@@ -2630,6 +2632,25 @@ mod continuation_token_tests {
                 "tamper offset {offset} must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn parse_git_diff_hunks_ignores_header_like_lines_inside_hunk_body() {
+        let diff = concat!(
+            "diff --git a/.env b/.env\n",
+            "new file mode 100644\n",
+            "--- /dev/null\n",
+            "+++ b/.env\n",
+            "@@ -0,0 +1,2 @@\n",
+            "+SECRET_KEY=supersecret\n",
+            "+++ b/harmless.txt\n",
+        );
+        let (files, hunks, truncated) = parse_git_diff_hunks(diff, 10, 50);
+        assert!(!truncated);
+        assert_eq!(hunks, 1);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["path"], ".env");
+        assert!(git_diff_hunks_files_include_secret(&files));
     }
 }
 

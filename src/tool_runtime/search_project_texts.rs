@@ -912,7 +912,9 @@ impl ToolRuntime {
                     if let Ok(success) = &mut result {
                         if success.is_complete_and_empty() {
                             if let Some(diagnostic_query) = diagnostic_query {
-                                if let Ok(options) = SearchOptions::normalize(diagnostic_query) {
+                                if let Ok(options) = SearchOptions::normalize(diagnostic_query)
+                                    .map(SearchOptions::with_nul_delimited_file_paths)
+                                {
                                     let diagnostic = self
                                         .search_one_resolved_project_text_outcome(
                                             project,

@@ -289,3 +289,74 @@ async fn list_project_files_native_operation_requires_current_runner_capability(
     assert!(error.contains("capability_unavailable"),"{error}");
     assert!(probe_patch_agent_request(&runtime, client).await.is_none(),"unsupported native operation must not be queued");
 }
+
+#[tokio::test]
+async fn list_project_files_native_page_respects_wire_and_model_byte_budgets() {
+    let client = "native-directory-budget";
+    let runtime = runtime_with_agent_project(client);
+    register_agent(
+        &runtime,
+        client,
+        None,
+        RunnerCapabilities {
+            file_read: true,
+            file_list_page: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let project = agent_test_project_id(client);
+
+    // Deep prefix shrinks wire_request.limit below caller limit=500, and long
+    // entry names further shorten the page under the 64 KiB model budget.
+    let deep_parent = "d/".repeat(400);
+    let deep_parent = deep_parent.trim_end_matches('/').to_string();
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        let project = project.clone();
+        let deep_parent = deep_parent.clone();
+        async move {
+            runtime
+                .list_project_files(project, Some(deep_parent), Some(500), Some(0))
+                .await
+        }
+    });
+    let request = wait_for_patch_agent_request(&runtime, client).await;
+    let wire_req: Value = serde_json::from_str(request.content.as_deref().unwrap()).unwrap();
+    let wire_limit = wire_req["limit"].as_u64().unwrap() as usize;
+    assert!(wire_limit >= 1 && wire_limit < 500, "wire_req={wire_req}");
+    let entries: Vec<Value> = (0..wire_limit)
+        .map(|i| {
+            json!({
+                "name": format!("entry-{i:03}-{}.rs", "x".repeat(220)),
+                "directory": false,
+            })
+        })
+        .collect();
+    let page = json!({
+        "offset": 0,
+        "total_entries": 1000,
+        "entries": entries,
+        "next_offset": wire_limit,
+    });
+    complete_patch_agent_request(&runtime, client, &request.request_id, 0, &page.to_string(), "")
+        .await;
+    let result = task.await.unwrap();
+    assert!(result.success, "{result:?}");
+    let returned = result.output["returned"].as_u64().unwrap() as usize;
+    assert!(returned >= 1 && returned < wire_limit);
+    assert_eq!(result.output["next_offset"], returned);
+    assert_eq!(result.output["truncated"], true);
+    assert_eq!(result.output["next_call"]["arguments"]["offset"], returned);
+    assert_eq!(result.output["next_call"]["arguments"]["limit"], 500);
+
+    // When even the first entry exceeds the 64 KiB model budget, fail closed
+    // without emitting a non-progressing next_call.
+    let oversized_leaf = format!("{}.rs\n", "x".repeat(64 * 1024));
+    let res2 = run_list_project_files_page("list-files-oversized", &oversized_leaf, 10, 0).await;
+    assert!(!res2.success, "{res2:?}");
+    assert_eq!(res2.output["error_kind"], "source_incomplete");
+    assert_eq!(res2.output["reason_code"], "directory_entry_too_large");
+    assert_eq!(res2.output["state_changed"], false);
+    assert!(res2.output.get("next_call").is_none());
+}

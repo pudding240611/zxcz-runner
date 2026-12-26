@@ -601,14 +601,43 @@ fn search_project_text_grep_fallback_excludes_generated_and_private_trees() {
     std::fs::write(stale.join("old.txt"), "needle stale\n").unwrap();
 
     let ignored_text = "needle excluded tree\n".repeat(128);
-    for dir in ["node_modules", ".venv", "dist", "target", "project-registry", "projects.d"] {
+    for dir in [
+        "node_modules",
+        ".venv",
+        "dist",
+        "target",
+        "project-registry",
+        "projects.d",
+        ".ssh",
+        ".aws",
+        "SECRETS",
+        "bundle.p12",
+        ".netrc",
+    ] {
         let nested = root.join("packages/web").join(dir);
         std::fs::create_dir_all(&nested).unwrap();
         for file in 0..16 {
             std::fs::write(nested.join(format!("ignored-{file:02}.txt")), &ignored_text).unwrap();
         }
     }
-    for file in ["deploy.env", "worker.toml.bak"] {
+    for file in [
+        "deploy.env",
+        "worker.toml.bak",
+        ".ssh",
+        ".aws",
+        ".netrc",
+        "_netrc",
+        ".npmrc",
+        ".pypirc",
+        ".pgpass",
+        ".git-credentials",
+        "id_rsa",
+        "id_ed25519",
+        "cert.p12",
+        "cert.pfx",
+        "RUNNER.TOML.SWP",
+        ".ENV",
+    ] {
         std::fs::write(root.join("packages").join(file), &ignored_text).unwrap();
     }
     // An unquoted grep exclusion option would expand to this filename.
@@ -2482,6 +2511,16 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
         assert_eq!(diagnostic_payload["limit"], 1);
         assert_eq!(diagnostic_payload["result_mode"], "files_with_matches");
         assert_eq!(diagnostic_payload["pattern"], scoped_payload["pattern"]);
+        assert!(
+            diagnostic.command.contains("--files-with-matches --null"),
+            "{}",
+            diagnostic.command
+        );
+        assert!(
+            !diagnostic.command.contains("grep -rlI"),
+            "diagnostic probe must skip non-NUL grep fallback: {}",
+            diagnostic.command
+        );
         assert_eq!(
             diagnostic.command.contains("--fixed-strings"),
             pattern_mode == SearchPatternMode::Literal
@@ -2493,7 +2532,7 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
             0,
             concat!(
                 "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
-                "123\n"
+                "123\0"
             ),
             "",
         )
@@ -2515,6 +2554,46 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
                 .await
                 .is_none()
         );
+    }
+}
+
+#[tokio::test]
+async fn search_project_text_diagnostic_probe_rejects_newline_path_and_non_nul_backend() {
+    for (case_name, diagnostic_stdout) in [
+        ("embedded_newline_in_sensitive_dir", "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n.ssh/a\nsrc/innocent.txt\0"),
+        ("non_nul_newline_delimited_backend", "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n.ssh/a\nsrc/innocent.txt\n"),
+        ("grep_fallback_unavailable", "{\"webcodex_search\":{\"backend\":\"grep\",\"feature_unavailable\":true}}\n"),
+    ] {
+        let client_id = format!("search-diag-safe-{case_name}");
+        let runtime = runtime_with_agent_project(&client_id);
+        register_agent(&runtime, &client_id, Some("inst"), RunnerCapabilities::default()).await;
+        let project = agent_test_project_id(&client_id);
+        let task = tokio::spawn({
+            let runtime = runtime.clone();
+            async move {
+                runtime
+                    .dispatch_with_auth(
+                        search_call(
+                            project,
+                            SearchProjectTextsQuery {
+                                pattern: "SECRET_TOKEN".to_string(),
+                                include_globs: Some(vec!["docs/**/*.md".to_string()]),
+                                ..raw_search_request()
+                            },
+                        ),
+                        Some(&auth_context(None, true)),
+                    )
+                    .await
+            }
+        });
+        let scoped = wait_for_patch_agent_request(&runtime, &client_id).await;
+        complete_patch_agent_request(&runtime, &client_id, &scoped.request_id, 1, "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n", "").await;
+        let diagnostic = wait_for_patch_agent_request(&runtime, &client_id).await;
+        complete_patch_agent_request(&runtime, &client_id, &diagnostic.request_id, 0, diagnostic_stdout, "").await;
+        let result = extract_single_search_batch_result(task.await.unwrap());
+        assert!(result.success, "{case_name}: {:?}", result.error);
+        assert_eq!(result.output["matches"], json!([]));
+        assert!(result.output.get("zero_match_hint").is_none(), "{case_name}: {:?}", result.output);
     }
 }
 

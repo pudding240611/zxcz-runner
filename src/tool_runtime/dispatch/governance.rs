@@ -46,6 +46,9 @@ impl ToolRuntime {
             .as_ref()
             .map(|resolved| resolved.resolved_id.clone());
         correlation.resolved_project = activity_project.clone();
+        if let Some(resolved) = resolved_project {
+            correlation.metric_client_id = Some(resolved.config.client_id.clone());
+        }
         let session_id = call.session_id().map(str::to_string);
 
         // Recovery is admitted only after the existing helper proves an exact

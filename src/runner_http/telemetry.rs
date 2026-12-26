@@ -18,6 +18,12 @@ macro_rules! runtime_metric_info {
     };
 }
 
+macro_rules! runtime_metric_debug {
+    ($($fields:tt)*) => {
+        observe_runtime_metric_fail_open(|| tracing::debug!($($fields)*))
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunnerStreamMetricOutcome {
     Success,
@@ -86,15 +92,27 @@ pub(crate) fn observe_server_stream_outgoing_channel(
     let transport = transport.as_str();
     let envelope_kind = bounded_stream_envelope_kind(envelope_kind);
     let successful_wait = successful_stream_duration(outcome, wait);
+    let routine_success = outcome == RunnerStreamMetricOutcome::Success && !backpressured;
     let outcome = outcome.as_str();
-    runtime_metric_info!(
-        metric = "server_stream_outgoing_channel_events_total",
-        value = 1_u64,
-        transport,
-        envelope_kind,
-        outcome,
-        "runtime_metric"
-    );
+    if routine_success {
+        runtime_metric_debug!(
+            metric = "server_stream_outgoing_channel_events_total",
+            value = 1_u64,
+            transport,
+            envelope_kind,
+            outcome,
+            "runtime_metric"
+        );
+    } else {
+        runtime_metric_info!(
+            metric = "server_stream_outgoing_channel_events_total",
+            value = 1_u64,
+            transport,
+            envelope_kind,
+            outcome,
+            "runtime_metric"
+        );
+    }
     if backpressured {
         runtime_metric_info!(
             metric = "server_stream_outgoing_backpressure_total",
@@ -105,13 +123,23 @@ pub(crate) fn observe_server_stream_outgoing_channel(
         );
     }
     if let Some(wait) = successful_wait {
-        runtime_metric_info!(
-            metric = "server_stream_outgoing_channel_wait_seconds",
-            value = wait.as_secs_f64(),
-            transport,
-            envelope_kind,
-            "runtime_metric"
-        );
+        if backpressured {
+            runtime_metric_info!(
+                metric = "server_stream_outgoing_channel_wait_seconds",
+                value = wait.as_secs_f64(),
+                transport,
+                envelope_kind,
+                "runtime_metric"
+            );
+        } else {
+            runtime_metric_debug!(
+                metric = "server_stream_outgoing_channel_wait_seconds",
+                value = wait.as_secs_f64(),
+                transport,
+                envelope_kind,
+                "runtime_metric"
+            );
+        }
     }
 }
 
@@ -124,17 +152,29 @@ pub(crate) fn observe_server_stream_writer_send(
     let transport = transport.as_str();
     let envelope_kind = bounded_stream_envelope_kind(envelope_kind);
     let successful_duration = successful_stream_duration(outcome, duration);
+    let routine_success = outcome == RunnerStreamMetricOutcome::Success;
     let outcome = outcome.as_str();
-    runtime_metric_info!(
-        metric = "server_stream_outgoing_envelopes_total",
-        value = 1_u64,
-        transport,
-        envelope_kind,
-        outcome,
-        "runtime_metric"
-    );
-    if let Some(duration) = successful_duration {
+    if routine_success {
+        runtime_metric_debug!(
+            metric = "server_stream_outgoing_envelopes_total",
+            value = 1_u64,
+            transport,
+            envelope_kind,
+            outcome,
+            "runtime_metric"
+        );
+    } else {
         runtime_metric_info!(
+            metric = "server_stream_outgoing_envelopes_total",
+            value = 1_u64,
+            transport,
+            envelope_kind,
+            outcome,
+            "runtime_metric"
+        );
+    }
+    if let Some(duration) = successful_duration {
+        runtime_metric_debug!(
             metric = "server_stream_writer_send_seconds",
             value = duration.as_secs_f64(),
             transport,
@@ -149,7 +189,7 @@ pub(crate) fn observe_server_stream_incoming_envelope(
     envelope_kind: &'static str,
 ) {
     let envelope_kind = bounded_stream_envelope_kind(envelope_kind);
-    runtime_metric_info!(
+    runtime_metric_debug!(
         metric = "server_stream_incoming_envelopes_total",
         value = 1_u64,
         transport = transport.as_str(),
@@ -165,14 +205,25 @@ pub(crate) fn observe_server_stream_ingress_processing(
     outcome: RunnerStreamMetricOutcome,
 ) {
     let envelope_kind = bounded_stream_envelope_kind(envelope_kind);
-    runtime_metric_info!(
-        metric = "server_stream_ingress_processing_seconds",
-        value = duration.as_secs_f64(),
-        transport = transport.as_str(),
-        envelope_kind,
-        outcome = outcome.as_str(),
-        "runtime_metric"
-    );
+    if outcome == RunnerStreamMetricOutcome::Success {
+        runtime_metric_debug!(
+            metric = "server_stream_ingress_processing_seconds",
+            value = duration.as_secs_f64(),
+            transport = transport.as_str(),
+            envelope_kind,
+            outcome = outcome.as_str(),
+            "runtime_metric"
+        );
+    } else {
+        runtime_metric_info!(
+            metric = "server_stream_ingress_processing_seconds",
+            value = duration.as_secs_f64(),
+            transport = transport.as_str(),
+            envelope_kind,
+            outcome = outcome.as_str(),
+            "runtime_metric"
+        );
+    }
 }
 
 pub(crate) fn observe_server_stream_disconnect(transport: RunnerTransport) {
@@ -403,6 +454,115 @@ mod tests {
         assert_eq!(payload["resource_name"], "w10");
         assert_eq!(payload["target_present"], true);
         assert_eq!(payload["default_cwd_present"], true);
+    }
+
+    #[derive(Clone, Default)]
+    struct SharedLogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    struct LockedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LockedLogWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogBuffer {
+        type Writer = LockedLogWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            LockedLogWriter(self.0.clone())
+        }
+    }
+
+    fn capture_logs(filter: &str, f: impl FnOnce()) -> String {
+        let buf = SharedLogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buf.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn default_info_filter_silences_routine_ping_envelopes_while_preserving_disconnects_and_errors()
+    {
+        let emit_sample = || {
+            observe_server_stream_incoming_envelope(RunnerTransport::WebSocket, "ping");
+            observe_server_stream_outgoing_channel(
+                RunnerTransport::WebSocket,
+                "pong",
+                Some(Duration::from_millis(1)),
+                false,
+                RunnerStreamMetricOutcome::Success,
+            );
+            observe_server_stream_writer_send(
+                RunnerTransport::WebSocket,
+                "pong",
+                Some(Duration::from_millis(1)),
+                RunnerStreamMetricOutcome::Success,
+            );
+            observe_server_stream_ingress_processing(
+                RunnerTransport::WebSocket,
+                "ping",
+                Duration::from_millis(1),
+                RunnerStreamMetricOutcome::Success,
+            );
+            observe_server_stream_outgoing_channel(
+                RunnerTransport::WebSocket,
+                "request",
+                Some(Duration::from_millis(5)),
+                true,
+                RunnerStreamMetricOutcome::Success,
+            );
+            observe_server_stream_writer_send(
+                RunnerTransport::WebSocket,
+                "request",
+                None,
+                RunnerStreamMetricOutcome::TransportError,
+            );
+            observe_server_stream_disconnect(RunnerTransport::WebSocket);
+        };
+
+        let info_logs = capture_logs("info", emit_sample);
+        assert!(
+            !info_logs.contains("server_stream_incoming_envelopes_total"),
+            "routine incoming envelopes must be silenced at INFO: {info_logs}"
+        );
+        assert!(
+            !info_logs.contains("envelope_kind=\"ping\""),
+            "routine ping envelopes must be silenced at INFO: {info_logs}"
+        );
+        assert!(
+            !info_logs.contains("envelope_kind=\"pong\""),
+            "routine pong envelopes must be silenced at INFO: {info_logs}"
+        );
+        assert!(
+            info_logs.contains("server_stream_outgoing_backpressure_total"),
+            "backpressure must remain visible at INFO: {info_logs}"
+        );
+        assert!(
+            info_logs.contains("outcome=\"transport_error\""),
+            "transport errors must remain visible at INFO: {info_logs}"
+        );
+        assert!(
+            info_logs.contains("server_stream_session_disconnects_total"),
+            "disconnects must remain visible at INFO: {info_logs}"
+        );
+
+        let debug_logs = capture_logs("debug", emit_sample);
+        assert!(
+            debug_logs.contains("server_stream_incoming_envelopes_total")
+                && debug_logs.contains("envelope_kind=\"ping\"")
+                && debug_logs.contains("envelope_kind=\"pong\""),
+            "opt-in DEBUG filter must restore routine ping/pong metrics: {debug_logs}"
+        );
     }
 }
 

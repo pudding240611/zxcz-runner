@@ -5,10 +5,66 @@
 //! result.
 
 use super::model_ergonomics_telemetry::ModelErgonomicsRecord;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::sync::Mutex;
+
+/// Sentinel `client_id` values guaranteed disjoint from valid Runner IDs
+/// (`validate_id` permits only ASCII alphanumerics, `-`, `_`, and `.`).
+pub(crate) const METRIC_CLIENT_ID_NONE: &str = "~none";
+pub(crate) const METRIC_CLIENT_ID_MULTIPLE: &str = "~multiple";
+pub(crate) const METRIC_CLIENT_ID_OTHER: &str = "~other";
+
+pub(crate) const MAX_METRIC_CLIENT_IDS: usize = 64;
+pub(crate) const MAX_EXPORTED_SERIES: usize = 2048;
+
+const DURATION_BUCKETS: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
+];
+const BYTES_BUCKETS: &[f64] = &[256.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 1048576.0];
+
+// Explicit per-family label-tuple limits (each reserves 1 extra overflow slot).
+// Worst-case exported series:
+//   tool_runtime_duration_seconds: (47 + 1) * (13 + 3) = 768
+//   tool_result_bytes:             (47 + 1) * (7 + 3)  = 480
+//   tool_outcomes_total:           (255 + 1) * 1       = 256
+//   mcp_call_duration_seconds:     (31 + 1) * (13 + 3) = 512
+//   runner_connected_count:        1                   = 1
+// Total ceiling = 2017 <= MAX_EXPORTED_SERIES (2048).
+const MAX_TOOL_DURATION_TUPLES: usize = 47;
+const MAX_TOOL_BYTES_TUPLES: usize = 47;
+const MAX_TOOL_OUTCOME_TUPLES: usize = 255;
+const MAX_MCP_DURATION_TUPLES: usize = 31;
+
+const _: () = assert!(
+    (MAX_TOOL_DURATION_TUPLES + 1) * (DURATION_BUCKETS.len() + 3)
+        + (MAX_TOOL_BYTES_TUPLES + 1) * (BYTES_BUCKETS.len() + 3)
+        + (MAX_TOOL_OUTCOME_TUPLES + 1)
+        + (MAX_MCP_DURATION_TUPLES + 1) * (DURATION_BUCKETS.len() + 3)
+        + 1
+        <= MAX_EXPORTED_SERIES
+);
 
 #[derive(Debug, Clone, Copy)]
+pub(crate) struct ToolCallMetricContext<'a> {
+    pub(crate) surface: &'static str,
+    pub(crate) client_id: Option<&'a str>,
+}
+
+impl Default for ToolCallMetricContext<'_> {
+    fn default() -> Self {
+        Self {
+            surface: "runtime",
+            client_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct McpCallMetricObservation {
     pub(crate) elapsed_ms: u64,
+    pub(crate) surface: &'static str,
+    pub(crate) client_id: Option<String>,
     pub(crate) outcome_class: &'static str,
     pub(crate) meaningful: bool,
     pub(crate) streaming: bool,
@@ -32,15 +88,39 @@ pub(crate) struct JobObservationMetricObservation {
 }
 
 impl McpCallMetricObservation {
-    fn ordinary_completed_response(self) -> bool {
+    fn ordinary_completed_response(&self) -> bool {
         !self.streaming
     }
 }
 
+pub(crate) fn normalize_metric_client_id(raw: Option<&str>) -> &str {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return METRIC_CLIENT_ID_NONE;
+    };
+    if matches!(
+        value,
+        METRIC_CLIENT_ID_NONE | METRIC_CLIENT_ID_MULTIPLE | METRIC_CLIENT_ID_OTHER
+    ) {
+        return value;
+    }
+    if value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        value
+    } else {
+        METRIC_CLIENT_ID_NONE
+    }
+}
+
 pub(crate) trait RuntimeMetrics: std::fmt::Debug + Send + Sync {
-    fn observe_tool_call(&self, record: &ModelErgonomicsRecord);
+    fn observe_tool_call(&self, record: &ModelErgonomicsRecord, context: ToolCallMetricContext<'_>);
     fn observe_mcp_call(&self, observation: McpCallMetricObservation);
     fn observe_job_observation(&self, _observation: JobObservationMetricObservation) {}
+    fn render_prometheus(&self, _connected_runners: usize) -> String {
+        String::new()
+    }
 }
 
 fn observe_fail_open(operation: &'static str, observe: impl FnOnce()) {
@@ -53,8 +133,12 @@ fn observe_fail_open(operation: &'static str, observe: impl FnOnce()) {
     }
 }
 
-pub(crate) fn observe_tool_call(metrics: &dyn RuntimeMetrics, record: &ModelErgonomicsRecord) {
-    observe_fail_open("tool_call", || metrics.observe_tool_call(record));
+pub(crate) fn observe_tool_call(
+    metrics: &dyn RuntimeMetrics,
+    record: &ModelErgonomicsRecord,
+    context: ToolCallMetricContext<'_>,
+) {
+    observe_fail_open("tool_call", || metrics.observe_tool_call(record, context));
 }
 
 pub(crate) fn observe_mcp_call(
@@ -77,15 +161,22 @@ pub(crate) fn observe_job_observation(
 pub(crate) struct TracingRuntimeMetrics;
 
 impl RuntimeMetrics for TracingRuntimeMetrics {
-    fn observe_tool_call(&self, record: &ModelErgonomicsRecord) {
+    fn observe_tool_call(
+        &self,
+        record: &ModelErgonomicsRecord,
+        context: ToolCallMetricContext<'_>,
+    ) {
         let outcome_class = record.outcome_class();
+        let client_id = normalize_metric_client_id(context.client_id);
+        let surface = context.surface;
         tracing::info!(
             metric = "tool_runtime_duration_seconds",
             value = record.duration_ms as f64 / 1000.0,
             tool = record.tool_name,
             tool_category = record.tool_category,
-            surface = "runtime",
+            surface,
             outcome_class,
+            client_id,
             "runtime_metric"
         );
         tracing::info!(
@@ -93,8 +184,9 @@ impl RuntimeMetrics for TracingRuntimeMetrics {
             value = 1_u64,
             tool = record.tool_name,
             tool_category = record.tool_category,
-            surface = "runtime",
+            surface,
             outcome_class,
+            client_id,
             "runtime_metric"
         );
         if let Some(bytes) = record.serialized_result_bytes {
@@ -103,8 +195,9 @@ impl RuntimeMetrics for TracingRuntimeMetrics {
                 value = bytes,
                 tool = record.tool_name,
                 tool_category = record.tool_category,
-                surface = "runtime",
+                surface,
                 outcome_class,
+                client_id,
                 "runtime_metric"
             );
         }
@@ -116,14 +209,17 @@ impl RuntimeMetrics for TracingRuntimeMetrics {
         } else {
             "nonstreaming"
         };
+        let client_id = normalize_metric_client_id(observation.client_id.as_deref());
         if observation.ordinary_completed_response() {
             tracing::info!(
                 metric = "mcp_call_duration_seconds",
                 value = observation.elapsed_ms as f64 / 1000.0,
                 transport = "mcp",
+                surface = observation.surface,
                 outcome_class = observation.outcome_class,
                 meaningful = observation.meaningful,
                 response_kind,
+                client_id,
                 "runtime_metric"
             );
             if observation.meaningful {
@@ -131,8 +227,10 @@ impl RuntimeMetrics for TracingRuntimeMetrics {
                     metric = "window_meaningful_calls_total",
                     value = 1_u64,
                     transport = "mcp",
+                    surface = observation.surface,
                     outcome_class = observation.outcome_class,
                     response_kind,
+                    client_id,
                     "runtime_metric"
                 );
             }
@@ -170,15 +268,387 @@ impl RuntimeMetrics for TracingRuntimeMetrics {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ToolMetricLabels {
+    tool: &'static str,
+    tool_category: &'static str,
+    surface: &'static str,
+    outcome_class: &'static str,
+    client_id: String,
+}
+
+impl ToolMetricLabels {
+    fn overflow() -> Self {
+        Self {
+            tool: METRIC_CLIENT_ID_OTHER,
+            tool_category: METRIC_CLIENT_ID_OTHER,
+            surface: METRIC_CLIENT_ID_OTHER,
+            outcome_class: METRIC_CLIENT_ID_OTHER,
+            client_id: METRIC_CLIENT_ID_OTHER.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct McpMetricLabels {
+    transport: &'static str,
+    surface: &'static str,
+    outcome_class: &'static str,
+    meaningful: bool,
+    response_kind: &'static str,
+    client_id: String,
+}
+
+impl McpMetricLabels {
+    fn overflow() -> Self {
+        Self {
+            transport: "mcp",
+            surface: METRIC_CLIENT_ID_OTHER,
+            outcome_class: METRIC_CLIENT_ID_OTHER,
+            meaningful: false,
+            response_kind: METRIC_CLIENT_ID_OTHER,
+            client_id: METRIC_CLIENT_ID_OTHER.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HistogramAccumulator {
+    bucket_counts: Vec<u64>,
+    sum: f64,
+    count: u64,
+}
+
+impl HistogramAccumulator {
+    fn new(bucket_len: usize) -> Self {
+        Self {
+            bucket_counts: vec![0; bucket_len],
+            sum: 0.0,
+            count: 0,
+        }
+    }
+
+    fn observe(&mut self, buckets: &[f64], value: f64) {
+        let value = if value.is_finite() && value >= 0.0 {
+            value
+        } else {
+            0.0
+        };
+        for (index, upper) in buckets.iter().enumerate() {
+            if value <= *upper {
+                self.bucket_counts[index] = self.bucket_counts[index].saturating_add(1);
+            }
+        }
+        self.sum += value;
+        self.count = self.count.saturating_add(1);
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct PrometheusMetricsState {
+    tracked_client_ids: BTreeSet<String>,
+    tool_duration: BTreeMap<ToolMetricLabels, HistogramAccumulator>,
+    tool_outcomes: BTreeMap<ToolMetricLabels, u64>,
+    tool_result_bytes: BTreeMap<ToolMetricLabels, HistogramAccumulator>,
+    mcp_duration: BTreeMap<McpMetricLabels, HistogramAccumulator>,
+}
+
+impl PrometheusMetricsState {
+    fn intern_client_id(&mut self, raw: Option<&str>) -> String {
+        let normalized = normalize_metric_client_id(raw);
+        if matches!(
+            normalized,
+            METRIC_CLIENT_ID_NONE | METRIC_CLIENT_ID_MULTIPLE | METRIC_CLIENT_ID_OTHER
+        ) {
+            return normalized.to_string();
+        }
+        if self.tracked_client_ids.contains(normalized) {
+            return normalized.to_string();
+        }
+        if self.tracked_client_ids.len() < MAX_METRIC_CLIENT_IDS {
+            let owned = normalized.to_string();
+            self.tracked_client_ids.insert(owned.clone());
+            owned
+        } else {
+            METRIC_CLIENT_ID_OTHER.to_string()
+        }
+    }
+
+    fn observe_histogram<K: Ord>(
+        map: &mut BTreeMap<K, HistogramAccumulator>,
+        max_normal_tuples: usize,
+        key: K,
+        overflow_key: K,
+        buckets: &[f64],
+        value: f64,
+    ) {
+        let target_key = if map.contains_key(&key) {
+            key
+        } else {
+            let normal_count = map.len() - usize::from(map.contains_key(&overflow_key));
+            if normal_count < max_normal_tuples {
+                key
+            } else {
+                overflow_key
+            }
+        };
+        map.entry(target_key)
+            .or_insert_with(|| HistogramAccumulator::new(buckets.len()))
+            .observe(buckets, value);
+    }
+
+    fn inc_counter<K: Ord>(
+        map: &mut BTreeMap<K, u64>,
+        max_normal_tuples: usize,
+        key: K,
+        overflow_key: K,
+    ) {
+        let target_key = if map.contains_key(&key) {
+            key
+        } else {
+            let normal_count = map.len() - usize::from(map.contains_key(&overflow_key));
+            if normal_count < max_normal_tuples {
+                key
+            } else {
+                overflow_key
+            }
+        };
+        let counter = map.entry(target_key).or_insert(0);
+        *counter = counter.saturating_add(1);
+    }
+}
+
+/// Fail-open runtime metrics collector that emits structured tracing events AND
+/// maintains a bounded in-memory Prometheus exposition snapshot for `GET /metrics`.
+#[derive(Debug, Default)]
+pub(crate) struct PrometheusRuntimeMetrics {
+    tracing: TracingRuntimeMetrics,
+    state: Mutex<PrometheusMetricsState>,
+}
+
+impl RuntimeMetrics for PrometheusRuntimeMetrics {
+    fn observe_tool_call(
+        &self,
+        record: &ModelErgonomicsRecord,
+        context: ToolCallMetricContext<'_>,
+    ) {
+        self.tracing.observe_tool_call(record, context);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let client_id = state.intern_client_id(context.client_id);
+        let labels = ToolMetricLabels {
+            tool: record.tool_name,
+            tool_category: record.tool_category,
+            surface: context.surface,
+            outcome_class: record.outcome_class(),
+            client_id,
+        };
+        let overflow = ToolMetricLabels::overflow();
+        PrometheusMetricsState::observe_histogram(
+            &mut state.tool_duration,
+            MAX_TOOL_DURATION_TUPLES,
+            labels.clone(),
+            overflow.clone(),
+            DURATION_BUCKETS,
+            record.duration_ms as f64 / 1000.0,
+        );
+        PrometheusMetricsState::inc_counter(
+            &mut state.tool_outcomes,
+            MAX_TOOL_OUTCOME_TUPLES,
+            labels.clone(),
+            overflow.clone(),
+        );
+        if let Some(bytes) = record.serialized_result_bytes {
+            PrometheusMetricsState::observe_histogram(
+                &mut state.tool_result_bytes,
+                MAX_TOOL_BYTES_TUPLES,
+                labels,
+                overflow,
+                BYTES_BUCKETS,
+                bytes as f64,
+            );
+        }
+    }
+
+    fn observe_mcp_call(&self, observation: McpCallMetricObservation) {
+        let ordinary = observation.ordinary_completed_response();
+        let response_kind = if observation.streaming {
+            "streaming"
+        } else {
+            "nonstreaming"
+        };
+        let elapsed_secs = observation.elapsed_ms as f64 / 1000.0;
+        let surface = observation.surface;
+        let outcome_class = observation.outcome_class;
+        let meaningful = observation.meaningful;
+        let client_id_raw = observation.client_id.clone();
+        self.tracing.observe_mcp_call(observation);
+        if !ordinary {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let client_id = state.intern_client_id(client_id_raw.as_deref());
+        let labels = McpMetricLabels {
+            transport: "mcp",
+            surface,
+            outcome_class,
+            meaningful,
+            response_kind,
+            client_id,
+        };
+        PrometheusMetricsState::observe_histogram(
+            &mut state.mcp_duration,
+            MAX_MCP_DURATION_TUPLES,
+            labels,
+            McpMetricLabels::overflow(),
+            DURATION_BUCKETS,
+            elapsed_secs,
+        );
+    }
+
+    fn observe_job_observation(&self, observation: JobObservationMetricObservation) {
+        self.tracing.observe_job_observation(observation);
+    }
+
+    fn render_prometheus(&self, connected_runners: usize) -> String {
+        let snapshot = match self.state.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => PrometheusMetricsState::default(),
+        };
+        render_prometheus_snapshot(&snapshot, connected_runners)
+    }
+}
+
+fn escape_label_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn format_tool_labels(labels: &ToolMetricLabels) -> String {
+    format!(
+        "tool=\"{}\",tool_category=\"{}\",surface=\"{}\",outcome_class=\"{}\",client_id=\"{}\"",
+        escape_label_value(labels.tool),
+        escape_label_value(labels.tool_category),
+        escape_label_value(labels.surface),
+        escape_label_value(labels.outcome_class),
+        escape_label_value(&labels.client_id),
+    )
+}
+
+fn format_mcp_labels(labels: &McpMetricLabels) -> String {
+    format!(
+        "transport=\"{}\",surface=\"{}\",outcome_class=\"{}\",meaningful=\"{}\",response_kind=\"{}\",client_id=\"{}\"",
+        escape_label_value(labels.transport),
+        escape_label_value(labels.surface),
+        escape_label_value(labels.outcome_class),
+        labels.meaningful,
+        escape_label_value(labels.response_kind),
+        escape_label_value(&labels.client_id),
+    )
+}
+
+fn render_histogram<K>(
+    out: &mut String,
+    name: &str,
+    help: &str,
+    buckets: &[f64],
+    series: &BTreeMap<K, HistogramAccumulator>,
+    format_labels: impl Fn(&K) -> String,
+) {
+    let _ = writeln!(out, "# HELP {name} {help}");
+    let _ = writeln!(out, "# TYPE {name} histogram");
+    for (labels, hist) in series {
+        let base_labels = format_labels(labels);
+        for (index, upper) in buckets.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "{name}_bucket{{{base_labels},le=\"{upper}\"}} {}",
+                hist.bucket_counts[index]
+            );
+        }
+        let _ = writeln!(
+            out,
+            "{name}_bucket{{{base_labels},le=\"+Inf\"}} {}",
+            hist.count
+        );
+        let _ = writeln!(out, "{name}_sum{{{base_labels}}} {}", hist.sum);
+        let _ = writeln!(out, "{name}_count{{{base_labels}}} {}", hist.count);
+    }
+}
+
+fn render_prometheus_snapshot(
+    snapshot: &PrometheusMetricsState,
+    connected_runners: usize,
+) -> String {
+    let mut out = String::with_capacity(2048);
+    render_histogram(
+        &mut out,
+        "tool_runtime_duration_seconds",
+        "Duration of runtime tool executions in seconds.",
+        DURATION_BUCKETS,
+        &snapshot.tool_duration,
+        format_tool_labels,
+    );
+    let _ = writeln!(
+        out,
+        "# HELP tool_outcomes_total Total runtime tool call outcomes."
+    );
+    let _ = writeln!(out, "# TYPE tool_outcomes_total counter");
+    for (labels, count) in &snapshot.tool_outcomes {
+        let base_labels = format_tool_labels(labels);
+        let _ = writeln!(out, "tool_outcomes_total{{{base_labels}}} {count}");
+    }
+    render_histogram(
+        &mut out,
+        "tool_result_bytes",
+        "Serialized byte size of runtime tool results.",
+        BYTES_BUCKETS,
+        &snapshot.tool_result_bytes,
+        format_tool_labels,
+    );
+    render_histogram(
+        &mut out,
+        "mcp_call_duration_seconds",
+        "Duration of completed non-streaming MCP tool calls in seconds.",
+        DURATION_BUCKETS,
+        &snapshot.mcp_duration,
+        format_mcp_labels,
+    );
+    let _ = writeln!(
+        out,
+        "# HELP runner_connected_count Current number of connected Runners."
+    );
+    let _ = writeln!(out, "# TYPE runner_connected_count gauge");
+    let _ = writeln!(out, "runner_connected_count {connected_runners}");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_runtime::model_ergonomics_telemetry::ModelErgonomicsTimer;
+    use crate::tool_runtime::ToolResult;
 
     #[derive(Debug)]
     struct PanicMetrics;
 
     impl RuntimeMetrics for PanicMetrics {
-        fn observe_tool_call(&self, _record: &ModelErgonomicsRecord) {
+        fn observe_tool_call(
+            &self,
+            _record: &ModelErgonomicsRecord,
+            _context: ToolCallMetricContext<'_>,
+        ) {
             panic!("test metrics sink failure");
         }
 
@@ -191,10 +661,20 @@ mod tests {
         }
     }
 
+    fn sample_record(tool_name: &str) -> ModelErgonomicsRecord {
+        let timer = ModelErgonomicsTimer::start(tool_name).expect("model-visible tool");
+        timer
+            .finish()
+            .record_for_tool_result(&ToolResult::ok(serde_json::json!({"ok": true})))
+            .expect("record")
+    }
+
     #[test]
     fn streaming_mcp_call_is_not_an_ordinary_completed_response_metric() {
         let observation = McpCallMetricObservation {
             elapsed_ms: 10,
+            surface: "zxcz-v1",
+            client_id: Some("seattle".to_string()),
             outcome_class: "success",
             meaningful: true,
             streaming: true,
@@ -209,6 +689,8 @@ mod tests {
             &sink,
             McpCallMetricObservation {
                 elapsed_ms: 10,
+                surface: "zxcz-v1",
+                client_id: Some("seattle".to_string()),
                 outcome_class: "success",
                 meaningful: true,
                 streaming: false,
@@ -229,5 +711,105 @@ mod tests {
                 returned_bytes: 0,
             },
         );
+    }
+
+    #[test]
+    fn prometheus_exposition_includes_client_id_surface_and_stays_within_series_budget() {
+        let metrics = PrometheusRuntimeMetrics::default();
+        let record = sample_record("run_shell");
+        observe_tool_call(
+            &metrics,
+            &record,
+            ToolCallMetricContext {
+                surface: "zxcz-v1",
+                client_id: Some("seattle"),
+            },
+        );
+        observe_mcp_call(
+            &metrics,
+            McpCallMetricObservation {
+                elapsed_ms: 42,
+                surface: "zxcz-v1",
+                client_id: Some("seattle".to_string()),
+                outcome_class: "success",
+                meaningful: true,
+                streaming: false,
+            },
+        );
+        let body = metrics.render_prometheus(2);
+        assert!(
+            body.contains("tool_outcomes_total{tool=\"run_shell\",tool_category=\"execution\",surface=\"zxcz-v1\",outcome_class=\"success\",client_id=\"seattle\"} 1"),
+            "{body}"
+        );
+        assert!(
+            body.contains("tool_runtime_duration_seconds_count{tool=\"run_shell\",tool_category=\"execution\",surface=\"zxcz-v1\",outcome_class=\"success\",client_id=\"seattle\"} 1"),
+            "{body}"
+        );
+        assert!(
+            body.contains("tool_result_bytes_count{tool=\"run_shell\",tool_category=\"execution\",surface=\"zxcz-v1\",outcome_class=\"success\",client_id=\"seattle\"} 1"),
+            "{body}"
+        );
+        assert!(
+            body.contains("mcp_call_duration_seconds_count{transport=\"mcp\",surface=\"zxcz-v1\",outcome_class=\"success\",meaningful=\"true\",response_kind=\"nonstreaming\",client_id=\"seattle\"} 1"),
+            "{body}"
+        );
+        assert!(body.contains("runner_connected_count 2"), "{body}");
+
+        // Saturate beyond both client_id and per-family tuple limits and verify
+        // total exported series never exceed MAX_EXPORTED_SERIES (2048).
+        for idx in 0..120 {
+            let cid = format!("ephemeral-runner-{idx}");
+            observe_tool_call(
+                &metrics,
+                &record,
+                ToolCallMetricContext {
+                    surface: "zxcz-v1",
+                    client_id: Some(&cid),
+                },
+            );
+            observe_mcp_call(
+                &metrics,
+                McpCallMetricObservation {
+                    elapsed_ms: 10,
+                    surface: "zxcz-v1",
+                    client_id: Some(cid),
+                    outcome_class: "success",
+                    meaningful: true,
+                    streaming: false,
+                },
+            );
+        }
+        let saturated = metrics.render_prometheus(1);
+        let exported_series = saturated
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .count();
+        assert!(
+            exported_series <= MAX_EXPORTED_SERIES,
+            "exported series {exported_series} exceeded cap {MAX_EXPORTED_SERIES}"
+        );
+        assert!(
+            saturated.contains("client_id=\"~other\""),
+            "overflow must fold unseen client_ids into ~other: {saturated}"
+        );
+    }
+
+    #[test]
+    fn invalid_client_ids_normalize_to_disjoint_none_sentinel() {
+        assert_eq!(normalize_metric_client_id(None), METRIC_CLIENT_ID_NONE);
+        assert_eq!(
+            normalize_metric_client_id(Some("  ")),
+            METRIC_CLIENT_ID_NONE
+        );
+        assert_eq!(
+            normalize_metric_client_id(Some("../evil\nmetric")),
+            METRIC_CLIENT_ID_NONE
+        );
+        assert_eq!(normalize_metric_client_id(Some("seattle-1")), "seattle-1");
+        assert_eq!(
+            normalize_metric_client_id(Some(METRIC_CLIENT_ID_MULTIPLE)),
+            METRIC_CLIENT_ID_MULTIPLE
+        );
+        assert_eq!(escape_label_value("a\\b\"c\nd"), "a\\\\b\\\"c\\nd");
     }
 }

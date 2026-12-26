@@ -136,6 +136,7 @@ fn action_audit_output_for_tool(tool: &str, output: &Value) -> Value {
 
 /// Audit and return the canonical tool result.
 fn prepare_action_tools_call_response(
+    runtime: &ToolRuntime,
     audit: &ActionAudit,
     tool: &str,
     project: Option<String>,
@@ -153,11 +154,20 @@ fn prepare_action_tools_call_response(
         .unwrap_or_else(|| action_audit_output_for_tool(tool, &result.output));
     let response = result;
     let mut summary = json!({"output": audit_output});
-    if let Some(telemetry) = model_ergonomics
-        .and_then(|completion| completion.record_for_tool_result(&response))
-        .and_then(|record| serde_json::to_value(record).ok())
+    if let Some(record) =
+        model_ergonomics.and_then(|completion| completion.record_for_tool_result(&response))
     {
-        summary["model_ergonomics"] = telemetry;
+        crate::tool_runtime::runtime_metrics::observe_tool_call(
+            runtime.metrics.as_ref(),
+            &record,
+            crate::tool_runtime::runtime_metrics::ToolCallMetricContext {
+                surface: "api",
+                client_id: correlation.metric_client_id.as_deref(),
+            },
+        );
+        if let Ok(telemetry) = serde_json::to_value(record) {
+            summary["model_ergonomics"] = telemetry;
+        }
     }
     if let Some(job_trace) = correlation.job_audit_summary() {
         summary["job_trace"] = job_trace;
@@ -178,6 +188,7 @@ fn prepare_action_tools_call_response(
 }
 
 fn record_action_tools_call_pre_result_failure(
+    runtime: &ToolRuntime,
     audit: &ActionAudit,
     tool: &str,
     status: StatusCode,
@@ -185,11 +196,20 @@ fn record_action_tools_call_pre_result_failure(
     error_kind: &'static str,
 ) {
     let mut summary = json!({});
-    if let Some(telemetry) = model_ergonomics
-        .map(|completion| completion.record_for_pre_result_failure(error_kind))
-        .and_then(|record| serde_json::to_value(record).ok())
+    if let Some(record) =
+        model_ergonomics.map(|completion| completion.record_for_pre_result_failure(error_kind))
     {
-        summary["model_ergonomics"] = telemetry;
+        crate::tool_runtime::runtime_metrics::observe_tool_call(
+            runtime.metrics.as_ref(),
+            &record,
+            crate::tool_runtime::runtime_metrics::ToolCallMetricContext {
+                surface: "api",
+                client_id: None,
+            },
+        );
+        if let Ok(telemetry) = serde_json::to_value(record) {
+            summary["model_ergonomics"] = telemetry;
+        }
     }
     audit.record(ActionAuditRecord::new(tool.to_string(), false, status).summary(summary));
 }
@@ -331,6 +351,7 @@ pub async fn tools_call(req: &mut Request, depot: &mut Depot, res: &mut Response
         }) => {
             guard.dispatch_failed("insufficient_scope");
             record_action_tools_call_pre_result_failure(
+                &runtime,
                 &audit,
                 &tool,
                 StatusCode::FORBIDDEN,
@@ -364,6 +385,7 @@ pub async fn tools_call(req: &mut Request, depot: &mut Depot, res: &mut Response
         Some(ToolCallErrorStatus::InvalidArguments { message }) => {
             guard.dispatch_failed("invalid_arguments");
             record_action_tools_call_pre_result_failure(
+                &runtime,
                 &audit,
                 &tool,
                 StatusCode::BAD_REQUEST,
@@ -410,6 +432,7 @@ pub async fn tools_call(req: &mut Request, depot: &mut Depot, res: &mut Response
             // Audit the tool-specific durable projection; optionally compact only the HTTP response body.
             // Trace size reflects what ChatGPT receives (post-compact when on).
             let (status, response) = prepare_action_tools_call_response(
+                &runtime,
                 &audit,
                 &tool,
                 outcome.project,

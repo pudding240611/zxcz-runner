@@ -2480,6 +2480,7 @@ async fn observe_jobs_metrics_sum_utf8_bytes_of_returned_producer_output() {
         fn observe_tool_call(
             &self,
             _record: &crate::tool_runtime::model_ergonomics_telemetry::ModelErgonomicsRecord,
+            _context: crate::tool_runtime::runtime_metrics::ToolCallMetricContext<'_>,
         ) {
         }
 

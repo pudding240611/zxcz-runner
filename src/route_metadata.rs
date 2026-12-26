@@ -108,6 +108,7 @@ pub(crate) enum RouteId {
     AuditSessions,
     AuditSession,
     AuditStats,
+    Metrics,
     Healthz,
 }
 

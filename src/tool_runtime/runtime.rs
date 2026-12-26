@@ -99,7 +99,7 @@ impl ToolRuntime {
             permission_evaluator: PermissionEvaluator::from_env(),
             activity: Arc::new(NoopActivityRecorder),
             observations: Arc::new(RuntimeObservations::default()),
-            metrics: Arc::new(super::runtime_metrics::TracingRuntimeMetrics),
+            metrics: Arc::new(super::runtime_metrics::PrometheusRuntimeMetrics::default()),
             project_reference_db: None,
             observation_ref_registry: Arc::new(
                 webcodex_core::job_observation::ObservationRefRegistry::default(),

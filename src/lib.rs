@@ -27,6 +27,7 @@ mod json_measurement;
 mod management_http;
 mod mcp;
 mod mcp_host;
+mod metrics_http;
 mod model_surface;
 pub(crate) use webcodex_store::models;
 
@@ -542,6 +543,10 @@ explicitly allow remote shared-key auth."
             .push(
                 Router::with_path(route_metadata::root_path(RouteId::AuditStats))
                     .post(audit_http::audit_stats),
+            )
+            .push(
+                Router::with_path(route_metadata::root_path(RouteId::Metrics))
+                    .get(metrics_http::metrics),
             ),
     );
     tracing::info!("WebCodex Server is running.");

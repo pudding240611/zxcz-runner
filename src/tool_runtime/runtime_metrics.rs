@@ -829,18 +829,43 @@ mod tests {
         let mut total_tool_calls: u64 = 0;
         let mut total_mcp_calls: u64 = 0;
 
-        // First record a tracked runner so we can verify existing series keep
-        // accumulating accurately even after all cardinality caps saturate.
+        // Record a pinned tracked runner and pre-saturation invalid client_ids
+        // on both Tool and MCP paths so validation into ~none is not masked by overflow.
         let pinned_record = sample_record("run_shell");
-        observe_tool_call(
+        let obs_tool = |record: &ModelErgonomicsRecord, surface: &'static str, cid: &str| {
+            observe_tool_call(
+                &metrics,
+                record,
+                ToolCallMetricContext {
+                    surface,
+                    client_id: Some(cid),
+                },
+            );
+        };
+        obs_tool(&pinned_record, "zxcz-v1", "pinned-runner");
+        obs_tool(&pinned_record, "zxcz-v1", "bad\nid\"pre-sat");
+        observe_mcp_call(
             &metrics,
-            &pinned_record,
-            ToolCallMetricContext {
+            McpCallMetricObservation {
+                elapsed_ms: 1,
                 surface: "zxcz-v1",
-                client_id: Some("pinned-runner"),
+                client_id: Some("bad\nid\"pre-sat".into()),
+                outcome_class: "success",
+                meaningful: true,
+                streaming: false,
             },
         );
-        total_tool_calls += 1;
+        total_tool_calls += 2;
+        total_mcp_calls += 1;
+        let pre = metrics.render_prometheus(1);
+        for expected in [
+            "tool_outcomes_total{tool=\"run_shell\",tool_category=\"execution\",surface=\"zxcz-v1\",outcome_class=\"success\",client_id=\"~none\"} 1",
+            "tool_runtime_duration_seconds_count{tool=\"run_shell\",tool_category=\"execution\",surface=\"zxcz-v1\",outcome_class=\"success\",client_id=\"~none\"} 1",
+            "tool_result_bytes_count{tool=\"run_shell\",tool_category=\"execution\",surface=\"zxcz-v1\",outcome_class=\"success\",client_id=\"~none\"} 1",
+            "mcp_call_duration_seconds_count{transport=\"mcp\",surface=\"zxcz-v1\",outcome_class=\"success\",meaningful=\"true\",response_kind=\"nonstreaming\",client_id=\"~none\"} 1",
+        ] {
+            assert!(pre.lines().any(|line| line == expected), "missing {expected}");
+        }
 
         // First drive 12 tracked client_ids x 6 tools x 4 surfaces (= 288 > 256)
         // so ALL four metric families (including 255+1 outcomes) hit overflow.
@@ -855,14 +880,7 @@ mod tests {
                         ToolResult::ok(serde_json::json!({"c": c}))
                     };
                     let record = timer.finish().record_for_tool_result(&res).expect("record");
-                    observe_tool_call(
-                        &metrics,
-                        &record,
-                        ToolCallMetricContext {
-                            surface,
-                            client_id: Some(&cid),
-                        },
-                    );
+                    obs_tool(&record, surface, &cid);
                     total_tool_calls += 1;
                     observe_mcp_call(
                         &metrics,
@@ -887,26 +905,12 @@ mod tests {
             } else {
                 format!("burst-runner-{idx}")
             };
-            observe_tool_call(
-                &metrics,
-                &pinned_record,
-                ToolCallMetricContext {
-                    surface: "zxcz-v1",
-                    client_id: Some(&raw_cid),
-                },
-            );
+            obs_tool(&pinned_record, "zxcz-v1", &raw_cid);
             total_tool_calls += 1;
         }
 
         // Additional call for already-tracked pinned-runner must still increment its own series.
-        observe_tool_call(
-            &metrics,
-            &pinned_record,
-            ToolCallMetricContext {
-                surface: "zxcz-v1",
-                client_id: Some("pinned-runner"),
-            },
-        );
+        obs_tool(&pinned_record, "zxcz-v1", "pinned-runner");
         total_tool_calls += 1;
 
         {
@@ -930,7 +934,7 @@ mod tests {
             MAX_EXPORTED_SERIES
         );
         assert!(
-            !body.contains("bad\nid") && !body.contains("inject-"),
+            !body.contains("bad\nid") && !body.contains("inject-") && !body.contains("pre-sat"),
             "invalid client_id must never leak raw bytes into exposition"
         );
         assert!(
@@ -943,13 +947,7 @@ mod tests {
             sample_lines
                 .iter()
                 .filter(|line| line.starts_with(prefix))
-                .map(|line| {
-                    line.rsplit_once(' ')
-                        .expect("metric sample value")
-                        .1
-                        .parse::<u64>()
-                        .expect("u64 counter/count")
-                })
+                .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
                 .sum()
         };
         assert_eq!(sum_metric("tool_outcomes_total{"), total_tool_calls);

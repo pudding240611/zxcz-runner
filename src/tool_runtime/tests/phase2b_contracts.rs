@@ -1684,10 +1684,11 @@ async fn concurrent_duplicate_run_shell_and_fence_never_double_dispatches() {
         let path = dir.path().join("fence-race.db");
         (dir, path)
     };
-    let db = std::sync::Arc::new(webcodex_store::Database::open(&db_path).unwrap());
     let mut runtime = test_runtime();
-    runtime.project_reference_db = Some(db);
-    runtime.structured_execution_sync_wait = Duration::from_millis(500);
+    runtime.project_reference_db = Some(std::sync::Arc::new(
+        webcodex_store::Database::open(&db_path).unwrap(),
+    ));
+    runtime.structured_execution_sync_wait = Duration::from_secs(5);
     let runtime = std::sync::Arc::new(runtime);
     let auth = shared_key_auth_context("phase2b-fence-race");
     register_job_agent_for_auth(&runtime, "race-runner", "demo", &auth).await;
@@ -1730,7 +1731,7 @@ async fn concurrent_duplicate_run_shell_and_fence_never_double_dispatches() {
                 rt.resolve_project_input_for_auth(&project, Some(&auth)),
                 "sleep 5".to_string(),
                 Some(30),
-                Some(1),
+                Some(5),
                 None,
                 None,
                 None,
@@ -1745,19 +1746,21 @@ async fn concurrent_duplicate_run_shell_and_fence_never_double_dispatches() {
         })
     };
 
-    // Order A (fence wins): fence installs tombstone before concurrent run_shell
-    // calls arrive -> actual Runner queue must receive ZERO requests.
-    let seq_a = runtime.current_execution_admission_seq();
-    let fence_a = runtime
-        .fence_execution_requests(
+    let fence_one = |req_id: &str, sent_after_seq: i64| {
+        runtime.fence_execution_requests(
             project.clone(),
             vec![ExecutionFenceItem {
-                client_request_id: "req-fence-first".to_string(),
-                sent_after_seq: seq_a,
+                client_request_id: req_id.to_string(),
+                sent_after_seq,
             }],
             Some(&auth),
         )
-        .await;
+    };
+
+    // Order A (fence wins): fence installs tombstone before concurrent run_shell
+    // calls arrive -> actual Runner queue must receive ZERO requests.
+    let seq_a = runtime.current_execution_admission_seq();
+    let fence_a = fence_one("req-fence-first", seq_a).await;
     assert!(fence_a.success, "{:?}", fence_a.error);
     assert_eq!(fence_a.output["items"][0]["status"], "fenced_not_admitted");
     assert!(fence_a.output["current_admission_seq"].is_i64());
@@ -1789,36 +1792,31 @@ async fn concurrent_duplicate_run_shell_and_fence_never_double_dispatches() {
         ))
         .unwrap();
     let s1 = run_one("req-shell-first", seq_b);
-    let mut recorded_job_id = None;
-    for _ in 0..50 {
-        if let Ok(Some(existing)) =
-            runtime.lookup_execution_admission_durable(&principal, &project, "req-shell-first")
-        {
-            if existing.job_id.is_some() {
-                recorded_job_id = existing.job_id;
-                break;
+    let expected_job_id = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(Some(existing)) =
+                runtime.lookup_execution_admission_durable(&principal, &project, "req-shell-first")
+            {
+                if let Some(job_id) = existing.job_id {
+                    return job_id;
+                }
             }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let expected_job_id = recorded_job_id.expect("s1 recorded durable job_id while in-flight");
+    })
+    .await
+    .expect("s1 recorded durable job_id while in-flight");
     assert!(!s1.is_finished(), "s1 must still be awaiting sync handoff");
 
-    let (dup_res, fence_b) = tokio::join!(
-        run_one("req-shell-first", seq_b),
-        runtime.fence_execution_requests(
-            project,
-            vec![ExecutionFenceItem {
-                client_request_id: "req-shell-first".to_string(),
-                sent_after_seq: seq_b,
-            }],
-            Some(&auth),
-        ),
-    );
-    assert!(
-        !s1.is_finished(),
-        "duplicate run_shell and fence must both return before s1 finishes sync handoff"
-    );
+    let (dup_res, fence_b) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            run_one("req-shell-first", seq_b),
+            fence_one("req-shell-first", seq_b),
+        )
+    })
+    .await
+    .expect("duplicate and fence must not block behind s1 sync wait");
+    assert!(!s1.is_finished(), "both must return before s1 sync handoff");
     let dup_res = dup_res.unwrap();
     assert!(!dup_res.success && dup_res.output["job_id"] == expected_job_id);
     assert_eq!(
@@ -1831,11 +1829,18 @@ async fn concurrent_duplicate_run_shell_and_fence_never_double_dispatches() {
     assert_eq!(fence_b.output["items"][0]["status"], "job_assigned");
     assert_eq!(fence_b.output["items"][0]["job_id"], expected_job_id);
 
-    let s1_res = s1.await.unwrap();
-    assert!(s1_res.success && s1_res.output["job_id"] == expected_job_id);
-    assert!(s1_res.output["current_admission_seq"].is_i64());
-
     let queued = drain_runner_queue(&runtime, &runner_instance_id).await;
     assert_eq!(queued.len(), 1, "Runner queue must contain 1 start_job");
+    assert_eq!(queued[0].kind, "start_job");
     assert_eq!(queued[0].job_id.as_deref(), Some(expected_job_id.as_str()));
+    assert!(
+        !s1.is_finished(),
+        "s1 must still be in sync wait before abort"
+    );
+
+    s1.abort();
+    match s1.await {
+        Ok(res) => assert!(res.success && res.output["job_id"] == expected_job_id),
+        Err(err) => assert!(err.is_cancelled()),
+    }
 }

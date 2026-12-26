@@ -41,6 +41,14 @@ const GIT_PACKED_REFS_COPY_MAX_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(unix)]
 const GIT_INDEX_COPY_MAX_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(unix)]
+const MAX_SHARED_INDEX_FILES: usize = 8;
+#[cfg(unix)]
+const MAX_FROZEN_LOOSE_REFS: usize = 256;
+#[cfg(unix)]
+const MAX_FROZEN_LOOSE_REFS_BYTES: usize = 512 * 1024;
+#[cfg(unix)]
+const MAX_FROZEN_REFS_DEPTH: usize = 8;
+#[cfg(unix)]
 const MAX_OBJECTS_DIR_SCAN_ENTRIES: usize = 512;
 #[cfg(unix)]
 const MAX_OBJECTS_PACK_SCAN_ENTRIES: usize = 4096;
@@ -299,6 +307,7 @@ fn run_git_bounded_impl(
     })
 }
 
+#[cfg(not(unix))]
 fn run_git_bounded(
     dir: &Path,
     ceiling_dir: Option<&Path>,
@@ -376,12 +385,31 @@ fn validate_no_symlink_contained(
 }
 
 #[cfg(unix)]
+fn verify_pack_dir_regular_entries(pack_dir: &Path) -> Result<(), String> {
+    let pack_entries =
+        std::fs::read_dir(pack_dir).map_err(|_| "git_repo_path_denied".to_string())?;
+    for (pack_idx, pack_entry_res) in pack_entries.enumerate() {
+        if pack_idx >= MAX_OBJECTS_PACK_SCAN_ENTRIES {
+            return Err("git_repo_path_denied".to_string());
+        }
+        let pack_entry = pack_entry_res.map_err(|_| "git_repo_path_denied".to_string())?;
+        let pack_meta = std::fs::symlink_metadata(pack_entry.path())
+            .map_err(|_| "git_repo_path_denied".to_string())?;
+        if pack_meta.file_type().is_symlink() || !pack_meta.file_type().is_file() {
+            return Err("git_repo_path_denied".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn prepare_frozen_objects_dir(
     policy: &RunnerPolicy,
     src_objects_dir: &Path,
     frozen_git_dir: &Path,
-) -> Result<PathBuf, String> {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    pinned_dirs: &mut Vec<(PathBuf, (u64, u64))>,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     // Fail closed if objects/info/alternates exists (regular file, symlink, or
     // dangling symlink): transitive or mutable alternates cannot be safely
@@ -390,6 +418,13 @@ fn prepare_frozen_objects_dir(
     if std::fs::symlink_metadata(&alt_path).is_ok() {
         return Err("git_repo_path_denied".to_string());
     }
+
+    let obj_meta = std::fs::symlink_metadata(src_objects_dir)
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    pinned_dirs.push((
+        src_objects_dir.to_path_buf(),
+        (obj_meta.dev(), obj_meta.ino()),
+    ));
 
     let frozen_objects_dir = frozen_git_dir.join("objects");
     std::fs::create_dir(&frozen_objects_dir).map_err(|_| "git_frozen_dir_failed".to_string())?;
@@ -400,6 +435,7 @@ fn prepare_frozen_objects_dir(
     std::fs::set_permissions(&frozen_info_dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|_| "git_frozen_dir_failed".to_string())?;
 
+    let mut pinned_pack_dir = None;
     let entries =
         std::fs::read_dir(src_objects_dir).map_err(|_| "git_repo_path_denied".to_string())?;
     for (idx, entry_res) in entries.enumerate() {
@@ -421,25 +457,76 @@ fn prepare_frozen_objects_dir(
         if !webcodex_runner_config::paths::path_is_within(&validated_sub, src_objects_dir) {
             return Err("git_repo_path_denied".to_string());
         }
+        let sub_meta = std::fs::symlink_metadata(&validated_sub)
+            .map_err(|_| "git_repo_path_denied".to_string())?;
         if name == "pack" {
-            let pack_entries = std::fs::read_dir(&validated_sub)
-                .map_err(|_| "git_repo_path_denied".to_string())?;
-            for (pack_idx, pack_entry_res) in pack_entries.enumerate() {
-                if pack_idx >= MAX_OBJECTS_PACK_SCAN_ENTRIES {
-                    return Err("git_repo_path_denied".to_string());
-                }
-                let pack_entry = pack_entry_res.map_err(|_| "git_repo_path_denied".to_string())?;
-                let pack_meta = std::fs::symlink_metadata(pack_entry.path())
-                    .map_err(|_| "git_repo_path_denied".to_string())?;
-                if pack_meta.file_type().is_symlink() || !pack_meta.file_type().is_file() {
-                    return Err("git_repo_path_denied".to_string());
-                }
-            }
+            verify_pack_dir_regular_entries(&validated_sub)?;
+            pinned_pack_dir = Some(validated_sub.clone());
         }
+        pinned_dirs.push((validated_sub.clone(), (sub_meta.dev(), sub_meta.ino())));
         symlink(&validated_sub, frozen_objects_dir.join(name))
             .map_err(|_| "git_frozen_dir_failed".to_string())?;
     }
-    Ok(frozen_objects_dir)
+    Ok((frozen_objects_dir, pinned_pack_dir))
+}
+
+#[cfg(unix)]
+fn copy_refs_tree_bounded(
+    policy: &RunnerPolicy,
+    src_dir: &Path,
+    dst_dir: &Path,
+    remaining_files: &mut usize,
+    remaining_bytes: &mut usize,
+    depth: usize,
+) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if depth > MAX_FROZEN_REFS_DEPTH {
+        return Ok(false);
+    }
+    std::fs::create_dir(dst_dir).map_err(|_| "git_frozen_dir_failed".to_string())?;
+    std::fs::set_permissions(dst_dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+
+    let entries = std::fs::read_dir(src_dir).map_err(|_| "git_repo_path_denied".to_string())?;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|_| "git_repo_path_denied".to_string())?;
+        let path = entry.path();
+        let meta =
+            std::fs::symlink_metadata(&path).map_err(|_| "git_repo_path_denied".to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("git_repo_path_denied".to_string());
+        }
+        let dst = dst_dir.join(entry.file_name());
+        if meta.file_type().is_dir() {
+            let validated_sub = validate_no_symlink_contained(policy, &path, true)?;
+            if !copy_refs_tree_bounded(
+                policy,
+                &validated_sub,
+                &dst,
+                remaining_files,
+                remaining_bytes,
+                depth + 1,
+            )? {
+                return Ok(false);
+            }
+        } else if meta.file_type().is_file() {
+            if *remaining_files == 0 {
+                return Ok(false);
+            }
+            let validated_file = validate_no_symlink_contained(policy, &path, false)?;
+            let cap = (*remaining_bytes).min(4096);
+            let Some(bytes) = read_regular_file_nonblock(&validated_file, cap) else {
+                return Ok(false);
+            };
+            *remaining_files -= 1;
+            *remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+            std::fs::write(&dst, bytes).map_err(|_| "git_frozen_dir_failed".to_string())?;
+        } else {
+            return Err("git_repo_path_denied".to_string());
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(unix)]
@@ -500,10 +587,9 @@ struct FrozenGitContext {
     _tempdir: tempfile::TempDir,
     frozen_git_dir: PathBuf,
     work_tree_fd: std::fs::File,
-    work_tree_path: PathBuf,
-    work_tree_id: (u64, u64),
     common_dir_path: PathBuf,
-    common_dir_id: (u64, u64),
+    pinned_dirs: Vec<(PathBuf, (u64, u64))>,
+    pinned_pack_dir: Option<PathBuf>,
     objects_dir: PathBuf,
     index_file: PathBuf,
     config_pairs: Vec<(String, String)>,
@@ -531,8 +617,12 @@ fn verify_pinned_dir_inode(path: &Path, expected: (u64, u64)) -> Result<(), Stri
 
 #[cfg(unix)]
 fn verify_frozen_context_unchanged(ctx: &FrozenGitContext) -> Result<(), String> {
-    verify_pinned_dir_inode(&ctx.work_tree_path, ctx.work_tree_id)?;
-    verify_pinned_dir_inode(&ctx.common_dir_path, ctx.common_dir_id)?;
+    for (path, expected) in &ctx.pinned_dirs {
+        verify_pinned_dir_inode(path, *expected)?;
+    }
+    if let Some(ref pack_dir) = ctx.pinned_pack_dir {
+        verify_pack_dir_regular_entries(pack_dir)?;
+    }
     if std::fs::symlink_metadata(ctx.common_dir_path.join("objects/info/alternates")).is_ok() {
         return Err("git_repo_path_denied".to_string());
     }
@@ -610,18 +700,58 @@ fn prepare_frozen_git_context(
 
     let index_file = match validated_index {
         Some(src_idx) => {
-            if let Some(bytes) = read_regular_file_nonblock(&src_idx, GIT_INDEX_COPY_MAX_BYTES) {
-                let dst = frozen_git_dir.join("index");
-                std::fs::write(&dst, bytes).map_err(|_| "git_frozen_dir_failed".to_string())?;
-                dst
-            } else {
-                src_idx
+            // Fail closed on oversize, symlink/FIFO, or unreadable index rather
+            // than falling back to opening the mutable live index path.
+            let bytes = read_regular_file_nonblock(&src_idx, GIT_INDEX_COPY_MAX_BYTES)
+                .ok_or_else(|| "git_repo_path_denied".to_string())?;
+            let mut remaining_index_bytes = GIT_INDEX_COPY_MAX_BYTES.saturating_sub(bytes.len());
+            let dst = frozen_git_dir.join("index");
+            std::fs::write(&dst, bytes).map_err(|_| "git_frozen_dir_failed".to_string())?;
+
+            // Copy split-index backing files (`sharedindex.*`) within the same
+            // byte cap so split-index repos remain readable without exposing live git_dir.
+            let mut copied_shared = 0usize;
+            if let Ok(git_dir_entries) = std::fs::read_dir(&repo.git_dir) {
+                for (scan_idx, entry_res) in git_dir_entries.enumerate() {
+                    if scan_idx >= MAX_OBJECTS_DIR_SCAN_ENTRIES {
+                        break;
+                    }
+                    let Ok(entry) = entry_res else {
+                        continue;
+                    };
+                    let name_os = entry.file_name();
+                    let Some(name) = name_os.to_str() else {
+                        continue;
+                    };
+                    if !name.starts_with("sharedindex.") {
+                        continue;
+                    }
+                    copied_shared += 1;
+                    if copied_shared > MAX_SHARED_INDEX_FILES {
+                        return Err("git_repo_path_denied".to_string());
+                    }
+                    let validated_shared =
+                        validate_no_symlink_contained(policy, &entry.path(), false)?;
+                    let shared_bytes =
+                        read_regular_file_nonblock(&validated_shared, remaining_index_bytes)
+                            .ok_or_else(|| "git_repo_path_denied".to_string())?;
+                    remaining_index_bytes =
+                        remaining_index_bytes.saturating_sub(shared_bytes.len());
+                    std::fs::write(frozen_git_dir.join(name), shared_bytes)
+                        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+                }
             }
+            dst
         }
         None => frozen_git_dir.join("index"),
     };
 
-    let objects_dir = prepare_frozen_objects_dir(policy, &src_objects_dir, &frozen_git_dir)?;
+    let mut pinned_dirs = vec![
+        (canonical_wt, work_tree_id),
+        (canonical_common.clone(), common_dir_id),
+    ];
+    let (objects_dir, pinned_pack_dir) =
+        prepare_frozen_objects_dir(policy, &src_objects_dir, &frozen_git_dir, &mut pinned_dirs)?;
 
     let mut probed_config_bytes = probe_safe_git_config_file(
         policy,
@@ -727,27 +857,47 @@ fn prepare_frozen_git_context(
     std::fs::write(frozen_git_dir.join("HEAD"), &head_bytes)
         .map_err(|_| "git_frozen_dir_failed".to_string())?;
 
-    for dir_name in ["refs", "reftable"] {
-        let src = repo.common_dir.join(dir_name);
-        if std::fs::symlink_metadata(&src).is_ok() {
-            let validated_dir = validate_no_symlink_contained(policy, &src, true)?;
-            symlink(&validated_dir, frozen_git_dir.join(dir_name))
+    let refs_src = repo.common_dir.join("refs");
+    if std::fs::symlink_metadata(&refs_src).is_ok() {
+        let validated_refs = validate_no_symlink_contained(policy, &refs_src, true)?;
+        let frozen_refs = frozen_git_dir.join("refs");
+        let mut remaining_files = MAX_FROZEN_LOOSE_REFS;
+        let mut remaining_bytes = MAX_FROZEN_LOOSE_REFS_BYTES;
+        if !copy_refs_tree_bounded(
+            policy,
+            &validated_refs,
+            &frozen_refs,
+            &mut remaining_files,
+            &mut remaining_bytes,
+            0,
+        )? {
+            let _ = std::fs::remove_dir_all(&frozen_refs);
+            let refs_meta = std::fs::symlink_metadata(&validated_refs)
+                .map_err(|_| "git_repo_path_denied".to_string())?;
+            pinned_dirs.push((validated_refs.clone(), (refs_meta.dev(), refs_meta.ino())));
+            symlink(&validated_refs, &frozen_refs)
                 .map_err(|_| "git_frozen_dir_failed".to_string())?;
         }
+    }
+    let reftable_src = repo.common_dir.join("reftable");
+    if std::fs::symlink_metadata(&reftable_src).is_ok() {
+        let validated_dir = validate_no_symlink_contained(policy, &reftable_src, true)?;
+        let rt_meta = std::fs::symlink_metadata(&validated_dir)
+            .map_err(|_| "git_repo_path_denied".to_string())?;
+        pinned_dirs.push((validated_dir.clone(), (rt_meta.dev(), rt_meta.ino())));
+        symlink(&validated_dir, frozen_git_dir.join("reftable"))
+            .map_err(|_| "git_frozen_dir_failed".to_string())?;
     }
     for file_name in ["packed-refs", "shallow"] {
         let src = repo.common_dir.join(file_name);
         if std::fs::symlink_metadata(&src).is_ok() {
             let validated_file = validate_no_symlink_contained(policy, &src, false)?;
-            if let Some(bytes) =
-                read_regular_file_nonblock(&validated_file, GIT_PACKED_REFS_COPY_MAX_BYTES)
-            {
-                std::fs::write(frozen_git_dir.join(file_name), bytes)
-                    .map_err(|_| "git_frozen_dir_failed".to_string())?;
-            } else {
-                symlink(&validated_file, frozen_git_dir.join(file_name))
-                    .map_err(|_| "git_frozen_dir_failed".to_string())?;
-            }
+            // Fail closed when packed-refs/shallow exceeds copy cap or is unreadable
+            // instead of symlinking the live mutable file into frozen_git_dir.
+            let bytes = read_regular_file_nonblock(&validated_file, GIT_PACKED_REFS_COPY_MAX_BYTES)
+                .ok_or_else(|| "git_repo_path_denied".to_string())?;
+            std::fs::write(frozen_git_dir.join(file_name), bytes)
+                .map_err(|_| "git_frozen_dir_failed".to_string())?;
         }
     }
     let info_dir = frozen_git_dir.join("info");
@@ -770,10 +920,9 @@ fn prepare_frozen_git_context(
         _tempdir: tempdir,
         frozen_git_dir,
         work_tree_fd,
-        work_tree_path: canonical_wt,
-        work_tree_id,
         common_dir_path: canonical_common,
-        common_dir_id,
+        pinned_dirs,
+        pinned_pack_dir,
         objects_dir,
         index_file,
         config_pairs,
@@ -895,6 +1044,137 @@ fn resolve_contained_sub_repo(root: &Path, sub_repo: &str) -> Result<PathBuf, St
     Ok(canonical)
 }
 
+/// Pre-validate `.git` marker (`dir`, `gitdir:` target, and optional `commondir`)
+/// purely in Rust BEFORE spawning `git rev-parse`, so crafted `.git` symlinks or
+/// external `gitdir:`/`commondir` pointers fail closed before Git reads any repo config.
+fn validate_git_marker_at_dir(
+    policy: &RunnerPolicy,
+    project_root: &Path,
+    candidate_dir: &Path,
+    require_within_project_root: bool,
+) -> Result<Option<PathBuf>, String> {
+    let dot_git = candidate_dir.join(".git");
+    let meta = match std::fs::symlink_metadata(&dot_git) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("git_repo_path_denied".to_string()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("git_repo_path_denied".to_string());
+    }
+    let canonical_git_dir = if meta.file_type().is_dir() {
+        dot_git
+            .canonicalize()
+            .map_err(|_| "git_repo_path_denied".to_string())?
+    } else if meta.file_type().is_file() {
+        let buf = read_regular_file_nonblock(&dot_git, GIT_FILE_MAX_BYTES)
+            .ok_or_else(|| "git_repo_path_denied".to_string())?;
+        let text = std::str::from_utf8(&buf).map_err(|_| "git_repo_path_denied".to_string())?;
+        let first_line = text
+            .lines()
+            .next()
+            .ok_or_else(|| "git_repo_path_denied".to_string())?;
+        let raw_target = first_line
+            .trim()
+            .strip_prefix("gitdir:")
+            .ok_or_else(|| "git_repo_path_denied".to_string())?;
+        let target_str = raw_target.trim();
+        if target_str.is_empty() || target_str.contains('\0') {
+            return Err("git_repo_path_denied".to_string());
+        }
+        let target_path = Path::new(target_str);
+        let resolved = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else {
+            candidate_dir.join(target_path)
+        };
+        let canonical = resolved
+            .canonicalize()
+            .map_err(|_| "git_repo_path_denied".to_string())?;
+        if !canonical.is_dir() {
+            return Err("git_repo_path_denied".to_string());
+        }
+        canonical
+    } else {
+        return Err("git_repo_path_denied".to_string());
+    };
+
+    if validate_project_path_policy(policy, &canonical_git_dir).is_err() {
+        return Err("git_repo_path_denied".to_string());
+    }
+    if require_within_project_root
+        && !webcodex_runner_config::paths::path_is_within(&canonical_git_dir, project_root)
+    {
+        return Err("git_repo_path_denied".to_string());
+    }
+
+    let commondir_file = canonical_git_dir.join("commondir");
+    if std::fs::symlink_metadata(&commondir_file).is_ok() {
+        let cm_meta = std::fs::symlink_metadata(&commondir_file)
+            .map_err(|_| "git_repo_path_denied".to_string())?;
+        if cm_meta.file_type().is_symlink() || !cm_meta.file_type().is_file() {
+            return Err("git_repo_path_denied".to_string());
+        }
+        let buf = read_regular_file_nonblock(&commondir_file, GIT_FILE_MAX_BYTES)
+            .ok_or_else(|| "git_repo_path_denied".to_string())?;
+        let text = std::str::from_utf8(&buf)
+            .map_err(|_| "git_repo_path_denied".to_string())?
+            .trim();
+        if text.is_empty() || text.contains('\0') {
+            return Err("git_repo_path_denied".to_string());
+        }
+        let cm_path = Path::new(text);
+        let resolved_cm = if cm_path.is_absolute() {
+            cm_path.to_path_buf()
+        } else {
+            canonical_git_dir.join(cm_path)
+        };
+        let canonical_cm = resolved_cm
+            .canonicalize()
+            .map_err(|_| "git_repo_path_denied".to_string())?;
+        if !canonical_cm.is_dir() || validate_project_path_policy(policy, &canonical_cm).is_err() {
+            return Err("git_repo_path_denied".to_string());
+        }
+        if require_within_project_root
+            && !webcodex_runner_config::paths::path_is_within(&canonical_cm, project_root)
+        {
+            return Err("git_repo_path_denied".to_string());
+        }
+    }
+
+    Ok(Some(canonical_git_dir))
+}
+
+fn pre_validate_git_marker_before_spawn(
+    policy: &RunnerPolicy,
+    project_root: &Path,
+    dir: &Path,
+    exact_dir_match: bool,
+) -> Result<bool, String> {
+    if exact_dir_match {
+        return Ok(validate_git_marker_at_dir(policy, project_root, dir, true)?.is_some());
+    }
+    let mut cur = Some(dir);
+    let mut depth = 0usize;
+    while let Some(path) = cur {
+        depth += 1;
+        if depth > 64 {
+            return Ok(false);
+        }
+        if validate_project_path_policy(policy, path).is_err() {
+            return Ok(false);
+        }
+        if validate_git_marker_at_dir(policy, project_root, path, false)?.is_some() {
+            return Ok(true);
+        }
+        if path == project_root {
+            // Stop at project_root if its parent is outside policy (checked on next iteration).
+        }
+        cur = path.parent();
+    }
+    Ok(false)
+}
+
 /// Verify that `dir` is a Git worktree whose toplevel, absolute git-dir, and
 /// git-common-dir all resolve inside `policy` (`allowed_roots`) and satisfy
 /// worktree containment (`exact_dir_match` rejects `core.worktree` escapes and
@@ -906,6 +1186,9 @@ fn resolve_validated_git_repo(
     exact_dir_match: bool,
     deadline: Instant,
 ) -> Result<Option<ValidatedGitRepo>, String> {
+    if !pre_validate_git_marker_before_spawn(policy, project_root, dir, exact_dir_match)? {
+        return Ok(None);
+    }
     let ceiling = if exact_dir_match {
         dir.parent()
     } else {
@@ -917,7 +1200,19 @@ fn resolve_validated_git_repo(
         "--absolute-git-dir".to_string(),
         "--git-common-dir".to_string(),
     ];
-    let out = run_git_bounded(dir, ceiling, &[], &args, 8192, deadline)?;
+    let null_path = std::ffi::OsStr::new("/dev/null");
+    let out = run_git_bounded_with_env(
+        dir,
+        ceiling,
+        &[],
+        &[
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_GLOBAL", null_path),
+        ],
+        &args,
+        8192,
+        deadline,
+    )?;
     if out.exit_code != Some(0) {
         return Ok(None);
     }
@@ -980,23 +1275,26 @@ fn resolve_validated_git_repo(
 }
 
 #[cfg(unix)]
-fn read_head_sha_frozen(ctx: &FrozenGitContext, deadline: Instant) -> Option<String> {
+fn read_head_sha_frozen(
+    ctx: &FrozenGitContext,
+    deadline: Instant,
+) -> Result<Option<String>, String> {
     let args = vec![
         "rev-parse".to_string(),
         "--verify".to_string(),
         "HEAD".to_string(),
     ];
-    let out = run_frozen_git_bounded(ctx, &args, GIT_SNAPSHOT_HEAD_CAP, deadline).ok()?;
+    let out = run_frozen_git_bounded(ctx, &args, GIT_SNAPSHOT_HEAD_CAP, deadline)?;
     if out.exit_code != Some(0) {
-        return None;
+        return Ok(None);
     }
     let sha = String::from_utf8_lossy(&out.stdout.bytes)
         .trim()
         .to_string();
     if (sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(sha)
+        Ok(Some(sha))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -1030,50 +1328,11 @@ fn read_head_sha(dir: &Path, ceiling_dir: Option<&Path>, deadline: Instant) -> O
 }
 
 /// Validate that `child_dir/.git` is either a real directory or a regular
-/// worktree/submodule `.git` file whose `gitdir:` target resolves to an
-/// existing directory allowed by policy. Rejects symlinked `.git` entries and
-/// non-regular files (such as FIFOs).
+/// worktree/submodule `.git` file whose `gitdir:` and optional `commondir`
+/// targets resolve inside `policy` and `project_root`.
 fn has_valid_git_marker(policy: &RunnerPolicy, project_root: &Path, child_dir: &Path) -> bool {
-    let dot_git = child_dir.join(".git");
-    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() {
-        return false;
-    }
-    if meta.file_type().is_dir() {
-        return true;
-    }
-    if !meta.file_type().is_file() {
-        return false;
-    }
-    let Some(buf) = read_regular_file_nonblock(&dot_git, GIT_FILE_MAX_BYTES) else {
-        return false;
-    };
-    let Ok(text) = std::str::from_utf8(&buf) else {
-        return false;
-    };
-    let Some(first_line) = text.lines().next() else {
-        return false;
-    };
-    let Some(raw_target) = first_line.trim().strip_prefix("gitdir:") else {
-        return false;
-    };
-    let target_str = raw_target.trim();
-    if target_str.is_empty() || target_str.contains('\0') {
-        return false;
-    }
-    let candidate = Path::new(target_str);
-    let resolved = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        child_dir.join(candidate)
-    };
-    resolved.canonicalize().is_ok_and(|canonical| {
-        canonical.is_dir()
-            && validate_project_path_policy(policy, &canonical).is_ok()
-            && webcodex_runner_config::paths::path_is_within(&canonical, project_root)
-    })
+    validate_git_marker_at_dir(policy, project_root, child_dir, true)
+        .is_ok_and(|git_dir| git_dir.is_some())
 }
 
 fn discover_immediate_sub_repos(
@@ -1087,12 +1346,15 @@ fn discover_immediate_sub_repos(
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
     let mut truncated = false;
     let mut scanned_entries = 0usize;
-    for entry in entries.flatten() {
+    for entry_res in entries {
         scanned_entries += 1;
         if scanned_entries > MAX_MULTI_REPO_SCAN_ENTRIES || Instant::now() >= deadline {
             truncated = true;
             break;
         }
+        let Ok(entry) = entry_res else {
+            continue;
+        };
         let name_os = entry.file_name();
         let Some(name) = name_os.to_str() else {
             continue;
@@ -1173,7 +1435,13 @@ fn discover_immediate_sub_repos(
             if out.exit_code != Some(0) {
                 continue;
             }
-            let head = read_head_sha_frozen(&frozen, deadline);
+            let Ok(head) = read_head_sha_frozen(&frozen, deadline) else {
+                if Instant::now() >= deadline {
+                    truncated = true;
+                    break;
+                }
+                continue;
+            };
             (out, head)
         };
         #[cfg(not(unix))]
@@ -1313,7 +1581,7 @@ fn snapshot_git_repo(
     #[cfg(unix)]
     let head = {
         let _ = target_dir;
-        read_head_sha_frozen(&frozen, deadline)
+        read_head_sha_frozen(&frozen, deadline)?
     };
     #[cfg(not(unix))]
     let head = read_head_sha(target_dir, ceiling_dir, deadline);
@@ -2203,24 +2471,83 @@ mod tests {
             "--ignore-submodules=dirty".to_string(),
         ];
         // Swapping target -> symlink after prepare_frozen_git_context must fail closed
-        // deterministically via pinned inode/canonical verification.
+        // deterministically in BOTH status AND read_head_sha_frozen (never folding to Ok(None)).
         let swapped_res = run_frozen_git_bounded(&frozen, &status_args, 64 * 1024, deadline);
         assert_eq!(
             swapped_res.err().as_deref(),
             Some("git_repo_path_denied"),
             "symlink swap after prepare_frozen_git_context must fail closed"
         );
+        assert_eq!(
+            read_head_sha_frozen(&frozen, deadline).err().as_deref(),
+            Some("git_repo_path_denied"),
+            "read_head_sha_frozen must propagate boundary errors instead of returning None"
+        );
 
-        // Restoring the original pinned inode lets the frozen context succeed cleanly.
+        // Restoring the original pinned inode lets the frozen context succeed cleanly,
+        // and swapping a live objects/<shard> subdir mid-flight must also fail closed.
         std::fs::remove_file(&det_target).unwrap();
         std::fs::rename(&parked, &det_target).unwrap();
         let out = run_frozen_git_bounded(&frozen, &status_args, 64 * 1024, deadline).unwrap();
         assert_eq!(out.exit_code, Some(0));
+        assert!(read_head_sha_frozen(&frozen, deadline).unwrap().is_some());
         let text = String::from_utf8_lossy(&out.stdout.bytes);
         assert!(
             text.contains("inside_only.txt") && !text.contains("OUTSIDE_SECRET_SENTINEL.txt"),
             "expected pinned inside file without outside leak: {text}"
         );
+
+        let shard_entry = std::fs::read_dir(det_target.join(".git/objects"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+            .expect("expected loose object shard");
+        let shard_path = shard_entry.path();
+        let parked_shard = det_ws.path().join("parked_shard");
+        std::fs::rename(&shard_path, &parked_shard).unwrap();
+        std::os::unix::fs::symlink(&det_outside_repo, &shard_path).unwrap();
+        assert_eq!(
+            run_frozen_git_bounded(&frozen, &status_args, 64 * 1024, deadline)
+                .err()
+                .as_deref(),
+            Some("git_repo_path_denied"),
+            "swapped loose object shard must fail closed"
+        );
+        std::fs::remove_file(&shard_path).unwrap();
+        std::fs::rename(&parked_shard, &shard_path).unwrap();
+
+        // Pre-spawn validation rejects external commondir and oversized packed-refs fails closed;
+        // real split-index repo succeeds via sharedindex.* copy.
+        let cm_proj = det_ws.path().join("cm_proj");
+        let cm_sub = cm_proj.join("sub");
+        init_repo(&cm_sub, true);
+        std::fs::write(
+            cm_sub.join(".git/commondir"),
+            format!("{}\n", det_outside_repo.join(".git").display()),
+        )
+        .unwrap();
+        snap_err(&det_policy, &cm_proj, Some("sub"), "git_repo_path_denied");
+
+        let big_refs_repo = det_ws.path().join("big_packed_refs");
+        init_repo(&big_refs_repo, true);
+        std::fs::write(
+            big_refs_repo.join(".git/packed-refs"),
+            vec![b'#'; GIT_PACKED_REFS_COPY_MAX_BYTES + 16],
+        )
+        .unwrap();
+        snap_err(&det_policy, &big_refs_repo, None, "git_repo_path_denied");
+
+        let split_repo = det_ws.path().join("split_index_repo");
+        init_repo(&split_repo, true);
+        git(&split_repo, &["update-index", "--split-index"]);
+        std::fs::write(split_repo.join("README.md"), "modified split\n").unwrap();
+        let split_snap = snap_ok(&det_policy, &split_repo, None, None);
+        assert!(split_snap.is_git_repo && !split_snap.clean);
+        assert_eq!(split_snap.counts.unstaged, 1);
 
         // Part 2: concurrent readers during active worktree writes/commits and symlink flips.
         let rw_tmp = tempfile::tempdir().unwrap();

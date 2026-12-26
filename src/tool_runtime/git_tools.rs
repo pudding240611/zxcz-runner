@@ -84,7 +84,7 @@ impl ToolRuntime {
                 include_diff,
                 max_hunks,
                 max_hunk_lines,
-                session_event_limit,
+                session_event_limit: _,
             } => {
                 self.show_changes(
                     project,
@@ -93,7 +93,6 @@ impl ToolRuntime {
                     include_diff,
                     max_hunks,
                     max_hunk_lines,
-                    session_event_limit,
                 )
                 .await
             }

@@ -989,7 +989,7 @@ async fn run_show_changes_via_agent(
     let runtime_for_task = runtime.clone();
     let task = tokio::spawn(async move {
         runtime_for_task
-            .show_changes(project, None, session_id, Some(include_diff), None, None, None)
+            .show_changes(project, None, session_id, Some(include_diff), None, None)
             .await
     });
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1640,7 +1640,7 @@ async fn show_changes_status_failure_is_not_masked_by_successful_diff() {
         let project = project.clone();
         async move {
             runtime
-                .show_changes(project, None, None, Some(false), None, None, None)
+                .show_changes(project, None, None, Some(false), None, None)
                 .await
         }
     });
@@ -2268,7 +2268,7 @@ async fn show_changes_runtime_rejects_stat_only_failure_for_both_diff_modes() {
             let project = project.clone();
             async move {
                 runtime
-                    .show_changes(project, None, None, Some(include_diff), None, None, None)
+                    .show_changes(project, None, None, Some(include_diff), None, None)
                     .await
             }
         });
@@ -2381,7 +2381,7 @@ async fn show_changes_runtime_rejects_unavailable_diff_stat_observation() {
         let project = project.clone();
         async move {
             runtime
-                .show_changes(project, None, None, Some(false), None, None, None)
+                .show_changes(project, None, None, Some(false), None, None)
                 .await
         }
     });
@@ -2653,7 +2653,7 @@ async fn show_changes_runtime_propagates_full_diff_failure_as_tool_failure() {
         let project = project.clone();
         async move {
             runtime
-                .show_changes(project, None, None, Some(true), None, None, None)
+                .show_changes(project, None, None, Some(true), None, None)
                 .await
         }
     });

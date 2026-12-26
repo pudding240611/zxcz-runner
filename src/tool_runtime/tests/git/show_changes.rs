@@ -1765,9 +1765,29 @@ async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capabi
 }
 
 #[tokio::test]
-async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
+async fn show_changes_sub_repo_bounds_preflight_and_reads_previews_from_child() {
     use webcodex_core::git_snapshot::{
         GitSnapshotRequest, GitSnapshotResponse, MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES,
+    };
+
+    let parent = tempfile::tempdir().unwrap();
+    let child = parent.path().join("frontend");
+    std::fs::create_dir(&child).unwrap();
+    init_git_repo(parent.path());
+    init_git_repo(&child);
+    std::fs::create_dir(child.join("nested")).unwrap();
+    commit_file(&child, "nested/tracked.txt", "tracked\n", "initial");
+    std::fs::write(parent.path().join("notes.txt"), "parent body\n").unwrap();
+    std::fs::write(child.join("notes.txt"), "child body\n").unwrap();
+    std::fs::write(child.join("z-last.txt"), "original body\n").unwrap();
+    #[cfg(unix)]
+    let outside = {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("notes.txt"), "outside body\n").unwrap();
+        std::fs::write(child.join("nested/notes.txt"), "nested body\n").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("notes.txt"), child.join("link.txt"))
+            .unwrap();
+        outside
     };
 
     let runtime = std::sync::Arc::new(test_runtime());
@@ -1783,7 +1803,7 @@ async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
             internal_posix_script: true,
             ..Default::default()
         },
-        vec![registered_project("demo", "/srv/demo")],
+        vec![registered_project("demo", parent.path().to_str().unwrap())],
     )
     .await;
 
@@ -1797,7 +1817,7 @@ async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
                         project: format!("agent:{client_id}:demo"),
                         sub_repo: Some("frontend".to_string()),
                         session_id: None,
-                        include_diff: Some(false),
+                        include_diff: Some(true),
                         max_hunks: None,
                         max_hunk_lines: None,
                         session_event_limit: None,
@@ -1811,7 +1831,7 @@ async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
     assert_eq!(request.kind, "project_git_snapshot");
     let snapshot: GitSnapshotRequest =
         serde_json::from_str(request.stdin.as_deref().unwrap()).unwrap();
-    assert_eq!(snapshot.project_path, "/srv/demo");
+    assert_eq!(snapshot.project_path, parent.path().to_str().unwrap());
     assert_eq!(snapshot.sub_repo.as_deref(), Some("frontend"));
     assert_eq!(snapshot.max_output_bytes, Some(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES));
 
@@ -1846,21 +1866,67 @@ async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
 
     let request = wait_for_runner_request_for_client(&runtime, client_id).await;
     assert_eq!(request.kind, "run_internal_posix_script");
-    assert_eq!(request.cwd.as_deref(), Some("/srv/demo/frontend"));
+    assert_eq!(request.cwd.as_deref(), child.to_str());
+    let (exit_code, stdout, stderr) = run_runner_shell_request_locally(&request);
+    assert_eq!(exit_code, 0, "{stderr}");
+    #[cfg(unix)]
+    {
+        // The directory was ordinary when status ran, but the preview must
+        // check it again before opening a file.
+        std::fs::remove_dir_all(child.join("nested")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), child.join("nested")).unwrap();
+    }
     runtime
         .runner_registry
         .complete(RunnerResultRequest {
             exit_code: Some(0),
-            stdout: Some(framed_clean_show_changes_test_stdout("head", false)),
+            stdout: Some(stdout),
+            stderr: Some(stderr),
             ..runner_result_request(client_id.into(), format!("inst-{client_id}"), request.request_id)
         })
         .await
         .unwrap();
 
+    let previews = if cfg!(unix) { 3 } else { 1 };
+    for index in 0..=previews {
+        let request = wait_for_runner_request_for_client(&runtime, client_id).await;
+        assert_eq!(request.kind, "run_internal_posix_script");
+        if index == previews {
+            // The last preview must fail even if a different directory now
+            // occupies the same physical path.
+            std::fs::rename(&child, parent.path().join("original-frontend")).unwrap();
+            std::fs::create_dir(&child).unwrap();
+            std::fs::write(child.join("z-last.txt"), "replacement body\n").unwrap();
+        }
+        let (exit_code, stdout, stderr) = run_runner_shell_request_locally(&request);
+        runtime
+            .runner_registry
+            .complete(RunnerResultRequest {
+                exit_code: Some(exit_code),
+                stdout: Some(stdout),
+                stderr: Some(stderr),
+                ..runner_result_request(client_id.into(), format!("inst-{client_id}"), request.request_id)
+            })
+            .await
+            .unwrap();
+    }
     let result = task.await.unwrap();
     assert!(result.success, "{result:?}");
     assert_eq!(result.output["sub_repo"], "frontend");
     assert_eq!(result.output["truncated"], false);
+    assert_eq!(
+        preview_for_path(&result.output, "notes.txt")["lines"][0]["text"],
+        "child body"
+    );
+    let last = preview_for_path(&result.output, "z-last.txt");
+    assert_eq!(last["kind"], "skipped");
+    assert_eq!(last["reason"], "sensitive_or_excluded_path");
+    #[cfg(unix)]
+    for path in ["link.txt", "nested/notes.txt"] {
+        let preview = preview_for_path(&result.output, path);
+        assert_eq!(preview["kind"], "skipped");
+        assert_eq!(preview["reason"], "sensitive_or_excluded_path");
+    }
 }
 
 #[tokio::test]

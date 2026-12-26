@@ -32,8 +32,6 @@ const SHOW_CHANGES_MAX_HUNK_LINES: usize = 240;
 // Keep overview context materially below the default per-hunk line ceiling so
 // ordinary small mid-file edits remain decision-complete in show_changes.
 const SHOW_CHANGES_DIFF_CONTEXT_LINES: usize = 20;
-const SHOW_CHANGES_SESSION_SIGNAL_EVENT_LIMIT: usize = 30;
-const SHOW_CHANGES_MAX_SESSION_EVENT_LIMIT: usize = 200;
 /// Maximum number of changed-file records `read_workspace_changes` emits on the
 /// production side. The total count stays exact (all entries are counted); only
 /// the returned records are bounded so a multi-thousand-file status never
@@ -1900,19 +1898,84 @@ pub(crate) fn show_changes_untracked_paths(output: &Value) -> Vec<String> {
         .collect()
 }
 
-fn show_changes_untracked_preview_probe_command(path: &str) -> String {
+// GNU and BSD stat expose the same device/inode pair with different flags.
+// This identity travels only between the status and preview observations.
+const SHOW_CHANGES_CWD_ID: &str =
+    r#"stat -c '%d:%i' . 2>/dev/null || stat -f '%d:%i' . 2>/dev/null"#;
+const SHOW_CHANGES_CWD_FRAME: &str = "WEBCODEX_SHOW_CHANGES_CWD";
+
+struct ShowChangesSubRepo<'a> {
+    project: &'a crate::projects::ProjectConfig,
+    relative_path: &'a str,
+}
+
+impl ShowChangesSubRepo<'_> {
+    fn cwd_guard(&self, on_failure: &str) -> String {
+        let parent = shell_escape_simple(&self.project.path);
+        let relative = shell_escape_simple(self.relative_path);
+        format!(
+            r#"if ! changes_cwd_phys=$(pwd -P) ||
+   ! changes_proj_phys=$(CDPATH= cd -- {parent} && pwd -P) ||
+   [ "$changes_cwd_phys" != "${{changes_proj_phys%/}}"/{relative} ]; then
+  {on_failure}
+fi"#
+        )
+    }
+}
+
+fn show_changes_untracked_preview_probe_command(
+    path: &str,
+    sub_repo: Option<(&ShowChangesSubRepo<'_>, &str)>,
+) -> String {
+    let cwd_guard = sub_repo.map_or_else(String::new, |(target, identity)| {
+        let guard = target.cwd_guard("printf 'SKIP\\tsensitive_or_excluded_path\\n'; exit 0");
+        let identity = shell_escape_simple(identity);
+        format!(
+            r#"{guard}
+if [ "$({SHOW_CHANGES_CWD_ID})" != {identity} ]; then
+  printf 'SKIP\tsensitive_or_excluded_path\n'; exit 0
+fi"#
+        )
+    });
     format!(
-        "p={path}; \
-         if [ -L \"$p\" ]; then printf 'SKIP\\tsensitive_or_excluded_path\\n'; \
-         elif [ ! -e \"$p\" ]; then printf 'SKIP\\tnot_found\\n'; \
-         elif [ ! -f \"$p\" ]; then printf 'SKIP\\tnot_regular_file\\n'; \
-         else bytes=$(wc -c < \"$p\" 2>/dev/null | tr -d '[:space:]'); \
-           case \"$bytes\" in \
-             ''|*[!0-9]*) printf 'SKIP\\tread_error\\n' ;; \
-             *) if [ \"$bytes\" -gt {max_bytes} ]; then printf 'SKIP\\ttoo_large\\t%s\\n' \"$bytes\"; \
-                else printf 'DATA\\t%s\\n' \"$bytes\"; base64 < \"$p\" 2>/dev/null; fi ;; \
-           esac; \
-         fi",
+        r#"{cwd_guard}
+p={path}
+case "$p" in
+  */*)
+    preview_dir=${{p%/*}}
+    preview_root=$(pwd -P) || exit 1
+    if ! CDPATH= cd -P -- "./$preview_dir" ||
+       [ "$(pwd -P)" != "${{preview_root%/}}/$preview_dir" ]; then
+      printf 'SKIP\tsensitive_or_excluded_path\n'; exit 0
+    fi
+    p=${{p##*/}}
+    ;;
+esac
+if [ -L "$p" ]; then printf 'SKIP\tsensitive_or_excluded_path\n'
+elif [ ! -e "$p" ]; then printf 'SKIP\tnot_found\n'
+elif [ ! -f "$p" ]; then printf 'SKIP\tnot_regular_file\n'
+else bytes=$(stat -c '%s' "./$p" 2>/dev/null || stat -f '%z' "./$p" 2>/dev/null)
+  case "$bytes" in
+    ''|*[!0-9]*) printf 'SKIP\tread_error\n' ;;
+    *) if [ "$bytes" -gt {max_bytes} ]; then printf 'SKIP\ttoo_large\t%s\n' "$bytes"
+       else
+         data=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-preview.XXXXXX") || exit 1
+         trap 'rm -f -- "$data"' 0
+         trap 'exit 1' HUP INT TERM
+         if dd if=/dev/null of=/dev/null iflag=nofollow,nonblock 2>/dev/null; then
+           dd if="./$p" bs={read_limit} count=1 iflag=nofollow,nonblock > "$data" 2>/dev/null || exit 1
+         else
+           head -c {read_limit} < "$p" > "$data" 2>/dev/null || exit 1
+           if [ -L "$p" ] || [ ! -f "$p" ]; then
+             printf 'SKIP\tsensitive_or_excluded_path\n'; exit 0
+           fi
+         fi
+         printf 'DATA\t%s\n' "$bytes"
+         base64 < "$data"
+       fi ;;
+  esac
+fi"#,
+        read_limit = SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_BYTES + 1,
         path = shell_escape_simple(path),
         max_bytes = SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_BYTES,
     )
@@ -1920,10 +1983,12 @@ fn show_changes_untracked_preview_probe_command(path: &str) -> String {
 
 fn parse_show_changes_agent_preview_probe(
     path: &str,
-    stdout: &str,
-    exit_code: Option<i32>,
+    output: &super::super::shell::ProjectCommandOutput,
 ) -> Value {
-    let mut lines = stdout.lines();
+    if output.exit_code != Some(0) || output.error.is_some() || output.stdout_truncated {
+        return skipped_untracked_preview(path, "read_error", None);
+    }
+    let mut lines = output.stdout.lines();
     let Some(header) = lines.next() else {
         return skipped_untracked_preview(path, "read_error", None);
     };
@@ -1934,19 +1999,18 @@ fn parse_show_changes_agent_preview_probe(
             skipped_untracked_preview(path, reason, byte_count.parse::<u64>().ok())
         }
         ["DATA", byte_count] => {
-            if exit_code != Some(0) {
-                return skipped_untracked_preview(
-                    path,
-                    "read_error",
-                    byte_count.parse::<u64>().ok(),
-                );
-            }
             let encoded = lines.collect::<Vec<_>>().join("");
             let data = match general_purpose::STANDARD.decode(encoded.as_bytes()) {
                 Ok(data) => data,
                 Err(_) => return skipped_untracked_preview(path, "read_error", None),
             };
-            untracked_preview_from_bytes(path, &data, byte_count.parse::<u64>().ok())
+            let declared = byte_count.parse::<u64>().ok();
+            if declared != Some(data.len() as u64)
+                && data.len() as u64 <= SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_BYTES
+            {
+                return skipped_untracked_preview(path, "read_error", declared);
+            }
+            untracked_preview_from_bytes(path, &data, declared)
         }
         _ => skipped_untracked_preview(path, "read_error", None),
     }
@@ -2383,12 +2447,32 @@ impl ToolRuntime {
     async fn collect_show_changes_untracked_previews(
         &self,
         project: &str,
+        sub_repo: Option<&ShowChangesSubRepo<'_>>,
+        cwd_identity: Option<&str>,
         untracked_paths: &[String],
     ) -> (Vec<Value>, bool) {
         let truncated = untracked_paths.len() > SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_FILES;
-        if self.resolve_project(project).await.is_err() {
-            return (Vec::new(), truncated);
+        if sub_repo.is_some() && cwd_identity.is_none() {
+            return (
+                untracked_paths
+                    .iter()
+                    .take(SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_FILES)
+                    .map(|path| skipped_untracked_preview(path, "read_error", None))
+                    .collect(),
+                truncated,
+            );
         }
+        let root;
+        let target = match sub_repo {
+            Some(sub_repo) => sub_repo.project,
+            None => {
+                root = match self.resolve_project(project).await {
+                    Ok(project) => project,
+                    Err(_) => return (Vec::new(), truncated),
+                };
+                &root
+            }
+        };
         let mut previews = Vec::new();
         for path in untracked_paths
             .iter()
@@ -2403,14 +2487,19 @@ impl ToolRuntime {
                 ));
                 continue;
             }
-            let command = show_changes_untracked_preview_probe_command(path);
+            let command =
+                show_changes_untracked_preview_probe_command(path, sub_repo.zip(cwd_identity));
             let preview = match self
-                .run_project_internal_posix_script_capture(project, command, 10, None)
+                .run_resolved_project_command_capture(
+                    target,
+                    command,
+                    10,
+                    sub_repo.map(|target| target.relative_path.to_owned()),
+                    true,
+                )
                 .await
             {
-                Ok(output) => {
-                    parse_show_changes_agent_preview_probe(path, &output.stdout, output.exit_code)
-                }
+                Ok(output) => parse_show_changes_agent_preview_probe(path, &output),
                 Err(_) => skipped_untracked_preview(path, "read_error", None),
             };
             previews.push(preview);
@@ -2607,10 +2696,11 @@ impl ToolRuntime {
                 project,
                 session_id,
                 false,
-                SHOW_CHANGES_DEFAULT_MAX_HUNKS,
-                SHOW_CHANGES_DEFAULT_MAX_HUNK_LINES,
-                0,
-                SHOW_CHANGES_SESSION_SIGNAL_EVENT_LIMIT,
+                (
+                    SHOW_CHANGES_DEFAULT_MAX_HUNKS,
+                    SHOW_CHANGES_DEFAULT_MAX_HUNK_LINES,
+                ),
+                None,
                 output,
             )
             .await;
@@ -2629,7 +2719,6 @@ impl ToolRuntime {
         include_diff: Option<bool>,
         max_hunks: Option<usize>,
         max_hunk_lines: Option<usize>,
-        session_event_limit: Option<usize>,
     ) -> ToolResult {
         let normalized_sub_repo = match sub_repo.as_deref() {
             Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
@@ -2639,7 +2728,7 @@ impl ToolRuntime {
             None => None,
         };
         if let Some(sub) = normalized_sub_repo {
-            let mut observed = match self.resolve_project_input(&project).await {
+            let observed = match self.resolve_project_input(&project).await {
                 Ok(resolved) => resolved,
                 Err(e) => return e.into_tool_result(),
             };
@@ -2687,11 +2776,6 @@ impl ToolRuntime {
                 apply_show_changes_session(&mut payload, session_id.as_deref());
                 return ToolResult::ok(payload);
             }
-            let parent_project_path = observed.config.path.clone();
-            observed.config.path = std::path::Path::new(&observed.config.path)
-                .join(&sub)
-                .to_string_lossy()
-                .into_owned();
             let mut result = self
                 .show_changes_observation(
                     project,
@@ -2699,10 +2783,11 @@ impl ToolRuntime {
                     include_diff,
                     max_hunks,
                     max_hunk_lines,
-                    session_event_limit,
                     true,
-                    Some(&observed),
-                    Some(&parent_project_path),
+                    Some(ShowChangesSubRepo {
+                        project: &observed.config,
+                        relative_path: &sub,
+                    }),
                 )
                 .await;
             if let Some(obj) = result.output.as_object_mut() {
@@ -2717,9 +2802,7 @@ impl ToolRuntime {
                 include_diff,
                 max_hunks,
                 max_hunk_lines,
-                session_event_limit,
                 true,
-                None,
                 None,
             )
             .await;
@@ -2758,32 +2841,20 @@ impl ToolRuntime {
         &self,
         project: String,
     ) -> ToolResult {
-        self.show_changes_observation(
-            project,
-            None,
-            Some(false),
-            None,
-            None,
-            None,
-            true,
-            None,
-            None,
-        )
-        .await
+        self.show_changes_observation(project, None, Some(false), None, None, true, None)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::tool_runtime) async fn show_changes_observation(
+    async fn show_changes_observation(
         &self,
         project: String,
         session_id: Option<String>,
         include_diff: Option<bool>,
         max_hunks: Option<usize>,
         max_hunk_lines: Option<usize>,
-        session_event_limit: Option<usize>,
         read_only_presentation: bool,
-        observed: Option<&crate::tool_runtime::ResolvedProject>,
-        parent_project_root: Option<&str>,
+        sub_repo: Option<ShowChangesSubRepo<'_>>,
     ) -> ToolResult {
         let include_diff = include_diff.unwrap_or(false);
         let max_hunks = max_hunks
@@ -2794,32 +2865,25 @@ impl ToolRuntime {
             .filter(|n| *n > 0)
             .unwrap_or(SHOW_CHANGES_DEFAULT_MAX_HUNK_LINES)
             .min(SHOW_CHANGES_MAX_HUNK_LINES);
-        let recent_events_limit = session_event_limit
-            .unwrap_or(0)
-            .min(SHOW_CHANGES_MAX_SESSION_EVENT_LIMIT);
-        let session_summary_limit = recent_events_limit
-            .max(SHOW_CHANGES_SESSION_SIGNAL_EVENT_LIMIT)
-            .min(SHOW_CHANGES_MAX_SESSION_EVENT_LIMIT);
         let mut command = show_changes_command(include_diff, max_hunks, max_hunk_lines);
         if read_only_presentation {
-            let exact_sub_repo_guard = if let Some(parent_root) = parent_project_root {
-                let escaped_parent = shell_escape_simple(parent_root);
+            let exact_sub_repo_guard = if let Some(target) = &sub_repo {
                 format!(
-                    r#"changes_cwd_phys=$(pwd -P)
-changes_proj_phys=$(cd -- {escaped_parent} && pwd -P)
-GIT_CEILING_DIRECTORIES=$(dirname "$changes_cwd_phys"); export GIT_CEILING_DIRECTORIES"#
+                    r#"{}
+GIT_CEILING_DIRECTORIES=$(dirname "$changes_cwd_phys"); export GIT_CEILING_DIRECTORIES"#,
+                    target.cwd_guard("exit 72"),
                 )
             } else {
                 String::from("changes_proj_phys=")
             };
-            let exact_top_check = if observed.is_some() {
+            let exact_top_check = if sub_repo.is_some() {
                 r#"  if [ "$changes_real_top" != "$changes_cwd_phys" ]; then exit 72; fi
   changes_require_within_proj "$changes_real_gd"
   changes_require_within_proj "$changes_real_cd""#
             } else {
                 ""
             };
-            let exact_missing_repo_guard = if observed.is_some() {
+            let exact_missing_repo_guard = if sub_repo.is_some() {
                 "else\n  exit 72\nfi"
             } else {
                 "fi"
@@ -2961,10 +3025,24 @@ set +e
 {command}"#,
             );
         }
-        let capture = match observed {
+        if sub_repo.is_some() && include_diff {
+            command = format!(
+                r#"if changes_observed_id=$({SHOW_CHANGES_CWD_ID}); then
+  printf '{SHOW_CHANGES_CWD_FRAME} %s\n' "$changes_observed_id"
+fi
+{command}"#
+            );
+        }
+        let capture = match &sub_repo {
             Some(target) => {
-                self.run_resolved_project_command_capture(&target.config, command, 30, None, true)
-                    .await
+                self.run_resolved_project_command_capture(
+                    target.project,
+                    command,
+                    30,
+                    Some(target.relative_path.to_owned()),
+                    true,
+                )
+                .await
             }
             None => {
                 self.run_project_internal_posix_script_capture(&project, command, 30, None)
@@ -2979,10 +3057,8 @@ set +e
             &project,
             session_id.as_deref(),
             include_diff,
-            max_hunks,
-            max_hunk_lines,
-            recent_events_limit,
-            session_summary_limit,
+            (max_hunks, max_hunk_lines),
+            sub_repo.as_ref(),
             output,
         )
         .await
@@ -2993,13 +3069,27 @@ set +e
         project: &str,
         session_id: Option<&str>,
         include_diff: bool,
-        max_hunks: usize,
-        max_hunk_lines: usize,
-        _recent_events_limit: usize,
-        _session_summary_limit: usize,
+        (max_hunks, max_hunk_lines): (usize, usize),
+        sub_repo: Option<&ShowChangesSubRepo<'_>>,
         output: super::super::shell::ProjectCommandOutput,
     ) -> ToolResult {
-        let frames = split_show_changes_stdout(&output.stdout, include_diff);
+        let mut stdout = output.stdout.as_str();
+        let mut cwd_identity = None;
+        if sub_repo.is_some() && include_diff {
+            if let Some((identity, rest)) = stdout
+                .strip_prefix(SHOW_CHANGES_CWD_FRAME)
+                .and_then(|stdout| stdout.strip_prefix(' '))
+                .and_then(|stdout| stdout.split_once('\n'))
+            {
+                stdout = rest;
+                if identity.split_once(':').is_some_and(|(dev, ino)| {
+                    dev.parse::<u64>().is_ok() && ino.parse::<u64>().is_ok()
+                }) {
+                    cwd_identity = Some(identity);
+                }
+            }
+        }
+        let frames = split_show_changes_stdout(stdout, include_diff);
         let status_observation = parse_show_changes_status_observation(
             &frames.status,
             &frames.status_result,
@@ -3043,7 +3133,12 @@ set +e
         if include_diff {
             let untracked_paths = show_changes_untracked_paths(&payload);
             let (previews, truncated) = self
-                .collect_show_changes_untracked_previews(&project, &untracked_paths)
+                .collect_show_changes_untracked_previews(
+                    project,
+                    sub_repo,
+                    cwd_identity,
+                    &untracked_paths,
+                )
                 .await;
             payload["untracked_previews"] = json!(previews);
             payload["untracked_previews_truncated"] = json!(truncated);

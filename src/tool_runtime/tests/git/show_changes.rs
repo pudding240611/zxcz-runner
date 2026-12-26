@@ -1705,6 +1705,7 @@ async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capabi
         serde_json::from_str(req.stdin.as_deref().unwrap()).unwrap();
     assert_eq!(snap_req.project_path, "/srv/demo");
     assert_eq!(snap_req.sub_repo.as_deref(), Some("frontend"));
+    assert_eq!(snap_req.max_output_bytes, None);
 
     let snap_resp = webcodex_core::git_snapshot::GitSnapshotResponse {
         is_git_repo: true,
@@ -1761,6 +1762,105 @@ async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capabi
         &schema,
     )
     .unwrap();
+}
+
+#[tokio::test]
+async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
+    use webcodex_core::git_snapshot::{
+        GitSnapshotRequest, GitSnapshotResponse, MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES,
+    };
+
+    let runtime = std::sync::Arc::new(test_runtime());
+    let client_id = "snap-preflight";
+    register_agent_projects(
+        &runtime,
+        client_id,
+        None,
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1: true,
+            internal_posix_script: true,
+            ..Default::default()
+        },
+        vec![registered_project("demo", "/srv/demo")],
+    )
+    .await;
+
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let bootstrap = auth_context(None, true);
+            runtime
+                .dispatch_with_auth(
+                    ToolCall::ShowChanges {
+                        project: format!("agent:{client_id}:demo"),
+                        sub_repo: Some("frontend".to_string()),
+                        session_id: None,
+                        include_diff: Some(false),
+                        max_hunks: None,
+                        max_hunk_lines: None,
+                        session_event_limit: None,
+                    },
+                    Some(&bootstrap),
+                )
+                .await
+        }
+    });
+    let request = wait_for_runner_request_for_client(&runtime, client_id).await;
+    assert_eq!(request.kind, "project_git_snapshot");
+    let snapshot: GitSnapshotRequest =
+        serde_json::from_str(request.stdin.as_deref().unwrap()).unwrap();
+    assert_eq!(snapshot.project_path, "/srv/demo");
+    assert_eq!(snapshot.sub_repo.as_deref(), Some("frontend"));
+    assert_eq!(snapshot.max_output_bytes, Some(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES));
+
+    let snapshot_response = GitSnapshotResponse {
+        is_git_repo: true,
+        sub_repo: snapshot.sub_repo,
+        exit_code: Some(0),
+        stdout: "?".repeat(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES),
+        stderr: String::new(),
+        branch: Some("main".to_string()),
+        head: None,
+        upstream: None,
+        ahead: 0,
+        behind: 0,
+        clean: false,
+        counts: Default::default(),
+        truncated: true,
+        total_bytes: 8000,
+        returned_bytes: MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES as u64,
+        sub_repos: Vec::new(),
+        sub_repos_truncated: false,
+    };
+    runtime
+        .runner_registry
+        .complete(RunnerResultRequest {
+            exit_code: Some(0),
+            stdout: Some(serde_json::to_string(&snapshot_response).unwrap()),
+            ..runner_result_request(client_id.into(), format!("inst-{client_id}"), request.request_id)
+        })
+        .await
+        .unwrap();
+
+    let request = wait_for_runner_request_for_client(&runtime, client_id).await;
+    assert_eq!(request.kind, "run_internal_posix_script");
+    assert_eq!(request.cwd.as_deref(), Some("/srv/demo/frontend"));
+    runtime
+        .runner_registry
+        .complete(RunnerResultRequest {
+            exit_code: Some(0),
+            stdout: Some(framed_clean_show_changes_test_stdout("head", false)),
+            ..runner_result_request(client_id.into(), format!("inst-{client_id}"), request.request_id)
+        })
+        .await
+        .unwrap();
+
+    let result = task.await.unwrap();
+    assert!(result.success, "{result:?}");
+    assert_eq!(result.output["sub_repo"], "frontend");
+    assert_eq!(result.output["truncated"], false);
 }
 
 #[tokio::test]

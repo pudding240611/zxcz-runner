@@ -13,6 +13,7 @@ pub(crate) struct HandshakeRunnerMetadata {
     pub(crate) arch: String,
     pub(crate) max_output_bytes: usize,
     pub(crate) git_snapshot_v1: bool,
+    pub(crate) internal_posix_script: bool,
 }
 
 fn os_from_target_triple(target: &str) -> Option<&'static str> {
@@ -95,6 +96,7 @@ impl ToolRuntime {
                 .max_output_bytes
                 .unwrap_or(DEFAULT_HANDSHAKE_MAX_OUTPUT_BYTES),
             git_snapshot_v1: metadata.git_snapshot_v1,
+            internal_posix_script: metadata.internal_posix_script,
         })
     }
 }

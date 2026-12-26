@@ -15,7 +15,7 @@ async fn collect_counted_review(
 
 fn full_workspace_review(runtime: &ToolRuntime, project: &str) -> tokio::task::JoinHandle<ToolResult> {
     let runtime = runtime.clone(); let project = project.to_owned();
-    tokio::spawn(async move { runtime.review_changes(project,
+    tokio::spawn(async move { runtime.review_changes(project, None,
         webcodex_tool_contracts::tool_call::GitReviewScopeInput::Workspace,
         None, None, None, None, None, None, None).await })
 }
@@ -112,7 +112,7 @@ async fn review_committed_scope_is_resolved_once_and_survives_live_workspace_cha
         let task = tokio::spawn({
             let runtime = runtime.clone(); let project = project.clone();
             let (base_commit, head_commit) = (base.clone(), head.clone()); let continuation = next.take();
-            async move { runtime.review_changes(project,
+            async move { runtime.review_changes(project, None,
                 webcodex_tool_contracts::tool_call::GitReviewScopeInput::Committed { base_commit, head_commit },
                 None,None,Some(1),None,None,continuation,None).await }
         });

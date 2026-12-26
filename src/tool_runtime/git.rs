@@ -4,8 +4,8 @@ mod blob;
 mod diff_hunks;
 mod log;
 mod mutations;
-mod shared;
-mod show_changes;
+pub(super) mod shared;
+pub(super) mod show_changes;
 
 #[cfg(test)]
 pub(crate) use self::blob::{

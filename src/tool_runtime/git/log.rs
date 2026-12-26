@@ -36,11 +36,13 @@ pub(crate) fn git_log_next_skip(
         .filter(|next| *next > skip && *next <= MAX_GIT_LOG_SKIP)
 }
 
+const GIT_LOG_SAFE_ENV_PREFIX: &str = "GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=log.showSignature GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=core.pager GIT_CONFIG_VALUE_2=cat; export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1 GIT_CONFIG_KEY_2 GIT_CONFIG_VALUE_2; ";
+
 fn git_log_invocation(head: &str, limit: usize, skip: usize, first_parent: bool) -> String {
     let limit_plus_one = limit.saturating_add(1);
     let first_parent_flag = if first_parent { " --first-parent" } else { "" };
     format!(
-        "git log{first_parent_flag} -z --decorate=short --date=iso-strict --pretty=tformat:'%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%aI%x00%s' -n {limit_plus_one} --skip {skip} {head}",
+        "git log --no-show-signature{first_parent_flag} -z --decorate=short --date=iso-strict --pretty=tformat:'%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%aI%x00%s' -n {limit_plus_one} --skip {skip} {head}",
     )
 }
 
@@ -60,6 +62,7 @@ pub(crate) fn git_log_command_with_options(
     let log = git_log_invocation("\"$wclog_head\"", limit, skip, first_parent);
     format!(
         concat!(
+            "{safe_env}",
             "wclog_head=$(git rev-parse --verify 'HEAD^{{commit}}' 2>/dev/null) || {{ ",
             "wclog_ref=$(git symbolic-ref -q HEAD 2>/dev/null || true); ",
             "if [ -n \"$wclog_ref\" ] && ! git show-ref --verify --quiet \"$wclog_ref\"; then ",
@@ -70,6 +73,7 @@ pub(crate) fn git_log_command_with_options(
             "if [ \"$wclog_status\" -ne 0 ]; then exit \"$wclog_status\"; fi; ",
             "printf '{marker}%s\\0' \"$wclog_head\""
         ),
+        safe_env = GIT_LOG_SAFE_ENV_PREFIX,
         marker = GIT_LOG_SNAPSHOT_MARKER,
         snapshot_exit = GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT,
         log = log,
@@ -86,6 +90,7 @@ pub(crate) fn git_log_command_at_head_with_options(
     let log = git_log_invocation(head_commit, limit, skip, first_parent);
     format!(
         concat!(
+            "{safe_env}",
             "wclog_type=$(git cat-file -t {head} 2>/dev/null || true); ",
             "if [ \"$wclog_type\" != commit ]; then ",
             "printf 'git log snapshot unavailable\\n' >&2; exit {snapshot_exit}; fi; ",
@@ -93,6 +98,7 @@ pub(crate) fn git_log_command_at_head_with_options(
             "if [ \"$wclog_status\" -ne 0 ]; then exit \"$wclog_status\"; fi; ",
             "printf '{marker}{head}\\0'"
         ),
+        safe_env = GIT_LOG_SAFE_ENV_PREFIX,
         head = head_commit,
         snapshot_exit = GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT,
         log = log,
@@ -202,6 +208,7 @@ fn parse_git_log_page(
 
 fn git_log_suggested_call(
     project: &str,
+    sub_repo: Option<&str>,
     head_commit: &str,
     limit: usize,
     next_skip: usize,
@@ -210,6 +217,9 @@ fn git_log_suggested_call(
 ) -> Value {
     let mut arguments = Map::new();
     arguments.insert("project".to_string(), json!(project));
+    if let Some(sub_repo) = sub_repo {
+        arguments.insert("sub_repo".to_string(), json!(sub_repo));
+    }
     arguments.insert("head_commit".to_string(), json!(head_commit));
     arguments.insert("limit".to_string(), json!(limit));
     arguments.insert("skip".to_string(), json!(next_skip));
@@ -223,9 +233,11 @@ fn git_log_suggested_call(
 }
 
 impl ToolRuntime {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn git_log(
         &self,
         project: String,
+        sub_repo: Option<String>,
         head_commit: Option<String>,
         limit: Option<usize>,
         skip: Option<usize>,
@@ -249,23 +261,55 @@ impl ToolRuntime {
             },
             None => None,
         };
-        let resolved_project = match self.resolve_project_input(&project).await {
-            Ok(resolved) => resolved.resolved_id,
-            Err(error) => return ToolResult::err(error),
+        let target = match self.resolve_git_target(&project, sub_repo.as_deref()).await {
+            Ok(target) => target,
+            Err(super::shared::GitTargetError::Project(err)) if sub_repo.is_none() => {
+                return ToolResult::err(err)
+            }
+            Err(error) => return error.into_tool_result(),
         };
+        if target.sub_repo.is_some() && !target.is_git_repo {
+            return ToolResult::err_with_output(
+                "read_git_log failed: not_a_git_repository",
+                json!({
+                    "project": project,
+                    "sub_repo": target.sub_repo,
+                    "error_kind": "not_a_git_repository",
+                    "state_changed": false,
+                }),
+            );
+        }
         let limit = normalize_git_log_limit(limit);
         let skip = normalize_git_log_skip(skip);
         let command = head_commit.as_deref().map_or_else(
             || git_log_command_with_options(limit, skip, first_parent),
             |head| git_log_command_at_head_with_options(head, limit, skip, first_parent),
         );
+        let command = target.wrap_git_command(command, true);
         let output = match self
-            .run_project_command_capture(&resolved_project, command, 30, None)
+            .run_resolved_project_command_capture(
+                &target.config,
+                command,
+                30,
+                None,
+                target.sub_repo.is_some(),
+            )
             .await
         {
             Ok(output) => output,
             Err(e) => return ToolResult::err(e),
         };
+        if let Some(reason) = target.containment_error(output.exit_code) {
+            return ToolResult::err_with_output(
+                format!("read_git_log failed: {reason}"),
+                json!({
+                    "project": project,
+                    "sub_repo": target.sub_repo,
+                    "error_kind": reason,
+                    "state_changed": false,
+                }),
+            );
+        }
         if output.exit_code == Some(GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT) {
             return ToolResult::err_with_output(
                 "git log snapshot is unavailable",
@@ -315,9 +359,13 @@ impl ToolRuntime {
             "next_skip": next_skip,
             "commits": commits,
         });
+        if let Some(sub) = target.sub_repo.as_deref() {
+            payload["sub_repo"] = json!(sub);
+        }
         if let (Some(next_skip), Some(head_commit)) = (next_skip, head_commit.as_deref()) {
             payload["suggested_call"] = git_log_suggested_call(
-                &resolved_project,
+                &target.resolved_project,
+                target.sub_repo.as_deref(),
                 head_commit,
                 limit,
                 next_skip,

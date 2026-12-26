@@ -83,4 +83,57 @@ mod tests {
         assert_eq!(parse_bool("false"), Some(false));
         assert_eq!(non_empty("  "), None);
     }
+
+    #[test]
+    fn workspace_version_baseline_matches_fork_runtime_semver_and_identity_contract() {
+        let info = current();
+        let (core, pre) = info
+            .version
+            .split_once('-')
+            .map_or((info.version, None), |(c, p)| (c, Some(p)));
+        let parts: Vec<&str> = core.split('.').collect();
+        assert_eq!(
+            parts.len(),
+            3,
+            "workspace version must be SemVer X.Y.Z: {}",
+            info.version
+        );
+        let nums: Vec<u64> = parts
+            .iter()
+            .map(|p| {
+                assert!(
+                    !p.is_empty() && (p.len() == 1 || !p.starts_with('0')),
+                    "invalid SemVer numeric component {p} in {}",
+                    info.version
+                );
+                p.parse::<u64>().expect("numeric SemVer component")
+            })
+            .collect();
+        assert!(
+            (nums[0], nums[1], nums[2]) >= (0, 6, 2),
+            "workspace baseline version must not regress below v0.6.2: {}",
+            info.version
+        );
+        if let Some(pre) = pre {
+            assert!(
+                !pre.is_empty()
+                    && pre.split('.').all(
+                        |seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric())
+                    ),
+                "invalid SemVer prerelease suffix in {}",
+                info.version
+            );
+        }
+        // Matches the exact `--version` format checked by `.github/workflows/fork-runtime.yml`.
+        for binary in ["webcodex", "webcodex-server", "webcodex-runner"] {
+            let rendered = version_output(binary);
+            let trimmed = rendered.trim_end();
+            assert!(
+                trimmed.starts_with(&format!("{binary} {} (commit ", info.version))
+                    && trimmed.contains(", dirty=")
+                    && trimmed.ends_with(')'),
+                "unexpected version_output for {binary}: {rendered:?}"
+            );
+        }
+    }
 }

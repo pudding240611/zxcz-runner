@@ -587,13 +587,10 @@ fn read_git_tracked_index_from_reader<R: BufRead>(
             Err(_) => return GitTrackedIndexOutcome::Unavailable,
         };
         if chunk.is_empty() {
-            if !record.is_empty()
-                && ingest_git_tracked_record(
-                    &record, max_depth, budget, &mut files, &mut dirs, &mut stats,
-                )
-                .is_err()
-            {
-                return GitTrackedIndexOutcome::BudgetExceeded(stats);
+            if !record.is_empty() {
+                // `git ls-files -z` terminates every path with NUL; trailing bytes
+                // without NUL indicate a truncated/corrupt stream and must fail safe.
+                return GitTrackedIndexOutcome::Unavailable;
             }
             break;
         }
@@ -2082,6 +2079,15 @@ mod git_index_tests {
             "oversized record must abort early: pos={}",
             cursor.position()
         );
+
+        // 6. Unterminated trailing record at EOF fails safe as Unavailable.
+        let truncated_eof = b"src/lib.rs\0src/partial";
+        let outcome = read_git_tracked_index_from_reader(
+            BufReader::new(std::io::Cursor::new(&truncated_eof[..])),
+            2,
+            GitTrackedIndexBudget::default(),
+        );
+        assert_eq!(outcome, GitTrackedIndexOutcome::Unavailable);
     }
 
     #[test]

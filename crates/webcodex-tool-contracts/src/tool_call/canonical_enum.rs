@@ -212,6 +212,10 @@ pub enum ToolCall {
     GitLog {
         /// Runner-registered project id.
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Optional exact 40-hex commit snapshot fence. Omit on the first page so Runtime resolves the
         /// current HEAD; parser-ready suggested_call carries the observed commit on later pages.
         #[schemars(length(min = 40, max = 40))]
@@ -237,6 +241,10 @@ pub enum ToolCall {
         /// Runner-registered project id.
         #[schemars(length(min = 1, max = 512))]
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Exact 40/64-hex commit SHA or "HEAD".
         #[schemars(length(min = 4, max = 64))]
         #[schemars(regex(pattern = "^(HEAD|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$"))]
@@ -262,6 +270,10 @@ pub enum ToolCall {
     ReviewChanges {
         /// Runner-registered project id.
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Closed review scope. Continuation calls must repeat this exact scope.
         scope: GitReviewScopeInput,
         /// Optional explicit session correlation id. Snapshot reuse is fenced to this identity.

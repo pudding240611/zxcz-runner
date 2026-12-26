@@ -8,45 +8,65 @@ use serde_json::json;
 
 use super::ToolResult;
 
-/// Keep workspace observations under read authority even when repository
-/// configuration defines executable clean/process filters or an fsmonitor hook.
-/// The command-scope overlay preserves ordinary Git config (autocrlf, sparse
-/// checkout, ignores, etc.) while replacing only execution-bearing filters with
-/// identity/no-op behavior for this observation.
-pub(super) const CHANGES_GIT_SAFE_CONFIG_SETUP: &str = r#"changes_git_overlay=$(mktemp "${TMPDIR:-/tmp}/webcodex-changes-config.XXXXXX")
-changes_git_filter_keys=$(mktemp "${TMPDIR:-/tmp}/webcodex-changes-filter-keys.XXXXXX")
+/// Keep workspace observations under read authority without executing
+/// repository-configured hooks, fsmonitor, or clean/process filters by
+/// running Git against a private minimal frozen gitdir.
+pub(super) const CHANGES_GIT_SAFE_CONFIG_SETUP: &str = r#"changes_frozen_gd=$(mktemp -d "${TMPDIR:-/tmp}/webcodex-freeze-gitdir.XXXXXX")
 changes_git_tmp_index=
 changes_git_review_status_tmp=
-changes_git_untracked_tmp=
 changes_git_cleanup() {
-  rm -f -- "$changes_git_overlay" "$changes_git_filter_keys"
+  rm -rf -- "$changes_frozen_gd"
   if [ -n "$changes_git_tmp_index" ]; then rm -f -- "$changes_git_tmp_index"; fi
   if [ -n "$changes_git_review_status_tmp" ]; then rm -f -- "$changes_git_review_status_tmp"; fi
-  if [ -n "$changes_git_untracked_tmp" ]; then rm -f -- "$changes_git_untracked_tmp"; fi
 }
 trap changes_git_cleanup 0 HUP INT TERM
-: >"$changes_git_overlay"
-set +e
-git config --null --name-only --get-regexp '^filter\.' >"$changes_git_filter_keys"
-changes_git_filter_status=$?
-set -e
-if [ "$changes_git_filter_status" -ne 0 ] && [ "$changes_git_filter_status" -ne 1 ]; then
-  exit 71
+changes_real_top=$(command git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)
+changes_real_gd=$(command git -c core.fsmonitor=false rev-parse --absolute-git-dir 2>/dev/null)
+changes_real_cd=$(command git -c core.fsmonitor=false rev-parse --git-common-dir 2>/dev/null)
+case "$changes_real_cd" in /*) ;; *) changes_real_cd=$(cd -- "$changes_real_cd" && pwd -P) ;; esac
+changes_real_gd=$(cd -- "$changes_real_gd" && pwd -P)
+changes_real_top=$(cd -- "$changes_real_top" && pwd -P)
+if [ -L "$changes_real_gd/HEAD" ] || [ ! -f "$changes_real_gd/HEAD" ] || [ -L "$changes_real_cd/objects" ] || [ ! -d "$changes_real_cd/objects" ]; then exit 72; fi
+changes_obj_phys=$(cd -- "$changes_real_cd/objects" && pwd -P)
+changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.objectformat 2>/dev/null || true)
+changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.refstorage 2>/dev/null || true)
+{
+  printf '[core]\n'
+  if [ "$changes_obj_fmt" = sha1 ] || [ "$changes_obj_fmt" = sha256 ] || [ "$changes_ref_st" = files ] || [ "$changes_ref_st" = reftable ]; then
+    printf '\trepositoryformatversion = 1\n[extensions]\n'
+    if [ "$changes_obj_fmt" = sha1 ] || [ "$changes_obj_fmt" = sha256 ]; then printf '\tobjectformat = %s\n' "$changes_obj_fmt"; fi
+    if [ "$changes_ref_st" = files ] || [ "$changes_ref_st" = reftable ]; then printf '\trefstorage = %s\n' "$changes_ref_st"; fi
+  else
+    printf '\trepositoryformatversion = 0\n'
+  fi
+} >"$changes_frozen_gd/config"
+cp -- "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD"
+for __gdir in refs reftable; do
+  if [ -d "$changes_real_cd/$__gdir" ] && [ ! -L "$changes_real_cd/$__gdir" ]; then
+    ln -s -- "$(cd -- "$changes_real_cd/$__gdir" && pwd -P)" "$changes_frozen_gd/$__gdir"
+  fi
+done
+for __gf in packed-refs shallow; do
+  if [ -f "$changes_real_cd/$__gf" ] && [ ! -L "$changes_real_cd/$__gf" ]; then
+    cp -- "$changes_real_cd/$__gf" "$changes_frozen_gd/$__gf"
+  fi
+done
+mkdir -p "$changes_frozen_gd/info"
+if [ -f "$changes_real_cd/info/exclude" ] && [ ! -L "$changes_real_cd/info/exclude" ]; then
+  cp -- "$changes_real_cd/info/exclude" "$changes_frozen_gd/info/exclude"
 fi
-if [ -s "$changes_git_filter_keys" ]; then
-  CHANGES_GIT_OVERLAY="$changes_git_overlay" xargs -0 -n 1 sh -c '
-    key=$1
-    case "$key" in
-      *.clean) value=cat ;;
-      *.process) value= ;;
-      *.required) value=false ;;
-      *) exit 0 ;;
-    esac
-    git config --file "$CHANGES_GIT_OVERLAY" -- "$key" "$value"
-  ' sh <"$changes_git_filter_keys"
+if [ -f "$changes_real_gd/info/sparse-checkout" ] && [ ! -L "$changes_real_gd/info/sparse-checkout" ]; then
+  cp -- "$changes_real_gd/info/sparse-checkout" "$changes_frozen_gd/info/sparse-checkout"
 fi
+GIT_DIR="$changes_frozen_gd"; export GIT_DIR
+GIT_WORK_TREE="$changes_real_top"; export GIT_WORK_TREE
+GIT_OBJECT_DIRECTORY="$changes_obj_phys"; export GIT_OBJECT_DIRECTORY
+GIT_INDEX_FILE="$changes_real_gd/index"; export GIT_INDEX_FILE
+GIT_CONFIG_NOSYSTEM=1; export GIT_CONFIG_NOSYSTEM
+GIT_CONFIG_GLOBAL=/dev/null; export GIT_CONFIG_GLOBAL
+GIT_ATTR_NOSYSTEM=1; export GIT_ATTR_NOSYSTEM
 changes_git() {
-  git -c include.path="$changes_git_overlay" -c core.fsmonitor=false "$@"
+  command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
 }
 "#;
 

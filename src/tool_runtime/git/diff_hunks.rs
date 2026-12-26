@@ -20,7 +20,7 @@ use super::super::tool_result::ToolResult;
 use super::super::ToolRuntime;
 use super::shared::{
     is_git_object_hex, parse_optional_bool, parse_optional_usize, parse_status_result_field,
-    strip_wire_lf, take_wire_block,
+    strip_wire_lf, take_wire_block, ValidatedGitTarget,
 };
 
 pub(super) const DEFAULT_MAX_HUNKS: usize = 30;
@@ -1818,6 +1818,7 @@ impl ToolRuntime {
     ) -> ToolResult {
         self.git_diff_page_for_source(
             project,
+            None,
             paths,
             max_hunks,
             max_hunk_lines,
@@ -1832,9 +1833,10 @@ impl ToolRuntime {
     }
 
     /// Review-specific context and source; standalone diff paging remains unchanged.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn git_review_diff_page(
         &self,
-        project: String,
+        target: &ValidatedGitTarget,
         paths: Option<Vec<String>>,
         max_hunks: Option<usize>,
         max_hunk_lines: Option<usize>,
@@ -1852,7 +1854,8 @@ impl ToolRuntime {
             ),
         };
         self.git_diff_page_for_source(
-            project,
+            target.resolved_project.clone(),
+            Some(target),
             paths,
             max_hunks,
             max_hunk_lines,
@@ -1866,9 +1869,11 @@ impl ToolRuntime {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn git_diff_page_for_source(
         &self,
         project: String,
+        target_override: Option<&ValidatedGitTarget>,
         paths: Option<Vec<String>>,
         max_hunks: Option<usize>,
         max_hunk_lines: Option<usize>,
@@ -1933,9 +1938,16 @@ impl ToolRuntime {
                 "",
             );
         }
-        let resolved = match self.resolve_project_input(&project).await {
-            Ok(resolved) => resolved,
-            Err(error) => return error.into_tool_result(),
+        let owned_target;
+        let target = match target_override {
+            Some(target) => target,
+            None => match self.resolve_git_target(&project, None).await {
+                Ok(target) => {
+                    owned_target = target;
+                    &owned_target
+                }
+                Err(error) => return error.into_tool_result(),
+            },
         };
         let committed_scope = if let Some(
             super::super::git_review_snapshot::GitReviewSourceIdentity::Committed(scope),
@@ -1945,7 +1957,7 @@ impl ToolRuntime {
         } else {
             match committed_range.as_ref() {
                 Some((base, head)) => match self
-                    .resolve_committed_git_scope(&resolved.resolved_id, base, head)
+                    .resolve_committed_git_scope_for_target(target, base, head)
                     .await
                 {
                     Ok(scope) => Some(scope),
@@ -1966,7 +1978,7 @@ impl ToolRuntime {
         };
         let scope = match committed_scope.as_ref() {
             Some(committed_scope) => git_diff_hunks_committed_scope_digest(
-                &resolved.resolved_id,
+                &target.resolved_project,
                 &paths,
                 committed_scope,
                 max_hunks,
@@ -1974,13 +1986,23 @@ impl ToolRuntime {
                 max_page_bytes,
             ),
             None => git_diff_hunks_scope_digest(
-                &resolved.resolved_id,
+                &target.resolved_project,
                 &paths,
                 cached,
                 max_hunks,
                 max_hunk_lines,
                 max_page_bytes,
             ),
+        };
+        let scope = if let Some(sub_repo) = target.sub_repo.as_deref() {
+            let mut hash = Sha256::new();
+            hash.update(scope.as_bytes());
+            hash.update(b"\0sub_repo\0");
+            hash.update((sub_repo.len() as u64).to_be_bytes());
+            hash.update(sub_repo.as_bytes());
+            format!("{:x}", hash.finalize())
+        } else {
+            scope
         };
         let scope = if let Some(source) = review_source {
             let mut hash = Sha256::new();
@@ -2037,7 +2059,7 @@ impl ToolRuntime {
             None => (0, None),
         };
         let expected_fence = decoded.as_ref().map(GitDiffHunksContinuation::fence);
-        let mut command = match git_diff_hunks_page_command_for_source(
+        let command = match git_diff_hunks_page_command_for_source(
             &command_paths,
             cached,
             start_position,
@@ -2061,17 +2083,20 @@ impl ToolRuntime {
                 )
             }
         };
+        let mut command = target.wrap_git_command(command, true);
         const REVIEW_FENCE_FRAME: &str = "WEBCODEX_REVIEW_FINAL_FENCE";
         if workspace_review.is_some() {
-            command = format!("(\n{command}\n)\nwc_diff_exit=$?\nprintf '{REVIEW_FENCE_FRAME}\\n'\n(\n{}\n)\nwc_freeze_exit=$?\nif [ \"$wc_freeze_exit\" -ne 0 ]; then exit \"$wc_freeze_exit\"; fi\nexit \"$wc_diff_exit\"",
-                super::super::changes::workspace_freeze_command(true));
+            let freeze_cmd = target
+                .wrap_git_command(super::super::changes::workspace_freeze_command(true), true);
+            command = format!("(\n{command}\n)\nwc_diff_exit=$?\nprintf '{REVIEW_FENCE_FRAME}\\n'\n(\n{freeze_cmd}\n)\nwc_freeze_exit=$?\nif [ \"$wc_freeze_exit\" -ne 0 ]; then exit \"$wc_freeze_exit\"; fi\nexit \"$wc_diff_exit\"");
         }
         let mut output = match self
-            .run_project_internal_posix_script_capture(
-                &resolved.resolved_id,
+            .run_resolved_project_command_capture(
+                &target.config,
                 command,
                 if workspace_review.is_some() { 60 } else { 30 },
                 None,
+                true,
             )
             .await
         {
@@ -2087,6 +2112,13 @@ impl ToolRuntime {
                 )
             }
         };
+        if let Some(reason) = target.containment_error(output.exit_code) {
+            return if review_source.is_some() {
+                super::super::review_changes::review_changes_failure(&project, reason)
+            } else {
+                git_diff_hunks_failure(&project, &paths, cached, reason, output.exit_code, "")
+            };
+        }
         if let Some(source) = workspace_review {
             let parsed = output.stdout.rsplit_once(&format!("{REVIEW_FENCE_FRAME}\n"))
                 .and_then(|(page, fence)| super::super::changes::parse_workspace_freeze(fence, true).ok()

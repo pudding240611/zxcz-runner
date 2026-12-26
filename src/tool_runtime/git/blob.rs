@@ -399,9 +399,11 @@ fn read_git_blob_failure(project: &str, commit: &str, path: &str, error_kind: &s
 }
 
 impl ToolRuntime {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn read_git_blob(
         &self,
         project: String,
+        sub_repo: Option<String>,
         commit: String,
         path: String,
         start_line: Option<usize>,
@@ -432,24 +434,38 @@ impl ToolRuntime {
             );
         }
         let max_bytes = normalize_git_blob_max_result_bytes(max_result_bytes);
-        let resolved_project = match self.resolve_project_input(&project).await {
-            Ok(resolved) => resolved.resolved_id,
+        let target = match self.resolve_git_target(&project, sub_repo.as_deref()).await {
+            Ok(target) => target,
             Err(error) => return error.into_tool_result(),
         };
-        let command = git_blob_read_command(
-            &normalized_commit,
-            &normalized_path,
-            start_line,
-            end_line,
-            max_bytes,
+        if target.sub_repo.is_some() && !target.is_git_repo {
+            return read_git_blob_failure(
+                &project,
+                &normalized_commit,
+                &normalized_path,
+                "not_a_git_repository",
+            );
+        }
+        let command = target.wrap_git_command(
+            git_blob_read_command(
+                &normalized_commit,
+                &normalized_path,
+                start_line,
+                end_line,
+                max_bytes,
+            ),
+            true,
         );
         let output = match self
-            .run_project_internal_posix_script_capture(&resolved_project, command, 30, None)
+            .run_resolved_project_command_capture(&target.config, command, 30, None, true)
             .await
         {
             Ok(output) => output,
             Err(error) => return ToolResult::err(error),
         };
+        if let Some(reason) = target.containment_error(output.exit_code) {
+            return read_git_blob_failure(&project, &normalized_commit, &normalized_path, reason);
+        }
         if output.stdout_truncated {
             return read_git_blob_failure(
                 &project,
@@ -526,7 +542,7 @@ impl ToolRuntime {
                 }
             }
         };
-        ToolResult::ok(json!({
+        let mut payload = json!({
             "project": project,
             "commit": parsed.commit,
             "path": normalized_path,
@@ -536,6 +552,10 @@ impl ToolRuntime {
             "total_lines": total_lines,
             "byte_length": parsed.byte_length,
             "truncated": truncated,
-        }))
+        });
+        if let Some(sub) = target.sub_repo.as_deref() {
+            payload["sub_repo"] = json!(sub);
+        }
+        ToolResult::ok(payload)
     }
 }

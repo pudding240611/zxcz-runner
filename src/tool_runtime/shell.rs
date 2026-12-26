@@ -119,6 +119,7 @@ impl ToolRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn run_project_command_capture(
         &self,
         project: &str,

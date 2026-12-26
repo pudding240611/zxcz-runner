@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::auth::AuthContext;
 use webcodex_tool_contracts::tool_call::GitReviewScopeInput;
 
+use super::git::shared::GitTargetError;
 use super::git_review_snapshot::{caller_fingerprint, GitReviewSnapshot};
 use super::{ToolResult, ToolRuntime};
 
@@ -87,19 +88,24 @@ fn trace_review_changes_success(
 }
 
 fn projection_identity(
+    sub_repo: Option<&str>,
     scope: &GitReviewScopeInput,
     paths: &Option<Vec<String>>,
     max_hunks: Option<usize>,
     max_hunk_lines: Option<usize>,
     max_page_bytes: Option<usize>,
 ) -> Value {
-    json!({
+    let mut value = json!({
         "scope": scope,
         "paths": paths,
         "max_hunks": max_hunks,
         "max_hunk_lines": max_hunk_lines,
         "max_page_bytes": max_page_bytes,
-    })
+    });
+    if let Some(sub_repo) = sub_repo {
+        value["sub_repo"] = json!(sub_repo);
+    }
+    value
 }
 
 fn review_next_call(
@@ -161,6 +167,7 @@ impl ToolRuntime {
     pub(crate) async fn review_changes(
         &self,
         project: String,
+        sub_repo: Option<String>,
         scope_input: GitReviewScopeInput,
         session_id: Option<String>,
         paths: Option<Vec<String>>,
@@ -181,16 +188,21 @@ impl ToolRuntime {
             GitReviewScopeInput::Committed { .. } => "committed",
             GitReviewScopeInput::Commit { .. } => "commit",
         };
-        let resolved = match self.resolve_project_input(&project).await {
-            Ok(resolved) => resolved,
-            Err(error) => return error.into_tool_result(),
+        let target = match self.resolve_git_target(&project, sub_repo.as_deref()).await {
+            Ok(target) => target,
+            Err(GitTargetError::Project(error)) => return error.into_tool_result(),
+            Err(error) => return review_changes_failure(&project, error.reason_code()),
         };
-        let resolved_project = resolved.resolved_id;
+        if target.sub_repo.is_some() && !target.is_git_repo {
+            return review_changes_failure(&project, "not_a_git_repository");
+        }
+        let resolved_project = target.resolved_project.clone();
         let caller = match caller_fingerprint(auth) {
             Ok(value) => value,
             Err(_) => return review_changes_failure(&project, "snapshot_authority_unavailable"),
         };
         let projection = projection_identity(
+            target.sub_repo.as_deref(),
             &scope_input,
             &paths,
             max_hunks,
@@ -206,6 +218,7 @@ impl ToolRuntime {
                 snapshot_id,
                 &caller,
                 &resolved_project,
+                target.sub_repo.as_deref(),
                 session_id.as_deref(),
             ) else {
                 return review_changes_failure(&project, "snapshot_unavailable");
@@ -216,7 +229,7 @@ impl ToolRuntime {
             let diff_started = Instant::now();
             let diff = self
                 .git_review_diff_page(
-                    resolved_project.clone(),
+                    &target,
                     paths,
                     max_hunks,
                     max_hunk_lines,
@@ -245,6 +258,9 @@ impl ToolRuntime {
                 "continuation": next,
                 "reason_code": Value::Null,
             });
+            if let Some(sub) = target.sub_repo.as_deref() {
+                output["sub_repo"] = json!(sub);
+            }
             if let Some(next) = output["continuation"].as_str() {
                 output["next_call"] =
                     review_next_call(&project, session_id.as_deref(), &projection, next);
@@ -277,7 +293,7 @@ impl ToolRuntime {
             GitReviewScopeInput::Workspace => {
                 let metadata_started = Instant::now();
                 let (before, summary_result) = match self
-                    .workspace_review_metadata(&resolved_project, session_id.as_deref())
+                    .workspace_review_metadata(&target, session_id.as_deref())
                     .await
                 {
                     Ok(value) => value,
@@ -288,7 +304,7 @@ impl ToolRuntime {
                 let diff_started = Instant::now();
                 let diff = self
                     .git_review_diff_page(
-                        resolved_project.clone(),
+                        &target,
                         paths.clone(),
                         max_hunks,
                         max_hunk_lines,
@@ -346,7 +362,7 @@ impl ToolRuntime {
             } => {
                 let metadata_started = Instant::now();
                 let scope = match self
-                    .resolve_committed_git_scope(&resolved_project, &base_commit, &head_commit)
+                    .resolve_committed_git_scope_for_target(&target, &base_commit, &head_commit)
                     .await
                 {
                     Ok(scope) => scope,
@@ -357,9 +373,9 @@ impl ToolRuntime {
                 let summary_fut = async {
                     let started = Instant::now();
                     let res = self
-                        .git_review_summary_for_scope(
+                        .git_review_summary_for_scope_on_target(
                             resolved_project.clone(),
-                            resolved_project.clone(),
+                            &target,
                             &scope,
                         )
                         .await;
@@ -369,7 +385,7 @@ impl ToolRuntime {
                     let started = Instant::now();
                     let res = self
                         .git_review_diff_page(
-                            resolved_project.clone(),
+                            &target,
                             paths.clone(),
                             max_hunks,
                             max_hunk_lines,
@@ -442,8 +458,8 @@ impl ToolRuntime {
             } => {
                 let metadata_started = Instant::now();
                 let scope = match self
-                    .resolve_single_commit_git_scope(
-                        &resolved_project,
+                    .resolve_single_commit_git_scope_for_target(
+                        &target,
                         &commit,
                         parent_policy.as_deref(),
                         parent_commit.as_deref(),
@@ -458,9 +474,9 @@ impl ToolRuntime {
                 let summary_fut = async {
                     let started = Instant::now();
                     let res = self
-                        .git_review_summary_for_scope(
+                        .git_review_summary_for_scope_on_target(
                             resolved_project.clone(),
-                            resolved_project.clone(),
+                            &target,
                             &scope,
                         )
                         .await;
@@ -470,7 +486,7 @@ impl ToolRuntime {
                     let started = Instant::now();
                     let res = self
                         .git_review_diff_page(
-                            resolved_project.clone(),
+                            &target,
                             paths.clone(),
                             max_hunks,
                             max_hunk_lines,
@@ -542,6 +558,7 @@ impl ToolRuntime {
             .insert_review_snapshot(GitReviewSnapshot::new(
                 caller,
                 resolved_project,
+                target.sub_repo.clone(),
                 session_id.clone(),
                 source,
                 projection.clone(),
@@ -570,6 +587,9 @@ impl ToolRuntime {
             "continuation": next,
             "reason_code": Value::Null,
         });
+        if let Some(sub) = target.sub_repo.as_deref() {
+            output["sub_repo"] = json!(sub);
+        }
         if let Some(next) = output["continuation"].as_str() {
             output["next_call"] =
                 review_next_call(&project, session_id.as_deref(), &projection, next);
@@ -595,6 +615,7 @@ mod tests {
     #[test]
     fn review_snapshot_next_call_preserves_explicit_optional_values() {
         let projection = projection_identity(
+            None,
             &GitReviewScopeInput::Workspace,
             &Some(vec![]),
             Some(0),
@@ -610,6 +631,22 @@ mod tests {
         assert_eq!(next["follow_up_kind"], "mechanically_followable");
         webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(&next)
             .expect("review_changes next_call must pass the registered inputSchema");
+    }
+
+    #[test]
+    fn review_snapshot_next_call_carries_bound_sub_repo() {
+        let projection = projection_identity(
+            Some("packages/frontend"),
+            &GitReviewScopeInput::Workspace,
+            &None,
+            Some(1),
+            None,
+            None,
+        );
+        let next = review_next_call("project", None, &projection, "exact-token");
+        assert_eq!(next["arguments"]["sub_repo"], "packages/frontend");
+        webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(&next)
+            .expect("review_changes next_call with sub_repo must pass inputSchema");
     }
 
     #[test]
@@ -631,14 +668,32 @@ mod tests {
             base_commit: "a".repeat(40),
             head_commit: "b".repeat(40),
         };
-        let expected = projection_identity(&scope, &None, None, None, None);
+        let expected = projection_identity(None, &scope, &None, None, None, None);
         assert_ne!(
             expected,
-            projection_identity(&GitReviewScopeInput::Workspace, &None, None, None, None)
+            projection_identity(
+                None,
+                &GitReviewScopeInput::Workspace,
+                &None,
+                None,
+                None,
+                None
+            )
         );
         assert_ne!(
             expected,
-            projection_identity(&scope, &Some(vec!["other.rs".into()]), None, None, None)
+            projection_identity(Some("frontend"), &scope, &None, None, None, None)
+        );
+        assert_ne!(
+            expected,
+            projection_identity(
+                None,
+                &scope,
+                &Some(vec!["other.rs".into()]),
+                None,
+                None,
+                None
+            )
         );
     }
 

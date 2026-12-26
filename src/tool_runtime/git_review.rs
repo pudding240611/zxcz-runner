@@ -4,6 +4,7 @@ use std::time::Instant;
 use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
 use webcodex_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES;
 
+use super::git::shared::ValidatedGitTarget;
 use super::git_committed::{
     checked_git_pipeline_to_file, committed_git_discovery_prefix,
     committed_git_isolated_view_setup, normalize_exact_commit_id,
@@ -888,47 +889,50 @@ impl ToolRuntime {
             Ok(value) => value,
             Err(reason) => return git_review_failure(&project, &base, &head_commit, reason),
         };
-        let resolved = match self.resolve_project_input(&project).await {
-            Ok(resolved) => resolved,
+        let target = match self.resolve_git_target(&project, None).await {
+            Ok(target) => target,
             Err(error) => return error.into_tool_result(),
         };
         let scope = match self
-            .resolve_committed_git_scope(&resolved.resolved_id, &base, &head)
+            .resolve_committed_git_scope_for_target(&target, &base, &head)
             .await
         {
             Ok(scope) => scope,
             Err(reason) => return git_review_failure(&project, &base, &head, reason),
         };
 
-        self.git_review_summary_for_scope(project, resolved.resolved_id, &scope)
+        self.git_review_summary_for_scope_on_target(project, &target, &scope)
             .await
     }
 
     /// The review owner can reuse its exact typed resolution; no second scope
     /// authority or JSON-to-identity round trip is introduced.
-    pub(crate) async fn git_review_summary_for_scope(
+    pub(crate) async fn git_review_summary_for_scope_on_target(
         &self,
         project: String,
-        resolved_project: String,
+        target: &ValidatedGitTarget,
         scope: &super::git_committed::CommittedGitScope,
     ) -> ToolResult {
         let base = scope.requested_base.as_str();
         let head = scope.requested_head.as_str();
         let max_lines = GIT_REVIEW_MAX_FILES;
         let metadata_started = Instant::now();
+        let metadata_command = target.wrap_git_command(
+            bounded_review_metadata_command(&scope.merge_base, &scope.requested_head, max_lines),
+            true,
+        );
         let output = match self
-            .run_project_internal_posix_script_capture(
-                &resolved_project,
-                bounded_review_metadata_command(
-                    &scope.merge_base,
-                    &scope.requested_head,
-                    max_lines,
-                ),
-                30,
-                None,
-            )
+            .run_resolved_project_command_capture(&target.config, metadata_command, 30, None, true)
             .await
         {
+            Ok(output) if target.containment_error(output.exit_code).is_some() => {
+                return git_review_failure(
+                    &project,
+                    &base,
+                    &head,
+                    target.containment_error(output.exit_code).unwrap(),
+                )
+            }
             Ok(output) if output.exit_code == Some(0) && output.error.is_none() => output,
             _ => {
                 return git_review_failure(&project, &base, &head, "git_diff_metadata_unavailable")
@@ -1040,19 +1044,28 @@ impl ToolRuntime {
         let mut symbol_observation_count = 0u64;
         if !symbol_paths.is_empty() {
             symbol_observation_count = 1;
+            let symbol_command = target.wrap_git_command(
+                git_review_symbol_command(&scope.merge_base, &scope.requested_head, &symbol_paths),
+                true,
+            );
             let output = self
-                .run_project_internal_posix_script_capture(
-                    &resolved_project,
-                    git_review_symbol_command(
-                        &scope.merge_base,
-                        &scope.requested_head,
-                        &symbol_paths,
-                    ),
+                .run_resolved_project_command_capture(
+                    &target.config,
+                    symbol_command,
                     30,
                     None,
+                    true,
                 )
                 .await;
             match output {
+                Ok(output) if target.containment_error(output.exit_code).is_some() => {
+                    return git_review_failure(
+                        &project,
+                        &base,
+                        &head,
+                        target.containment_error(output.exit_code).unwrap(),
+                    )
+                }
                 Ok(output) if output.exit_code == Some(0) && output.error.is_none() => {
                     diff_bytes_inspected = output.stdout.len().min(GIT_REVIEW_MAX_DIFF_BYTES);
                     symbols_partial |=

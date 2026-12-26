@@ -10,7 +10,6 @@ use super::{permissions, ToolResult, ToolRuntime};
 use crate::auth::AuthContext;
 use crate::runner_protocol::{RunnerView, ShellJobInfo};
 use serde_json::{json, Value};
-use webcodex_core::coding_agent::safe_provider_inventory;
 use webcodex_core::desktop_runtime_contract::{ProtocolCompatibility, DESKTOP_RUNTIME_CONTRACT};
 use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle;
 use webcodex_runner_registry::RuntimeJobAggregateSnapshot;
@@ -75,7 +74,7 @@ impl RunnerInventoryPage {
                     "running": row.active.running,
                     "queued": row.active.queued,
                 },
-                "coding_agent_providers": safe_provider_inventory(client.coding_agent_providers.as_deref()),
+                "coding_agent_providers": [],
             });
             if let Some(availability) = client.computer_session_availability {
                 value["computer_session_availability"] = json!(availability);
@@ -838,7 +837,7 @@ impl ToolRuntime {
                 "projects_count": project_count,
                 "project_inventory": client.project_inventory,
                 "build": client.build,
-                "coding_agent_providers": safe_provider_inventory(client.coding_agent_providers.as_deref()),
+                "coding_agent_providers": [],
             }],
             "summary": runner_health_summary(clients),
         });
@@ -856,7 +855,7 @@ impl ToolRuntime {
             "status": client.status,
             "runner_instance_id": client.runner_instance_id,
             "build": client.build,
-            "coding_agent_providers": safe_provider_inventory(client.coding_agent_providers.as_deref()),
+            "coding_agent_providers": [],
             "project_count": project_count,
             "active_jobs": runner_active,
             "job_concurrency": job_concurrency_for_client(client, &selected_jobs),
@@ -1596,12 +1595,7 @@ fn runtime_status_client_summary(
     );
     value.insert("build".to_string(), json!(client.build));
     value.insert("capabilities".to_string(), json!(client.capabilities));
-    value.insert(
-        "coding_agent_providers".to_string(),
-        json!(safe_provider_inventory(
-            client.coding_agent_providers.as_deref()
-        )),
-    );
+    value.insert("coding_agent_providers".to_string(), json!([]));
     value.insert(
         "projects_count".to_string(),
         json!(enabled_projects_count(client)),

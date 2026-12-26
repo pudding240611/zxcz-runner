@@ -38,8 +38,34 @@ const GIT_HEAD_FILE_MAX_BYTES: usize = 1024;
 const GIT_AUX_FILE_MAX_BYTES: usize = 64 * 1024;
 #[cfg(unix)]
 const GIT_PACKED_REFS_COPY_MAX_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(unix)]
+const GIT_INDEX_COPY_MAX_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(unix)]
+const MAX_OBJECTS_DIR_SCAN_ENTRIES: usize = 512;
+#[cfg(unix)]
+const MAX_OBJECTS_PACK_SCAN_ENTRIES: usize = 4096;
 
 const IGNORED_MULTI_REPO_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "vendor"];
+const SCRUBBED_GIT_ENV_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+];
 
 struct ValidatedGitRepo {
     toplevel: PathBuf,
@@ -112,16 +138,45 @@ fn run_git_bounded_with_env(
     stdout_retain_limit: usize,
     deadline: Instant,
 ) -> Result<GitExecOutput, String> {
+    run_git_bounded_impl(
+        Some(dir),
+        #[cfg(unix)]
+        None,
+        ceiling_dir,
+        config_overrides,
+        extra_env,
+        args,
+        stdout_retain_limit,
+        deadline,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_git_bounded_impl(
+    dir: Option<&Path>,
+    #[cfg(unix)] pinned_cwd_fd: Option<std::os::unix::io::RawFd>,
+    ceiling_dir: Option<&Path>,
+    config_overrides: &[(String, String)],
+    extra_env: &[(&str, &std::ffi::OsStr)],
+    args: &[String],
+    stdout_retain_limit: usize,
+    deadline: Instant,
+) -> Result<GitExecOutput, String> {
     if Instant::now() >= deadline {
         return Err("git_snapshot_timeout".to_string());
     }
     let mut cmd = Command::new("git");
     webcodex_core::server_environment::scrub_sensitive_child_command_env(&mut cmd);
-    cmd.arg("-C")
-        .arg(dir)
-        .args(args)
+    for var in SCRUBBED_GIT_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    if let Some(dir) = dir {
+        cmd.arg("-C").arg(dir);
+    }
+    cmd.args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_CONFIG_COUNT", (config_overrides.len() + 1).to_string())
         .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
         .env("GIT_CONFIG_VALUE_0", "false")
@@ -138,6 +193,20 @@ fn run_git_bounded_with_env(
     }
     if let Some(ceiling) = ceiling_dir {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
+    #[cfg(unix)]
+    if let Some(fd) = pinned_cwd_fd {
+        use std::os::unix::process::CommandExt;
+        // Safety: `libc::fchdir` is async-signal-safe and `fd` remains open
+        // in the parent across `spawn_background` (and closes on exec via O_CLOEXEC).
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fchdir(fd) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
 
     let mut child =
@@ -307,43 +376,167 @@ fn validate_no_symlink_contained(
 }
 
 #[cfg(unix)]
-fn validate_objects_alternates(policy: &RunnerPolicy, objects_dir: &Path) -> Result<(), String> {
-    let alt_path = objects_dir.join("info/alternates");
-    if std::fs::symlink_metadata(&alt_path).is_err() {
-        return Ok(());
+fn prepare_frozen_objects_dir(
+    policy: &RunnerPolicy,
+    src_objects_dir: &Path,
+    frozen_git_dir: &Path,
+) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    // Fail closed if objects/info/alternates exists (regular file, symlink, or
+    // dangling symlink): transitive or mutable alternates cannot be safely
+    // pinned across Git object reads.
+    let alt_path = src_objects_dir.join("info/alternates");
+    if std::fs::symlink_metadata(&alt_path).is_ok() {
+        return Err("git_repo_path_denied".to_string());
     }
-    let bytes = read_regular_file_nonblock(&alt_path, GIT_AUX_FILE_MAX_BYTES)
-        .ok_or_else(|| "git_repo_path_denied".to_string())?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| "git_repo_path_denied".to_string())?;
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let candidate = Path::new(line);
-        let resolved = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            objects_dir.join(candidate)
-        };
-        let canonical = resolved
-            .canonicalize()
-            .map_err(|_| "git_repo_path_denied".to_string())?;
-        if !canonical.is_dir() || validate_project_path_policy(policy, &canonical).is_err() {
+
+    let frozen_objects_dir = frozen_git_dir.join("objects");
+    std::fs::create_dir(&frozen_objects_dir).map_err(|_| "git_frozen_dir_failed".to_string())?;
+    std::fs::set_permissions(&frozen_objects_dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+    let frozen_info_dir = frozen_objects_dir.join("info");
+    std::fs::create_dir(&frozen_info_dir).map_err(|_| "git_frozen_dir_failed".to_string())?;
+    std::fs::set_permissions(&frozen_info_dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+
+    let entries =
+        std::fs::read_dir(src_objects_dir).map_err(|_| "git_repo_path_denied".to_string())?;
+    for (idx, entry_res) in entries.enumerate() {
+        if idx >= MAX_OBJECTS_DIR_SCAN_ENTRIES {
             return Err("git_repo_path_denied".to_string());
         }
+        let entry = entry_res.map_err(|_| "git_repo_path_denied".to_string())?;
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let is_hex_shard =
+            name.len() == 2 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if name != "pack" && !is_hex_shard {
+            continue;
+        }
+        let sub_path = entry.path();
+        let validated_sub = validate_no_symlink_contained(policy, &sub_path, true)?;
+        if !webcodex_runner_config::paths::path_is_within(&validated_sub, src_objects_dir) {
+            return Err("git_repo_path_denied".to_string());
+        }
+        if name == "pack" {
+            let pack_entries = std::fs::read_dir(&validated_sub)
+                .map_err(|_| "git_repo_path_denied".to_string())?;
+            for (pack_idx, pack_entry_res) in pack_entries.enumerate() {
+                if pack_idx >= MAX_OBJECTS_PACK_SCAN_ENTRIES {
+                    return Err("git_repo_path_denied".to_string());
+                }
+                let pack_entry = pack_entry_res.map_err(|_| "git_repo_path_denied".to_string())?;
+                let pack_meta = std::fs::symlink_metadata(pack_entry.path())
+                    .map_err(|_| "git_repo_path_denied".to_string())?;
+                if pack_meta.file_type().is_symlink() || !pack_meta.file_type().is_file() {
+                    return Err("git_repo_path_denied".to_string());
+                }
+            }
+        }
+        symlink(&validated_sub, frozen_objects_dir.join(name))
+            .map_err(|_| "git_frozen_dir_failed".to_string())?;
     }
-    Ok(())
+    Ok(frozen_objects_dir)
+}
+
+#[cfg(unix)]
+fn probe_safe_git_config_file(
+    policy: &RunnerPolicy,
+    src_config: &Path,
+    frozen_git_dir: &Path,
+    probe_name: &str,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    match std::fs::symlink_metadata(src_config) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("git_repo_path_denied".to_string()),
+    }
+    let validated = validate_no_symlink_contained(policy, src_config, false)?;
+    let bytes = read_regular_file_nonblock(&validated, GIT_SNAPSHOT_CONFIG_LIST_CAP)
+        .ok_or_else(|| "git_config_list_failed".to_string())?;
+
+    let probe_path = frozen_git_dir.join(probe_name);
+    std::fs::write(&probe_path, &bytes).map_err(|_| "git_frozen_dir_failed".to_string())?;
+    std::fs::set_permissions(&probe_path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+
+    let null_path = std::ffi::OsStr::new("/dev/null");
+    let config_args = vec![
+        "config".to_string(),
+        "--file".to_string(),
+        probe_path.to_string_lossy().into_owned(),
+        "--no-includes".to_string(),
+        "--list".to_string(),
+        "--null".to_string(),
+    ];
+    let cfg_out = run_git_bounded_with_env(
+        frozen_git_dir,
+        None,
+        &[],
+        &[
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_GLOBAL", null_path),
+        ],
+        &config_args,
+        GIT_SNAPSHOT_CONFIG_LIST_CAP,
+        deadline,
+    );
+    let _ = std::fs::remove_file(&probe_path);
+    let cfg_out = cfg_out?;
+    if cfg_out.exit_code != Some(0) || cfg_out.stdout.truncated {
+        return Err("git_config_list_failed".to_string());
+    }
+    Ok(cfg_out.stdout.bytes)
 }
 
 #[cfg(unix)]
 struct FrozenGitContext {
     _tempdir: tempfile::TempDir,
     frozen_git_dir: PathBuf,
-    work_tree: PathBuf,
+    work_tree_fd: std::fs::File,
+    work_tree_path: PathBuf,
+    work_tree_id: (u64, u64),
+    common_dir_path: PathBuf,
+    common_dir_id: (u64, u64),
     objects_dir: PathBuf,
     index_file: PathBuf,
     config_pairs: Vec<(String, String)>,
+}
+
+#[cfg(unix)]
+fn verify_pinned_dir_inode(path: &Path, expected: (u64, u64)) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "git_repo_path_denied".to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err("git_repo_path_denied".to_string());
+    }
+    if (meta.dev(), meta.ino()) != expected {
+        return Err("git_repo_path_denied".to_string());
+    }
+    if path
+        .canonicalize()
+        .map_err(|_| "git_repo_path_denied".to_string())?
+        != path
+    {
+        return Err("git_repo_path_denied".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn verify_frozen_context_unchanged(ctx: &FrozenGitContext) -> Result<(), String> {
+    verify_pinned_dir_inode(&ctx.work_tree_path, ctx.work_tree_id)?;
+    verify_pinned_dir_inode(&ctx.common_dir_path, ctx.common_dir_id)?;
+    if std::fs::symlink_metadata(ctx.common_dir_path.join("objects/info/alternates")).is_ok() {
+        return Err("git_repo_path_denied".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -373,21 +566,32 @@ fn parse_git_config_key(key: &str) -> Option<(String, Option<&str>, String)> {
 #[cfg(unix)]
 fn prepare_frozen_git_context(
     policy: &RunnerPolicy,
-    dir: &Path,
     repo: &ValidatedGitRepo,
-    ceiling_dir: Option<&Path>,
     deadline: Instant,
 ) -> Result<FrozenGitContext, String> {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-    let objects_dir =
-        validate_no_symlink_contained(policy, &repo.common_dir.join("objects"), true)?;
-    validate_objects_alternates(policy, &objects_dir)?;
+    let canonical_wt = validate_no_symlink_contained(policy, &repo.toplevel, true)?;
+    let work_tree_fd = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&canonical_wt)
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    let wt_meta = work_tree_fd
+        .metadata()
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    let work_tree_id = (wt_meta.dev(), wt_meta.ino());
+    let canonical_common = validate_no_symlink_contained(policy, &repo.common_dir, true)?;
+    let common_meta = std::fs::symlink_metadata(&canonical_common)
+        .map_err(|_| "git_repo_path_denied".to_string())?;
+    let common_dir_id = (common_meta.dev(), common_meta.ino());
+    let src_objects_dir =
+        validate_no_symlink_contained(policy, &canonical_common.join("objects"), true)?;
     let raw_index = repo.git_dir.join("index");
-    let index_file = if std::fs::symlink_metadata(&raw_index).is_ok() {
-        validate_no_symlink_contained(policy, &raw_index, false)?
+    let validated_index = if std::fs::symlink_metadata(&raw_index).is_ok() {
+        Some(validate_no_symlink_contained(policy, &raw_index, false)?)
     } else {
-        raw_index
+        None
     };
 
     let head_bytes =
@@ -396,26 +600,50 @@ fn prepare_frozen_git_context(
     let head_text = std::str::from_utf8(&head_bytes).unwrap_or_default().trim();
     let current_branch = head_text.strip_prefix("ref: refs/heads/");
 
-    let null_path = std::ffi::OsStr::new("/dev/null");
-    let config_args = vec![
-        "config".to_string(),
-        "--list".to_string(),
-        "--null".to_string(),
-    ];
-    let cfg_out = run_git_bounded_with_env(
-        dir,
-        ceiling_dir,
-        &[],
-        &[
-            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
-            ("GIT_CONFIG_GLOBAL", null_path),
-        ],
-        &config_args,
-        GIT_SNAPSHOT_CONFIG_LIST_CAP,
+    let tempdir = tempfile::Builder::new()
+        .prefix("webcodex-git-snap-")
+        .tempdir()
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+    let frozen_git_dir = tempdir.path().to_path_buf();
+    std::fs::set_permissions(&frozen_git_dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| "git_frozen_dir_failed".to_string())?;
+
+    let index_file = match validated_index {
+        Some(src_idx) => {
+            if let Some(bytes) = read_regular_file_nonblock(&src_idx, GIT_INDEX_COPY_MAX_BYTES) {
+                let dst = frozen_git_dir.join("index");
+                std::fs::write(&dst, bytes).map_err(|_| "git_frozen_dir_failed".to_string())?;
+                dst
+            } else {
+                src_idx
+            }
+        }
+        None => frozen_git_dir.join("index"),
+    };
+
+    let objects_dir = prepare_frozen_objects_dir(policy, &src_objects_dir, &frozen_git_dir)?;
+
+    let mut probed_config_bytes = probe_safe_git_config_file(
+        policy,
+        &repo.common_dir.join("config"),
+        &frozen_git_dir,
+        "config.probe",
         deadline,
     )?;
-    if cfg_out.exit_code != Some(0) || cfg_out.stdout.truncated {
-        return Err("git_config_list_failed".to_string());
+    if repo.git_dir != repo.common_dir {
+        let wt_cfg_bytes = probe_safe_git_config_file(
+            policy,
+            &repo.git_dir.join("config.worktree"),
+            &frozen_git_dir,
+            "config.worktree.probe",
+            deadline,
+        )?;
+        if !wt_cfg_bytes.is_empty() {
+            if !probed_config_bytes.is_empty() && !probed_config_bytes.ends_with(&[0]) {
+                probed_config_bytes.push(0);
+            }
+            probed_config_bytes.extend_from_slice(&wt_cfg_bytes);
+        }
     }
 
     let mut obj_fmt: Option<String> = None;
@@ -424,7 +652,7 @@ fn prepare_frozen_git_context(
     let mut config_pairs: Vec<(String, String)> = Vec::new();
     let mut remote_fetches: Vec<(String, String, String)> = Vec::new();
 
-    for entry in cfg_out.stdout.bytes.split(|b| *b == 0) {
+    for entry in probed_config_bytes.split(|b| *b == 0) {
         if entry.is_empty() {
             continue;
         }
@@ -481,14 +709,6 @@ fn prepare_frozen_git_context(
             }
         }
     }
-
-    let tempdir = tempfile::Builder::new()
-        .prefix("webcodex-git-snap-")
-        .tempdir()
-        .map_err(|_| "git_frozen_dir_failed".to_string())?;
-    let frozen_git_dir = tempdir.path().to_path_buf();
-    std::fs::set_permissions(&frozen_git_dir, std::fs::Permissions::from_mode(0o700))
-        .map_err(|_| "git_frozen_dir_failed".to_string())?;
 
     let mut cfg_contents = String::from("[core]\n");
     if obj_fmt.is_some() || ref_storage.is_some() {
@@ -549,7 +769,11 @@ fn prepare_frozen_git_context(
     Ok(FrozenGitContext {
         _tempdir: tempdir,
         frozen_git_dir,
-        work_tree: repo.toplevel.clone(),
+        work_tree_fd,
+        work_tree_path: canonical_wt,
+        work_tree_id,
+        common_dir_path: canonical_common,
+        common_dir_id,
         objects_dir,
         index_file,
         config_pairs,
@@ -558,20 +782,22 @@ fn prepare_frozen_git_context(
 
 #[cfg(unix)]
 fn run_frozen_git_bounded(
-    dir: &Path,
     ctx: &FrozenGitContext,
     args: &[String],
     stdout_retain_limit: usize,
     deadline: Instant,
 ) -> Result<GitExecOutput, String> {
+    use std::os::unix::io::AsRawFd;
+    verify_frozen_context_unchanged(ctx)?;
     let null_path = std::ffi::OsStr::new("/dev/null");
-    run_git_bounded_with_env(
-        dir,
+    let out = run_git_bounded_impl(
+        None,
+        Some(ctx.work_tree_fd.as_raw_fd()),
         None,
         &ctx.config_pairs,
         &[
             ("GIT_DIR", ctx.frozen_git_dir.as_os_str()),
-            ("GIT_WORK_TREE", ctx.work_tree.as_os_str()),
+            ("GIT_WORK_TREE", std::ffi::OsStr::new(".")),
             ("GIT_OBJECT_DIRECTORY", ctx.objects_dir.as_os_str()),
             ("GIT_INDEX_FILE", ctx.index_file.as_os_str()),
             ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
@@ -581,7 +807,9 @@ fn run_frozen_git_bounded(
         args,
         stdout_retain_limit,
         deadline,
-    )
+    )?;
+    verify_frozen_context_unchanged(ctx)?;
+    Ok(out)
 }
 
 /// Build `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` overrides neutralizing any
@@ -726,6 +954,13 @@ fn resolve_validated_git_repo(
         return Err("git_repo_path_denied".to_string());
     }
 
+    if exact_dir_match
+        && (!webcodex_runner_config::paths::path_is_within(&canonical_git_dir, project_root)
+            || !webcodex_runner_config::paths::path_is_within(&canonical_common_dir, project_root))
+    {
+        return Err("git_repo_path_denied".to_string());
+    }
+
     let worktree_ok = if exact_dir_match {
         canonical_top == dir
             && webcodex_runner_config::paths::path_is_within(&canonical_top, project_root)
@@ -745,13 +980,13 @@ fn resolve_validated_git_repo(
 }
 
 #[cfg(unix)]
-fn read_head_sha_frozen(dir: &Path, ctx: &FrozenGitContext, deadline: Instant) -> Option<String> {
+fn read_head_sha_frozen(ctx: &FrozenGitContext, deadline: Instant) -> Option<String> {
     let args = vec![
         "rev-parse".to_string(),
         "--verify".to_string(),
         "HEAD".to_string(),
     ];
-    let out = run_frozen_git_bounded(dir, ctx, &args, GIT_SNAPSHOT_HEAD_CAP, deadline).ok()?;
+    let out = run_frozen_git_bounded(ctx, &args, GIT_SNAPSHOT_HEAD_CAP, deadline).ok()?;
     if out.exit_code != Some(0) {
         return None;
     }
@@ -798,7 +1033,7 @@ fn read_head_sha(dir: &Path, ceiling_dir: Option<&Path>, deadline: Instant) -> O
 /// worktree/submodule `.git` file whose `gitdir:` target resolves to an
 /// existing directory allowed by policy. Rejects symlinked `.git` entries and
 /// non-regular files (such as FIFOs).
-fn has_valid_git_marker(policy: &RunnerPolicy, child_dir: &Path) -> bool {
+fn has_valid_git_marker(policy: &RunnerPolicy, project_root: &Path, child_dir: &Path) -> bool {
     let dot_git = child_dir.join(".git");
     let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
         return false;
@@ -835,7 +1070,9 @@ fn has_valid_git_marker(policy: &RunnerPolicy, child_dir: &Path) -> bool {
         child_dir.join(candidate)
     };
     resolved.canonicalize().is_ok_and(|canonical| {
-        canonical.is_dir() && validate_project_path_policy(policy, &canonical).is_ok()
+        canonical.is_dir()
+            && validate_project_path_policy(policy, &canonical).is_ok()
+            && webcodex_runner_config::paths::path_is_within(&canonical, project_root)
     })
 }
 
@@ -880,7 +1117,7 @@ fn discover_immediate_sub_repos(
         if !webcodex_runner_config::paths::path_is_within(&canonical_child, root) {
             continue;
         }
-        if !has_valid_git_marker(policy, &canonical_child) {
+        if !has_valid_git_marker(policy, root, &canonical_child) {
             continue;
         }
         candidates.push((name.to_string(), canonical_child));
@@ -918,17 +1155,15 @@ fn discover_immediate_sub_repos(
         ];
         #[cfg(unix)]
         let (status_out, head) = {
-            let Ok(frozen) =
-                prepare_frozen_git_context(policy, &dir, &validated, ceiling, deadline)
-            else {
+            let _ = ceiling;
+            let Ok(frozen) = prepare_frozen_git_context(policy, &validated, deadline) else {
                 if Instant::now() >= deadline {
                     truncated = true;
                     break;
                 }
                 continue;
             };
-            let Ok(out) = run_frozen_git_bounded(&dir, &frozen, &status_args, 64 * 1024, deadline)
-            else {
+            let Ok(out) = run_frozen_git_bounded(&frozen, &status_args, 64 * 1024, deadline) else {
                 if Instant::now() >= deadline {
                     truncated = true;
                     break;
@@ -938,7 +1173,7 @@ fn discover_immediate_sub_repos(
             if out.exit_code != Some(0) {
                 continue;
             }
-            let head = read_head_sha_frozen(&dir, &frozen, deadline);
+            let head = read_head_sha_frozen(&frozen, deadline);
             (out, head)
         };
         #[cfg(not(unix))]
@@ -1011,10 +1246,12 @@ fn snapshot_git_repo(
     ];
     let retain_limit = max_output_bytes.saturating_add(GIT_SNAPSHOT_HEADER_HEADROOM);
     #[cfg(unix)]
-    let frozen = prepare_frozen_git_context(policy, target_dir, validated, ceiling_dir, deadline)?;
+    let frozen = {
+        let _ = ceiling_dir;
+        prepare_frozen_git_context(policy, validated, deadline)?
+    };
     #[cfg(unix)]
-    let status_out =
-        run_frozen_git_bounded(target_dir, &frozen, &status_args, retain_limit, deadline)?;
+    let status_out = run_frozen_git_bounded(&frozen, &status_args, retain_limit, deadline)?;
     #[cfg(not(unix))]
     let status_out = {
         let _ = validated;
@@ -1074,7 +1311,10 @@ fn snapshot_git_repo(
         body_total_bytes
     };
     #[cfg(unix)]
-    let head = read_head_sha_frozen(target_dir, &frozen, deadline);
+    let head = {
+        let _ = target_dir;
+        read_head_sha_frozen(&frozen, deadline)
+    };
     #[cfg(not(unix))]
     let head = read_head_sha(target_dir, ceiling_dir, deadline);
 
@@ -1630,5 +1870,467 @@ mod tests {
                 sym_res.stdout
             );
         }
+    }
+
+    fn snap_ok(
+        policy: &RunnerPolicy,
+        dir: &Path,
+        sub_repo: Option<&str>,
+        max_output_bytes: Option<usize>,
+    ) -> GitSnapshotResponse {
+        let res = run_op(
+            policy,
+            &GitSnapshotRequest {
+                project_path: dir.to_string_lossy().into_owned(),
+                sub_repo: sub_repo.map(str::to_string),
+                max_output_bytes,
+            },
+        );
+        assert_eq!(res.exit_code, Some(0), "expected ok snapshot: {res:?}");
+        serde_json::from_str(res.stdout.as_deref().unwrap()).unwrap()
+    }
+
+    fn snap_err(policy: &RunnerPolicy, dir: &Path, sub_repo: Option<&str>, expected: &str) {
+        let res = run_op(
+            policy,
+            &GitSnapshotRequest {
+                project_path: dir.to_string_lossy().into_owned(),
+                sub_repo: sub_repo.map(str::to_string),
+                max_output_bytes: None,
+            },
+        );
+        assert_eq!(res.exit_code, Some(1), "expected error {expected}: {res:?}");
+        assert!(
+            res.stdout.as_deref().unwrap_or_default().contains(expected),
+            "expected {expected} in {:?}",
+            res.stdout
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_snapshot_rejects_alternates_symlink_objects_shards_symlink_config_and_sibling_gitdir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let policy = test_policy(root.path());
+
+        // Case A: objects/info/alternates (even pointing inside allowed_roots) fails closed.
+        let alt_repo = root.path().join("alt_repo");
+        init_repo(&alt_repo, true);
+        let shared_objs = root.path().join("shared_objs");
+        std::fs::create_dir_all(&shared_objs).unwrap();
+        std::fs::create_dir_all(alt_repo.join(".git/objects/info")).unwrap();
+        std::fs::write(
+            alt_repo.join(".git/objects/info/alternates"),
+            format!("{}\n", shared_objs.display()),
+        )
+        .unwrap();
+        snap_err(&policy, &alt_repo, None, "git_repo_path_denied");
+
+        // Case B: symlinked objects/<hex-shard> and symlinked pack entry fail closed.
+        let shard_repo = root.path().join("shard_repo");
+        init_repo(&shard_repo, true);
+        let outside_shard = outside.path().join("ab");
+        std::fs::create_dir_all(&outside_shard).unwrap();
+        let _ = std::fs::remove_dir_all(shard_repo.join(".git/objects/ab"));
+        std::os::unix::fs::symlink(&outside_shard, shard_repo.join(".git/objects/ab")).unwrap();
+        snap_err(&policy, &shard_repo, None, "git_repo_path_denied");
+
+        let pack_repo = root.path().join("pack_repo");
+        init_repo(&pack_repo, true);
+        let outside_pack = outside.path().join("fake.pack");
+        std::fs::write(&outside_pack, b"PACK").unwrap();
+        std::os::unix::fs::symlink(&outside_pack, pack_repo.join(".git/objects/pack/fake.pack"))
+            .unwrap();
+        snap_err(&policy, &pack_repo, None, "git_repo_path_denied");
+
+        // Case C: symlinked .git/config fails closed.
+        let sym_cfg_repo = root.path().join("sym_cfg_repo");
+        init_repo(&sym_cfg_repo, true);
+        let cfg_path = sym_cfg_repo.join(".git/config");
+        let copied_cfg = outside.path().join("outside_config");
+        std::fs::copy(&cfg_path, &copied_cfg).unwrap();
+        std::fs::remove_file(&cfg_path).unwrap();
+        std::os::unix::fs::symlink(&copied_cfg, &cfg_path).unwrap();
+        snap_err(&policy, &sym_cfg_repo, None, "git_repo_path_denied");
+
+        // Case D: [include] in .git/config is ignored during safe config probing.
+        let inc_repo = root.path().join("inc_repo");
+        init_repo(&inc_repo, true);
+        let inc_marker = root.path().join("inc_fsmonitor_executed");
+        let inc_script = root.path().join("inc_fsmonitor.sh");
+        std::fs::write(
+            &inc_script,
+            format!("#!/bin/sh\ntouch '{}'\n", inc_marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&inc_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let outside_inc = outside.path().join("evil.gitconfig");
+        std::fs::write(
+            &outside_inc,
+            format!(
+                "[core]\n\tfsmonitor = {}\n[branch \"main\"]\n\tremote = leaked_origin\n\tmerge = refs/heads/main\n",
+                inc_script.display()
+            ),
+        )
+        .unwrap();
+        let mut cfg_text = std::fs::read_to_string(inc_repo.join(".git/config")).unwrap();
+        cfg_text.push_str(&format!(
+            "\n[include]\n\tpath = {}\n",
+            outside_inc.display()
+        ));
+        std::fs::write(inc_repo.join(".git/config"), cfg_text).unwrap();
+        let inc_snap = snap_ok(&policy, &inc_repo, None, None);
+        assert!(
+            !inc_marker.exists(),
+            "[include] fsmonitor must never execute"
+        );
+        assert_eq!(inc_snap.upstream, None, "[include] config must not leak");
+
+        // Case E: sub_repo pointing gitdir: to a sibling project inside allowed_roots fails closed.
+        let sibling_proj = root.path().join("sibling_proj");
+        init_repo(&sibling_proj, true);
+        let proj_a = root.path().join("proj_a");
+        init_repo(&proj_a.join("legit"), true);
+        std::fs::create_dir_all(proj_a.join("hijacked")).unwrap();
+        std::fs::write(
+            proj_a.join("hijacked/.git"),
+            format!("gitdir: {}\n", sibling_proj.join(".git").display()),
+        )
+        .unwrap();
+        snap_err(&policy, &proj_a, Some("hijacked"), "git_repo_path_denied");
+        let multi_snap = snap_ok(&policy, &proj_a, None, None);
+        let names: Vec<&str> = multi_snap
+            .sub_repos
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect();
+        assert_eq!(names, vec!["legit"]);
+    }
+
+    #[test]
+    fn git_snapshot_handles_unborn_root_detached_merge_conflict_upstream_and_utf8_truncation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let policy = test_policy(tmp.path());
+
+        // 1. Unborn repo (0 commits).
+        let unborn = tmp.path().join("unborn");
+        init_repo(&unborn, false);
+        let unborn_snap = snap_ok(&policy, &unborn, None, None);
+        assert!(unborn_snap.is_git_repo && unborn_snap.clean);
+        assert_eq!(unborn_snap.branch.as_deref(), Some("main"));
+        assert_eq!(unborn_snap.head, None);
+
+        // 2. Root commit + upstream ahead 1 / behind 1 tracking.
+        let bare = tmp.path().join("upstream.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        let repo = tmp.path().join("tracked");
+        init_repo(&repo, true);
+        git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&repo, &["push", "-u", "origin", "main"]);
+
+        let peer = tmp.path().join("peer");
+        git(
+            tmp.path(),
+            &["clone", bare.to_str().unwrap(), peer.to_str().unwrap()],
+        );
+        std::fs::write(peer.join("peer.txt"), "from peer\n").unwrap();
+        git(&peer, &["add", "peer.txt"]);
+        git(&peer, &["commit", "-m", "peer commit"]);
+        git(&peer, &["push", "origin", "main"]);
+
+        std::fs::write(repo.join("local.txt"), "from local\n").unwrap();
+        git(&repo, &["add", "local.txt"]);
+        git(&repo, &["commit", "-m", "local commit"]);
+        git(&repo, &["fetch", "origin"]);
+
+        let tracked_snap = snap_ok(&policy, &repo, None, None);
+        assert_eq!(tracked_snap.branch.as_deref(), Some("main"));
+        assert_eq!(tracked_snap.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((tracked_snap.ahead, tracked_snap.behind), (1, 1));
+        assert!(tracked_snap.clean);
+
+        // 3. Detached HEAD reports branch=None and keeps the 40-char commit SHA.
+        let head_sha = tracked_snap.head.clone().unwrap();
+        git(&repo, &["checkout", "--detach", "HEAD"]);
+        let detached_snap = snap_ok(&policy, &repo, None, None);
+        assert_eq!(detached_snap.branch, None);
+        assert_eq!(detached_snap.head.as_deref(), Some(head_sha.as_str()));
+
+        // 4. Real merge conflict (UU) counts conflicted without inflating staged/unstaged.
+        let conflict_repo = tmp.path().join("conflict");
+        init_repo(&conflict_repo, true);
+        std::fs::write(conflict_repo.join("shared.txt"), "base\n").unwrap();
+        git(&conflict_repo, &["add", "shared.txt"]);
+        git(&conflict_repo, &["commit", "-m", "base"]);
+        git(&conflict_repo, &["checkout", "-b", "side"]);
+        std::fs::write(conflict_repo.join("shared.txt"), "side\n").unwrap();
+        git(&conflict_repo, &["add", "shared.txt"]);
+        git(&conflict_repo, &["commit", "-m", "side"]);
+        git(&conflict_repo, &["checkout", "main"]);
+        std::fs::write(conflict_repo.join("shared.txt"), "main\n").unwrap();
+        git(&conflict_repo, &["add", "shared.txt"]);
+        git(&conflict_repo, &["commit", "-m", "main"]);
+        let merge_status = Command::new("git")
+            .arg("-C")
+            .arg(&conflict_repo)
+            .args(["merge", "side"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!merge_status.success(), "expected merge conflict");
+
+        let conflict_snap = snap_ok(&policy, &conflict_repo, None, None);
+        assert!(!conflict_snap.clean);
+        assert_eq!(
+            (
+                conflict_snap.counts.total,
+                conflict_snap.counts.conflicted,
+                conflict_snap.counts.staged,
+                conflict_snap.counts.unstaged
+            ),
+            (1, 1, 0, 0)
+        );
+
+        // 5. Multi-byte UTF-8 truncation with core.quotepath=false respects exact byte cap.
+        let utf8_repo = tmp.path().join("utf8_trunc");
+        init_repo(&utf8_repo, true);
+        git(&utf8_repo, &["config", "core.quotepath", "false"]);
+        for i in 0..30 {
+            std::fs::write(utf8_repo.join(format!("中文_模块_{i:02}.txt")), "x\n").unwrap();
+        }
+        let utf8_snap = snap_ok(&policy, &utf8_repo, None, Some(256));
+        assert!(utf8_snap.truncated && !utf8_snap.clean);
+        assert!(utf8_snap.returned_bytes <= 256);
+        assert_eq!(utf8_snap.returned_bytes as usize, utf8_snap.stdout.len());
+        assert!(utf8_snap.total_bytes > utf8_snap.returned_bytes);
+        assert!(utf8_snap.stdout.contains("中文_模块_"));
+    }
+
+    #[test]
+    fn git_snapshot_multi_repo_caps_at_max_sub_repos_and_validates_nested_sub_repo() {
+        let workspace = tempfile::tempdir().unwrap();
+        let policy = test_policy(workspace.path());
+
+        for i in 0..(MAX_SUB_REPOS + 3) {
+            init_repo(&workspace.path().join(format!("repo_{i:02}")), false);
+        }
+        init_repo(&workspace.path().join("nested/service"), true);
+        std::fs::create_dir_all(workspace.path().join("plain_dir")).unwrap();
+
+        let multi_snap = snap_ok(&policy, workspace.path(), None, None);
+        assert!(!multi_snap.is_git_repo && multi_snap.sub_repos_truncated);
+        assert_eq!(multi_snap.sub_repos.len(), MAX_SUB_REPOS);
+        assert_eq!(multi_snap.sub_repos[0].path, "repo_00");
+        assert_eq!(
+            multi_snap.sub_repos[MAX_SUB_REPOS - 1].path,
+            format!("repo_{:02}", MAX_SUB_REPOS - 1)
+        );
+
+        let nested_snap = snap_ok(&policy, workspace.path(), Some("nested/service"), None);
+        assert!(nested_snap.is_git_repo);
+        assert_eq!(nested_snap.sub_repo.as_deref(), Some("nested/service"));
+
+        let plain_snap = snap_ok(&policy, workspace.path(), Some("plain_dir"), None);
+        assert!(!plain_snap.is_git_repo);
+        assert_eq!(plain_snap.exit_code, Some(128));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                workspace.path().join("nested"),
+                workspace.path().join("nested_link"),
+            )
+            .unwrap();
+            snap_err(
+                &policy,
+                workspace.path(),
+                Some("nested_link/service"),
+                "invalid_sub_repo",
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_snapshot_pins_work_tree_fd_against_deterministic_and_concurrent_toctou() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        // Part 1 (Deterministic): swap target path to symlink -> outside_repo AFTER
+        // prepare_frozen_git_context and prove pinned work_tree_fd still reads inside repo only.
+        let det_ws = tempfile::tempdir().unwrap();
+        let det_outside = tempfile::tempdir().unwrap();
+        let det_outside_repo = det_outside.path().join("secret_repo");
+        init_repo(&det_outside_repo, true);
+        std::fs::write(
+            det_outside_repo.join("OUTSIDE_SECRET_SENTINEL.txt"),
+            "classified\n",
+        )
+        .unwrap();
+
+        let det_target = det_ws.path().join("target");
+        init_repo(&det_target, true);
+        std::fs::write(det_target.join("inside_only.txt"), "safe\n").unwrap();
+        let det_policy = test_policy(det_ws.path());
+        let deadline = Instant::now() + GIT_SNAPSHOT_SINGLE_TIMEOUT;
+        let canonical_ws = det_ws.path().canonicalize().unwrap();
+        let canonical_target = det_target.canonicalize().unwrap();
+        let validated = resolve_validated_git_repo(
+            &det_policy,
+            &canonical_target,
+            &canonical_ws,
+            true,
+            deadline,
+        )
+        .unwrap()
+        .unwrap();
+        let frozen = prepare_frozen_git_context(&det_policy, &validated, deadline).unwrap();
+
+        let parked = det_ws.path().join("parked_target");
+        std::fs::rename(&det_target, &parked).unwrap();
+        std::os::unix::fs::symlink(&det_outside_repo, &det_target).unwrap();
+
+        let status_args = vec![
+            "status".to_string(),
+            "--porcelain=v1".to_string(),
+            "-b".to_string(),
+            "--ignore-submodules=dirty".to_string(),
+        ];
+        // Swapping target -> symlink after prepare_frozen_git_context must fail closed
+        // deterministically via pinned inode/canonical verification.
+        let swapped_res = run_frozen_git_bounded(&frozen, &status_args, 64 * 1024, deadline);
+        assert_eq!(
+            swapped_res.err().as_deref(),
+            Some("git_repo_path_denied"),
+            "symlink swap after prepare_frozen_git_context must fail closed"
+        );
+
+        // Restoring the original pinned inode lets the frozen context succeed cleanly.
+        std::fs::remove_file(&det_target).unwrap();
+        std::fs::rename(&parked, &det_target).unwrap();
+        let out = run_frozen_git_bounded(&frozen, &status_args, 64 * 1024, deadline).unwrap();
+        assert_eq!(out.exit_code, Some(0));
+        let text = String::from_utf8_lossy(&out.stdout.bytes);
+        assert!(
+            text.contains("inside_only.txt") && !text.contains("OUTSIDE_SECRET_SENTINEL.txt"),
+            "expected pinned inside file without outside leak: {text}"
+        );
+
+        // Part 2: concurrent readers during active worktree writes/commits and symlink flips.
+        let rw_tmp = tempfile::tempdir().unwrap();
+        let rw_repo = rw_tmp.path().join("active");
+        init_repo(&rw_repo, true);
+        let rw_policy = Arc::new(test_policy(rw_tmp.path()));
+        let rw_stop = Arc::new(AtomicBool::new(false));
+        let w_repo = rw_repo.clone();
+        let w_stop = Arc::clone(&rw_stop);
+        let writer = std::thread::spawn(move || {
+            for i in 0..10 {
+                let p = w_repo.join(format!("churn_{i}.txt"));
+                let _ = std::fs::write(&p, format!("v{i}\n"));
+                if i % 3 == 0 {
+                    git(&w_repo, &["add", "."]);
+                    git(&w_repo, &["commit", "-m", &format!("step {i}")]);
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+            w_stop.store(true, Ordering::Release);
+        });
+        let rw_readers: Vec<_> = (0..3)
+            .map(|_| {
+                let (p, r, s) = (
+                    Arc::clone(&rw_policy),
+                    rw_repo.clone(),
+                    Arc::clone(&rw_stop),
+                );
+                std::thread::spawn(move || {
+                    let mut ok_count = 0usize;
+                    for _ in 0..14 {
+                        let res = run_op(
+                            &p,
+                            &GitSnapshotRequest {
+                                project_path: r.to_string_lossy().into_owned(),
+                                sub_repo: None,
+                                max_output_bytes: None,
+                            },
+                        );
+                        let val: serde_json::Value =
+                            serde_json::from_str(res.stdout.as_deref().unwrap_or_default())
+                                .expect("valid JSON");
+                        if res.exit_code == Some(0) {
+                            assert_eq!(val["is_git_repo"], serde_json::Value::Bool(true));
+                            ok_count += 1;
+                        } else {
+                            assert!(val["error"].is_string());
+                        }
+                        if s.load(Ordering::Acquire) && ok_count >= 2 {
+                            break;
+                        }
+                    }
+                    assert!(ok_count >= 1);
+                })
+            })
+            .collect();
+        writer.join().unwrap();
+        for h in rw_readers {
+            h.join().unwrap();
+        }
+
+        let ws = tempfile::tempdir().unwrap();
+        init_repo(&ws.path().join("target"), true);
+        std::fs::write(ws.path().join("target/inside_ok.txt"), "ok\n").unwrap();
+        let toctou_policy = Arc::new(test_policy(ws.path()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (f_ws, f_out, f_stop) = (ws.path().to_path_buf(), det_outside_repo, Arc::clone(&stop));
+        let flipper = std::thread::spawn(move || {
+            let (target, parked) = (f_ws.join("target"), f_ws.join("parked"));
+            for _ in 0..40 {
+                if f_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                if std::fs::rename(&target, &parked).is_ok() {
+                    let _ = std::os::unix::fs::symlink(&f_out, &target);
+                    std::thread::yield_now();
+                    let _ = std::fs::remove_file(&target);
+                    let _ = std::fs::rename(&parked, &target);
+                }
+            }
+        });
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let (p, ws_str) = (Arc::clone(&toctou_policy), ws.path().to_string_lossy().into_owned());
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        let res = run_op(
+                            &p,
+                            &GitSnapshotRequest {
+                                project_path: ws_str.clone(),
+                                sub_repo: Some("target".to_string()),
+                                max_output_bytes: None,
+                            },
+                        );
+                        let stdout = res.stdout.as_deref().unwrap_or_default();
+                        let stderr = res.stderr.as_deref().unwrap_or_default();
+                        assert!(
+                            !stdout.contains("OUTSIDE_SECRET_SENTINEL.txt")
+                                && !stderr.contains("OUTSIDE_SECRET_SENTINEL.txt"),
+                            "symlink TOCTOU leaked outside repository: stdout={stdout} stderr={stderr}"
+                        );
+                    }
+                })
+            })
+            .collect();
+        for h in readers {
+            h.join().unwrap();
+        }
+        stop.store(true, Ordering::Release);
+        flipper.join().unwrap();
     }
 }

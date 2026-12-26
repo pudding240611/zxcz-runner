@@ -2031,7 +2031,6 @@ async fn dispatch_sub_repo_tool(
     auth: &crate::auth::AuthContext,
     tool: &str,
     args: Value,
-    mut on_after_snapshot: Option<&mut (dyn FnMut() + Send)>,
 ) -> ToolResult {
     let call = ToolCall::from_tool_name(tool, args).unwrap();
     let mut task = tokio::spawn({
@@ -2042,30 +2041,11 @@ async fn dispatch_sub_repo_tool(
     while !task.is_finished() {
         assert!(tokio::time::Instant::now() < deadline, "{tool} timed out");
         if let Some(req) = probe_patch_agent_request(runtime, client_id).await {
-            if req.kind == "project_git_snapshot" {
-                let snap_req: webcodex_core::git_snapshot::GitSnapshotRequest =
-                    serde_json::from_str(req.stdin.as_deref().unwrap()).unwrap();
-                let resp = json!({
-                    "is_git_repo": true, "sub_repo": snap_req.sub_repo, "exit_code": 0,
-                    "stdout": "", "stderr": "", "branch": "main", "ahead": 0, "behind": 0,
-                    "clean": false, "counts": webcodex_core::git_snapshot::GitStatusCounts::default(),
-                    "truncated": false, "total_bytes": 0, "returned_bytes": 0
-                });
-                complete_patch_agent_request(
-                    runtime,
-                    client_id,
-                    &req.request_id,
-                    0,
-                    &resp.to_string(),
-                    "",
-                )
-                .await;
-                if let Some(hook) = on_after_snapshot.as_mut() {
-                    hook();
-                }
-            } else {
-                complete_agent_request_by_running_locally(runtime, client_id, req).await;
-            }
+            assert_ne!(
+                req.kind, "project_git_snapshot",
+                "{tool} must not dispatch unhardened project_git_snapshot preflight"
+            );
+            complete_agent_request_by_running_locally(runtime, client_id, req).await;
         } else {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
@@ -2114,56 +2094,70 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     let legacy = register_sub_repo_test_runner(&rt, "sub-repo-old", &root, false).await;
     let auth = auth_context(None, true);
 
-    // 1. read_git_log pagination bound to sub_repo + cross-sub-repo rejection even when sharing identical commits
+    // 1. read_git_log pagination bound to sub_repo + cross-sub-repo rejection before Runner dispatch
     let alpha_clone = root.join("alpha_clone");
     git_test_command_ok(
         &root,
         &format!("git clone -q '{}' '{}'", alpha.display(), alpha_clone.display()),
     );
-    let log_p1 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", json!({"project": project, "sub_repo": "alpha", "limit": 1}), None).await;
+    let log_p1 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", json!({"project": project, "sub_repo": "alpha", "limit": 1})).await;
     assert!(log_p1.success && log_p1.output["sub_repo"] == "alpha" && log_p1.output["commits"][0]["subject"] == "alpha commit 2");
     let log_next = &log_p1.output["suggested_call"];
     assert_eq!(log_next["arguments"]["sub_repo"], "alpha");
     assert!(log_next["arguments"]["continuation"].as_str().is_some_and(|t| t.starts_with("wclg1.")));
     webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(log_next).unwrap();
-    let log_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", log_next["arguments"].clone(), None).await;
+    let log_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", log_next["arguments"].clone()).await;
     assert_eq!(log_p2.output["commits"][0]["subject"], "alpha commit 1");
-    let mut cross_same_commit = log_next["arguments"].clone();
-    cross_same_commit["sub_repo"] = json!("alpha_clone");
-    let cross_log = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", cross_same_commit, None).await;
-    assert!(!cross_log.success && cross_log.output["error_kind"] == "continuation_mismatch");
-    let cross_log_stripped = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", json!({"project": project, "sub_repo": "alpha_clone", "head_commit": alpha_head, "limit": 1, "skip": 1}), None).await;
+    for bad_sub in ["alpha_clone", "missing_sub"] {
+        let mut cross_same_commit = log_next["arguments"].clone();
+        cross_same_commit["sub_repo"] = json!(bad_sub);
+        let cross_log = rt
+            .dispatch_with_auth(
+                ToolCall::from_tool_name("read_git_log", cross_same_commit).unwrap(),
+                Some(&auth),
+            )
+            .await;
+        assert!(!cross_log.success && cross_log.output["error_kind"] == "continuation_mismatch", "{bad_sub}: {cross_log:?}");
+        assert!(probe_patch_agent_request(&rt, cid).await.is_none(), "cross-sub-repo log must not dispatch to Runner");
+    }
+    let cross_log_stripped = rt
+        .dispatch_with_auth(
+            ToolCall::from_tool_name("read_git_log", json!({"project": project, "sub_repo": "alpha_clone", "head_commit": alpha_head, "limit": 1, "skip": 1})).unwrap(),
+            Some(&auth),
+        )
+        .await;
     assert!(!cross_log_stripped.success && cross_log_stripped.output["error_kind"] == "continuation_mismatch");
+    assert!(probe_patch_agent_request(&rt, cid).await.is_none());
 
     // 2. read_git_blob inside sub_repo
-    let blob = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), None).await;
+    let blob = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
     assert!(blob.success && blob.output["sub_repo"] == "alpha" && blob.output["text"] == "alpha-base-a\n");
 
     // 3. review_changes: workspace pagination, cross-sub-repo cursor rejection, committed & commit scopes
-    let rev_p1 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "alpha", "scope": {"kind": "workspace"}, "max_hunks": 1}), None).await;
+    let rev_p1 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "alpha", "scope": {"kind": "workspace"}, "max_hunks": 1})).await;
     assert!(rev_p1.success && rev_p1.output["sub_repo"] == "alpha");
     let rev_next = &rev_p1.output["next_call"];
     assert_eq!(rev_next["arguments"]["sub_repo"], "alpha");
     webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(rev_next).unwrap();
     let token = rev_p1.output["continuation"].as_str().unwrap().to_string();
-    let cross_rev = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "beta", "scope": {"kind": "workspace"}, "max_hunks": 1, "continuation": token}), None).await;
+    let cross_rev = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "beta", "scope": {"kind": "workspace"}, "max_hunks": 1, "continuation": token})).await;
     assert!(!cross_rev.success && cross_rev.output["reason_code"] == "snapshot_unavailable");
-    let rev_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", rev_next["arguments"].clone(), None).await;
+    let rev_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", rev_next["arguments"].clone()).await;
     assert!(rev_p2.success && rev_p2.output["sub_repo"] == "alpha" && rev_p2.output["snapshot"]["reused"] == true);
     for scope in [
         json!({"kind": "committed", "base_commit": alpha_base, "head_commit": alpha_head}),
         json!({"kind": "commit", "commit": "HEAD"}),
     ] {
-        let r1 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "alpha", "scope": scope, "max_hunks": 1}), None).await;
+        let r1 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "alpha", "scope": scope, "max_hunks": 1})).await;
         assert!(r1.success && r1.output["sub_repo"] == "alpha");
         let next = &r1.output["next_call"];
         assert_eq!(next["arguments"]["sub_repo"], "alpha");
-        let r2 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", next["arguments"].clone(), None).await;
+        let r2 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", next["arguments"].clone()).await;
         assert!(r2.success && r2.output["sub_repo"] == "alpha" && r2.output["snapshot"]["reused"] == true);
     }
 
     // 4. read_workspace_changes untracked preview uses sub_repo, skips leaf & intermediate symlinks, and blocks outside alternates
-    let changes = dispatch_sub_repo_tool(&rt, cid, &auth, "read_workspace_changes", json!({"project": project, "sub_repo": "alpha", "include_diff": true}), None).await;
+    let changes = dispatch_sub_repo_tool(&rt, cid, &auth, "read_workspace_changes", json!({"project": project, "sub_repo": "alpha", "include_diff": true})).await;
     assert!(changes.success && changes.output["sub_repo"] == "alpha");
     assert_eq!(preview_for_path(&changes.output, "notes.txt")["lines"][0]["text"], "alpha-untracked-line");
     assert_eq!(preview_for_path(&changes.output, "leaf_link")["reason"], "sensitive_or_excluded_path");
@@ -2178,11 +2172,11 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     let alt_file = alpha.join(".git/objects/info/alternates");
     fs::create_dir_all(alt_file.parent().unwrap()).unwrap();
     fs::write(&alt_file, format!("{}\n", outside.join(".git/objects").display())).unwrap();
-    let alt_res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), None).await;
+    let alt_res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
     fs::remove_file(&alt_file).unwrap();
     assert!(!alt_res.success && alt_res.output["error_kind"] == "invalid_sub_repo");
 
-    // 5. Reject traversal, protected sensitive sub_repo dirs, symlinked object shards, and legacy runners
+    // 5. Reject traversal, protected sensitive sub_repo dirs (including `.env.example` dir), symlinked object shards, and legacy runners
     let secrets_repo = root.join("secrets");
     fs::create_dir_all(&secrets_repo).unwrap();
     init_git_repo(&secrets_repo);
@@ -2193,6 +2187,8 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
         ("review_changes", json!({"project": project, "sub_repo": "../outside", "scope": {"kind": "workspace"}}), "invalid_sub_repo"),
         ("read_git_blob", json!({"project": project, "sub_repo": "secrets", "commit": "HEAD", "path": "plain.txt"}), "invalid_sub_repo"),
         ("read_workspace_changes", json!({"project": project, "sub_repo": "secrets", "include_diff": true}), "invalid_sub_repo"),
+        ("read_workspace_changes", json!({"project": project, "sub_repo": ".env.example", "include_diff": true}), "invalid_sub_repo"),
+        ("read_git_blob", json!({"project": project, "sub_repo": ".env.example", "commit": "HEAD", "path": "plain.txt"}), "invalid_sub_repo"),
         ("read_git_log", json!({"project": legacy, "sub_repo": "alpha"}), "capability_unavailable"),
         ("read_git_blob", json!({"project": legacy, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), "capability_unavailable"),
         ("review_changes", json!({"project": legacy, "sub_repo": "alpha", "scope": {"kind": "workspace"}}), "capability_unavailable"),
@@ -2207,32 +2203,28 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     let alpha_shard = alpha.join(".git/objects/ab");
     let _ = fs::remove_dir_all(&alpha_shard);
     symlink(&outside_shard, &alpha_shard).unwrap();
-    let shard_res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), None).await;
+    let shard_res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
     fs::remove_file(&alpha_shard).unwrap();
     assert!(!shard_res.success && shard_res.output["error_kind"] == "invalid_sub_repo");
 
-    // 5c. Root-repo workspace freeze preserves safe core.autocrlf=true (clean CRLF checkout stays clean)
+    // 5c. Root-repo workspace freeze preserves valueless boolean `core.autocrlf` (clean CRLF checkout stays clean)
     let crlf_repo = tmp.path().join("crlf_repo");
     fs::create_dir_all(&crlf_repo).unwrap();
     init_git_repo(&crlf_repo);
-    git_test_command_ok(&crlf_repo, "git config core.autocrlf true");
+    let mut crlf_cfg = fs::read_to_string(crlf_repo.join(".git/config")).unwrap();
+    crlf_cfg.push_str("\n[core]\n\tautocrlf\n");
+    fs::write(crlf_repo.join(".git/config"), crlf_cfg).unwrap();
     fs::write(crlf_repo.join("crlf.txt"), "line1\r\nline2\r\n").unwrap();
     git_test_command_ok(&crlf_repo, "git add crlf.txt && git commit -m crlf");
     let crlf_proj = register_sub_repo_test_runner(&rt, "sub-repo-crlf", &crlf_repo, true).await;
-    let crlf_rev = dispatch_sub_repo_tool(&rt, "sub-repo-crlf", &auth, "review_changes", json!({"project": crlf_proj, "scope": {"kind": "workspace"}}), None).await;
+    let crlf_rev = dispatch_sub_repo_tool(&rt, "sub-repo-crlf", &auth, "review_changes", json!({"project": crlf_proj, "scope": {"kind": "workspace"}})).await;
     assert!(crlf_rev.success, "{crlf_rev:?}");
-    assert_eq!(crlf_rev.output["files"].as_array().map(Vec::len), Some(0), "clean core.autocrlf=true checkout must stay clean: {crlf_rev:?}");
+    assert_eq!(crlf_rev.output["files"].as_array().map(Vec::len), Some(0), "clean valueless core.autocrlf checkout must stay clean: {crlf_rev:?}");
 
-    // 6. TOCTOU symlink swap between preflight snapshot and script execution fails closed
-    let mut swapped = false;
-    let mut swap_hook = || {
-        if !swapped {
-            swapped = true;
-            fs::remove_dir_all(&alpha).unwrap();
-            symlink(&outside, &alpha).unwrap();
-        }
-    };
-    let res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), Some(&mut swap_hook)).await;
+    // 6. Symlinked sub_repo fails closed with invalid_sub_repo and never leaks outside content
+    fs::remove_dir_all(&alpha).unwrap();
+    symlink(&outside, &alpha).unwrap();
+    let res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
     assert!(!res.success && res.output["error_kind"] == "invalid_sub_repo");
     assert!(!res.output.to_string().contains("OUTSIDE_LEAK"));
 }

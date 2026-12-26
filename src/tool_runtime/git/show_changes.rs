@@ -2426,8 +2426,14 @@ impl ToolRuntime {
         let normalized_sub_repo = match sub_repo {
             Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
                 Ok(norm) => {
+                    // Check both `norm` and directory-position `"{norm}/x"` so
+                    // public dotenv template names (e.g. `.env.example`) cannot
+                    // be used as a `sub_repo` directory bypassing path filters.
+                    let as_dir = format!("{norm}/x");
                     if crate::sensitive_paths::is_secret_path(&norm)
+                        || crate::sensitive_paths::is_secret_path(&as_dir)
                         || webcodex_workspace::path_policy::project_overview_protected_path(&norm)
+                        || webcodex_workspace::path_policy::project_overview_protected_path(&as_dir)
                     {
                         return Err(GitTargetError::InvalidSubRepo(
                             "invalid_sub_repo: target path is protected by sensitive-path policy"
@@ -2450,8 +2456,6 @@ impl ToolRuntime {
                 config: observed.config,
                 parent_project_path: None,
                 sub_repo: None,
-                is_git_repo: true,
-                preflight_exit_code: None,
             });
         };
         let supports_snapshot = self
@@ -2466,20 +2470,6 @@ impl ToolRuntime {
                 "capability_unavailable: Runner does not support git_snapshot_v1 for sub_repo targeting",
             ));
         }
-        let snap = self
-            .fetch_git_snapshot(
-                &observed.config,
-                Some(sub.clone()),
-                Some(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES),
-            )
-            .await
-            .map_err(|err| {
-                if err.contains("invalid_sub_repo") {
-                    GitTargetError::InvalidSubRepo(err)
-                } else {
-                    GitTargetError::Runtime(err)
-                }
-            })?;
         let parent_project_path = observed.config.path.clone();
         let mut target_config = observed.config;
         target_config.path = std::path::Path::new(&parent_project_path)
@@ -2491,8 +2481,6 @@ impl ToolRuntime {
             config: target_config,
             parent_project_path: Some(parent_project_path),
             sub_repo: Some(sub),
-            is_git_repo: snap.is_git_repo,
-            preflight_exit_code: snap.exit_code,
         })
     }
 
@@ -2796,24 +2784,6 @@ impl ToolRuntime {
                 .sub_repo
                 .clone()
                 .expect("sub_repo target carries normalized sub_repo");
-            if !target.is_git_repo {
-                let mut payload = non_git_show_changes_payload_with_observation(
-                    &project,
-                    include_diff.unwrap_or(false),
-                    ShowChangesStatusObservation {
-                        kind: ShowChangesStatusObservationKind::NonGit,
-                        reason_code: Some("not_a_git_repository"),
-                        exit_code: target.preflight_exit_code,
-                        repository_probe: "outside_worktree",
-                        repository_probe_exit_code: target.preflight_exit_code,
-                        git_available: false,
-                    },
-                );
-                payload["sub_repo"] = json!(sub);
-                payload["truncated"] = json!(false);
-                apply_show_changes_session(&mut payload, session_id.as_deref());
-                return ToolResult::ok(payload);
-            }
             let mut result = self
                 .show_changes_observation(
                     project,
@@ -2928,6 +2898,26 @@ impl ToolRuntime {
             Err(e) => return ToolResult::err(e),
         };
         if let Some(reason) = target.and_then(|t| t.containment_error(output.exit_code)) {
+            if reason == "not_a_git_repository" {
+                let mut payload = non_git_show_changes_payload_with_observation(
+                    &project,
+                    include_diff,
+                    ShowChangesStatusObservation {
+                        kind: ShowChangesStatusObservationKind::NonGit,
+                        reason_code: Some("not_a_git_repository"),
+                        exit_code: None,
+                        repository_probe: "outside_worktree",
+                        repository_probe_exit_code: None,
+                        git_available: false,
+                    },
+                );
+                if let Some(sub) = target.and_then(|t| t.sub_repo.as_deref()) {
+                    payload["sub_repo"] = json!(sub);
+                }
+                payload["truncated"] = json!(false);
+                apply_show_changes_session(&mut payload, session_id.as_deref());
+                return ToolResult::ok(payload);
+            }
             return ToolResult::err(reason);
         }
         self.show_changes_from_capture(
@@ -2965,7 +2955,7 @@ impl ToolRuntime {
             ""
         };
         let exact_missing_repo_guard = if target.is_some_and(|t| t.sub_repo.is_some()) {
-            "else\n  exit 72\nfi"
+            "else\n  if [ -z \"$changes_real_top\" ] && [ ! -e \"$changes_cwd_phys/.git\" ] && [ ! -L \"$changes_cwd_phys/.git\" ]; then exit 73; fi\n  exit 72\nfi"
         } else {
             "fi"
         };
@@ -3051,8 +3041,13 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
     fi
   }} >"$changes_frozen_gd/config"
   for __ck in filemode ignorecase precomposeunicode autocrlf eol symlinks quotepath sparsecheckout sparsecheckoutcone; do
-    __cv=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "core.$__ck" 2>/dev/null || true)
-    if [ -n "$__cv" ]; then command git config --file "$changes_frozen_gd/config" -- "core.$__ck" "$__cv"; fi
+    if __cv=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "core.$__ck" 2>/dev/null); then
+      if [ -n "$__cv" ]; then
+        command git config --file "$changes_frozen_gd/config" -- "core.$__ck" "$__cv"
+      elif [ "$__ck" != eol ] && [ "$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --type=bool --get "core.$__ck" 2>/dev/null || true)" = true ]; then
+        command git config --file "$changes_frozen_gd/config" -- "core.$__ck" true
+      fi
+    fi
   done
   changes_copy_bounded "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD" 1024
   for __gdir in refs reftable; do

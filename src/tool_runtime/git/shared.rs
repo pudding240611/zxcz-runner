@@ -11,8 +11,6 @@ pub(crate) struct ValidatedGitTarget {
     pub(crate) config: crate::projects::ProjectConfig,
     pub(crate) parent_project_path: Option<String>,
     pub(crate) sub_repo: Option<String>,
-    pub(crate) is_git_repo: bool,
-    pub(crate) preflight_exit_code: Option<i32>,
 }
 
 impl ValidatedGitTarget {
@@ -46,15 +44,12 @@ pub(crate) enum GitTargetError {
     InvalidSubRepo(String),
     CapabilityUnavailable(&'static str),
     Project(ProjectResolverError),
-    Runtime(String),
 }
 
 impl GitTargetError {
     pub(crate) fn into_tool_result(self) -> super::super::tool_result::ToolResult {
         match self {
-            Self::InvalidSubRepo(msg) | Self::Runtime(msg) => {
-                super::super::tool_result::ToolResult::err(msg)
-            }
+            Self::InvalidSubRepo(msg) => super::super::tool_result::ToolResult::err(msg),
             Self::CapabilityUnavailable(msg) => super::super::tool_result::ToolResult::err(msg),
             Self::Project(err) => err.into_tool_result(),
         }
@@ -65,7 +60,6 @@ impl GitTargetError {
             Self::InvalidSubRepo(_) => "invalid_sub_repo",
             Self::CapabilityUnavailable(_) => "capability_unavailable",
             Self::Project(_) => "project_unavailable",
-            Self::Runtime(_) => "sub_repo_unavailable",
         }
     }
 }

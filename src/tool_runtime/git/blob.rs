@@ -448,14 +448,6 @@ impl ToolRuntime {
                 );
             }
         }
-        if target.sub_repo.is_some() && !target.is_git_repo {
-            return read_git_blob_failure(
-                &project,
-                &normalized_commit,
-                &normalized_path,
-                "not_a_git_repository",
-            );
-        }
         let command = target.wrap_git_command(
             git_blob_read_command(
                 &normalized_commit,

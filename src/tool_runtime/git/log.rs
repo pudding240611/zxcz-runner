@@ -333,17 +333,6 @@ impl ToolRuntime {
             }
             Err(error) => return error.into_tool_result(),
         };
-        if target.sub_repo.is_some() && !target.is_git_repo {
-            return ToolResult::err_with_output(
-                "read_git_log failed: not_a_git_repository",
-                json!({
-                    "project": project,
-                    "sub_repo": target.sub_repo,
-                    "error_kind": "not_a_git_repository",
-                    "state_changed": false,
-                }),
-            );
-        }
         let limit = normalize_git_log_limit(limit);
         let skip = normalize_git_log_skip(skip);
         if let Some(token) = continuation.as_deref() {

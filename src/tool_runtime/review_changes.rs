@@ -193,9 +193,6 @@ impl ToolRuntime {
             Err(GitTargetError::Project(error)) => return error.into_tool_result(),
             Err(error) => return review_changes_failure(&project, error.reason_code()),
         };
-        if target.sub_repo.is_some() && !target.is_git_repo {
-            return review_changes_failure(&project, "not_a_git_repository");
-        }
         let resolved_project = target.resolved_project.clone();
         let caller = match caller_fingerprint(auth) {
             Ok(value) => value,

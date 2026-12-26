@@ -55,8 +55,13 @@ changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -
   fi
 } >"$changes_frozen_gd/config"
 for __ck in filemode ignorecase precomposeunicode autocrlf eol symlinks quotepath sparsecheckout sparsecheckoutcone; do
-  __cv=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "core.$__ck" 2>/dev/null || true)
-  if [ -n "$__cv" ]; then command git config --file "$changes_frozen_gd/config" -- "core.$__ck" "$__cv"; fi
+  if __cv=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "core.$__ck" 2>/dev/null); then
+    if [ -n "$__cv" ]; then
+      command git config --file "$changes_frozen_gd/config" -- "core.$__ck" "$__cv"
+    elif [ "$__ck" != eol ] && [ "$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --type=bool --get "core.$__ck" 2>/dev/null || true)" = true ]; then
+      command git config --file "$changes_frozen_gd/config" -- "core.$__ck" true
+    fi
+  fi
 done
 cp -- "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD"
 for __gdir in refs reftable; do

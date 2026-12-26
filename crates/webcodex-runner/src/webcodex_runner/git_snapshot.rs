@@ -463,7 +463,11 @@ fn try_copy_subdir_regular_files(
         if *remaining_files == 0 || meta.len() as usize > *remaining_bytes {
             return Ok(false);
         }
-        let bytes = match read_regular_file_nonblock_outcome(&path, *remaining_bytes) {
+        let read_outcome = read_regular_file_nonblock_outcome(&path, *remaining_bytes);
+        if Instant::now() >= deadline {
+            return Err("git_snapshot_timeout".to_string());
+        }
+        let bytes = match read_outcome {
             NonblockReadOutcome::Ok(bytes) => bytes,
             NonblockReadOutcome::TooLarge => return Ok(false),
             NonblockReadOutcome::Failed => return Err("git_repo_path_denied".to_string()),
@@ -472,6 +476,9 @@ fn try_copy_subdir_regular_files(
         *remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
         std::fs::write(dst_dir.join(entry.file_name()), bytes)
             .map_err(|_| "git_frozen_dir_failed".to_string())?;
+    }
+    if Instant::now() >= deadline {
+        return Err("git_snapshot_timeout".to_string());
     }
     Ok(true)
 }
@@ -1406,7 +1413,21 @@ fn parse_git_bool(raw: &str) -> Option<bool> {
     match v.as_str() {
         "true" | "yes" | "on" => Some(true),
         "false" | "no" | "off" | "" => Some(false),
-        other => other.parse::<i64>().ok().map(|n| n != 0),
+        other => {
+            let body = other
+                .strip_prefix('+')
+                .or_else(|| other.strip_prefix('-'))
+                .unwrap_or(other);
+            let digits = body.strip_suffix(['k', 'm', 'g']).unwrap_or(body);
+            let parsed = if let Some(hex) = digits.strip_prefix("0x") {
+                u64::from_str_radix(hex, 16).ok()
+            } else if digits.starts_with('0') && digits.len() > 1 {
+                u64::from_str_radix(&digits[1..], 8).ok()
+            } else {
+                digits.parse::<u64>().ok()
+            };
+            parsed.map(|n| n != 0)
+        }
     }
 }
 

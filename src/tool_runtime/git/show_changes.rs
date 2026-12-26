@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Value};
+use webcodex_core::git_snapshot::MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES;
 
 use super::super::helpers::{
     decode_git_quoted_path, shell_escape_simple, validate_project_relative_path,
@@ -2421,11 +2422,12 @@ impl ToolRuntime {
         &self,
         proj: &crate::projects::ProjectConfig,
         sub_repo: Option<String>,
+        max_output_bytes: Option<usize>,
     ) -> Result<webcodex_core::git_snapshot::GitSnapshotResponse, String> {
         let req = webcodex_core::git_snapshot::GitSnapshotRequest {
             project_path: proj.path.clone(),
             sub_repo,
-            max_output_bytes: None,
+            max_output_bytes,
         };
         let payload = serde_json::to_string(&req)
             .map_err(|e| format!("failed to serialize git snapshot request: {e}"))?;
@@ -2487,7 +2489,10 @@ impl ToolRuntime {
                 features.supports(crate::runner_http::RunnerFeature::GitSnapshotV1)
             });
         if supports_snapshot {
-            return match self.fetch_git_snapshot(&proj, normalized_sub_repo).await {
+            return match self
+                .fetch_git_snapshot(&proj, normalized_sub_repo, None)
+                .await
+            {
                 Ok(snap) => ToolResult::ok(json!({
                     "exit_code": snap.exit_code,
                     "stdout": snap.stdout,
@@ -2652,8 +2657,15 @@ impl ToolRuntime {
                 );
             }
             // Validate pure-Rust symlink containment and repository identity on
-            // the Runner BEFORE dispatching any workspace changes script.
-            let snap = match self.fetch_git_snapshot(proj, Some(sub.clone())).await {
+            // the Runner before dispatching the script that reads actual status.
+            let snap = match self
+                .fetch_git_snapshot(
+                    proj,
+                    Some(sub.clone()),
+                    Some(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES),
+                )
+                .await
+            {
                 Ok(snap) => snap,
                 Err(err) => return ToolResult::err(err),
             };
@@ -2721,7 +2733,10 @@ impl ToolRuntime {
                         features.supports(crate::runner_http::RunnerFeature::GitSnapshotV1)
                     });
                 if supports_snapshot {
-                    if let Ok(snap) = self.fetch_git_snapshot(&proj, None).await {
+                    if let Ok(snap) = self
+                        .fetch_git_snapshot(&proj, None, Some(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES))
+                        .await
+                    {
                         if let Some(obj) = result.output.as_object_mut() {
                             obj.insert("sub_repos".to_string(), json!(snap.sub_repos));
                             obj.insert(

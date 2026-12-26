@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub const MAX_SUB_REPOS: usize = 32;
 pub const MAX_SUB_REPO_PATH_BYTES: usize = 256;
 pub const DEFAULT_GIT_SNAPSHOT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+pub const MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitStatusCounts {

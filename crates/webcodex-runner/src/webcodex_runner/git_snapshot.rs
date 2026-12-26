@@ -10,6 +10,7 @@ use webcodex_core::git_snapshot::{
     count_porcelain_v1_lines, parse_porcelain_v1_branch_header, split_porcelain_v1_branch_output,
     truncate_utf8_prefix, validate_sub_repo_relative_path, GitSnapshotRequest, GitSnapshotResponse,
     GitStatusCounts, SubRepoStatus, DEFAULT_GIT_SNAPSHOT_MAX_OUTPUT_BYTES, MAX_SUB_REPOS,
+    MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES,
 };
 use webcodex_core::runner_operation::RunnerProjectOperation;
 use webcodex_process::ManagedChild;
@@ -1135,7 +1136,7 @@ pub(crate) fn handle_git_snapshot_operation(
         .min(DEFAULT_GIT_SNAPSHOT_MAX_OUTPUT_BYTES * 4);
     let max_output_bytes = req
         .max_output_bytes
-        .map(|limit| limit.clamp(256, policy_max))
+        .map(|limit| limit.clamp(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES, policy_max))
         .unwrap_or(policy.max_output_bytes.max(1024));
 
     let single_deadline = Instant::now() + GIT_SNAPSHOT_SINGLE_TIMEOUT;

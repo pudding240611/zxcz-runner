@@ -102,4 +102,68 @@ mod tests {
         assert!(!sensitive_path("src/lib.rs"));
         assert!(!sensitive_path("docs/architecture.md"));
     }
+
+    #[test]
+    fn path_policy_blocks_backslash_case_nested_template_dir_and_extra_private_trees() {
+        // Backslash / mixed-separator traversal and redundant dot segments must stay blocked.
+        for path in [
+            r"nested\.env.local",
+            r"foo\..\secrets\api.txt",
+            r"sub\.ssh\id_rsa",
+            r"a\.aws\credentials",
+            "./.env",
+            "a/./.git/HEAD",
+            "a//secrets//token.json",
+            "dir/.env.example/nested.txt",
+            "sub/.ENV.SAMPLE/child",
+        ] {
+            assert!(
+                project_overview_protected_path(path),
+                "expected protected path: {path}"
+            );
+        }
+
+        // Case-insensitive variants of private dotfiles, credentials, and PKCS12 bundles.
+        for path in [
+            ".NPMRC",
+            "pkg/.NETRC",
+            "home/.PYPIRC",
+            "keys/ID_RSA",
+            "keys/ID_ED25519",
+            "certs/client.P12",
+            "certs/client.PFX",
+            "deploy/CREDENTIALS/prod.json",
+            "deploy/PASSWORDS/db.txt",
+            "nested/.SSH/config",
+            "nested/.AWS/config",
+        ] {
+            assert!(
+                project_overview_protected_path(path),
+                "expected case-insensitive protected path: {path}"
+            );
+        }
+
+        // Bulk directories stay distinct from protected paths for project_overview scope errors.
+        for bulk in [r"a\target\release", r"web\node_modules\pkg"] {
+            assert!(sensitive_path(bulk), "expected sensitive bulk: {bulk}");
+            assert!(
+                !project_overview_protected_path(bulk),
+                "bulk path must not be misclassified as protected: {bulk}"
+            );
+        }
+
+        // Benign paths whose basenames merely contain substrings remain allowed.
+        for benign in [
+            "src/tokenizer.rs",
+            "src/secret_scanner.rs",
+            "docs/credentials_guide.md",
+            "config/.env.example",
+            "config/.env.template",
+        ] {
+            assert!(
+                !project_overview_protected_path(benign),
+                "unexpected protected match: {benign}"
+            );
+        }
+    }
 }

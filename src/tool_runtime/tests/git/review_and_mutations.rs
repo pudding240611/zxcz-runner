@@ -233,7 +233,7 @@ async fn git_restore_paths_restores_tracked_filename_containing_target() {
     assert_eq!(process.executable, "git");
     assert_eq!(
         process.args,
-        ["restore", "--", "SMOKE_TARGET.txt"].map(str::to_string)
+        ["--literal-pathspecs", "restore", "--", "SMOKE_TARGET.txt"].map(str::to_string)
     );
     complete_agent_request_by_running_locally(&runtime, "restore-target-substring", request).await;
 
@@ -372,7 +372,7 @@ async fn git_restore_stays_sync_on_structured_job_capable_runner() {
     assert_eq!(process.executable, "git");
     assert_eq!(
         process.args,
-        ["restore", "--", "safe.txt"].map(str::to_string)
+        ["--literal-pathspecs", "restore", "--", "safe.txt"].map(str::to_string)
     );
     complete_patch_agent_request(
         &runtime,

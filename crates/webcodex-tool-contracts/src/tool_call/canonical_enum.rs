@@ -231,6 +231,12 @@ pub enum ToolCall {
         /// When true, follow only the first parent commit upon seeing a merge commit (`git log --first-parent`).
         #[serde(default)]
         first_parent: Option<bool>,
+        /// Optional sub-repository continuation token emitted by `suggested_call` to bind
+        /// paginated `read_git_log` follow-ups to the originating project, sub-repository,
+        /// `head_commit`, and `first_parent` scope.
+        #[schemars(length(min = 1, max = 128))]
+        #[serde(default)]
+        continuation: Option<String>,
         /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,

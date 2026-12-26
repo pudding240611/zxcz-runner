@@ -32,6 +32,7 @@ impl ToolRuntime {
                 limit,
                 skip,
                 first_parent,
+                continuation,
                 session_id,
             } => {
                 self.git_log(
@@ -41,6 +42,7 @@ impl ToolRuntime {
                     limit,
                     skip,
                     first_parent,
+                    continuation,
                     session_id,
                 )
                 .await

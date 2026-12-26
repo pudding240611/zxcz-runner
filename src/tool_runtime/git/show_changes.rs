@@ -2425,7 +2425,17 @@ impl ToolRuntime {
     ) -> Result<ValidatedGitTarget, GitTargetError> {
         let normalized_sub_repo = match sub_repo {
             Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
-                Ok(norm) => Some(norm),
+                Ok(norm) => {
+                    if crate::sensitive_paths::is_secret_path(&norm)
+                        || webcodex_workspace::path_policy::project_overview_protected_path(&norm)
+                    {
+                        return Err(GitTargetError::InvalidSubRepo(
+                            "invalid_sub_repo: target path is protected by sensitive-path policy"
+                                .to_string(),
+                        ));
+                    }
+                    Some(norm)
+                }
                 Err(err) => return Err(GitTargetError::InvalidSubRepo(err.to_string())),
             },
             None => None,
@@ -2501,7 +2511,12 @@ impl ToolRuntime {
             .iter()
             .take(SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_FILES)
         {
-            if untracked_preview_path_is_invalid(path) || untracked_preview_path_is_sensitive(path)
+            let sub_prefixed_sensitive = target
+                .and_then(|t| t.sub_repo.as_deref())
+                .is_some_and(|sub| untracked_preview_path_is_sensitive(&format!("{sub}/{path}")));
+            if untracked_preview_path_is_invalid(path)
+                || untracked_preview_path_is_sensitive(path)
+                || sub_prefixed_sensitive
             {
                 previews.push(skipped_untracked_preview(
                     path,
@@ -3006,21 +3021,25 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
   if [ -d "$changes_real_cd/objects" ]; then
     changes_obj_phys=$(cd -- "$changes_real_cd/objects" && pwd -P)
     changes_require_within_proj "$changes_obj_phys"
-    if [ -e "$changes_obj_phys/info/alternates" ] || [ -L "$changes_obj_phys/info/alternates" ]; then
-      changes_copy_bounded "$changes_obj_phys/info/alternates" "$changes_frozen_gd/alternates.check" 65536
-      while IFS= read -r __alt || [ -n "$__alt" ]; do
-        case "$__alt" in ''|'#'*) continue ;; esac
-        case "$__alt" in /*) __alt_path=$__alt ;; *) __alt_path="$changes_obj_phys/$__alt" ;; esac
-        __alt_phys=$(cd -- "$__alt_path" 2>/dev/null && pwd -P) || exit 72
-        changes_require_within_proj "$__alt_phys"
-      done < "$changes_frozen_gd/alternates.check"
-      rm -f -- "$changes_frozen_gd/alternates.check"
-    fi
+    if [ -e "$changes_obj_phys/info/alternates" ] || [ -L "$changes_obj_phys/info/alternates" ]; then exit 72; fi
+    unset GIT_ALTERNATE_OBJECT_DIRECTORIES
+    for __oe in "$changes_obj_phys"/*; do
+      [ -e "$__oe" ] || [ -L "$__oe" ] || continue
+      [ ! -L "$__oe" ] || exit 72
+      case "${{__oe##*/}}" in
+        pack|[0-9a-f][0-9a-f])
+          [ -d "$__oe" ] || exit 72
+          for __of in "$__oe"/*; do
+            [ -e "$__of" ] || [ -L "$__of" ] || continue
+            [ ! -L "$__of" ] && [ -f "$__of" ] || exit 72
+          done ;;
+      esac
+    done
   else
     exit 72
   fi
-  changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.objectformat 2>/dev/null || true)
-  changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.refstorage 2>/dev/null || true)
+  changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get extensions.objectformat 2>/dev/null || true)
+  changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get extensions.refstorage 2>/dev/null || true)
   {{
     printf '[core]\n'
     if [ "$changes_obj_fmt" = sha1 ] || [ "$changes_obj_fmt" = sha256 ] || [ "$changes_ref_st" = files ] || [ "$changes_ref_st" = reftable ]; then
@@ -3031,6 +3050,10 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
       printf '\trepositoryformatversion = 0\n'
     fi
   }} >"$changes_frozen_gd/config"
+  for __ck in filemode ignorecase precomposeunicode autocrlf eol symlinks quotepath sparsecheckout sparsecheckoutcone; do
+    __cv=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "core.$__ck" 2>/dev/null || true)
+    if [ -n "$__cv" ]; then command git config --file "$changes_frozen_gd/config" -- "core.$__ck" "$__cv"; fi
+  done
   changes_copy_bounded "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD" 1024
   for __gdir in refs reftable; do
     if [ -e "$changes_real_cd/$__gdir" ] || [ -L "$changes_real_cd/$__gdir" ]; then
@@ -3055,12 +3078,12 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
   fi
   changes_cur_br=$(sed -n 's|^ref: refs/heads/||p' "$changes_frozen_gd/HEAD")
   if [ -n "$changes_cur_br" ]; then
-    changes_br_rem=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.remote" 2>/dev/null || true)
-    changes_br_mrg=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.merge" 2>/dev/null || true)
+    changes_br_rem=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "branch.$changes_cur_br.remote" 2>/dev/null || true)
+    changes_br_mrg=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "branch.$changes_cur_br.merge" 2>/dev/null || true)
     if [ -n "$changes_br_rem" ]; then command git config --file "$changes_frozen_gd/config" -- "branch.$changes_cur_br.remote" "$changes_br_rem"; fi
     if [ -n "$changes_br_mrg" ]; then command git config --file "$changes_frozen_gd/config" -- "branch.$changes_cur_br.merge" "$changes_br_mrg"; fi
     if [ -n "$changes_br_rem" ]; then
-      changes_rem_fetch=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "remote.$changes_br_rem.fetch" 2>/dev/null || true)
+      changes_rem_fetch=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "remote.$changes_br_rem.fetch" 2>/dev/null || true)
       if [ -n "$changes_rem_fetch" ]; then command git config --file "$changes_frozen_gd/config" -- "remote.$changes_br_rem.fetch" "$changes_rem_fetch"; fi
     fi
   fi

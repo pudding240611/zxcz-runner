@@ -438,6 +438,16 @@ impl ToolRuntime {
             Ok(target) => target,
             Err(error) => return error.into_tool_result(),
         };
+        if let Some(sub) = target.sub_repo.as_deref() {
+            if crate::sensitive_paths::is_secret_path(&format!("{sub}/{normalized_path}")) {
+                return read_git_blob_failure(
+                    &project,
+                    &normalized_commit,
+                    &normalized_path,
+                    "sensitive_path",
+                );
+            }
+        }
         if target.sub_repo.is_some() && !target.is_git_repo {
             return read_git_blob_failure(
                 &project,

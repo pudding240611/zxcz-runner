@@ -105,6 +105,18 @@ pub(crate) fn sub_repo_containment_prelude(
              case \"$wc_obj_phys/\" in \"$wc_proj_prefix\"*) ;; *) exit {e} ;; esac; \
              [ ! -e \"$wc_obj_phys/info/alternates\" ] && [ ! -L \"$wc_obj_phys/info/alternates\" ] || exit {e}; \
              unset GIT_ALTERNATE_OBJECT_DIRECTORIES; \
+             for __oe in \"$wc_obj_phys\"/*; do \
+               [ -e \"$__oe\" ] || [ -L \"$__oe\" ] || continue; \
+               [ ! -L \"$__oe\" ] || exit {e}; \
+               case \"${{__oe##*/}}\" in \
+                 pack|[0-9a-f][0-9a-f]) \
+                   [ -d \"$__oe\" ] || exit {e}; \
+                   for __of in \"$__oe\"/*; do \
+                     [ -e \"$__of\" ] || [ -L \"$__of\" ] || continue; \
+                     [ ! -L \"$__of\" ] && [ -f \"$__of\" ] || exit {e}; \
+                   done ;; \
+               esac; \
+             done; \
              cd -- \"$wc_sub_phys\" || exit {e}; \
              GIT_DIR=\"$wc_gd_phys\"; GIT_WORK_TREE=\"$wc_sub_phys\"; GIT_OBJECT_DIRECTORY=\"$wc_obj_phys\"; \
              GIT_CONFIG_NOSYSTEM=1; GIT_CONFIG_GLOBAL=/dev/null; \

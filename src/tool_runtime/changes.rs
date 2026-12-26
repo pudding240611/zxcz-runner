@@ -28,8 +28,22 @@ changes_real_gd=$(cd -- "$changes_real_gd" && pwd -P)
 changes_real_top=$(cd -- "$changes_real_top" && pwd -P)
 if [ -L "$changes_real_gd/HEAD" ] || [ ! -f "$changes_real_gd/HEAD" ] || [ -L "$changes_real_cd/objects" ] || [ ! -d "$changes_real_cd/objects" ]; then exit 72; fi
 changes_obj_phys=$(cd -- "$changes_real_cd/objects" && pwd -P)
-changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.objectformat 2>/dev/null || true)
-changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.refstorage 2>/dev/null || true)
+if [ -e "$changes_obj_phys/info/alternates" ] || [ -L "$changes_obj_phys/info/alternates" ]; then exit 72; fi
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES
+for __oe in "$changes_obj_phys"/*; do
+  [ -e "$__oe" ] || [ -L "$__oe" ] || continue
+  [ ! -L "$__oe" ] || exit 72
+  case "${__oe##*/}" in
+    pack|[0-9a-f][0-9a-f])
+      [ -d "$__oe" ] || exit 72
+      for __of in "$__oe"/*; do
+        [ -e "$__of" ] || [ -L "$__of" ] || continue
+        [ ! -L "$__of" ] && [ -f "$__of" ] || exit 72
+      done ;;
+  esac
+done
+changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get extensions.objectformat 2>/dev/null || true)
+changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get extensions.refstorage 2>/dev/null || true)
 {
   printf '[core]\n'
   if [ "$changes_obj_fmt" = sha1 ] || [ "$changes_obj_fmt" = sha256 ] || [ "$changes_ref_st" = files ] || [ "$changes_ref_st" = reftable ]; then
@@ -40,6 +54,10 @@ changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -
     printf '\trepositoryformatversion = 0\n'
   fi
 } >"$changes_frozen_gd/config"
+for __ck in filemode ignorecase precomposeunicode autocrlf eol symlinks quotepath sparsecheckout sparsecheckoutcone; do
+  __cv=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "core.$__ck" 2>/dev/null || true)
+  if [ -n "$__cv" ]; then command git config --file "$changes_frozen_gd/config" -- "core.$__ck" "$__cv"; fi
+done
 cp -- "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD"
 for __gdir in refs reftable; do
   if [ -d "$changes_real_cd/$__gdir" ] && [ ! -L "$changes_real_cd/$__gdir" ]; then

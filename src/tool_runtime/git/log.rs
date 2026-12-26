@@ -1,9 +1,10 @@
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use super::super::git_committed::normalize_exact_commit_id;
 use super::super::tool_result::{SuggestedToolCall, ToolResult};
 use super::super::ToolRuntime;
-use super::shared::is_git_object_hex;
+use super::shared::{is_git_object_hex, is_lower_hex};
 
 const DEFAULT_GIT_LOG_LIMIT: usize = 20;
 const MAX_GIT_LOG_LIMIT: usize = 100;
@@ -12,6 +13,60 @@ const GIT_LOG_FIELD_SEP: char = '\0';
 const GIT_LOG_FIELD_COUNT: usize = 8;
 const GIT_LOG_SNAPSHOT_MARKER: &str = "__WEBCODEX_GIT_LOG_HEAD__=";
 const GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT: i32 = 42;
+const GIT_LOG_CONTINUATION_PREFIX: &str = "wclg1.";
+
+fn encode_git_log_continuation(
+    resolved_project: &str,
+    sub_repo: Option<&str>,
+    head_commit: &str,
+    first_parent: bool,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"webcodex-git-log-v1\0");
+    hasher.update(resolved_project.as_bytes());
+    hasher.update(b"\0");
+    if let Some(sub) = sub_repo {
+        hasher.update(b"1:");
+        hasher.update(sub.as_bytes());
+    } else {
+        hasher.update(b"0:");
+    }
+    hasher.update(b"\0");
+    hasher.update(head_commit.as_bytes());
+    hasher.update(if first_parent { b"\01" } else { b"\00" });
+    let digest = hasher.finalize();
+    let mut token = String::with_capacity(GIT_LOG_CONTINUATION_PREFIX.len() + 32);
+    token.push_str(GIT_LOG_CONTINUATION_PREFIX);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut token, "{byte:02x}");
+    }
+    token
+}
+
+fn validate_git_log_continuation(
+    token: &str,
+    resolved_project: &str,
+    sub_repo: Option<&str>,
+    head_commit: Option<&str>,
+    first_parent: bool,
+) -> Result<(), &'static str> {
+    let Some(hex) = token.strip_prefix(GIT_LOG_CONTINUATION_PREFIX) else {
+        return Err("invalid_continuation");
+    };
+    if !is_lower_hex(hex, 32) {
+        return Err("invalid_continuation");
+    }
+    let Some(head_commit) = head_commit else {
+        return Err("continuation_mismatch");
+    };
+    let expected =
+        encode_git_log_continuation(resolved_project, sub_repo, head_commit, first_parent);
+    if token != expected {
+        return Err("continuation_mismatch");
+    }
+    Ok(())
+}
 
 pub(crate) fn normalize_git_log_limit(limit: Option<usize>) -> usize {
     limit
@@ -219,6 +274,15 @@ fn git_log_suggested_call(
     arguments.insert("project".to_string(), json!(project));
     if let Some(sub_repo) = sub_repo {
         arguments.insert("sub_repo".to_string(), json!(sub_repo));
+        arguments.insert(
+            "continuation".to_string(),
+            json!(encode_git_log_continuation(
+                project,
+                Some(sub_repo),
+                head_commit,
+                first_parent,
+            )),
+        );
     }
     arguments.insert("head_commit".to_string(), json!(head_commit));
     arguments.insert("limit".to_string(), json!(limit));
@@ -242,6 +306,7 @@ impl ToolRuntime {
         limit: Option<usize>,
         skip: Option<usize>,
         first_parent: Option<bool>,
+        continuation: Option<String>,
         session_id: Option<String>,
     ) -> ToolResult {
         let first_parent = first_parent.unwrap_or(false);
@@ -281,6 +346,35 @@ impl ToolRuntime {
         }
         let limit = normalize_git_log_limit(limit);
         let skip = normalize_git_log_skip(skip);
+        if let Some(token) = continuation.as_deref() {
+            if let Err(reason) = validate_git_log_continuation(
+                token,
+                &target.resolved_project,
+                target.sub_repo.as_deref(),
+                head_commit.as_deref(),
+                first_parent,
+            ) {
+                return ToolResult::err_with_output(
+                    format!("read_git_log failed: {reason}"),
+                    json!({
+                        "project": project,
+                        "sub_repo": target.sub_repo,
+                        "error_kind": reason,
+                        "state_changed": false,
+                    }),
+                );
+            }
+        } else if target.sub_repo.is_some() && head_commit.is_some() && skip > 0 {
+            return ToolResult::err_with_output(
+                "read_git_log failed: continuation_mismatch",
+                json!({
+                    "project": project,
+                    "sub_repo": target.sub_repo,
+                    "error_kind": "continuation_mismatch",
+                    "state_changed": false,
+                }),
+            );
+        }
         let command = head_commit.as_deref().map_or_else(
             || git_log_command_with_options(limit, skip, first_parent),
             |head| git_log_command_at_head_with_options(head, limit, skip, first_parent),

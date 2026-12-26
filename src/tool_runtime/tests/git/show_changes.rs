@@ -2114,16 +2114,26 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     let legacy = register_sub_repo_test_runner(&rt, "sub-repo-old", &root, false).await;
     let auth = auth_context(None, true);
 
-    // 1. read_git_log pagination bound to sub_repo + cross-sub-repo head rejection
+    // 1. read_git_log pagination bound to sub_repo + cross-sub-repo rejection even when sharing identical commits
+    let alpha_clone = root.join("alpha_clone");
+    git_test_command_ok(
+        &root,
+        &format!("git clone -q '{}' '{}'", alpha.display(), alpha_clone.display()),
+    );
     let log_p1 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", json!({"project": project, "sub_repo": "alpha", "limit": 1}), None).await;
     assert!(log_p1.success && log_p1.output["sub_repo"] == "alpha" && log_p1.output["commits"][0]["subject"] == "alpha commit 2");
     let log_next = &log_p1.output["suggested_call"];
     assert_eq!(log_next["arguments"]["sub_repo"], "alpha");
+    assert!(log_next["arguments"]["continuation"].as_str().is_some_and(|t| t.starts_with("wclg1.")));
     webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(log_next).unwrap();
     let log_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", log_next["arguments"].clone(), None).await;
     assert_eq!(log_p2.output["commits"][0]["subject"], "alpha commit 1");
-    let cross_log = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", json!({"project": project, "sub_repo": "beta", "head_commit": alpha_head, "limit": 1, "skip": 1}), None).await;
-    assert!(!cross_log.success && cross_log.output["error_kind"] == "snapshot_unavailable");
+    let mut cross_same_commit = log_next["arguments"].clone();
+    cross_same_commit["sub_repo"] = json!("alpha_clone");
+    let cross_log = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", cross_same_commit, None).await;
+    assert!(!cross_log.success && cross_log.output["error_kind"] == "continuation_mismatch");
+    let cross_log_stripped = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", json!({"project": project, "sub_repo": "alpha_clone", "head_commit": alpha_head, "limit": 1, "skip": 1}), None).await;
+    assert!(!cross_log_stripped.success && cross_log_stripped.output["error_kind"] == "continuation_mismatch");
 
     // 2. read_git_blob inside sub_repo
     let blob = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), None).await;
@@ -2172,11 +2182,17 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     fs::remove_file(&alt_file).unwrap();
     assert!(!alt_res.success && alt_res.output["error_kind"] == "invalid_sub_repo");
 
-    // 5. Reject traversal and legacy runners across all 3 tools
+    // 5. Reject traversal, protected sensitive sub_repo dirs, symlinked object shards, and legacy runners
+    let secrets_repo = root.join("secrets");
+    fs::create_dir_all(&secrets_repo).unwrap();
+    init_git_repo(&secrets_repo);
+    commit_file(&secrets_repo, "plain.txt", "SECRET_SUB_REPO_LEAK\n", "secret");
     for (tool, args, expected) in [
         ("read_git_log", json!({"project": project, "sub_repo": "../outside"}), "invalid_sub_repo"),
         ("read_git_blob", json!({"project": project, "sub_repo": "../outside", "commit": "HEAD", "path": "a.txt"}), "invalid_sub_repo"),
         ("review_changes", json!({"project": project, "sub_repo": "../outside", "scope": {"kind": "workspace"}}), "invalid_sub_repo"),
+        ("read_git_blob", json!({"project": project, "sub_repo": "secrets", "commit": "HEAD", "path": "plain.txt"}), "invalid_sub_repo"),
+        ("read_workspace_changes", json!({"project": project, "sub_repo": "secrets", "include_diff": true}), "invalid_sub_repo"),
         ("read_git_log", json!({"project": legacy, "sub_repo": "alpha"}), "capability_unavailable"),
         ("read_git_blob", json!({"project": legacy, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), "capability_unavailable"),
         ("review_changes", json!({"project": legacy, "sub_repo": "alpha", "scope": {"kind": "workspace"}}), "capability_unavailable"),
@@ -2184,6 +2200,28 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
         let res = rt.dispatch_with_auth(ToolCall::from_tool_name(tool, args).unwrap(), Some(&auth)).await;
         assert!(!res.success && res.error.as_deref().unwrap_or_default().contains(expected), "{tool}: {res:?}");
     }
+
+    // 5b. Symlinked object shard inside .git/objects fails closed
+    let outside_shard = outside.join("shard_ab");
+    fs::create_dir_all(&outside_shard).unwrap();
+    let alpha_shard = alpha.join(".git/objects/ab");
+    let _ = fs::remove_dir_all(&alpha_shard);
+    symlink(&outside_shard, &alpha_shard).unwrap();
+    let shard_res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), None).await;
+    fs::remove_file(&alpha_shard).unwrap();
+    assert!(!shard_res.success && shard_res.output["error_kind"] == "invalid_sub_repo");
+
+    // 5c. Root-repo workspace freeze preserves safe core.autocrlf=true (clean CRLF checkout stays clean)
+    let crlf_repo = tmp.path().join("crlf_repo");
+    fs::create_dir_all(&crlf_repo).unwrap();
+    init_git_repo(&crlf_repo);
+    git_test_command_ok(&crlf_repo, "git config core.autocrlf true");
+    fs::write(crlf_repo.join("crlf.txt"), "line1\r\nline2\r\n").unwrap();
+    git_test_command_ok(&crlf_repo, "git add crlf.txt && git commit -m crlf");
+    let crlf_proj = register_sub_repo_test_runner(&rt, "sub-repo-crlf", &crlf_repo, true).await;
+    let crlf_rev = dispatch_sub_repo_tool(&rt, "sub-repo-crlf", &auth, "review_changes", json!({"project": crlf_proj, "scope": {"kind": "workspace"}}), None).await;
+    assert!(crlf_rev.success, "{crlf_rev:?}");
+    assert_eq!(crlf_rev.output["files"].as_array().map(Vec::len), Some(0), "clean core.autocrlf=true checkout must stay clean: {crlf_rev:?}");
 
     // 6. TOCTOU symlink swap between preflight snapshot and script execution fails closed
     let mut swapped = false;

@@ -2167,6 +2167,7 @@ async fn concurrent_same_client_request_id_and_fence_preserve_original_job() {
     assert!(fenced.success, "{fenced:?}");
     let item = &fenced.output["items"][0];
     assert_eq!(item["status"], "job_assigned");
+    assert_eq!(item["client_request_id"], "req-concurrent-dup-1");
     assert_eq!(item["job_id"], expected_job_id);
     assert!(fenced.output["current_admission_seq"].as_i64().unwrap() > 0);
     for duplicate in [duplicate_a, duplicate_b] {
@@ -2177,12 +2178,24 @@ async fn concurrent_same_client_request_id_and_fence_preserve_original_job() {
         );
         assert_eq!(duplicate.output["job_id"], expected_job_id);
         assert_eq!(duplicate.output["admission_state"], "job_assigned");
+        assert_eq!(duplicate.output["admission_seq"], item["admission_seq"]);
         assert_eq!(
             duplicate.output["current_admission_seq"],
             fenced.output["current_admission_seq"]
         );
     }
 
+    // The synchronous grace period still owns the hidden Job. Count both
+    // inventories so accidental redispatch cannot hide behind visibility.
+    assert_eq!(
+        runtime.runner_registry.hidden_job_ids_for_test().await,
+        vec![expected_job_id.clone()]
+    );
+    assert!(runtime.runner_registry.list_jobs(None).await.is_empty());
+
     first.abort();
-    assert!(first.await.unwrap_err().is_cancelled());
+    match first.await {
+        Ok(original) => assert_eq!(original.output["job_id"], expected_job_id),
+        Err(cancelled) => assert!(cancelled.is_cancelled()),
+    }
 }

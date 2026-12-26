@@ -216,7 +216,11 @@ mod tests {
             .filter(|id| id.starts_with("metrics-runner-"))
             .collect();
         assert_eq!(client_ids.len(), MAX_METRIC_CLIENT_IDS);
-        assert!(body.contains("client_id=\"~other\""));
+        assert!(body.lines().any(|line| {
+            line == format!(
+                "tool_outcomes_total{{tool=\"get_runtime_status\",tool_category=\"runtime\",surface=\"api\",outcome_class=\"success\",client_id=\"~other\"}} {MAX_METRIC_CLIENT_IDS}",
+            )
+        }));
         assert!(!body.contains("metrics-volatile-instance-"));
     }
 

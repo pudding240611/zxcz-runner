@@ -20,14 +20,24 @@ mod stream_job_reconnect {
             match self {
                 Self::WebSocket(listener) => {
                     let (stream, _) = listener.accept().await.unwrap();
-                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+                    let mut ws = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        |request: &Request, response: Response| {
+                            assert!(request.headers().get("authorization").is_some_and(
+                                |value| value == "Bearer test-token"
+                            ), "runner must authenticate each WebSocket connection");
+                            Ok(response)
+                        },
+                    ).await.unwrap();
                     let register = read_register(&mut ws).await;
                     (Peer::WebSocket(Box::new(ws)), register)
                 }
                 Self::Quic(endpoint) => {
                     let conn = endpoint.accept().await.unwrap().await.unwrap();
                     let (send, mut recv) = conn.accept_bi().await.unwrap();
-                    let (register, _) = read_quic_register_frame(&mut recv).await.unwrap().into_parts();
+                    let (register, token) = read_quic_register_frame(&mut recv).await.unwrap().into_parts();
+                    assert!(token.as_deref() == Some("test-token"), "runner must authenticate each QUIC connection");
                     (Peer::Quic(conn, send, recv), register)
                 }
             }
@@ -62,6 +72,8 @@ mod stream_job_reconnect {
                 };
                 if let RunnerEnvelope::JobUpdate { payload } = envelope {
                     assert_eq!(payload.job_id, "job-active");
+                    assert_eq!(payload.request_id.as_deref(), Some("req-active-job"));
+                    assert_eq!(payload.client_id, "oe");
                     assert_eq!(payload.runner_instance_id, INSTANCE);
                     if matches(&payload) {
                         return payload;
@@ -81,7 +93,7 @@ mod stream_job_reconnect {
     async fn assert_job_survives(
         server: Listener,
         cfg: RunnerConfig,
-        quic_client: Option<quinn::ClientConfig>,
+        quic_roots: Option<rustls::RootCertStore>,
     ) {
         let cwd = tempfile::tempdir().unwrap();
         let mut request = start_job_request(
@@ -94,15 +106,9 @@ mod stream_job_reconnect {
         let runtime = test_runtime(&cfg);
         let runner = async {
             for _ in 0..2 {
-                let exit = match &quic_client {
-                    Some(client) => quic::quic_session_with_client(
-                        &cfg,
-                        InitialProjectInventory::Disabled,
-                        INSTANCE,
-                        false,
-                        &runtime,
-                        cfg.quic.clone().unwrap(),
-                        client.clone(),
+                let exit = match &quic_roots {
+                    Some(roots) => quic::quic_session_with_test_roots(
+                        &cfg, INSTANCE, &runtime, roots.clone(),
                     )
                     .await
                     .unwrap(),
@@ -149,7 +155,10 @@ mod stream_job_reconnect {
             // ACK installs the replacement sink, so terminal delivery must replay.
             std::fs::write(cwd.path().join("resume"), []).unwrap();
             loop {
-                if runtime.jobs.inventory().jobs.iter().any(|job| job.exit_code == Some(0)) {
+                if let Some(finished) = runtime.jobs.inventory().jobs.into_iter().find(
+                    |job| job.exit_code.is_some() || job.error.is_some()
+                ) {
+                    assert_eq!(finished.exit_code, Some(0), "{:?}", finished.error);
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -203,14 +212,8 @@ mod stream_job_reconnect {
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert.cert.der().clone()).unwrap();
-        let mut client = rustls::ClientConfig::builder_with_provider(quic::rustls_provider())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        client.alpn_protocols = vec![alpn.as_bytes().to_vec()];
-        let client = quinn::crypto::rustls::QuicClientConfig::try_from(client).unwrap();
         let mut cfg = test_runner_config("http://127.0.0.1:9".to_string());
+        cfg.transport = Some(TRANSPORT_QUIC.to_string());
         cfg.quic = Some(QuicClientConfig {
             server_addr: endpoint.local_addr().unwrap().to_string(),
             server_name: "localhost".to_string(),
@@ -218,8 +221,6 @@ mod stream_job_reconnect {
             connect_timeout_secs: 3,
             keepalive_interval_secs: 1,
         });
-        let mut client = quinn::ClientConfig::new(Arc::new(client));
-        client.transport_config(Arc::new(build_quic_transport_config(cfg.quic.as_ref().unwrap()).unwrap()));
-        assert_job_survives(Listener::Quic(endpoint), cfg, Some(client)).await;
+        assert_job_survives(Listener::Quic(endpoint), cfg, Some(roots)).await;
     }
 }

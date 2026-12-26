@@ -570,6 +570,56 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_first_admission_and_fence_commit_one_durable_state() {
+        use std::sync::Barrier;
+
+        let (dir, admitting) = open_test_db();
+        let fencing = Database::open(&dir.path().join("execution-admissions.db")).unwrap();
+        let ready = Barrier::new(2);
+        let (admission, fence) = std::thread::scope(|scope| {
+            let admit = scope.spawn(|| {
+                ready.wait();
+                admitting
+                    .admit_execution_request("p", "project", "request", Some(0), "fingerprint", 1)
+                    .unwrap()
+            });
+            ready.wait();
+            let fence = fencing
+                .fence_execution_requests("p", "project", &[("request".to_string(), 0)], 1)
+                .unwrap();
+            (admit.join().unwrap(), fence)
+        });
+
+        let row = fencing
+            .lookup_execution_admission("p", "project", "request")
+            .unwrap()
+            .unwrap();
+        let [item] = fence.items.as_slice() else {
+            panic!("the fence must return exactly one item");
+        };
+        assert_eq!(fence.current_admission_seq, 1);
+        assert_eq!(row.current_admission_seq, 1);
+        assert_eq!(row.admission_seq, 1);
+        assert_eq!(item.admission_seq, Some(1));
+        assert_eq!(item.job_id, None);
+        match admission {
+            Ok(seq) => {
+                assert_eq!(seq, 1);
+                assert_eq!(item.status, "admitted_uncertain");
+                assert_eq!(row.state, "admitted_uncertain");
+                assert_eq!(row.request_fingerprint, "fingerprint");
+            }
+            Err(AdmitExecutionRejection::Existing(existing)) => {
+                assert_eq!(item.status, "fenced_not_admitted");
+                assert_eq!(row.state, "fenced_cancelled");
+                assert_eq!(existing, row);
+            }
+            Err(other) => panic!("unexpected admission rejection: {other:?}"),
+        }
+        assert_eq!(row.job_id, None);
+    }
+
+    #[test]
     fn tombstone_fence_blocks_late_arriving_execution_request() {
         let (_dir, db) = open_test_db();
         let sent_after_seq = db.current_execution_admission_seq().unwrap();

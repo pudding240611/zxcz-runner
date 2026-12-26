@@ -2,7 +2,7 @@ use super::tool_result::ToolResult;
 
 mod blob;
 mod diff_hunks;
-mod log;
+pub(super) mod log;
 mod mutations;
 pub(super) mod shared;
 pub(super) mod show_changes;

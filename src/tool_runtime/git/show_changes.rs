@@ -2417,35 +2417,32 @@ fn push_unique_reason(reasons: &mut Vec<&'static str>, reason: &'static str) {
     }
 }
 
+pub(crate) fn validate_sub_repo_for_git_target(raw: &str) -> Result<String, GitTargetError> {
+    let norm = webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw)
+        .map_err(|err| GitTargetError::InvalidSubRepo(err.to_string()))?;
+    // Check both `norm` and directory-position `"{norm}/x"` so public dotenv
+    // template names (e.g. `.env.example`) cannot be used as a `sub_repo`
+    // directory bypassing path filters.
+    let as_dir = format!("{norm}/x");
+    if crate::sensitive_paths::is_secret_path(&norm)
+        || crate::sensitive_paths::is_secret_path(&as_dir)
+        || webcodex_workspace::path_policy::project_overview_protected_path(&norm)
+        || webcodex_workspace::path_policy::project_overview_protected_path(&as_dir)
+    {
+        return Err(GitTargetError::InvalidSubRepo(
+            "invalid_sub_repo: target path is protected by sensitive-path policy".to_string(),
+        ));
+    }
+    Ok(norm)
+}
+
 impl ToolRuntime {
     pub(crate) async fn resolve_git_target(
         &self,
         project: &str,
         sub_repo: Option<&str>,
     ) -> Result<ValidatedGitTarget, GitTargetError> {
-        let normalized_sub_repo = match sub_repo {
-            Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
-                Ok(norm) => {
-                    // Check both `norm` and directory-position `"{norm}/x"` so
-                    // public dotenv template names (e.g. `.env.example`) cannot
-                    // be used as a `sub_repo` directory bypassing path filters.
-                    let as_dir = format!("{norm}/x");
-                    if crate::sensitive_paths::is_secret_path(&norm)
-                        || crate::sensitive_paths::is_secret_path(&as_dir)
-                        || webcodex_workspace::path_policy::project_overview_protected_path(&norm)
-                        || webcodex_workspace::path_policy::project_overview_protected_path(&as_dir)
-                    {
-                        return Err(GitTargetError::InvalidSubRepo(
-                            "invalid_sub_repo: target path is protected by sensitive-path policy"
-                                .to_string(),
-                        ));
-                    }
-                    Some(norm)
-                }
-                Err(err) => return Err(GitTargetError::InvalidSubRepo(err.to_string())),
-            },
-            None => None,
-        };
+        let normalized_sub_repo = sub_repo.map(validate_sub_repo_for_git_target).transpose()?;
         let observed = self
             .resolve_project_input(project)
             .await

@@ -699,7 +699,7 @@ impl ToolRuntime {
 
     // The optional root belongs to the principal's durable Ref. It is a pin to
     // compare with live evidence or stored Session history, never live evidence itself.
-    pub(super) async fn select_project_for_auth(
+    pub(in crate::tool_runtime) async fn select_project_for_auth(
         &self,
         project: &str,
         auth: Option<&AuthContext>,

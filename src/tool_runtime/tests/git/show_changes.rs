@@ -2221,7 +2221,90 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     assert!(crlf_rev.success, "{crlf_rev:?}");
     assert_eq!(crlf_rev.output["files"].as_array().map(Vec::len), Some(0), "clean valueless core.autocrlf checkout must stay clean: {crlf_rev:?}");
 
-    // 6. Symlinked sub_repo fails closed with invalid_sub_repo and never leaks outside content
+    // 6. Deferred-root project rejects cross-sub-repo/stripped log continuation & sensitive sub_repo
+    // BEFORE queueing any project_identity_probe on the Runner.
+    let deferred_cid = "sub-repo-deferred";
+    let deferred_reg = crate::test_support::runner_registration(
+        deferred_cid,
+        "inst",
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1: true,
+            internal_posix_script: true,
+            ..Default::default()
+        },
+    );
+    rt.runner_registry.register(deferred_reg).await.unwrap();
+    let mut deferred_summary =
+        named_registered_project(deferred_cid, "multi", "Multi", root.to_str().unwrap(), 1);
+    deferred_summary.deferred_root_path = Some(root.to_str().unwrap().to_string());
+    deferred_summary.root_fingerprint = None;
+    deferred_summary.registration_incarnation =
+        Some("00000000-0000-4000-8000-000000000001".to_string());
+    deferred_summary.revision = Some(format!("sha256:{}", "a".repeat(64)));
+    crate::test_support::apply_project_inventory_snapshot(
+        &rt.runner_registry,
+        deferred_cid,
+        "inst",
+        vec![deferred_summary],
+    )
+    .await;
+    let deferred_project = format!("agent:{deferred_cid}:multi");
+    for (tool, args, expected_kind) in [
+        (
+            "read_git_log",
+            json!({
+                "project": deferred_project,
+                "sub_repo": "missing_sub",
+                "head_commit": alpha_head,
+                "limit": 1,
+                "skip": 1,
+                "continuation": log_next["arguments"]["continuation"],
+            }),
+            Some("continuation_mismatch"),
+        ),
+        (
+            "read_git_log",
+            json!({
+                "project": deferred_project,
+                "sub_repo": "missing_sub",
+                "head_commit": alpha_head,
+                "limit": 1,
+                "skip": 1,
+            }),
+            Some("continuation_mismatch"),
+        ),
+        (
+            "read_workspace_changes",
+            json!({"project": deferred_project, "sub_repo": ".env.example", "include_diff": true}),
+            None,
+        ),
+        (
+            "read_git_blob",
+            json!({"project": deferred_project, "sub_repo": "secrets", "commit": "HEAD", "path": "plain.txt"}),
+            None,
+        ),
+    ] {
+        let res = rt
+            .dispatch_with_auth(ToolCall::from_tool_name(tool, args).unwrap(), Some(&auth))
+            .await;
+        assert!(!res.success, "deferred {tool} must fail closed: {res:?}");
+        if let Some(kind) = expected_kind {
+            assert_eq!(res.output["error_kind"], kind, "{tool}: {res:?}");
+        } else {
+            assert!(
+                res.error.as_deref().unwrap_or_default().contains("invalid_sub_repo"),
+                "{tool}: {res:?}"
+            );
+        }
+        assert!(
+            probe_patch_agent_request(&rt, deferred_cid).await.is_none(),
+            "deferred-root {tool} rejection must not queue project_identity_probe"
+        );
+    }
+
+    // 7. Symlinked sub_repo fails closed with invalid_sub_repo and never leaks outside content
     fs::remove_dir_all(&alpha).unwrap();
     symlink(&outside, &alpha).unwrap();
     let res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;

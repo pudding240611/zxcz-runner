@@ -44,7 +44,7 @@ fn encode_git_log_continuation(
     token
 }
 
-fn validate_git_log_continuation(
+pub(crate) fn validate_git_log_continuation(
     token: &str,
     resolved_project: &str,
     sub_repo: Option<&str>,

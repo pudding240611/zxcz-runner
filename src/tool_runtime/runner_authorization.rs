@@ -108,17 +108,6 @@ impl ToolRuntime {
                 if !supported {
                     let message =
                         format!("Runner {} does not support {}", client_id, required.label());
-                    if matches!(
-                        required,
-                        RunnerCapabilityRequirement::LspReadOnlyNavigation
-                            | RunnerCapabilityRequirement::LspCallHierarchy
-                    ) {
-                        return Err(runner_capability_unavailable_result(format!(
-                            "{}: {}",
-                            crate::lsp_bridge::error_codes::AGENT_CAPABILITY_UNAVAILABLE,
-                            message
-                        )));
-                    }
                     if matches!(required, RunnerCapabilityRequirement::PersistentShell) {
                         return Err(runner_capability_unavailable_result(format!(
                             "agent_capability_unavailable: {}",

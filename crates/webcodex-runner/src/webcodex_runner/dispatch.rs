@@ -193,7 +193,7 @@ fn submit_decode_failure(
                 .map(|_| true)
             }
         }
-        "coding_agent" | "mcp_gateway" | "plugin_gateway" | "persistent_shell" => sink
+        "coding_agent" | "mcp_gateway" | "plugin_gateway" | "persistent_shell" | "lsp" => sink
             .submit_result_with_metadata(request_id, unsupported_operation_result(), config, runtime)
             .map(|_| true),
         "run_shell" => sink
@@ -298,7 +298,6 @@ pub(crate) fn dispatch_request_with_outcome(
         | RunnerOperation::Computer(_)
         | RunnerOperation::Browser(_)
         | RunnerOperation::PersistentShell(_)
-        | RunnerOperation::Lsp { .. }
         | RunnerOperation::PlanProjectValidation(_)
         | RunnerOperation::PlanProjectBuild(_)
         | RunnerOperation::PlanProjectFormat(_)

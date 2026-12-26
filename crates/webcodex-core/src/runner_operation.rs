@@ -6,7 +6,6 @@
 //! then operation identity and its required payload travel together.
 
 use crate::coding_agent::{validate_request as validate_coding_agent_request, CodingAgentRequest};
-use crate::lsp_bridge::RunnerLspPayload;
 use crate::mcp_gateway::{validate_request as validate_mcp_gateway_request, McpGatewayRequest};
 use crate::plugin::{validate_request as validate_plugin_gateway_request, PluginGatewayRequest};
 use crate::runner_instruction::{
@@ -777,10 +776,6 @@ pub enum RunnerOperation {
         payload: ValidationBridgeRequest,
         timeout_secs: u64,
     },
-    Lsp {
-        payload: RunnerLspPayload,
-        timeout_secs: u64,
-    },
     PersistentShell(RunnerPersistentShellOperation),
     McpGateway(McpGatewayRequest),
     PluginGateway(PluginGatewayRequest),
@@ -817,7 +812,6 @@ impl RunnerOperation {
             Self::PlanProjectBuild(_) => "plan_project_build",
             Self::PlanProjectFormat(_) => "plan_project_format",
             Self::Validation { .. } => crate::validation_bridge::AGENT_VALIDATION_REQUEST_KIND,
-            Self::Lsp { .. } => crate::lsp_bridge::AGENT_LSP_REQUEST_KIND,
             Self::PersistentShell(_) => "persistent_shell",
             Self::McpGateway(_) => "mcp_gateway",
             Self::PluginGateway(_) => "plugin_gateway",
@@ -1036,13 +1030,6 @@ fn encode_operation(
             validate_bridge_request(&payload)?;
             wire.validation = Some(payload);
             wire.timeout_secs = timeout_secs;
-        }
-        RunnerOperation::Lsp {
-            payload,
-            timeout_secs,
-        } => {
-            wire.lsp = Some(payload);
-            wire.timeout_secs = timeout_secs.max(1);
         }
         RunnerOperation::PersistentShell(operation) => {
             validate_persistent_shell(&operation.request)?;
@@ -1541,17 +1528,7 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
                 timeout_secs: wire.timeout_secs,
             })
         }
-        crate::lsp_bridge::AGENT_LSP_REQUEST_KIND => {
-            ensure_only_lsp_payload(wire)?;
-            ensure_empty_generic_execution_fields(wire, false)?;
-            Ok(RunnerOperation::Lsp {
-                payload: wire
-                    .lsp
-                    .clone()
-                    .ok_or_else(|| "lsp operation requires lsp payload".to_string())?,
-                timeout_secs: wire.timeout_secs,
-            })
-        }
+        "lsp" => Err("unsupported runner operation kind: lsp".to_string()),
         "persistent_shell" => {
             ensure_only_persistent_shell_payload(wire)?;
             ensure_no_file_fields(wire)?;
@@ -2251,7 +2228,6 @@ macro_rules! ensure_only_payload {
 }
 
 ensure_only_payload!(ensure_only_validation_payload, validation);
-ensure_only_payload!(ensure_only_lsp_payload, lsp);
 ensure_only_payload!(ensure_only_persistent_shell_payload, persistent_shell);
 ensure_only_payload!(ensure_only_mcp_payload, mcp_gateway);
 ensure_only_payload!(ensure_only_plugin_payload, plugin_gateway);
@@ -2717,46 +2693,44 @@ mod tests {
     }
 
     #[test]
-    fn lsp_wire_rejects_generic_execution_baggage() {
-        let operation = RunnerOperation::Lsp {
-            payload: RunnerLspPayload {
-                project_id: "demo".to_string(),
-                request: crate::lsp_bridge::RunnerLspRequest::Status,
-            },
-            timeout_secs: 30,
-        };
-        let canonical = RunnerRequest::from_operation(metadata(), operation).unwrap();
-        assert_eq!(canonical.kind, crate::lsp_bridge::AGENT_LSP_REQUEST_KIND);
-        assert!(canonical.cwd.is_none());
-        assert!(canonical.command.is_empty());
-        assert!(matches!(
-            canonical.decode_operation().unwrap(),
-            RunnerOperation::Lsp { .. }
-        ));
+    fn legacy_lsp_wire_deserializes_and_fails_closed_without_dispatch() {
+        // Rolling compatibility: a legacy `"lsp"` frame with a payload still
+        // deserializes into `RunnerRequest` without corrupting the transport
+        // stream, then fails closed when decoded into `RunnerOperation`.
+        let mut raw = serde_json::to_value(shell_wire()).unwrap();
+        let obj = raw.as_object_mut().unwrap();
+        obj.insert("kind".to_string(), serde_json::json!("lsp"));
+        obj.insert("command".to_string(), serde_json::json!(""));
+        obj.remove("cwd");
+        obj.insert(
+            "lsp".to_string(),
+            serde_json::json!({
+                "project_id": "demo",
+                "request": { "op": "status" }
+            }),
+        );
+        let wire: RunnerRequest = serde_json::from_value(raw).expect("legacy lsp wire must parse");
+        assert_eq!(wire.kind, "lsp");
+        assert!(wire.lsp.is_some());
+        let err = wire
+            .decode_invocation()
+            .expect_err("retired lsp operation must fail closed");
+        assert!(
+            err.contains("unsupported runner operation kind: lsp"),
+            "unexpected error: {err}"
+        );
 
-        let mut with_cwd = canonical.clone();
-        with_cwd.cwd = Some("/historical/ignored/cwd".to_string());
-        assert!(with_cwd
+        // Cross-family guard: attaching a legacy `lsp` payload to an active
+        // operation must also fail closed instead of being silently ignored.
+        let mut shell_with_lsp = shell_wire();
+        shell_with_lsp.lsp = Some(serde_json::json!({ "project_id": "demo" }));
+        let cross_err = shell_with_lsp
             .decode_operation()
-            .unwrap_err()
-            .contains("incompatible generic fields"));
-
-        let mut with_command = canonical.clone();
-        with_command.command = "printf must-not-run".to_string();
-        assert!(with_command
-            .decode_operation()
-            .unwrap_err()
-            .contains("incompatible generic fields"));
-
-        let mut with_process = canonical;
-        with_process.process = Some(ShellProcessArgv {
-            executable: "printf".to_string(),
-            args: vec!["conflict".to_string()],
-        });
-        assert!(with_process
-            .decode_operation()
-            .unwrap_err()
-            .contains("conflicting"));
+            .expect_err("active operation with legacy lsp payload must fail closed");
+        assert!(
+            cross_err.contains("incompatible"),
+            "unexpected error: {cross_err}"
+        );
     }
 
     #[test]
@@ -3091,13 +3065,6 @@ mod tests {
                 },
                 timeout_secs: 60,
             },
-            RunnerOperation::Lsp {
-                payload: RunnerLspPayload {
-                    project_id: "demo".to_string(),
-                    request: crate::lsp_bridge::RunnerLspRequest::Status,
-                },
-                timeout_secs: 30,
-            },
             RunnerOperation::PersistentShell(RunnerPersistentShellOperation {
                 request: PersistentShellRequest {
                     action: "status".to_string(),
@@ -3273,7 +3240,6 @@ mod tests {
             "computer_key_input",
             "computer_input_text",
             crate::validation_bridge::AGENT_VALIDATION_REQUEST_KIND,
-            crate::lsp_bridge::AGENT_LSP_REQUEST_KIND,
             "persistent_shell",
             "mcp_gateway",
             "plugin_gateway",
@@ -3384,17 +3350,6 @@ mod tests {
             "validation",
         );
         assert_field(
-            RunnerOperation::Lsp {
-                payload: RunnerLspPayload {
-                    project_id: "demo".to_string(),
-                    request: crate::lsp_bridge::RunnerLspRequest::Status,
-                },
-                timeout_secs: 30,
-            },
-            crate::lsp_bridge::AGENT_LSP_REQUEST_KIND,
-            "lsp",
-        );
-        assert_field(
             RunnerOperation::Job(RunnerJobOperation::StartShell(RunnerJobShellOperation {
                 login: false,
                 job_id: "job-shell-json".to_string(),
@@ -3500,7 +3455,7 @@ mod tests {
         for (kind, expected) in [
             ("run_process", "process payload"),
             ("run_script", "script payload"),
-            (crate::lsp_bridge::AGENT_LSP_REQUEST_KIND, "lsp payload"),
+            ("lsp", "unsupported runner operation kind: lsp"),
             ("persistent_shell", "persistent_shell payload"),
             ("mcp_gateway", "mcp_gateway payload"),
             ("plugin_gateway", "plugin_gateway payload"),
@@ -3523,24 +3478,6 @@ mod tests {
             .decode_operation()
             .unwrap_err()
             .contains("incompatible"));
-
-        let lsp = RunnerRequest::from_operation(
-            metadata(),
-            RunnerOperation::Lsp {
-                payload: RunnerLspPayload {
-                    project_id: "demo".to_string(),
-                    request: crate::lsp_bridge::RunnerLspRequest::Status,
-                },
-                timeout_secs: 30,
-            },
-        )
-        .unwrap();
-        let mut lsp_with_plugin = lsp;
-        lsp_with_plugin.plugin_gateway = Some(PluginGatewayRequest::Reload);
-        assert!(lsp_with_plugin
-            .decode_operation()
-            .unwrap_err()
-            .contains("conflicting"));
 
         let mut plugin_with_mcp = RunnerRequest::from_operation(
             metadata(),

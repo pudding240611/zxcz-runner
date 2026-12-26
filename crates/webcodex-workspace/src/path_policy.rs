@@ -166,4 +166,64 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn path_policy_handles_trailing_slashes_mixed_separators_traversal_and_special_chars() {
+        // Trailing slashes and mixed separators on protected directories/files stay blocked.
+        for protected in [
+            ".env/",
+            ".ssh/",
+            "secrets/",
+            ".git/",
+            "keys/id_rsa/",
+            r"a/b\secrets/key.txt",
+            r"sub\.env.local/",
+            r"pkg/..\.aws\config",
+            r"nested/dir\tokens\api/",
+        ] {
+            assert!(
+                project_overview_protected_path(protected),
+                "expected protected path: {protected}"
+            );
+            assert!(
+                crate::project_overview::normalize_project_overview_path(protected).is_err(),
+                "overview path must reject protected path: {protected}"
+            );
+        }
+
+        // Parent traversal (`..`) escapes are always rejected by overview path normalization.
+        for escape in [
+            "../outside",
+            "src/../../outside",
+            "a/..",
+            r"src\..\secret",
+            "/etc/passwd",
+        ] {
+            assert!(
+                crate::project_overview::normalize_project_overview_path(escape).is_err(),
+                "overview path must reject escape: {escape}"
+            );
+        }
+
+        // Deep legitimate subpaths containing spaces, Unicode, and punctuation remain allowed.
+        for benign_deep in [
+            "packages/my app/src (v2)/@scope/file+1.rs",
+            "services/核心 模块/sub-dir/v1.2.3/handler.rs",
+            "docs/design notes/2026-q1/README.md",
+            "apps/web-ui/components/button [primary].tsx",
+        ] {
+            assert!(
+                !sensitive_path(benign_deep),
+                "benign deep path marked sensitive: {benign_deep}"
+            );
+            assert!(
+                !project_overview_protected_path(benign_deep),
+                "benign deep path marked protected: {benign_deep}"
+            );
+            assert!(
+                crate::project_overview::normalize_project_overview_path(benign_deep).is_ok(),
+                "benign deep path rejected by overview normalization: {benign_deep}"
+            );
+        }
+    }
 }

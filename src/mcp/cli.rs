@@ -94,14 +94,6 @@ pub(super) fn admits(name: &str) -> bool {
         return false;
     }
     match definition.category {
-        TOOL_CATEGORY_SESSION
-        | TOOL_CATEGORY_GOAL
-        | TOOL_CATEGORY_COMMUNICATION
-        | TOOL_CATEGORY_SKILL
-        | TOOL_CATEGORY_MEMORY
-        | TOOL_CATEGORY_AGENT_TASK
-        | TOOL_CATEGORY_AGENT_WAIT
-        | TOOL_CATEGORY_CODING_AGENT => false,
         TOOL_CATEGORY_RUNTIME => matches!(
             name,
             "read_tool_manifest" | "get_runtime_status" | "list_runners" | "read_tool_trace"
@@ -121,9 +113,7 @@ pub(super) fn coding_catalog_entry(name: &str) -> bool {
                 | TOOL_CATEGORY_EDIT
                 | TOOL_CATEGORY_EXECUTION
                 | TOOL_CATEGORY_JOB
-                | TOOL_CATEGORY_LSP
                 | TOOL_CATEGORY_GIT
-                | TOOL_CATEGORY_VALIDATION
         ) || name == "list_projects"
     })
 }

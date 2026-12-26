@@ -62,7 +62,6 @@ pub(crate) enum AuditClass {
     Job,
     Command,
     Report,
-    Artifact,
     Git,
     Shell,
 }
@@ -221,10 +220,9 @@ pub(crate) fn audit_class_for_path(path: &str) -> Option<AuditClass> {
 /// deliberately derives from the runtime tool SSOT instead of transport names.
 pub(crate) fn audit_class_for_runtime_tool(tool_name: &str) -> Option<AuditClass> {
     use webcodex_tool_contracts::{
-        ToolActivityKind, ToolEffect, ToolExecutionForm, ToolExecutionStart,
-        TOOL_CATEGORY_ARTIFACT, TOOL_CATEGORY_EDIT, TOOL_CATEGORY_EXECUTION, TOOL_CATEGORY_GIT,
-        TOOL_CATEGORY_JOB, TOOL_CATEGORY_MEMORY, TOOL_CATEGORY_PATCH, TOOL_CATEGORY_PLUGIN,
-        TOOL_CATEGORY_RUNTIME, TOOL_CATEGORY_SKILL, TOOL_CATEGORY_VALIDATION,
+        ToolActivityKind, ToolEffect, ToolExecutionForm, ToolExecutionStart, TOOL_CATEGORY_EDIT,
+        TOOL_CATEGORY_EXECUTION, TOOL_CATEGORY_GIT, TOOL_CATEGORY_JOB, TOOL_CATEGORY_PATCH,
+        TOOL_CATEGORY_RUNTIME,
     };
 
     let definition = webcodex_tool_contracts::lookup_tool_definition(tool_name)?;
@@ -232,9 +230,6 @@ pub(crate) fn audit_class_for_runtime_tool(tool_name: &str) -> Option<AuditClass
 
     if definition.is_git_like() || definition.category == TOOL_CATEGORY_GIT {
         return Some(AuditClass::Git);
-    }
-    if definition.category == TOOL_CATEGORY_ARTIFACT {
-        return Some(AuditClass::Artifact);
     }
     if matches!(
         definition.category,
@@ -253,10 +248,7 @@ pub(crate) fn audit_class_for_runtime_tool(tool_name: &str) -> Option<AuditClass
     }
     // The discovery taxonomy may split runtime extensions without rewriting
     // the historical ActionAudit report/command buckets used by fleet analyses.
-    if matches!(
-        definition.category,
-        TOOL_CATEGORY_RUNTIME | TOOL_CATEGORY_SKILL | TOOL_CATEGORY_MEMORY | TOOL_CATEGORY_PLUGIN
-    ) {
+    if definition.category == TOOL_CATEGORY_RUNTIME {
         return Some(if definition.metadata().effect == ToolEffect::Observe {
             AuditClass::Report
         } else {
@@ -265,7 +257,7 @@ pub(crate) fn audit_class_for_runtime_tool(tool_name: &str) -> Option<AuditClass
     }
     if matches!(
         definition.category,
-        TOOL_CATEGORY_EXECUTION | TOOL_CATEGORY_JOB | TOOL_CATEGORY_VALIDATION
+        TOOL_CATEGORY_EXECUTION | TOOL_CATEGORY_JOB
     ) || matches!(
         activity.kind,
         ToolActivityKind::Run | ToolActivityKind::Test

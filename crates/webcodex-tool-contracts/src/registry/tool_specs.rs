@@ -96,10 +96,6 @@ fn operator_family_descriptors(family: ToolOperatorExtensionFamily) -> Vec<ToolD
             "read_tool_trace",
             "Admin-only diagnostics over retained ActionAudit and Server trace files. Omit trace_ref to find calls/windows using query time range, exact Project or tool; reuse returned query bounds when paging. With trace_ref, offset/limit page metadata events (including bounded supplied/kernel arguments and context-return receipts); payload events advertise payload_index for explicit full-payload reads. Query and trace_ref cannot be combined. Missing capture is unknown, not proof the call did not occur. Stored captures remain readable after capture is disabled. No new authority, execution, or retry permission.",
         )],
-        ToolOperatorExtensionFamily::SkillRuntime
-        | ToolOperatorExtensionFamily::SkillManagement
-        | ToolOperatorExtensionFamily::MemoryRuntime
-        | ToolOperatorExtensionFamily::MemoryManagement => Vec::new(),
     };
     descriptors
         .into_iter()

@@ -94,6 +94,26 @@ impl RegisteredStream {
                     );
                     Ok(StreamRead::Closed)
                 }
+                Err(QuicFrameError::Io(error))
+                    if matches!(
+                        error
+                            .get_ref()
+                            .and_then(|source| source.downcast_ref::<quinn::ReadError>()),
+                        Some(
+                            quinn::ReadError::Reset { .. }
+                                | quinn::ReadError::ConnectionLost(
+                                    quinn::ConnectionError::ApplicationClosed(_)
+                                        | quinn::ConnectionError::ConnectionClosed(_)
+                                        | quinn::ConnectionError::TimedOut
+                                        | quinn::ConnectionError::Reset,
+                                )
+                        )
+                    ) =>
+                {
+                    // A registered QUIC stream losing its transport should
+                    // reconnect just like a registered WebSocket stream.
+                    Ok(StreamRead::Closed)
+                }
                 Err(error) => Err(format!("quic stream read error: {}", error)),
             },
             #[cfg(test)]

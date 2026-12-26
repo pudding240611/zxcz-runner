@@ -163,6 +163,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metrics_endpoint_bounds_series_under_runner_identity_churn() {
+        use crate::tool_runtime::runtime_metrics::{MAX_EXPORTED_SERIES, MAX_METRIC_CLIENT_IDS};
+        use std::collections::HashSet;
+
+        let (_tmp, db) = test_db();
+        let registry = Arc::new(crate::runner_http::RunnerRegistry::default());
+        let runtime = Arc::new(ToolRuntime::new(
+            registry.clone(),
+            Arc::new(crate::tool_runtime::RuntimeInfo::default()),
+        ));
+        let service = Service::new(build_metrics_router(
+            test_config(Some("bootstrap-secret")),
+            db,
+            runtime,
+            Arc::new(ProjectAuthState::default()),
+        ));
+        for idx in 0..(MAX_METRIC_CLIENT_IDS * 2) {
+            let client = format!("metrics-runner-{idx}");
+            let instance = format!("metrics-volatile-instance-{idx}");
+            registry
+                .register(runner_registration(
+                    &client,
+                    &instance,
+                    RunnerCapabilities::default(),
+                ))
+                .await
+                .unwrap();
+            let response = TestClient::post("http://localhost/api/tools/call")
+                .bearer_auth("bootstrap-secret")
+                .json(&json!({
+                    "tool": "get_runtime_status",
+                    "params": { "client_id": client },
+                }))
+                .send(&service)
+                .await;
+            assert_eq!(effective_status(&response), StatusCode::OK);
+        }
+        let mut response = TestClient::get("http://localhost/metrics")
+            .bearer_auth("bootstrap-secret")
+            .send(&service)
+            .await;
+        assert_eq!(effective_status(&response), StatusCode::OK);
+        let body = response.take_string().await.unwrap();
+        let series = body
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+        assert!(series.clone().count() <= MAX_EXPORTED_SERIES);
+        let client_ids: HashSet<_> = series
+            .filter_map(|line| line.split_once("client_id=\""))
+            .filter_map(|(_, value)| value.split_once('"').map(|(id, _)| id))
+            .filter(|id| id.starts_with("metrics-runner-"))
+            .collect();
+        assert_eq!(client_ids.len(), MAX_METRIC_CLIENT_IDS);
+        assert!(body.contains("client_id=\"~other\""));
+        assert!(!body.contains("metrics-volatile-instance-"));
+    }
+
+    #[tokio::test]
     async fn metrics_endpoint_attributes_client_id_and_surface_for_mcp_and_api_tool_calls() {
         let (_tmp, db) = test_db();
         let registry = Arc::new(crate::runner_http::RunnerRegistry::default());

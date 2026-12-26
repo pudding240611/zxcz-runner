@@ -140,6 +140,27 @@ pub(super) async fn quic_session(
     let client_crypto = build_quic_client_crypto(&quic)?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(client_crypto));
     client_config.transport_config(Arc::new(build_quic_transport_config(&quic)?));
+    quic_session_with_client(
+        cfg,
+        projects,
+        runner_instance_id,
+        once,
+        runtime,
+        quic,
+        client_config,
+    )
+    .await
+}
+
+pub(super) async fn quic_session_with_client(
+    cfg: &RunnerConfig,
+    projects: InitialProjectInventory,
+    runner_instance_id: &str,
+    once: bool,
+    runtime: &RunnerRuntimeState,
+    quic: QuicClientConfig,
+    client_config: quinn::ClientConfig,
+) -> Result<RunnerSessionExit, String> {
     let server_addrs = resolve_quic_server_addrs(&quic.server_addr)?;
     let mut connect_errors = Vec::new();
     let mut client_endpoint = None;

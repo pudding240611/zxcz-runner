@@ -1,0 +1,225 @@
+#[cfg(unix)]
+mod stream_job_reconnect {
+    use super::*;
+    use webcodex_core::runner_protocol::{read_quic_register_frame, RunnerRegisterRequest};
+
+    const INSTANCE: &str = "inst-job-reconnect";
+
+    enum Listener {
+        WebSocket(TcpListener),
+        Quic(quinn::Endpoint),
+    }
+
+    enum Peer {
+        WebSocket(Box<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>>),
+        Quic(quinn::Connection, quinn::SendStream, quinn::RecvStream),
+    }
+
+    impl Listener {
+        async fn accept(&self) -> (Peer, RunnerRegisterRequest) {
+            match self {
+                Self::WebSocket(listener) => {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let register = read_register(&mut ws).await;
+                    (Peer::WebSocket(Box::new(ws)), register)
+                }
+                Self::Quic(endpoint) => {
+                    let conn = endpoint.accept().await.unwrap().await.unwrap();
+                    let (send, mut recv) = conn.accept_bi().await.unwrap();
+                    let (register, _) = read_quic_register_frame(&mut recv).await.unwrap().into_parts();
+                    (Peer::Quic(conn, send, recv), register)
+                }
+            }
+        }
+    }
+
+    impl Peer {
+        async fn send(&mut self, envelope: RunnerEnvelope) {
+            match self {
+                Self::WebSocket(ws) => ws
+                    .send(WsMessage::Text(envelope.to_json().unwrap().into()))
+                    .await
+                    .unwrap(),
+                Self::Quic(_, send, _) => write_quic_frame(send, &envelope).await.unwrap(),
+            }
+        }
+
+        async fn update_matching(
+            &mut self,
+            matches: impl Fn(&RunnerJobUpdateRequest) -> bool,
+        ) -> RunnerJobUpdateRequest {
+            loop {
+                let envelope = match self {
+                    Self::WebSocket(ws) => {
+                        let msg = ws.next().await.expect("stream closed").unwrap();
+                        if !msg.is_text() {
+                            continue;
+                        }
+                        RunnerEnvelope::from_slice(msg.into_text().unwrap().as_bytes()).unwrap()
+                    }
+                    Self::Quic(_, _, recv) => read_quic_frame(recv).await.unwrap(),
+                };
+                if let RunnerEnvelope::JobUpdate { payload } = envelope {
+                    assert_eq!(payload.job_id, "job-active");
+                    assert_eq!(payload.runner_instance_id, INSTANCE);
+                    if matches(&payload) {
+                        return payload;
+                    }
+                }
+            }
+        }
+
+        async fn disconnect(self) {
+            match self {
+                Self::WebSocket(mut ws) => ws.send(WsMessage::Close(None)).await.unwrap(),
+                Self::Quic(conn, _, _) => conn.close(0u32.into(), b"test reconnect"),
+            }
+        }
+    }
+
+    async fn assert_job_survives(
+        server: Listener,
+        cfg: RunnerConfig,
+        quic_client: Option<quinn::ClientConfig>,
+    ) {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut request = start_job_request(
+            cwd.path(),
+            "printf 'started\n' >> effects; printf 'before\n'; \
+             while [ ! -f resume ]; do sleep 0.05; done; printf 'after\n'",
+        );
+        request.timeout_secs = 12;
+        let request_id = request.request_id.clone();
+        let runtime = test_runtime(&cfg);
+        let runner = async {
+            for _ in 0..2 {
+                let exit = match &quic_client {
+                    Some(client) => quic::quic_session_with_client(
+                        &cfg,
+                        InitialProjectInventory::Disabled,
+                        INSTANCE,
+                        false,
+                        &runtime,
+                        cfg.quic.clone().unwrap(),
+                        client.clone(),
+                    )
+                    .await
+                    .unwrap(),
+                    None => websocket::websocket_session_classified(
+                        &cfg,
+                        InitialProjectInventory::Disabled,
+                        INSTANCE,
+                        &runtime,
+                    )
+                    .await
+                    .unwrap(),
+                };
+                assert_eq!(exit, RunnerSessionExit::TransportDisconnected);
+            }
+        };
+        let peer = async {
+            let (mut first, initial) = server.accept().await;
+            assert_eq!(initial.runner_instance_id, INSTANCE);
+            assert!(initial.job_inventory.unwrap().jobs.is_empty());
+            first.send(registered_test_ack()).await;
+            first.send(RunnerEnvelope::Request { request }).await;
+            let before = first
+                .update_matching(|update| {
+                    !update.finished && update.log_snapshot.as_ref()
+                        .is_some_and(|log| log.stdout.tail == "before\n")
+                })
+                .await;
+
+            first.disconnect().await;
+            let (mut second, reconnect) = server.accept().await;
+            assert_eq!(reconnect.runner_instance_id, INSTANCE);
+            let inventory = reconnect.job_inventory.unwrap();
+            assert!(inventory.active_complete);
+            let [active] = inventory.jobs.as_slice() else {
+                panic!("reconnect must register exactly the original job");
+            };
+            assert_eq!(active.job_id, before.job_id);
+            assert_eq!(active.request_id, request_id);
+            assert_eq!(active.status, "running");
+            assert!(active.update_seq >= before.update_seq.unwrap());
+            assert_eq!(active.stdout.tail, "before\n");
+
+            // Finish after registration captured the running job and before the
+            // ACK installs the replacement sink, so terminal delivery must replay.
+            std::fs::write(cwd.path().join("resume"), []).unwrap();
+            loop {
+                if runtime.jobs.inventory().jobs.iter().any(|job| job.exit_code == Some(0)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            second.send(registered_test_ack()).await;
+            let terminal = second.update_matching(|update| update.finished).await;
+            assert_eq!(terminal.exit_code, Some(0));
+            assert!(terminal.update_seq.unwrap() > active.update_seq);
+            let stdout = terminal.log_snapshot.unwrap().stdout;
+            assert_eq!(stdout.tail, "before\nafter\n");
+            assert_eq!(stdout.next_line, active.stdout.next_line + 1);
+            assert_eq!(std::fs::read_to_string(cwd.path().join("effects")).unwrap(), "started\n");
+            second.disconnect().await;
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(runner, peer);
+        })
+        .await
+        .expect("runner and test peer must complete two sessions");
+    }
+
+    #[tokio::test]
+    async fn websocket_replays_job_completion_across_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_runner_config(format!("http://{}", listener.local_addr().unwrap()));
+        assert_job_survives(Listener::WebSocket(listener), cfg, None).await;
+    }
+
+    #[tokio::test]
+    async fn quic_replays_job_completion_across_reconnect() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let alpn = crate::webcodex_runner::default_quic_alpn();
+        let mut server = rustls::ServerConfig::builder_with_provider(quic::rustls_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()).into(),
+            )
+            .unwrap();
+        server.alpn_protocols = vec![alpn.as_bytes().to_vec()];
+        let server = quinn::crypto::rustls::QuicServerConfig::try_from(server).unwrap();
+        let endpoint = quinn::Endpoint::server(
+            quinn::ServerConfig::with_crypto(Arc::new(server)),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone()).unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(quic::rustls_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.alpn_protocols = vec![alpn.as_bytes().to_vec()];
+        let client = quinn::crypto::rustls::QuicClientConfig::try_from(client).unwrap();
+        let mut cfg = test_runner_config("http://127.0.0.1:9".to_string());
+        cfg.quic = Some(QuicClientConfig {
+            server_addr: endpoint.local_addr().unwrap().to_string(),
+            server_name: "localhost".to_string(),
+            alpn,
+            connect_timeout_secs: 3,
+            keepalive_interval_secs: 1,
+        });
+        let mut client = quinn::ClientConfig::new(Arc::new(client));
+        client.transport_config(Arc::new(build_quic_transport_config(cfg.quic.as_ref().unwrap()).unwrap()));
+        assert_job_survives(Listener::Quic(endpoint), cfg, Some(client)).await;
+    }
+}

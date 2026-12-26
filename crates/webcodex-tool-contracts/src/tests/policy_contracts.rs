@@ -54,7 +54,7 @@ fn tool_definitions_are_session_evidence_policy_ssot() {
         exploration_tool_names, runtime_tool_session_evidence_policy, ToolChangedPathEvidence,
         ToolDiffReviewEvidence, ToolExplorationEvidence, ToolFailureEvidence, ToolReviewEvidence,
         ToolSessionEvidencePolicy, ToolSessionLifecycleEffect, ToolValidationIdentityKind,
-        TOOL_CATEGORY_FILE, TOOL_CATEGORY_LSP,
+        TOOL_CATEGORY_FILE,
     };
 
     let exploration_names = exploration_tool_names().collect::<Vec<_>>();
@@ -88,13 +88,10 @@ fn tool_definitions_are_session_evidence_policy_ssot() {
                 assert!(exploration_names.contains(&definition.name));
             }
             ToolExplorationEvidence::Navigation(_) => {
-                assert_eq!(
-                    definition.category, TOOL_CATEGORY_LSP,
-                    "{}",
+                panic!(
+                    "retired LSP navigation tool {} must not exist in A+ catalog",
                     definition.name
                 );
-                assert!(definition.is_read_like(), "{}", definition.name);
-                assert!(exploration_names.contains(&definition.name));
             }
         }
 
@@ -103,13 +100,6 @@ fn tool_definitions_are_session_evidence_policy_ssot() {
             assert!(
                 definition.metadata().requires_project,
                 "{}",
-                definition.name
-            );
-        }
-        if policy.persistent_shell.is_some() {
-            assert!(
-                definition.requires_explicit_business_session(),
-                "{} persistent-shell evidence must remain Session-bound",
                 definition.name
             );
         }
@@ -264,14 +254,7 @@ fn tool_definitions_drive_session_and_permission_policy() {
         );
         assert_eq!(
             definition.is_write_like(),
-            matches!(
-                metadata.risk,
-                ToolRisk::ProjectWrite
-                    | ToolRisk::SkillManage
-                    | ToolRisk::MemoryManage
-                    | ToolRisk::CommunicationManage
-                    | ToolRisk::ComputerControl
-            ),
+            metadata.risk == ToolRisk::ProjectWrite,
             "{} write-like policy must derive from metadata",
             definition.name
         );
@@ -569,7 +552,7 @@ fn workspace_checkpoints_are_absent_from_registry_and_discovery() {
     assert!(registered_tool_specs()
         .iter()
         .all(|spec| crate::lookup_tool_definition(&spec.name)
-            .is_none_or(|d| d.category != crate::TOOL_CATEGORY_CHECKPOINT)));
+            .is_none_or(|d| d.category != "checkpoint")));
     assert!(crate::tool_catalog::group_tool_names_by_category(
         model_visible_tool_definitions().map(|definition| definition.name)
     )

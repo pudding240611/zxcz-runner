@@ -191,6 +191,12 @@ mod tests {
                 .expect_err(&format!(
                     "overview path must reject protected path: {protected}"
                 ));
+            #[cfg(unix)]
+            assert!(
+                err.contains("sensitive-path policy"),
+                "expected sensitive-path policy on Unix for {protected}, got: {err}"
+            );
+            #[cfg(not(unix))]
             assert!(
                 err.contains("sensitive-path policy") || err.contains("parent traversal"),
                 "unexpected error for protected path {protected}: {err}"

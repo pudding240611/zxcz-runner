@@ -2988,6 +2988,17 @@ async fn review_changes_large_commit_diff_paginates_within_budget_and_concurrent
             "scope": { "kind": "commit", "commit": commit_b },
         }),
     );
+    // Require BOTH requests to be simultaneously in-flight on the runner queue
+    // before completing either, then resolve them out-of-order.
+    let first_inflight = wait_for_patch_agent_request(&runtime, client).await;
+    let second_inflight = wait_for_patch_agent_request(&runtime, client).await;
+    assert_ne!(
+        first_inflight.request_id, second_inflight.request_id,
+        "expected two distinct in-flight runner requests"
+    );
+    complete_agent_request_by_running_locally(&runtime, client, second_inflight).await;
+    complete_agent_request_by_running_locally(&runtime, client, first_inflight).await;
+
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     while !task_a.is_finished() || !task_b.is_finished() {
         assert!(tokio::time::Instant::now() < deadline, "concurrent review timed out");
@@ -3013,36 +3024,49 @@ async fn review_changes_large_commit_diff_paginates_within_budget_and_concurrent
 
     // Commit A respected max_hunks=2 and produced an actionable continuation token.
     let first_a_diff_files = first_a.output["diff"]["files"].as_array().unwrap();
-    let first_hunk_count: usize = first_a_diff_files
-        .iter()
-        .filter_map(|f| f["hunks"].as_array().map(Vec::len))
-        .sum();
+    let mut seen_hunks: HashSet<(String, String)> = HashSet::new();
+    let mut first_hunk_count = 0usize;
+    for f in first_a_diff_files {
+        let path = f["path"].as_str().unwrap().to_string();
+        for h in f["hunks"].as_array().unwrap() {
+            let header = h["header"].as_str().unwrap().to_string();
+            assert!(
+                seen_hunks.insert((path.clone(), header)),
+                "duplicate hunk on page 1 for {path}"
+            );
+            first_hunk_count += 1;
+        }
+    }
     assert!(
         first_hunk_count <= 2,
         "max_hunks=2 violated: {first_a_diff_files:?}"
     );
-    let first_token = first_a.output["continuation"]
-        .as_str()
-        .expect("large commit A must paginate")
-        .to_string();
+    assert!(
+        first_a.output["continuation"].is_string(),
+        "large commit A must paginate"
+    );
 
-    // Cross-scope replay: supplying commit A's continuation token to commit B must fail closed.
-    let cross_scope = collect_review_task(
-        &runtime,
-        client,
-        spawn_review_changes_json(
-            &runtime,
-            json!({
-                "project": project,
-                "scope": { "kind": "commit", "commit": commit_b },
-                "continuation": first_token,
-            }),
-        ),
-    )
-    .await;
-    assert!(!cross_scope.success, "cross-commit continuation must fail closed: {cross_scope:?}");
+    // Cross-scope replay: clone the exact generated next_call arguments (preserving
+    // max_hunks/max_hunk_lines) and mutate ONLY scope.commit to commit B. Must fail
+    // closed with `continuation_scope_mismatch` before dispatching any runner request.
+    let mut cross_args = first_a.output["next_call"]["arguments"].clone();
+    cross_args["scope"]["commit"] = json!(commit_b);
+    let cross_scope = spawn_review_changes_json(&runtime, cross_args).await.unwrap();
+    assert!(
+        !cross_scope.success,
+        "cross-commit continuation must fail closed: {cross_scope:?}"
+    );
+    assert_eq!(
+        cross_scope.output["reason_code"], "continuation_scope_mismatch",
+        "unexpected cross-commit rejection reason: {cross_scope:?}"
+    );
+    assert!(
+        probe_patch_agent_request(&runtime, client).await.is_none(),
+        "cross-commit continuation must not dispatch to runner"
+    );
 
-    // Follow commit A's generated next_call to completion and verify all 4 files appear without other.rs.
+    // Follow commit A's generated next_call to completion and verify exact unique hunk
+    // coverage (4 files * 6 hunks = 24 unique hunks) without duplicates or other.rs.
     let mut seen_a: HashSet<String> = first_a_diff_files
         .iter()
         .filter_map(|f| f["path"].as_str().map(str::to_string))
@@ -3063,20 +3087,25 @@ async fn review_changes_large_commit_diff_paginates_within_budget_and_concurrent
         assert!(next.success, "commit A continuation failed: {next:?}");
         assert_eq!(next.output["snapshot"]["reused"], true);
         let diff_files = next.output["diff"]["files"].as_array().unwrap();
-        let hunk_count: usize = diff_files
-            .iter()
-            .filter_map(|f| f["hunks"].as_array().map(Vec::len))
-            .sum();
-        assert!(hunk_count <= 2, "continuation page exceeded max_hunks=2");
+        let mut hunk_count = 0usize;
         for f in diff_files {
-            if let Some(p) = f["path"].as_str() {
-                seen_a.insert(p.to_string());
+            let path = f["path"].as_str().unwrap().to_string();
+            seen_a.insert(path.clone());
+            for h in f["hunks"].as_array().unwrap() {
+                let header = h["header"].as_str().unwrap().to_string();
+                assert!(
+                    seen_hunks.insert((path.clone(), header)),
+                    "duplicate hunk across pages for {path}"
+                );
+                hunk_count += 1;
             }
         }
+        assert!(hunk_count <= 2, "continuation page exceeded max_hunks=2");
         page_count += 1;
         current = next;
     }
-    assert!(page_count >= 4, "expected multi-page traversal, got {page_count}");
+    assert_eq!(seen_hunks.len(), 24, "expected all 4*6=24 unique hunks across pages");
+    assert!(page_count >= 12, "expected 12 pages at max_hunks=2, got {page_count}");
     assert!(current.output["continuation"].is_null(), "expected final page");
     assert!(!seen_a.contains("other.rs"), "commit B leaked into commit A: {seen_a:?}");
     for expected in ["f1.rs", "f2.rs", "f3.rs", "f4.rs"] {

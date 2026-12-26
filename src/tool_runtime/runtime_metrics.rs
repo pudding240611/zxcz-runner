@@ -812,4 +812,155 @@ mod tests {
         );
         assert_eq!(escape_label_value("a\\b\"c\nd"), "a\\\\b\\\"c\\nd");
     }
+
+    #[test]
+    fn prometheus_cardinality_stays_bounded_under_multi_dimensional_saturation() {
+        let metrics = PrometheusRuntimeMetrics::default();
+        let tools = [
+            "run_shell",
+            "read_files",
+            "list_project_files",
+            "search_project_texts",
+            "get_git_status",
+            "observe_jobs",
+        ];
+        let surfaces = ["zxcz-v1", "cli", "api", "runtime"];
+
+        let mut total_tool_calls: u64 = 0;
+        let mut total_mcp_calls: u64 = 0;
+
+        // First record a tracked runner so we can verify existing series keep
+        // accumulating accurately even after all cardinality caps saturate.
+        let pinned_record = sample_record("run_shell");
+        observe_tool_call(
+            &metrics,
+            &pinned_record,
+            ToolCallMetricContext {
+                surface: "zxcz-v1",
+                client_id: Some("pinned-runner"),
+            },
+        );
+        total_tool_calls += 1;
+
+        // First drive 12 tracked client_ids x 6 tools x 4 surfaces (= 288 > 256)
+        // so ALL four metric families (including 255+1 outcomes) hit overflow.
+        for c in 0..12 {
+            let cid = format!("tracked-runner-{c}");
+            for &tool in &tools {
+                for &surface in &surfaces {
+                    let timer = ModelErgonomicsTimer::start(tool).expect("model-visible tool");
+                    let res = if (c + surface.len()) % 3 == 0 {
+                        ToolResult::err("synthetic failure")
+                    } else {
+                        ToolResult::ok(serde_json::json!({"c": c}))
+                    };
+                    let record = timer.finish().record_for_tool_result(&res).expect("record");
+                    observe_tool_call(
+                        &metrics,
+                        &record,
+                        ToolCallMetricContext {
+                            surface,
+                            client_id: Some(&cid),
+                        },
+                    );
+                    total_tool_calls += 1;
+                    observe_mcp_call(
+                        &metrics,
+                        McpCallMetricObservation {
+                            elapsed_ms: (c as u64) * 5,
+                            surface,
+                            client_id: Some(cid.clone()),
+                            outcome_class: if c % 2 == 0 { "success" } else { "failure" },
+                            meaningful: c % 2 == 0,
+                            streaming: false,
+                        },
+                    );
+                    total_mcp_calls += 1;
+                }
+            }
+        }
+        // Then burst >MAX_METRIC_CLIENT_IDS additional + invalid client_ids so
+        // tracked_client_ids saturates at 64 and folds unseen IDs into ~other.
+        for idx in 0..80 {
+            let raw_cid = if idx % 13 == 0 {
+                format!("bad\nid\"inject-{idx}")
+            } else {
+                format!("burst-runner-{idx}")
+            };
+            observe_tool_call(
+                &metrics,
+                &pinned_record,
+                ToolCallMetricContext {
+                    surface: "zxcz-v1",
+                    client_id: Some(&raw_cid),
+                },
+            );
+            total_tool_calls += 1;
+        }
+
+        // Additional call for already-tracked pinned-runner must still increment its own series.
+        observe_tool_call(
+            &metrics,
+            &pinned_record,
+            ToolCallMetricContext {
+                surface: "zxcz-v1",
+                client_id: Some("pinned-runner"),
+            },
+        );
+        total_tool_calls += 1;
+
+        {
+            let state = metrics.state.lock().unwrap();
+            assert_eq!(state.tracked_client_ids.len(), MAX_METRIC_CLIENT_IDS);
+            assert_eq!(state.tool_duration.len(), MAX_TOOL_DURATION_TUPLES + 1);
+            assert_eq!(state.tool_result_bytes.len(), MAX_TOOL_BYTES_TUPLES + 1);
+            assert_eq!(state.tool_outcomes.len(), MAX_TOOL_OUTCOME_TUPLES + 1);
+            assert_eq!(state.mcp_duration.len(), MAX_MCP_DURATION_TUPLES + 1);
+        }
+
+        let body = metrics.render_prometheus(3);
+        let sample_lines: Vec<&str> = body
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        assert!(
+            sample_lines.len() <= MAX_EXPORTED_SERIES,
+            "exported series {} exceeded MAX_EXPORTED_SERIES {}",
+            sample_lines.len(),
+            MAX_EXPORTED_SERIES
+        );
+        assert!(
+            !body.contains("bad\nid") && !body.contains("inject-"),
+            "invalid client_id must never leak raw bytes into exposition"
+        );
+        assert!(
+            body.contains("tool_outcomes_total{tool=\"run_shell\",tool_category=\"execution\",surface=\"zxcz-v1\",outcome_class=\"success\",client_id=\"pinned-runner\"} 2"),
+            "tracked client series must remain accurate after saturation: {body}"
+        );
+
+        // Verify total counts are conserved across normal + overflow series for all 4 families.
+        let sum_metric = |prefix: &str| -> u64 {
+            sample_lines
+                .iter()
+                .filter(|line| line.starts_with(prefix))
+                .map(|line| {
+                    line.rsplit_once(' ')
+                        .expect("metric sample value")
+                        .1
+                        .parse::<u64>()
+                        .expect("u64 counter/count")
+                })
+                .sum()
+        };
+        assert_eq!(sum_metric("tool_outcomes_total{"), total_tool_calls);
+        assert_eq!(
+            sum_metric("tool_runtime_duration_seconds_count{"),
+            total_tool_calls
+        );
+        assert_eq!(sum_metric("tool_result_bytes_count{"), total_tool_calls);
+        assert_eq!(
+            sum_metric("mcp_call_duration_seconds_count{"),
+            total_mcp_calls
+        );
+    }
 }

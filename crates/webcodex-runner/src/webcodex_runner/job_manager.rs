@@ -4,8 +4,8 @@
 //! I/O and process-tree primitives. Neither owns the Job registry or its queues.
 use super::config::{HotRunnerConfig, RunnerPolicy, ShellConfig};
 use super::execution_io::{
-    cleanup_managed_tree, drain_and_join_reader_threads_until, managed_tree_running,
-    reap_managed_direct_child, request_terminate_managed_tree, spawn_reader,
+    cleanup_managed_tree, drain_and_join_reader_threads_until, drain_output_chunks_bounded,
+    managed_tree_running, reap_managed_direct_child, request_terminate_managed_tree, spawn_reader,
     terminate_managed_tree, wait_managed_tree_exit, OutputChunk,
 };
 use super::output_text::OutputTextSource;

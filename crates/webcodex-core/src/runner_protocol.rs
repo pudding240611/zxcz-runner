@@ -66,8 +66,8 @@ pub use job::{
 
 pub use transport::{
     encode_quic_frame, encode_quic_register_frame, read_quic_frame, read_quic_register_frame,
-    write_quic_frame, write_quic_register_frame, QuicFrameError, QuicRegisterFrame, RunnerEnvelope,
-    QUIC_FRAME_MAX_BYTES, RUNNER_ENVELOPE_MAX_BYTES,
+    write_quic_frame, write_quic_register_frame, QuicFrameError, QuicFrameReader,
+    QuicRegisterFrame, RunnerEnvelope, QUIC_FRAME_MAX_BYTES, RUNNER_ENVELOPE_MAX_BYTES,
 };
 
 pub const EXTERNAL_SEARCH_REQUEST_PREFIX: &str = "# webcodex:search_project_text:v1";
@@ -4763,6 +4763,44 @@ mod envelope_tests {
         let mut reader: &[u8] = &empty;
         let err = read_quic_frame(&mut reader).await.unwrap_err();
         assert!(matches!(err, QuicFrameError::EmptyStream), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn quic_frame_reader_is_cancel_safe_across_select_interruptions() {
+        use tokio::io::AsyncWriteExt;
+
+        let env = RunnerEnvelope::Pong { ts: 424242 };
+        let encoded = encode_quic_frame(&env).unwrap();
+        assert!(encoded.len() > 8);
+
+        let (mut writer, reader_half) = tokio::io::duplex(256);
+        let mut reader = QuicFrameReader::new(reader_half);
+
+        // Deliver only 2 of the 4 length-prefix bytes, then cancel mid-header.
+        writer.write_all(&encoded[..2]).await.unwrap();
+        tokio::select! {
+            biased;
+            res = reader.read_frame() => panic!("unexpected frame before header complete: {res:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+
+        // Deliver the rest of the header plus half the JSON payload, then cancel mid-body.
+        let mid = 4 + (encoded.len() - 4) / 2;
+        writer.write_all(&encoded[2..mid]).await.unwrap();
+        tokio::select! {
+            biased;
+            res = reader.read_frame() => panic!("unexpected frame before body complete: {res:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+
+        // Deliver the remaining bytes and confirm the frame decodes intact.
+        writer.write_all(&encoded[mid..]).await.unwrap();
+        let decoded = reader.read_frame().await.unwrap();
+        assert!(matches!(decoded, RunnerEnvelope::Pong { ts: 424242 }));
+
+        drop(writer);
+        let eof = reader.read_frame().await.unwrap_err();
+        assert!(matches!(eof, QuicFrameError::EmptyStream), "got {eof:?}");
     }
 
     #[tokio::test]

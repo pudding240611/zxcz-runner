@@ -5,7 +5,21 @@ use super::shutdown::lock_unpoison;
 use std::io::Read;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+use webcodex_core::runner_protocol::JOB_SNAPSHOT_STREAM_MAX_BYTES;
 use webcodex_process::{GracefulTermination, ManagedChild};
+
+const CLEANUP_DRAIN_MAX_CHUNKS_PER_PASS: usize = 64;
+
+fn trim_utf8_tail_in_place(buf: &mut String, max_bytes: usize) {
+    if buf.len() <= max_bytes {
+        return;
+    }
+    let mut start = buf.len() - max_bytes;
+    while start < buf.len() && !buf.is_char_boundary(start) {
+        start += 1;
+    }
+    buf.drain(..start);
+}
 
 #[derive(Debug)]
 pub(crate) enum OutputChunk {
@@ -64,17 +78,47 @@ pub(crate) fn spawn_reader<R: Read + Send + 'static>(
     })
 }
 
+pub(crate) fn drain_output_chunks_bounded(
+    rx: &mpsc::Receiver<OutputChunk>,
+    stdout: &mut String,
+    stderr: &mut String,
+    max_chunks: usize,
+    max_bytes_per_pass: usize,
+) -> bool {
+    let mut chunks = 0usize;
+    let mut bytes = 0usize;
+    while chunks < max_chunks && bytes < max_bytes_per_pass {
+        match rx.try_recv() {
+            Ok(OutputChunk::Stdout(text)) => {
+                bytes = bytes.saturating_add(text.len());
+                stdout.push_str(&text);
+                chunks += 1;
+            }
+            Ok(OutputChunk::Stderr(text)) => {
+                bytes = bytes.saturating_add(text.len());
+                stderr.push_str(&text);
+                chunks += 1;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 pub(crate) fn drain_output_chunks(
     rx: &mpsc::Receiver<OutputChunk>,
     stdout: &mut String,
     stderr: &mut String,
 ) {
-    while let Ok(chunk) = rx.try_recv() {
-        match chunk {
-            OutputChunk::Stdout(text) => stdout.push_str(&text),
-            OutputChunk::Stderr(text) => stderr.push_str(&text),
-        }
-    }
+    let _ = drain_output_chunks_bounded(
+        rx,
+        stdout,
+        stderr,
+        CLEANUP_DRAIN_MAX_CHUNKS_PER_PASS,
+        JOB_SNAPSHOT_STREAM_MAX_BYTES,
+    );
+    trim_utf8_tail_in_place(stdout, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+    trim_utf8_tail_in_place(stderr, JOB_SNAPSHOT_STREAM_MAX_BYTES);
 }
 
 /// Drain the bounded output channel while joining reader threads until

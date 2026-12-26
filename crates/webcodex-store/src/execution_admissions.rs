@@ -344,7 +344,7 @@ impl Database {
         let (next_seq, _) = read_meta_row(&tx)?;
         tx.execute(
             "UPDATE wc_execution_admissions
-             SET state = 'completed_sync', updated_at_ms = ?4
+             SET state = 'completed_sync', job_id = NULL, updated_at_ms = ?4
              WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3
                AND state IN ('admitted_uncertain', 'job_assigned')",
             params![principal_partition, project_id, client_request_id, now_ms],
@@ -1194,5 +1194,41 @@ mod tests {
                 .contains("execution_admission_capacity_exhausted"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn record_completed_sync_clears_deleted_hidden_job_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("test.db")).unwrap();
+
+        let seq1 = db
+            .admit_execution_request("principal-a", "proj-1", "req-hidden", None, "fp-1", 10)
+            .unwrap()
+            .unwrap();
+        assert_eq!(seq1, 1);
+
+        db.record_execution_admission_job(
+            "principal-a",
+            "proj-1",
+            "req-hidden",
+            "wc_job_hidden_1",
+            11,
+        )
+        .unwrap();
+
+        db.record_execution_admission_completed_sync("principal-a", "proj-1", "req-hidden", 12)
+            .unwrap();
+
+        let outcome = db
+            .fence_execution_requests(
+                "principal-a",
+                "proj-1",
+                &[("req-hidden".to_string(), 0)],
+                13,
+            )
+            .unwrap();
+        assert_eq!(outcome.items.len(), 1);
+        assert_eq!(outcome.items[0].status, "completed_sync");
+        assert_eq!(outcome.items[0].job_id, None);
     }
 }

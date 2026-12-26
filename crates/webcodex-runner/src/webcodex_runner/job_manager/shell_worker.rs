@@ -48,6 +48,22 @@ mod fast_poll_tests {
             );
         }
     }
+
+    #[test]
+    fn bounded_drain_caps_single_pass_so_flooding_cannot_livelock_or_oom() {
+        let (tx, rx) = mpsc::sync_channel::<OutputChunk>(64);
+        for _ in 0..64 {
+            tx.send(OutputChunk::Stdout("x".repeat(4096))).unwrap();
+        }
+        let mut out = String::new();
+        let mut err = String::new();
+        let saturated =
+            drain_output_chunks_bounded(&rx, &mut out, &mut err, 64, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        assert!(saturated, "drain must yield once byte cap is reached");
+        assert_eq!(out.len(), JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        assert!(err.is_empty());
+        assert!(rx.try_recv().is_ok());
+    }
 }
 
 /// A fully prepared local Shell plan, before any child is spawned.
@@ -181,12 +197,13 @@ impl JobManager {
             let final_status = loop {
                 let mut out = String::new();
                 let mut err = String::new();
-                while let Ok(chunk) = rx.try_recv() {
-                    match chunk {
-                        OutputChunk::Stdout(text) => out.push_str(&text),
-                        OutputChunk::Stderr(text) => err.push_str(&text),
-                    }
-                }
+                let drain_saturated = drain_output_chunks_bounded(
+                    &rx,
+                    &mut out,
+                    &mut err,
+                    OUTPUT_CHANNEL_CAPACITY,
+                    JOB_SNAPSHOT_STREAM_MAX_BYTES,
+                );
                 if !out.is_empty() || !err.is_empty() {
                     manager.update_and_send(
                         &job_id,
@@ -250,7 +267,9 @@ impl JobManager {
                         );
                     }
                 }
-                std::thread::sleep(local_shell_poll_interval(step_poll_started.elapsed()));
+                if !drain_saturated {
+                    std::thread::sleep(local_shell_poll_interval(step_poll_started.elapsed()));
+                }
             };
             cleanup_managed_tree(&child);
             let mut out = String::new();

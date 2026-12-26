@@ -23,7 +23,7 @@ pub(super) enum RegisteredStream {
         reader: futures_util::stream::SplitStream<RunnerWebSocket>,
     },
     Quic {
-        reader: quinn::RecvStream,
+        reader: QuicFrameReader<quinn::RecvStream>,
         connection: quinn::Connection,
         endpoint: quinn::Endpoint,
     },
@@ -85,7 +85,7 @@ impl RegisteredStream {
                     }
                 }
             }
-            Self::Quic { reader, .. } => match read_quic_frame(reader).await {
+            Self::Quic { reader, .. } => match reader.read_frame().await {
                 Ok(envelope) => Ok(StreamRead::Envelope(envelope)),
                 Err(QuicFrameError::EmptyStream) => {
                     tracing::debug!(

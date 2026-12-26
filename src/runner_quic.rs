@@ -19,7 +19,7 @@ use crate::auth::authenticate_bearer;
 use crate::config::{Config, QuicRuntimeStatus, QuicServerConfig};
 use crate::runner_http::{RunnerRegistry, RunnerTransport};
 use crate::runner_protocol::{
-    read_quic_frame, read_quic_register_frame, write_quic_frame, RunnerEnvelope,
+    read_quic_frame, read_quic_register_frame, write_quic_frame, QuicFrameReader, RunnerEnvelope,
 };
 #[cfg(test)]
 use crate::runner_protocol::{write_quic_register_frame, QuicRegisterFrame};
@@ -43,6 +43,34 @@ fn rustls_provider() -> Arc<rustls::crypto::CryptoProvider> {
 /// Deadline for the Runner to send its first `Register` frame after the QUIC
 /// handshake. Mirrors the WebSocket `REGISTER_TIMEOUT`.
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Server-side QUIC transport max idle timeout. Must stay >= `SERVER_STREAM_LIVENESS_TIMEOUT`
+/// (55s) and < 60s so RFC 9000 §10.1 negotiation `min(client=50s, server=55s)` yields 50s
+/// rather than falling back to `quinn-proto`'s 30s default.
+const SERVER_QUIC_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(55);
+const _: () = assert!(SERVER_QUIC_MAX_IDLE_TIMEOUT.as_secs() == 55);
+const _: () = assert!(
+    SERVER_QUIC_MAX_IDLE_TIMEOUT.as_secs()
+        >= crate::runner_session::SERVER_STREAM_LIVENESS_TIMEOUT.as_secs()
+);
+const _: () = assert!(SERVER_QUIC_MAX_IDLE_TIMEOUT.as_secs() < 60);
+
+fn build_server_transport_config() -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_idle_timeout(Some(
+        quinn::IdleTimeout::try_from(SERVER_QUIC_MAX_IDLE_TIMEOUT)
+            .expect("SERVER_QUIC_MAX_IDLE_TIMEOUT fits in quinn IdleTimeout"),
+    ));
+    transport
+}
+
+fn build_server_quic_config(
+    server_crypto: quinn::crypto::rustls::QuicServerConfig,
+) -> quinn::ServerConfig {
+    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(server_crypto));
+    server_config.transport_config(Arc::new(build_server_transport_config()));
+    server_config
+}
 /// Maximum time to keep an error-path QUIC stream open while waiting for the
 /// peer to read the final `Error` envelope.
 const ERROR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -143,7 +171,7 @@ pub(crate) async fn run_runner_quic_listener(
             return Err(error);
         }
     };
-    let server_config = quinn::ServerConfig::with_crypto(Arc::new(server_crypto));
+    let server_config = build_server_quic_config(server_crypto);
     let endpoint = match quinn::Endpoint::server(server_config, listen) {
         Ok(endpoint) => endpoint,
         Err(e) => {
@@ -393,7 +421,9 @@ async fn handle_quic_connection(
 
     // 7-9. Pump, reader loop, and teardown are shared with the WebSocket
     //      transport. The reader adapter wraps the QUIC receive stream.
-    let reader = QuicReader { recv };
+    let reader = QuicReader {
+        reader: QuicFrameReader::new(recv),
+    };
     crate::runner_session::run_runner_session(
         crate::runner_session::SessionContext {
             registry: &registry,
@@ -422,12 +452,12 @@ async fn handle_quic_connection(
 /// framing errors are logged and treated as a closed connection (mirroring the
 /// previous inline reader loop).
 struct QuicReader {
-    recv: quinn::RecvStream,
+    reader: QuicFrameReader<quinn::RecvStream>,
 }
 
 impl crate::runner_session::RunnerReader for QuicReader {
     async fn recv(&mut self) -> crate::runner_session::RecvOutcome {
-        match read_quic_frame(&mut self.recv).await {
+        match self.reader.read_frame().await {
             Ok(env) => crate::runner_session::RecvOutcome::Envelope(env),
             Err(crate::runner_protocol::QuicFrameError::EmptyStream) => {
                 crate::runner_session::RecvOutcome::Closed
@@ -609,7 +639,7 @@ mod tests {
     fn bind_server(
         server_crypto: quinn::crypto::rustls::QuicServerConfig,
     ) -> (quinn::Endpoint, std::net::SocketAddr) {
-        let server_config = quinn::ServerConfig::with_crypto(Arc::new(server_crypto));
+        let server_config = build_server_quic_config(server_crypto);
         let endpoint = quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap())
             .expect("bind quic server");
         let addr = endpoint.local_addr().expect("local_addr");
@@ -1702,5 +1732,16 @@ mod tests {
         client_endpoint_b.close(quinn::VarInt::from_u32(0), b"");
         conn_a.close(quinn::VarInt::from_u32(0), b"done");
         conn_b.close(quinn::VarInt::from_u32(0), b"done");
+    }
+
+    #[test]
+    fn server_quic_transport_config_sets_55s_max_idle_timeout() {
+        let transport = build_server_transport_config();
+        let debug = format!("{transport:?}");
+        assert!(
+            debug.contains("55000") || debug.contains("55s"),
+            "expected explicit 55s max_idle_timeout in server TransportConfig, got: {debug}"
+        );
+        assert_eq!(SERVER_QUIC_MAX_IDLE_TIMEOUT, Duration::from_secs(55));
     }
 }

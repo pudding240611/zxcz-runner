@@ -331,6 +331,109 @@ where
     Ok(buf)
 }
 
+enum QuicFrameReadPhase {
+    Len { buf: [u8; 4], filled: usize },
+    Body { buf: Vec<u8>, filled: usize },
+}
+
+/// Cancel-safe length-prefixed QUIC frame reader.
+///
+/// Partial length or payload bytes read before a `tokio::select!` cancellation
+/// remain buffered inside `QuicFrameReader`, so subsequent calls resume at the
+/// exact stream offset without desynchronizing framing.
+pub struct QuicFrameReader<R> {
+    reader: R,
+    phase: QuicFrameReadPhase,
+}
+
+impl<R> QuicFrameReader<R>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            phase: QuicFrameReadPhase::Len {
+                buf: [0u8; 4],
+                filled: 0,
+            },
+        }
+    }
+
+    pub async fn read_frame_body(&mut self) -> Result<Vec<u8>, QuicFrameError> {
+        use tokio::io::AsyncReadExt;
+
+        loop {
+            match &mut self.phase {
+                QuicFrameReadPhase::Len { buf, filled } => {
+                    while *filled < 4 {
+                        let n = self
+                            .reader
+                            .read(&mut buf[*filled..])
+                            .await
+                            .map_err(QuicFrameError::Io)?;
+                        if n == 0 {
+                            let was_empty = *filled == 0;
+                            *filled = 0;
+                            return if was_empty {
+                                Err(QuicFrameError::EmptyStream)
+                            } else {
+                                Err(QuicFrameError::Malformed(
+                                    "announced frame length header ended early",
+                                ))
+                            };
+                        }
+                        *filled += n;
+                    }
+                    let len = u32::from_be_bytes(*buf) as usize;
+                    *filled = 0;
+                    if len > QUIC_FRAME_MAX_BYTES {
+                        // Reject before allocating. `len` is peer-controlled.
+                        return Err(QuicFrameError::Oversized {
+                            len,
+                            max: QUIC_FRAME_MAX_BYTES,
+                        });
+                    }
+                    self.phase = QuicFrameReadPhase::Body {
+                        buf: vec![0u8; len],
+                        filled: 0,
+                    };
+                }
+                QuicFrameReadPhase::Body { buf, filled } => {
+                    while *filled < buf.len() {
+                        let n = self
+                            .reader
+                            .read(&mut buf[*filled..])
+                            .await
+                            .map_err(QuicFrameError::Io)?;
+                        if n == 0 {
+                            self.phase = QuicFrameReadPhase::Len {
+                                buf: [0u8; 4],
+                                filled: 0,
+                            };
+                            return Err(QuicFrameError::Malformed(
+                                "announced frame length but stream ended early",
+                            ));
+                        }
+                        *filled += n;
+                    }
+                    let body = std::mem::take(buf);
+                    self.phase = QuicFrameReadPhase::Len {
+                        buf: [0u8; 4],
+                        filled: 0,
+                    };
+                    return Ok(body);
+                }
+            }
+        }
+    }
+
+    pub async fn read_frame(&mut self) -> Result<RunnerEnvelope, QuicFrameError> {
+        let buf = self.read_frame_body().await?;
+        RunnerEnvelope::from_slice(&buf).map_err(QuicFrameError::Json)
+    }
+}
+
 /// Read a single length-prefixed shared application envelope.
 pub async fn read_quic_frame<R>(r: &mut R) -> Result<RunnerEnvelope, QuicFrameError>
 where

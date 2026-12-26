@@ -11,11 +11,93 @@ pub(super) enum StreamRead {
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum StreamWriterExit {
     ChannelClosed,
     GracefulClose,
     TransportFailed,
+    TransportError(String),
+}
+
+/// Classify a QUIC connection error: `None` means clean peer-initiated close
+/// (`error_code == 0`, matching `src/runner_quic.rs`). Abnormal closes return
+/// a fixed local category + numeric code only (never peer `reason` text).
+pub(super) fn classify_quic_connection_error(error: &quinn::ConnectionError) -> Option<String> {
+    use quinn::ConnectionError::*;
+    match error {
+        ApplicationClosed(c) if c.error_code == quinn::VarInt::from_u32(0) => None,
+        ApplicationClosed(c) => Some(format!(
+            "quic transport closed with application code {}",
+            c.error_code.into_inner()
+        )),
+        ConnectionClosed(c) => Some(format!(
+            "quic transport closed with transport code {}",
+            u64::from(c.error_code)
+        )),
+        TimedOut => Some("quic transport connection timed out".into()),
+        Reset => Some("quic transport connection reset".into()),
+        LocallyClosed => Some("quic transport closed locally".into()),
+        TransportError(e) => Some(format!("quic transport error code {}", u64::from(e.code))),
+        VersionMismatch => Some("quic transport version mismatch".into()),
+        CidsExhausted => Some("quic transport cids exhausted".into()),
+    }
+}
+
+pub(super) fn classify_quic_write_error(error: &QuicFrameError) -> StreamWriterExit {
+    use quinn::WriteError::*;
+    let QuicFrameError::Io(io_err) = error else {
+        return StreamWriterExit::TransportError("quic stream write frame error".into());
+    };
+    let Some(write_err) = io_err
+        .get_ref()
+        .and_then(|s| s.downcast_ref::<quinn::WriteError>())
+    else {
+        return StreamWriterExit::TransportError("quic stream write io error".into());
+    };
+    match write_err {
+        ConnectionLost(c) => classify_quic_connection_error(c).map_or(
+            StreamWriterExit::TransportFailed,
+            StreamWriterExit::TransportError,
+        ),
+        Stopped(code) => StreamWriterExit::TransportError(format!(
+            "quic transport stream stopped with code {}",
+            code.into_inner()
+        )),
+        ClosedStream => {
+            StreamWriterExit::TransportError("quic transport write stream closed".into())
+        }
+        ZeroRttRejected => StreamWriterExit::TransportError("quic transport 0-rtt rejected".into()),
+    }
+}
+
+fn classify_quic_read_error(error: &QuicFrameError) -> Result<StreamRead, String> {
+    use quinn::ReadError::*;
+    match error {
+        QuicFrameError::EmptyStream => Ok(StreamRead::Closed),
+        QuicFrameError::Io(io_err) => {
+            let Some(read_err) = io_err
+                .get_ref()
+                .and_then(|s| s.downcast_ref::<quinn::ReadError>())
+            else {
+                return Err("quic stream io error".into());
+            };
+            match read_err {
+                ConnectionLost(c) => {
+                    classify_quic_connection_error(c).map_or(Ok(StreamRead::Closed), Err)
+                }
+                Reset(code) => Err(format!(
+                    "quic transport stream reset with code {}",
+                    code.into_inner()
+                )),
+                ClosedStream => Err("quic transport stream closed".into()),
+                IllegalOrderedRead => Err("quic transport illegal ordered read".into()),
+                ZeroRttRejected => Err("quic transport 0-rtt rejected".into()),
+            }
+        }
+        QuicFrameError::Json(_) => Err("quic stream frame decode error".into()),
+        QuicFrameError::Oversized { .. } => Err("quic stream frame oversized".into()),
+        QuicFrameError::Malformed(_) => Err("quic stream frame malformed".into()),
+    }
 }
 
 pub(super) enum RegisteredStream {
@@ -87,34 +169,23 @@ impl RegisteredStream {
             }
             Self::Quic { reader, .. } => match reader.read_frame().await {
                 Ok(envelope) => Ok(StreamRead::Envelope(envelope)),
-                Err(QuicFrameError::EmptyStream) => {
-                    tracing::debug!(
-                        transport = "quic",
-                        "webcodex-runner quic stream closed by peer"
-                    );
-                    Ok(StreamRead::Closed)
-                }
-                Err(QuicFrameError::Io(error))
-                    if matches!(
-                        error
-                            .get_ref()
-                            .and_then(|source| source.downcast_ref::<quinn::ReadError>()),
-                        Some(
-                            quinn::ReadError::Reset { .. }
-                                | quinn::ReadError::ConnectionLost(
-                                    quinn::ConnectionError::ApplicationClosed(_)
-                                        | quinn::ConnectionError::ConnectionClosed(_)
-                                        | quinn::ConnectionError::TimedOut
-                                        | quinn::ConnectionError::Reset,
-                                )
-                        )
-                    ) =>
-                {
-                    // A registered QUIC stream losing its transport should
-                    // reconnect just like a registered WebSocket stream.
-                    Ok(StreamRead::Closed)
-                }
-                Err(error) => Err(format!("quic stream read error: {}", error)),
+                Err(error) => match classify_quic_read_error(&error) {
+                    Ok(read) => {
+                        tracing::debug!(
+                            transport = "quic",
+                            "webcodex-runner quic stream closed cleanly by peer"
+                        );
+                        Ok(read)
+                    }
+                    Err(category) => {
+                        tracing::debug!(
+                            transport = "quic",
+                            category = %category,
+                            "webcodex-runner quic stream read error"
+                        );
+                        Err(category)
+                    }
+                },
             },
             #[cfg(test)]
             Self::Test { reader } => Ok(reader.recv().await.unwrap_or(StreamRead::Closed)),
@@ -420,6 +491,10 @@ where
                     Ok(StreamWriterExit::ChannelClosed) => "writer_channel_closed",
                     Ok(StreamWriterExit::GracefulClose) => "writer_graceful_close_unexpected",
                     Ok(StreamWriterExit::TransportFailed) => "writer_transport_failed",
+                    Ok(StreamWriterExit::TransportError(error)) => {
+                        session_error = Some(error);
+                        "writer_transport_error"
+                    }
                     Err(error) if error.is_panic() => "writer_task_panicked",
                     Err(_) => "writer_task_cancelled",
                 };

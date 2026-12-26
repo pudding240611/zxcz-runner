@@ -368,14 +368,20 @@ async fn quic_session_with_roots(
             let envelope_kind = env.kind();
             let graceful = matches!(env, RunnerEnvelope::Goodbye { .. });
             let send_started = Instant::now();
-            if write_quic_frame(&mut send, &env).await.is_err() {
+            if let Err(error) = write_quic_frame(&mut send, &env).await {
                 observe_runner_stream_writer_send(
                     StreamTransport::Quic,
                     envelope_kind,
                     None,
                     RunnerStreamMetricOutcome::TransportError,
                 );
-                return StreamWriterExit::TransportFailed;
+                let exit = stream::classify_quic_write_error(&error);
+                tracing::debug!(
+                    transport = "quic",
+                    writer_exit = ?exit,
+                    "webcodex-runner quic writer send failed"
+                );
+                return exit;
             }
             observe_runner_stream_writer_send(
                 StreamTransport::Quic,

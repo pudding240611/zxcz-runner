@@ -187,8 +187,7 @@ mod stream_job_reconnect {
         assert_job_survives(Listener::WebSocket(listener), cfg, None).await;
     }
 
-    #[tokio::test]
-    async fn quic_replays_job_completion_across_reconnect() {
+    fn make_test_quic_server() -> (quinn::Endpoint, RunnerConfig, rustls::RootCertStore) {
         use rustls::pki_types::PrivatePkcs8KeyDer;
 
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
@@ -221,6 +220,76 @@ mod stream_job_reconnect {
             connect_timeout_secs: 3,
             keepalive_interval_secs: 1,
         });
+        (endpoint, cfg, roots)
+    }
+
+    #[tokio::test]
+    async fn quic_replays_job_completion_across_reconnect() {
+        let (endpoint, cfg, roots) = make_test_quic_server();
         assert_job_survives(Listener::Quic(endpoint), cfg, Some(roots)).await;
+    }
+
+    #[tokio::test]
+    async fn quic_post_ack_close_code_distinguishes_clean_reconnect_and_auto_fallback() {
+        use supervisor::{decide_stream_session, StreamSessionDecision, StreamSupervisorMode};
+        let assert_abnormal = |classified: Result<RunnerSessionExit, RunnerTransportError>| {
+            assert!(matches!(classified, Err(RunnerTransportError::Transient(_))), "{classified:?}");
+            let auto = decide_stream_session(StreamSupervisorMode::Auto, StreamTransport::Quic, false, classified.clone());
+            let strict = decide_stream_session(StreamSupervisorMode::Strict(StreamTransport::Quic), StreamTransport::Quic, false, classified);
+            assert!(matches!(auto, StreamSessionDecision::TryNext(_)), "{auto:?}");
+            assert!(matches!(strict, StreamSessionDecision::Reconnect(Some(_))), "{strict:?}");
+        };
+        for close_mode in [0u8, 1, 2] {
+            let (endpoint, cfg, roots) = make_test_quic_server();
+            let runtime = test_runtime(&cfg);
+            let server = Listener::Quic(endpoint);
+            let (session_result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+                let runner = quic::quic_session_with_test_roots(&cfg, INSTANCE, &runtime, roots);
+                let peer = async {
+                    let (mut peer, _) = server.accept().await;
+                    peer.send(registered_test_ack()).await;
+                    peer.send(RunnerEnvelope::Ping { ts: 1 }).await;
+                    let Peer::Quic(conn, mut send, mut recv) = peer else { unreachable!() };
+                    while !matches!(read_quic_frame(&mut recv).await.unwrap(), RunnerEnvelope::Pong { ts: 1 }) {}
+                    match close_mode {
+                        0 => conn.close(0u32.into(), b"session complete"),
+                        1 => conn.close(42u32.into(), b"certificate unauthorized invalid"),
+                        _ => {
+                            send.reset(7u32.into()).unwrap();
+                            let _ = conn.closed().await;
+                        }
+                    }
+                };
+                tokio::join!(runner, peer)
+            })
+            .await
+            .expect("quic close-classification session must finish promptly");
+            let classified = session_result.map_err(classify_session_error);
+            if close_mode == 0 {
+                assert_eq!(classified, Ok(RunnerSessionExit::TransportDisconnected));
+                assert_eq!(decide_stream_session(StreamSupervisorMode::Auto, StreamTransport::Quic, false, classified.clone()), StreamSessionDecision::Reconnect(None));
+                assert_eq!(decide_stream_session(StreamSupervisorMode::Strict(StreamTransport::Quic), StreamTransport::Quic, false, classified), StreamSessionDecision::Reconnect(None));
+            } else {
+                assert_abnormal(classified);
+            }
+        }
+        // Deterministic writer-first failure must also propagate classified QUIC error.
+        let cfg = test_runner_config("http://127.0.0.1:9".to_string());
+        let runtime = RunnerRuntimeState::new(&cfg, PathBuf::new());
+        let (_in_tx, in_rx) = mpsc::channel::<StreamRead>(4);
+        let (out_tx, _out_rx) = mpsc::channel::<RunnerEnvelope>(4);
+        let write_err = QuicFrameError::Io(std::io::Error::from(quinn::WriteError::ConnectionLost(
+            quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+                error_code: quinn::VarInt::from_u32(42),
+                reason: b"certificate unauthorized".as_slice().into(),
+            }),
+        )));
+        let writer = tokio::spawn(async move { stream::classify_quic_write_error(&write_err) });
+        let exit = stream::serve_registered_stream_with_liveness(
+            StreamTransport::Quic, &cfg, INSTANCE, &ShellJobInventory::default(), out_tx,
+            RegisteredStream::Test { reader: in_rx }, writer, InitialProjectInventory::Disabled,
+            &runtime, std::future::pending::<()>(), Duration::from_secs(5),
+        ).await;
+        assert_abnormal(exit.map_err(classify_session_error));
     }
 }

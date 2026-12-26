@@ -2487,10 +2487,12 @@ pub struct RunnerRequest {
     /// separate from shell/file fields and never carries arbitrary JSON-RPC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_gateway: Option<crate::mcp_gateway::McpGatewayRequest>,
-    /// Closed typed Runner-owned native Plugin operation. It is deliberately
-    /// distinct from MCP, shell fields, and arbitrary JSON-RPC transport.
+    /// Retired legacy native Plugin gateway payload retained only for rolling
+    /// wire deserialization tolerance so older envelopes decode cleanly and
+    /// fail closed at `RunnerOperation::decode_operation` without aborting the
+    /// stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_gateway: Option<crate::plugin::PluginGatewayRequest>,
+    pub plugin_gateway: Option<serde_json::Value>,
     /// Closed typed ACP CodingAgentRun operation. Raw ACP JSON-RPC stays local
     /// to the Runner and is never accepted through this transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2563,10 +2565,11 @@ pub struct RunnerResultPayload {
     /// `mcp_gateway` field was present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_gateway: Option<crate::mcp_gateway::McpGatewayResponse>,
-    /// Typed native Plugin gateway result. Present only for a request whose
-    /// `plugin_gateway` field was present.
+    /// Retired legacy native Plugin gateway result retained only for rolling
+    /// wire deserialization tolerance so unexpected gateway payloads decode
+    /// cleanly and fail closed at result ingestion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_gateway: Option<crate::plugin::PluginGatewayResponse>,
+    pub plugin_gateway: Option<serde_json::Value>,
     /// Typed CodingAgentRun result. Present only for a request whose
     /// `coding_agent` field was present.
     #[serde(default, skip_serializing_if = "Option::is_none")]

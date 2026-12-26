@@ -102,27 +102,19 @@ pub(super) fn format_delay(delay: Duration) -> String {
     }
 }
 
-pub(super) fn apply_jitter_percent(delay: Duration, offset_percent: i8) -> Duration {
-    let clamped = i64::from(offset_percent.clamp(-20, 20));
-    let base_ms = delay.as_millis().min(i64::MAX as u128) as i64;
-    let adjusted = base_ms.saturating_mul(100 + clamped) / 100;
-    Duration::from_millis(adjusted.max(1) as u64)
-}
-
-/// Apply bounded non-negative jitter (`0..=+20%`) for polling recovery sleeps.
-/// Spreads multi-container retries without ever sleeping less than the
-/// configured base backoff step.
+/// Apply bounded non-negative jitter (`0..=+20%`) for reconnect and polling
+/// recovery sleeps. Spreads multi-container retries without ever sleeping less
+/// than the configured base backoff step.
 pub(super) fn apply_positive_jitter_percent(delay: Duration, offset_percent: u8) -> Duration {
-    let clamped = u64::from(offset_percent.min(20));
-    let base_ms = delay.as_millis().min(u64::MAX as u128) as u64;
-    let adjusted = base_ms.saturating_mul(100 + clamped) / 100;
-    Duration::from_millis(adjusted.max(1))
+    let factor = u128::from(100_u16 + u16::from(offset_percent.min(20)));
+    let adjusted = delay.as_millis().saturating_mul(factor) / 100;
+    Duration::from_millis(adjusted.clamp(1, u64::MAX as u128) as u64)
 }
 
 fn jittered_reconnect_delay(delay: Duration) -> Duration {
     let sample = uuid::Uuid::new_v4().as_bytes()[0];
-    let offset_percent = (sample % 41) as i8 - 20;
-    apply_jitter_percent(delay, offset_percent)
+    let offset_percent = sample % 21;
+    apply_positive_jitter_percent(delay, offset_percent)
 }
 
 pub(super) fn jittered_polling_recovery_delay(delay: Duration) -> Duration {
@@ -210,11 +202,8 @@ pub(super) fn should_reset_backoff_after_session(elapsed: Duration) -> bool {
     elapsed >= RECONNECT_STABLE_RESET_AFTER
 }
 
-pub(super) fn reset_backoff_after_stable_session(
-    backoff: &mut RetryBackoff,
-    started_at: Instant,
-) -> bool {
-    if should_reset_backoff_after_session(started_at.elapsed()) {
+pub(super) fn reset_backoff_after_elapsed(backoff: &mut RetryBackoff, elapsed: Duration) -> bool {
+    if should_reset_backoff_after_session(elapsed) {
         backoff.reset();
         true
     } else {
@@ -222,23 +211,37 @@ pub(super) fn reset_backoff_after_stable_session(
     }
 }
 
+pub(super) fn reset_backoff_after_stable_session(
+    backoff: &mut RetryBackoff,
+    started_at: Instant,
+) -> bool {
+    reset_backoff_after_elapsed(backoff, started_at.elapsed())
+}
+
 #[cfg(test)]
 mod jitter_tests {
     use super::*;
 
     #[test]
-    fn reconnect_jitter_stays_within_bounded_twenty_percent_window() {
+    fn reconnect_jitter_stays_within_bounded_non_negative_twenty_percent_window() {
         let base = Duration::from_secs(10);
-        assert_eq!(apply_jitter_percent(base, -20), Duration::from_secs(8));
-        assert_eq!(apply_jitter_percent(base, 0), Duration::from_secs(10));
-        assert_eq!(apply_jitter_percent(base, 20), Duration::from_secs(12));
-        // Out-of-range inputs clamp cleanly to [-20, 20].
-        assert_eq!(apply_jitter_percent(base, -99), Duration::from_secs(8));
-        assert_eq!(apply_jitter_percent(base, 99), Duration::from_secs(12));
+        assert_eq!(apply_positive_jitter_percent(base, 0), base);
         assert_eq!(
-            apply_jitter_percent(Duration::from_millis(1), -20),
-            Duration::from_millis(1)
+            apply_positive_jitter_percent(base, 20),
+            Duration::from_secs(12)
         );
+        // Out-of-range inputs clamp cleanly to [0, 20].
+        assert_eq!(
+            apply_positive_jitter_percent(base, 99),
+            Duration::from_secs(12)
+        );
+        for _ in 0..64 {
+            let sampled = jittered_reconnect_delay(Duration::from_secs(1));
+            assert!(
+                sampled >= Duration::from_secs(1) && sampled <= Duration::from_millis(1200),
+                "reconnect jitter out of [1s, 1.2s]: {sampled:?}"
+            );
+        }
     }
 
     #[test]
@@ -299,6 +302,120 @@ mod jitter_tests {
         assert_eq!(
             throttle.record("websocket:tls handshake eof"),
             LogEmission::Emit { suppressed: 0 }
+        );
+    }
+
+    #[test]
+    fn flapping_disconnects_escalate_to_ceiling_while_stable_session_resets_precisely() {
+        let mut backoff = RetryBackoff::new(&RECONNECT_BACKOFF_STEPS);
+        let flapping = RECONNECT_STABLE_RESET_AFTER.saturating_sub(Duration::from_millis(1));
+        let expected_ladder = [
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        ];
+        for expected in expected_ladder {
+            assert!(
+                !reset_backoff_after_elapsed(&mut backoff, flapping),
+                "sub-threshold flapping session must never reset backoff"
+            );
+            assert_eq!(backoff.next_delay(), expected);
+        }
+
+        // Saturating attempts at usize::MAX must keep the ceiling without wraparound.
+        backoff.attempts = usize::MAX;
+        assert_eq!(backoff.next_delay(), Duration::from_secs(30));
+        assert_eq!(backoff.attempts, usize::MAX);
+
+        // Reaching exact stable threshold resets precisely back to step 0.
+        assert!(reset_backoff_after_elapsed(
+            &mut backoff,
+            RECONNECT_STABLE_RESET_AFTER
+        ));
+        assert_eq!(backoff.attempts, 0);
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn jitter_boundaries_never_overflow_or_drop_below_positive_base() {
+        let ceiling = *RECONNECT_BACKOFF_STEPS.last().unwrap();
+        assert_eq!(
+            apply_positive_jitter_percent(ceiling, 0),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            apply_positive_jitter_percent(ceiling, 20),
+            Duration::from_secs(36)
+        );
+
+        let poll_ceiling = *POLLING_RECOVERY_BACKOFF_STEPS.last().unwrap();
+        assert_eq!(
+            apply_positive_jitter_percent(poll_ceiling, 0),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            apply_positive_jitter_percent(poll_ceiling, 20),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            apply_positive_jitter_percent(Duration::ZERO, 0),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            apply_positive_jitter_percent(Duration::from_millis(1), 0),
+            Duration::from_millis(1)
+        );
+        // Extreme u64-ms durations must saturate upward instead of shrinking below base.
+        let near_max = Duration::from_millis(u64::MAX);
+        assert_eq!(apply_positive_jitter_percent(near_max, 20), near_max);
+        assert_eq!(
+            apply_positive_jitter_percent(Duration::MAX, u8::MAX),
+            Duration::from_millis(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn repeated_error_log_throttle_retriggers_cleanly_after_recovery_and_saturates() {
+        let mut throttle = RepeatedErrorLogThrottle::default();
+        for _ in 0..10 {
+            let _ = throttle.record("poll:503 service unavailable");
+        }
+        // Recovery clears key, repeat_count, and suppressed counter.
+        throttle.reset();
+        let mut retriggered = Vec::new();
+        for attempt in 1..=8 {
+            if let LogEmission::Emit { suppressed } =
+                throttle.record("poll:503 service unavailable")
+            {
+                retriggered.push((attempt, suppressed));
+            }
+        }
+        assert_eq!(retriggered, vec![(1, 0), (2, 0), (4, 1), (8, 3)]);
+
+        // Saturating repeat_count near u64::MAX must never overflow.
+        throttle.repeat_count = u64::MAX - 1;
+        throttle.suppressed_since_last_emit = u64::MAX - 1;
+        let _ = throttle.record("poll:503 service unavailable");
+        let _ = throttle.record("poll:503 service unavailable");
+        assert_eq!(throttle.repeat_count, u64::MAX);
+    }
+
+    #[test]
+    fn lease_conflict_delay_clamps_partial_tail_and_stops_at_max_wait() {
+        let mut backoff = RetryBackoff::new(&POLLING_RECOVERY_BACKOFF_STEPS);
+        assert_eq!(
+            next_lease_conflict_delay(
+                &mut backoff,
+                POLLING_LEASE_CONFLICT_MAX_WAIT - Duration::from_millis(200)
+            ),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(
+            next_lease_conflict_delay(&mut backoff, POLLING_LEASE_CONFLICT_MAX_WAIT),
+            None
         );
     }
 }

@@ -590,3 +590,92 @@ pub(super) fn run_polling_session(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::webcodex_runner::transport::poll_dispatch::{PollError, PollErrorKind};
+
+    fn test_cfg() -> RunnerConfig {
+        toml::from_str(
+            r#"
+server_url = "http://127.0.0.1:1"
+client_id = "runner-poll-test"
+token = "secret-token-value"
+transport = "polling"
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn sleep_or_shutdown_exits_promptly_on_preexisting_and_mid_wait_shutdown() {
+        let shutdown = AtomicBool::new(true);
+        let started = Instant::now();
+        assert!(sleep_or_shutdown(Duration::from_secs(30), &shutdown));
+        assert!(started.elapsed() < Duration::from_millis(100));
+
+        let shared = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            trigger.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        assert!(sleep_or_shutdown(Duration::from_secs(30), shared.as_ref()));
+        handle.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "mid-sleep shutdown hung for {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn handle_poll_failure_exits_immediately_on_shutdown_and_tracks_recovery_state() {
+        let cfg = test_cfg();
+        let shutdown = AtomicBool::new(true);
+        let mut registered = true;
+        let mut recovering = false;
+        let mut refreshed = false;
+        let mut backoff = RetryBackoff::new(&POLLING_RECOVERY_BACKOFF_STEPS);
+        let mut throttle = super::super::backoff::RepeatedErrorLogThrottle::default();
+
+        let started = Instant::now();
+        let directive = handle_poll_failure(
+            PollError::new(PollErrorKind::Transient, "503 unavailable"),
+            &cfg,
+            &shutdown,
+            &mut registered,
+            &mut recovering,
+            &mut refreshed,
+            &mut backoff,
+            &mut throttle,
+        )
+        .unwrap();
+        assert_eq!(directive, PollFailureDirective::Shutdown);
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(recovering);
+        assert!(!registered);
+        assert_eq!(backoff.attempts, 1);
+
+        // SessionLost resets refreshed flag and triggers ReRegister shutdown exit.
+        refreshed = true;
+        registered = true;
+        let directive = handle_poll_failure(
+            PollError::new(PollErrorKind::SessionLost, "unknown runner instance"),
+            &cfg,
+            &shutdown,
+            &mut registered,
+            &mut recovering,
+            &mut refreshed,
+            &mut backoff,
+            &mut throttle,
+        )
+        .unwrap();
+        assert_eq!(directive, PollFailureDirective::Shutdown);
+        assert!(!registered);
+        assert!(!refreshed);
+        assert_eq!(backoff.attempts, 2);
+    }
+}

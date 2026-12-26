@@ -300,3 +300,72 @@ pub(super) fn run_auto_runner_with_retry_interval(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_runtime() -> (tempfile::TempDir, RunnerRuntimeState) {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg: RunnerConfig = toml::from_str(
+            r#"
+server_url = "http://127.0.0.1:1"
+client_id = "runner-test"
+token = ""
+transport = "websocket"
+"#,
+        )
+        .unwrap();
+        let runtime = RunnerRuntimeState::new(&cfg, dir.path().join("runner.toml"));
+        (dir, runtime)
+    }
+
+    #[tokio::test]
+    async fn async_backoff_wait_exits_immediately_on_shutdown_signal() {
+        let (_dir, runtime) = test_runtime();
+        runtime.request_shutdown_signal();
+        let started = Instant::now();
+        assert!(async_sleep_or_shutdown(Duration::from_secs(30), &runtime).await);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "pre-signaled shutdown hung for {:?}",
+            started.elapsed()
+        );
+
+        let (_dir2, runtime2) = test_runtime();
+        let trigger = runtime2.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            trigger.request_shutdown_signal();
+        });
+        let started = Instant::now();
+        assert!(async_sleep_or_shutdown(Duration::from_secs(30), &runtime2).await);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "mid-backoff shutdown hung for {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn supervisor_decisions_route_strict_transient_errors_to_reconnect_and_shutdown_to_complete() {
+        assert_eq!(
+            decide_stream_session(
+                StreamSupervisorMode::Strict(StreamTransport::WebSocket),
+                StreamTransport::WebSocket,
+                false,
+                Ok(RunnerSessionExit::Shutdown),
+            ),
+            StreamSessionDecision::Complete { shutdown: true }
+        );
+        assert!(matches!(
+            decide_stream_session(
+                StreamSupervisorMode::Strict(StreamTransport::Quic),
+                StreamTransport::Quic,
+                false,
+                Err(RunnerTransportError::Transient("peer reset".to_string())),
+            ),
+            StreamSessionDecision::Reconnect(Some(RunnerTransportError::Transient(_)))
+        ));
+    }
+}

@@ -449,15 +449,22 @@ impl std::io::Write for BoundedJsonVecWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         match self.buf.len().checked_add(data.len()) {
             Some(next) if next <= self.limit => {
+                if next > self.buf.capacity() {
+                    let target = self
+                        .buf
+                        .capacity()
+                        .saturating_mul(2)
+                        .max(next)
+                        .min(self.limit);
+                    self.buf
+                        .reserve_exact(target.saturating_sub(self.buf.len()));
+                }
                 self.buf.extend_from_slice(data);
                 Ok(data.len())
             }
             _ => {
                 self.exceeded = true;
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "range output too large",
-                ))
+                Err(std::io::Error::from(std::io::ErrorKind::WriteZero))
             }
         }
     }

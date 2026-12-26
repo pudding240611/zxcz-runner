@@ -9,7 +9,6 @@
 use crate::file_read_range::{FileReadRange, MAX_SERIALIZED_OUTPUT_BYTES};
 use serde_json::{json, Value};
 use std::fmt::Write as _;
-use std::io;
 
 /// Space reserved inside the final 256 KiB model-result budget for the outer
 /// `ToolResult` envelope and bounded model-facing Session metadata added after
@@ -84,46 +83,88 @@ pub fn max_serialized_output_bytes() -> usize {
     MAX_SERIALIZED_OUTPUT_BYTES
 }
 
-struct BoundedCountingWriter {
-    len: usize,
-    limit: usize,
-    exceeded: bool,
-}
+struct FmtByteCounter(usize);
 
-impl io::Write for BoundedCountingWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self.len.checked_add(buf.len()) {
-            Some(next) if next <= self.limit => {
-                self.len = next;
-                Ok(buf.len())
-            }
-            _ => {
-                self.exceeded = true;
-                Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "serialized output exceeded budget",
-                ))
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
+impl std::fmt::Write for FmtByteCounter {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(s.len());
         Ok(())
     }
 }
 
-/// Serialize the inner `output` object and report whether it leaves the fixed
+#[inline]
+fn consume_budget(remaining: &mut usize, bytes: usize) -> bool {
+    if bytes > *remaining {
+        return false;
+    }
+    *remaining -= bytes;
+    true
+}
+
+fn json_str_fits(s: &str, remaining: &mut usize) -> bool {
+    if !consume_budget(remaining, 2) {
+        return false;
+    }
+    for byte in s.bytes() {
+        let width = match byte {
+            b'"' | b'\\' | b'\x08' | b'\t' | b'\n' | b'\x0c' | b'\r' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        };
+        if !consume_budget(remaining, width) {
+            return false;
+        }
+    }
+    true
+}
+
+fn json_value_fits(value: &Value, remaining: &mut usize) -> bool {
+    match value {
+        Value::Null => consume_budget(remaining, 4),
+        Value::Bool(true) => consume_budget(remaining, 4),
+        Value::Bool(false) => consume_budget(remaining, 5),
+        Value::Number(number) => {
+            let mut counter = FmtByteCounter(0);
+            write!(&mut counter, "{number}").is_ok() && consume_budget(remaining, counter.0)
+        }
+        Value::String(s) => json_str_fits(s, remaining),
+        Value::Array(items) => {
+            if !consume_budget(remaining, 2) {
+                return false;
+            }
+            for (idx, item) in items.iter().enumerate() {
+                if (idx > 0 && !consume_budget(remaining, 1)) || !json_value_fits(item, remaining) {
+                    return false;
+                }
+            }
+            true
+        }
+        Value::Object(map) => {
+            if !consume_budget(remaining, 2) {
+                return false;
+            }
+            for (idx, (key, val)) in map.iter().enumerate() {
+                if (idx > 0 && !consume_budget(remaining, 1))
+                    || !json_str_fits(key, remaining)
+                    || !consume_budget(remaining, 1)
+                    || !json_value_fits(val, remaining)
+                {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+
+/// Report whether the serialized inner `output` object leaves the fixed
 /// reserve required by the outer result envelope and bounded Session telemetry.
 /// This is enforced after JSON escaping and optional line numbering, not just
-/// against raw content length. Uses a zero-allocation counting writer that
-/// stops immediately once the budget is exceeded.
+/// against raw content length, with zero heap allocation on both fit and
+/// overflow paths and immediate early stop once the budget is exceeded.
 pub fn serialized_fits(output: &Value) -> bool {
-    let mut writer = BoundedCountingWriter {
-        len: 0,
-        limit: MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES,
-        exceeded: false,
-    };
-    serde_json::to_writer(&mut writer, output).is_ok() && !writer.exceeded
+    let mut remaining = MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES;
+    json_value_fits(output, &mut remaining)
 }
 
 #[cfg(test)]
@@ -251,6 +292,19 @@ mod tests {
             MAX_SERIALIZED_OUTPUT_PAYLOAD_BYTES + 1
         );
         assert!(!serialized_fits(&escaped_over));
+
+        // Exact byte parity across all Value variants (null, bool, numbers, array, unicode, controls).
+        let mixed = json!({
+            "null": null,
+            "bools": [true, false],
+            "nums": [0, -42, 123456, 3.5],
+            "text": "你好🦀\"\n\t\\\u{0000}\u{001f}",
+        });
+        let exact_len = serde_json::to_vec(&mixed).unwrap().len();
+        let mut rem = exact_len;
+        assert!(json_value_fits(&mixed, &mut rem) && rem == 0);
+        let mut short = exact_len - 1;
+        assert!(!json_value_fits(&mixed, &mut short));
     }
 
     #[test]

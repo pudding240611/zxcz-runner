@@ -44,7 +44,7 @@ pub(crate) use inspection::{
 };
 #[cfg(test)]
 pub(crate) use inspection::{
-    page_file_list_entries, parse_file_list_entries, LIST_TRACKED_SOURCE_MAX_BYTES,
+    list_project_files_page_result, parse_file_list_entries, LIST_TRACKED_SOURCE_MAX_BYTES,
 };
 #[cfg(test)]
 pub(crate) use mutations::validate_edit_file_path;

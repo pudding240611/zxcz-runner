@@ -69,62 +69,62 @@ async fn list_project_files_fails_closed_when_runner_retained_source_is_incomple
 }
 
 #[test]
-fn parse_and_page_file_list_entries_is_sorted_gap_free_and_unicode_safe() {
-    let long_name = format!("long-{}-终.rs", "x".repeat(180));
-    let stdout = format!(
-        "zeta.txt\nsrc/\nREADME [draft].md\n{}\n.alpha\n目录/\n",
-        long_name
-    );
-    let all = parse_file_list_entries(&stdout, ".");
-    assert_eq!(all.len(), 6);
+fn parse_file_list_entries_is_sorted_and_unicode_safe() {
+    let stdout = "zeta.txt\nsrc/\nREADME [draft].md\r\n.alpha\n目录/\n";
     assert_eq!(
-        all.iter()
-            .map(|entry| entry["path"].as_str().unwrap())
-            .collect::<Vec<_>>(),
+        parse_file_list_entries(stdout),
         vec![
-            ".alpha",
-            "README [draft].md",
-            long_name.as_str(),
-            "src",
-            "zeta.txt",
-            "目录",
-        ]
+            (".alpha", false),
+            ("README [draft].md", false),
+            ("src", true),
+            ("zeta.txt", false),
+            ("目录", true),
+        ],
     );
-    assert_eq!(all[3]["kind"], "dir");
-    assert_eq!(all[5]["kind"], "dir");
-
-    let (first, next) = page_file_list_entries(&all, 0, 2);
-    assert_eq!(next, Some(2));
-    let (middle, next) = page_file_list_entries(&all, next.unwrap(), 2);
-    assert_eq!(next, Some(4));
-    let (final_page, next) = page_file_list_entries(&all, next.unwrap(), 2);
-    assert_eq!(next, None);
-    let reconstructed = first
-        .into_iter()
-        .chain(middle)
-        .chain(final_page)
-        .map(|entry| entry["path"].as_str().unwrap().to_string())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        reconstructed,
-        all.iter()
-            .map(|entry| entry["path"].as_str().unwrap().to_string())
-            .collect::<Vec<_>>()
-    );
-    let (past_end, next) = page_file_list_entries(&all, 99, 2);
-    assert!(past_end.is_empty());
-    assert_eq!(next, None);
 }
 
 #[test]
-fn parse_file_list_entries_prepends_subpath_for_relative_paths() {
-    let stdout = "main.rs\nlib.rs\n";
-    let entries = parse_file_list_entries(stdout, "src");
-    let paths: Vec<&str> = entries
-        .iter()
-        .map(|e| e["path"].as_str().unwrap())
-        .collect();
-    assert_eq!(paths, vec!["src/lib.rs", "src/main.rs"]);
+fn list_project_files_model_budget_preserves_cursor_across_deep_paths() {
+    use webcodex_core::directory_page::DirectoryPageRequest;
+
+    const BUDGET: usize = 64 * 1024;
+    let segment = ["目录".repeat(40), "界".repeat(75), "子".repeat(75)].join("/");
+    let parent = format!("{segment}/{segment}");
+    let names: Vec<_> = (0..500).map(|i| format!("file-{i:03}-\"{}.rs", "x".repeat(75))).collect();
+    let mut offset = 0;
+    let mut largest = 0;
+    let mut pages = 0;
+    loop {
+        let request = DirectoryPageRequest { offset, limit: 500 };
+        let result = list_project_files_page_result(
+            "agent:list-budget:demo", &parent, &request, names.len(),
+            names.iter().skip(offset).map(|name| (name.as_str(), false)),
+        );
+        assert!(result.success, "{:?}", result.error);
+        let encoded = serde_json::to_vec(&result).unwrap().len();
+        largest = largest.max(encoded);
+        assert!(encoded < BUDGET);
+        pages += 1;
+        let entries = result.output["entries"].as_array().unwrap();
+        assert!(!entries.is_empty());
+        for (entry, name) in entries.iter().zip(&names[offset..]) {
+            assert_eq!(entry["path"], format!("{parent}/{name}"));
+        }
+        offset += entries.len();
+        assert_eq!(result.output["total_entries"], names.len());
+        if offset == names.len() {
+            assert_eq!(result.output["next_offset"], Value::Null);
+            assert_eq!(result.output["truncated"], false);
+            break;
+        }
+        assert_eq!(result.output["next_offset"], offset);
+        assert_eq!(result.output["next_call"]["arguments"]["offset"], offset);
+        assert_eq!(result.output["next_call"]["arguments"]["path"], parent);
+        assert_eq!(result.output["truncated"], true);
+    }
+    assert!(pages > 1);
+    let unbounded_path_bytes: usize = names.iter().map(|name| name.len() + parent.len() + 1).sum();
+    eprintln!("DIRECTORY_MODEL_PAGE entries={} pages={pages} largest_result_bytes={largest} uncapped_path_bytes={unbounded_path_bytes}", names.len());
 }
 
 #[test]

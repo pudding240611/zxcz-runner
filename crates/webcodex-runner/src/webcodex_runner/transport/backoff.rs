@@ -109,19 +109,95 @@ pub(super) fn apply_jitter_percent(delay: Duration, offset_percent: i8) -> Durat
     Duration::from_millis(adjusted.max(1) as u64)
 }
 
+/// Apply bounded non-negative jitter (`0..=+20%`) for polling recovery sleeps.
+/// Spreads multi-container retries without ever sleeping less than the
+/// configured base backoff step.
+pub(super) fn apply_positive_jitter_percent(delay: Duration, offset_percent: u8) -> Duration {
+    let clamped = u64::from(offset_percent.min(20));
+    let base_ms = delay.as_millis().min(u64::MAX as u128) as u64;
+    let adjusted = base_ms.saturating_mul(100 + clamped) / 100;
+    Duration::from_millis(adjusted.max(1))
+}
+
 fn jittered_reconnect_delay(delay: Duration) -> Duration {
     let sample = uuid::Uuid::new_v4().as_bytes()[0];
     let offset_percent = (sample % 41) as i8 - 20;
     apply_jitter_percent(delay, offset_percent)
 }
 
-pub(super) fn schedule_reconnect(transport: &str, backoff: &mut RetryBackoff) -> Duration {
+pub(super) fn jittered_polling_recovery_delay(delay: Duration) -> Duration {
+    let sample = uuid::Uuid::new_v4().as_bytes()[0];
+    let offset_percent = sample % 21;
+    apply_positive_jitter_percent(delay, offset_percent)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LogEmission {
+    Emit { suppressed: u64 },
+    Suppress,
+}
+
+/// Fixed-memory per-supervisor throttle that prevents repeated identical
+/// reconnect/polling errors from flooding container logs during prolonged
+/// outages while preserving immediate reporting on first failure, error
+/// transitions, and recovery resets.
+#[derive(Debug, Default, Clone)]
+pub(super) struct RepeatedErrorLogThrottle {
+    last_key: Option<String>,
+    repeat_count: u64,
+    suppressed_since_last_emit: u64,
+}
+
+impl RepeatedErrorLogThrottle {
+    pub(super) fn record(&mut self, key: &str) -> LogEmission {
+        if self.last_key.as_deref() != Some(key) {
+            self.last_key = Some(key.to_string());
+            self.repeat_count = 1;
+            self.suppressed_since_last_emit = 0;
+            return LogEmission::Emit { suppressed: 0 };
+        }
+        self.repeat_count = self.repeat_count.saturating_add(1);
+        let should_emit = self.repeat_count <= 2
+            || (self.repeat_count <= 16 && self.repeat_count.is_power_of_two())
+            || self.repeat_count.is_multiple_of(16);
+        if should_emit {
+            let suppressed = self.suppressed_since_last_emit;
+            self.suppressed_since_last_emit = 0;
+            LogEmission::Emit { suppressed }
+        } else {
+            self.suppressed_since_last_emit = self.suppressed_since_last_emit.saturating_add(1);
+            LogEmission::Suppress
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.last_key = None;
+        self.repeat_count = 0;
+        self.suppressed_since_last_emit = 0;
+    }
+}
+
+pub(super) fn format_suppressed_suffix(suppressed: u64) -> String {
+    if suppressed == 0 {
+        String::new()
+    } else {
+        format!(" (suppressed={suppressed})")
+    }
+}
+
+pub(super) fn schedule_reconnect(
+    transport: &str,
+    backoff: &mut RetryBackoff,
+    emit_stderr: bool,
+) -> Duration {
     let delay = jittered_reconnect_delay(backoff.next_delay());
-    eprintln!(
-        "webcodex-runner reconnect attempt scheduled transport={} delay={}",
-        transport,
-        format_delay(delay)
-    );
+    if emit_stderr {
+        eprintln!(
+            "webcodex-runner reconnect attempt scheduled transport={} delay={}",
+            transport,
+            format_delay(delay)
+        );
+    }
     tracing::debug!(
         transport,
         delay_ms = delay.as_millis() as u64,
@@ -130,9 +206,19 @@ pub(super) fn schedule_reconnect(transport: &str, backoff: &mut RetryBackoff) ->
     delay
 }
 
-pub(super) fn reset_backoff_after_stable_session(backoff: &mut RetryBackoff, started_at: Instant) {
-    if started_at.elapsed() >= RECONNECT_STABLE_RESET_AFTER {
+pub(super) fn should_reset_backoff_after_session(elapsed: Duration) -> bool {
+    elapsed >= RECONNECT_STABLE_RESET_AFTER
+}
+
+pub(super) fn reset_backoff_after_stable_session(
+    backoff: &mut RetryBackoff,
+    started_at: Instant,
+) -> bool {
+    if should_reset_backoff_after_session(started_at.elapsed()) {
         backoff.reset();
+        true
+    } else {
+        false
     }
 }
 
@@ -152,6 +238,67 @@ mod jitter_tests {
         assert_eq!(
             apply_jitter_percent(Duration::from_millis(1), -20),
             Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn polling_recovery_jitter_never_sleeps_below_base_and_caps_at_plus_twenty_percent() {
+        let base = Duration::from_millis(500);
+        assert_eq!(apply_positive_jitter_percent(base, 0), base);
+        assert_eq!(
+            apply_positive_jitter_percent(base, 20),
+            Duration::from_millis(600)
+        );
+        assert_eq!(
+            apply_positive_jitter_percent(base, 99),
+            Duration::from_millis(600)
+        );
+        for _ in 0..32 {
+            let sampled = jittered_polling_recovery_delay(base);
+            assert!(sampled >= base && sampled <= Duration::from_millis(600));
+        }
+    }
+
+    #[test]
+    fn stable_session_threshold_distinguishes_flapping_from_healthy_sessions() {
+        assert!(!should_reset_backoff_after_session(
+            RECONNECT_STABLE_RESET_AFTER.saturating_sub(Duration::from_millis(1))
+        ));
+        assert!(should_reset_backoff_after_session(
+            RECONNECT_STABLE_RESET_AFTER
+        ));
+        assert!(should_reset_backoff_after_session(
+            RECONNECT_STABLE_RESET_AFTER + Duration::from_secs(300)
+        ));
+    }
+
+    #[test]
+    fn repeated_error_log_throttle_reduces_noise_and_resets_on_change_or_recovery() {
+        let mut throttle = RepeatedErrorLogThrottle::default();
+        let mut emitted = Vec::new();
+        for attempt in 1..=33 {
+            if let LogEmission::Emit { suppressed } = throttle.record("websocket:connection reset")
+            {
+                emitted.push((attempt, suppressed));
+            }
+        }
+        assert_eq!(
+            emitted,
+            vec![(1, 0), (2, 0), (4, 1), (8, 3), (16, 7), (32, 15)]
+        );
+        assert_eq!(format_suppressed_suffix(0), "");
+        assert_eq!(format_suppressed_suffix(7), " (suppressed=7)");
+
+        // Error transition emits immediately with zero suppression carry-over.
+        assert_eq!(
+            throttle.record("websocket:tls handshake eof"),
+            LogEmission::Emit { suppressed: 0 }
+        );
+        // Recovery reset clears state so the next occurrence of any error emits immediately.
+        throttle.reset();
+        assert_eq!(
+            throttle.record("websocket:tls handshake eof"),
+            LogEmission::Emit { suppressed: 0 }
         );
     }
 }

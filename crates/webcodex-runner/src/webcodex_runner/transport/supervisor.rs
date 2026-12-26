@@ -114,13 +114,26 @@ pub(super) async fn supervise_stream_transports(
     mode: StreamSupervisorMode,
 ) -> Result<StreamSupervisorExit, String> {
     let mut backoff = RetryBackoff::new(&RECONNECT_BACKOFF_STEPS);
+    let mut log_throttle = super::backoff::RepeatedErrorLogThrottle::default();
+    let mut logged_quic_not_configured = false;
+    let mut last_auto_trying: Option<StreamTransport> = None;
     'supervisor: loop {
         if mode == StreamSupervisorMode::Auto && cfg.quic.is_none() {
-            eprintln!("{}", auto_quic_not_configured_log_line());
+            if !logged_quic_not_configured {
+                eprintln!("{}", auto_quic_not_configured_log_line());
+                logged_quic_not_configured = true;
+            } else {
+                tracing::debug!("{}", auto_quic_not_configured_log_line());
+            }
         }
         for transport in stream_transport_plan(cfg, mode) {
             if mode == StreamSupervisorMode::Auto {
-                eprintln!("{}", auto_trying_log_line(transport.name()));
+                if last_auto_trying != Some(transport) {
+                    eprintln!("{}", auto_trying_log_line(transport.name()));
+                    last_auto_trying = Some(transport);
+                } else {
+                    tracing::debug!("{}", auto_trying_log_line(transport.name()));
+                }
             }
             let session_started = Instant::now();
             let result = run_stream_session(
@@ -140,25 +153,50 @@ pub(super) async fn supervise_stream_transports(
                     return Ok(StreamSupervisorExit::Completed);
                 }
                 StreamSessionDecision::Reconnect(error) => {
-                    if let Some(error) = error {
-                        eprintln!(
-                            "webcodex-runner {} error: {}; reconnecting",
-                            transport.name(),
-                            error
-                        );
+                    if reset_backoff_after_stable_session(&mut backoff, session_started) {
+                        log_throttle.reset();
+                    }
+                    let emit_stderr = if let Some(error) = error {
+                        let log_error = concise_log_error(&error.to_string(), &cfg.token);
+                        let key = format!("reconnect:{}:{log_error}", transport.name());
                         tracing::debug!(
                             transport = transport.name(),
-                            error = %error,
+                            error = %log_error,
                             "webcodex-runner stream transport transient error"
                         );
+                        match log_throttle.record(&key) {
+                            super::backoff::LogEmission::Emit { suppressed } => {
+                                eprintln!(
+                                    "webcodex-runner {} error: {}; reconnecting{}",
+                                    transport.name(),
+                                    log_error,
+                                    super::backoff::format_suppressed_suffix(suppressed)
+                                );
+                                true
+                            }
+                            super::backoff::LogEmission::Suppress => false,
+                        }
                     } else {
-                        reset_backoff_after_stable_session(&mut backoff, session_started);
-                        eprintln!(
-                            "webcodex-runner {} connection closed; reconnecting",
-                            transport.name()
-                        );
-                    }
-                    let delay = schedule_reconnect(transport.name(), &mut backoff);
+                        let key = format!("closed:{}", transport.name());
+                        match log_throttle.record(&key) {
+                            super::backoff::LogEmission::Emit { suppressed } => {
+                                eprintln!(
+                                    "webcodex-runner {} connection closed; reconnecting{}",
+                                    transport.name(),
+                                    super::backoff::format_suppressed_suffix(suppressed)
+                                );
+                                true
+                            }
+                            super::backoff::LogEmission::Suppress => {
+                                tracing::debug!(
+                                    transport = transport.name(),
+                                    "webcodex-runner stream connection closed; reconnecting"
+                                );
+                                false
+                            }
+                        }
+                    };
+                    let delay = schedule_reconnect(transport.name(), &mut backoff, emit_stderr);
                     if async_sleep_or_shutdown(delay, runtime).await {
                         runtime.shutdown();
                         return Ok(StreamSupervisorExit::Completed);

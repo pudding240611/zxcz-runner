@@ -1042,6 +1042,7 @@ async fn attach_zxcz_v1_capabilities(
                 "review_changes",
                 "read_git_log",
                 "read_git_blob",
+                "read_git_refs",
             ]
         } else {
             &["get_git_status"]

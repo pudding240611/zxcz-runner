@@ -272,6 +272,34 @@ pub enum ToolCall {
         max_result_bytes: Option<usize>,
     },
 
+    /// Return bounded structured local or remote Git refs for a project or sub-repository.
+    ReadGitRefs {
+        /// Runner-registered project id.
+        #[schemars(length(min = 1, max = 512))]
+        project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
+        /// Closed ref namespace selector: "local" (`refs/heads`) or "remote" (`refs/remotes`).
+        ref_kind: GitRefKind,
+        /// Optional bounded ref prefix filter (e.g. `origin/` or `release/`).
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        prefix: Option<String>,
+        /// Optional bounded case-insensitive substring filter applied server-side.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        query: Option<String>,
+        /// Maximum refs to return (default 100, clamped to 1..=500).
+        #[schemars(range(min = 1))]
+        #[serde(default)]
+        limit: Option<usize>,
+        /// Optional explicit session correlation id.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+
     /// Primary bounded Git review workflow over one closed workspace or committed scope.
     ReviewChanges {
         /// Runner-registered project id.

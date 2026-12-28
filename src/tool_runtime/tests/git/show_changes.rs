@@ -2378,3 +2378,200 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     assert!(!res.success && res.output["error_kind"] == "invalid_sub_repo");
     assert!(!res.output.to_string().contains("OUTSIDE_LEAK"));
 }
+
+#[test]
+fn read_git_refs_validates_filters_and_enforces_exact_truncation_and_byte_budget() {
+    use crate::tool_runtime::git::{
+        git_refs_command, git_refs_scan_limit, normalize_git_refs_limit, parse_git_refs_output,
+        validate_git_ref_prefix, validate_git_ref_query, GIT_REFS_PAYLOAD_BUDGET_BYTES,
+    };
+    use webcodex_tool_contracts::GitRefKind;
+
+    assert_eq!(normalize_git_refs_limit(None), 100);
+    assert_eq!(normalize_git_refs_limit(Some(0)), 1);
+    assert_eq!(normalize_git_refs_limit(Some(999)), 500);
+    assert_eq!(validate_git_ref_prefix("origin/").unwrap(), "origin/");
+    assert_eq!(validate_git_ref_prefix("release/v1").unwrap(), "release/v1");
+    assert_eq!(validate_git_ref_query("Main").unwrap(), "main");
+    for bad in [
+        "", "-v", "--all", "/refs/heads", "origin\\main", "../secret", "origin//main",
+        "origin\0main", "origin\nmain", "origin/*", "origin/?", "origin/a.lock", ".hidden",
+        "foo bar", "a@{1}",
+    ] {
+        assert!(validate_git_ref_prefix(bad).is_err(), "{bad:?}");
+    }
+    for bad_q in ["", "a\0b", "a\nb"] {
+        assert!(validate_git_ref_query(bad_q).is_err(), "{bad_q:?}");
+    }
+
+    let cmd = git_refs_command(GitRefKind::Remote, Some("origin/"), 101, false);
+    for needle in [
+        "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_TERMINAL_PROMPT=0",
+        "core.fsmonitor=false",
+        "core.hooksPath=/dev/null",
+        "GIT_CEILING_DIRECTORIES=",
+        "__WEBCODEX_GIT_REFS_START__",
+        "-- 'refs/remotes/origin'",
+    ] {
+        assert!(cmd.contains(needle), "missing {needle}: {cmd}");
+    }
+
+    let sha = "a".repeat(40);
+    let scan_limit = git_refs_scan_limit(2, None, Some("feat"));
+    assert!(scan_limit > 2);
+    let run_parse = |s: &str, trunc: bool, kind, q, lim, scan, bud| {
+        parse_git_refs_output(s, trunc, "demo", None, kind, None, q, lim, scan, bud)
+    };
+    let stdout = format!(
+        "__WEBCODEX_GIT_REFS_START__\0refs/heads/bad\x07name\0{sha}\0 \0\0\nrefs/heads/main\0{sha}\0*\0\0\nrefs/heads/feat/one\0{sha}\0 \0\0\nrefs/heads/feat/two\0{sha}\0 \0\0\nrefs/heads/feat/three\0{sha}\0 \0\0\n__WEBCODEX_GIT_REFS_END__\0"
+    );
+    let (refs, truncated) = run_parse(&stdout, false, GitRefKind::Local, Some("feat"), 2, scan_limit, GIT_REFS_PAYLOAD_BUDGET_BYTES);
+    assert!(truncated && refs.len() == 2 && refs[0]["name"] == "feat/one" && refs[1]["name"] == "feat/two");
+
+    let exact_out = format!("__WEBCODEX_GIT_REFS_START__\0refs/heads/feat/a\0{sha}\0 \0\0\nrefs/heads/feat/b\0{sha}\0 \0\0\n__WEBCODEX_GIT_REFS_END__\0");
+    let (exact_refs, exact_trunc) = run_parse(&exact_out, false, GitRefKind::Local, Some("feat"), 2, 10, GIT_REFS_PAYLOAD_BUDGET_BYTES);
+    assert!(!exact_trunc && exact_refs.len() == 2);
+
+    let mal_out = format!("__WEBCODEX_GIT_REFS_START__\0refs/heads/feat/a\0{sha}\0 \0\0\nMALFORMED_LINE\n__WEBCODEX_GIT_REFS_END__\0");
+    assert!(run_parse(&mal_out, false, GitRefKind::Local, Some("feat"), 2, 2, GIT_REFS_PAYLOAD_BUDGET_BYTES).1);
+
+    let tail_only = format!("refs/remotes/origin/cut\nrefs/remotes/origin/main\0{sha}\0 \0\0\nrefs/remotes/origin/HEAD\0{sha}\0 \0refs/remotes/origin/main\0\n__WEBCODEX_GIT_REFS_END__\0");
+    let (remote_refs, tail_trunc) = run_parse(&tail_only, true, GitRefKind::Remote, None, 10, 11, GIT_REFS_PAYLOAD_BUDGET_BYTES);
+    assert!(tail_trunc && remote_refs.len() == 2 && remote_refs[0]["name"] == "origin/main" && remote_refs[0].get("is_symbolic").is_none() && remote_refs[1]["name"] == "origin/HEAD" && remote_refs[1]["is_symbolic"] == true);
+
+    let mut big_stdout = String::from("__WEBCODEX_GIT_REFS_START__\0");
+    for i in 0..20 {
+        big_stdout.push_str(&format!("refs/heads/b-{i:03}-{}\0{sha}\0 \0\0\n", "x".repeat(40)));
+    }
+    big_stdout.push_str("__WEBCODEX_GIT_REFS_END__\0");
+    let (bounded, byte_trunc) = run_parse(&big_stdout, false, GitRefKind::Local, None, 50, 51, 700);
+    assert!(byte_trunc && !bounded.is_empty() && bounded.len() < 20);
+    let assembled = json!({"project": "demo", "ref_kind": "local", "refs": bounded, "count": bounded.len(), "truncated": byte_trunc});
+    assert!(serde_json::to_vec(&assembled).unwrap().len() <= 700);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn read_git_refs_supports_root_and_sub_repo_and_fails_closed_on_containment_and_legacy() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (root_repo, umbrella, remote_bare, outside) = (
+        tmp.path().join("root_repo"),
+        tmp.path().join("umbrella"),
+        tmp.path().join("remote.git"),
+        tmp.path().join("outside"),
+    );
+    let alpha = umbrella.join("alpha");
+    for d in [&root_repo, &alpha, &remote_bare, &outside] {
+        fs::create_dir_all(d).unwrap();
+    }
+    git_test_command_ok(&remote_bare, "git init --bare -b main");
+    init_git_repo(&root_repo);
+    commit_file(&root_repo, "README.md", "hello\n", "init");
+    git_test_command_ok(&root_repo, "git checkout -b release/v1");
+    commit_file(&root_repo, "rel.txt", "v1\n", "release v1");
+    git_test_command_ok(&root_repo, "git checkout -b main");
+    git_test_command_ok(
+        &root_repo,
+        &format!("git remote add origin '{}' && git push -q origin main release/v1 && git remote set-head origin main", remote_bare.display()),
+    );
+    git_test_command_ok(&umbrella, &format!("git clone -q '{}' '{}'", remote_bare.display(), alpha.display()));
+    git_test_command_ok(&alpha, "git checkout -b feat/sub-branch");
+    commit_file(&alpha, "sub.txt", "sub\n", "sub commit");
+
+    let rt = std::sync::Arc::new(test_runtime());
+    let (root_cid, sub_cid, legacy_cid) = ("refs-root", "refs-sub", "refs-legacy");
+    let root_proj = register_sub_repo_test_runner(&rt, root_cid, &root_repo, true).await;
+    let sub_proj = register_sub_repo_test_runner(&rt, sub_cid, &umbrella, true).await;
+    let legacy_proj = register_sub_repo_test_runner(&rt, legacy_cid, &umbrella, false).await;
+    let auth = auth_context(None, true);
+
+    let call = |c: &'static str, args: Value| {
+        let (rt, auth) = (rt.clone(), auth.clone());
+        async move { dispatch_sub_repo_tool(&rt, c, &auth, "read_git_refs", args).await }
+    };
+    let r_loc = call(root_cid, json!({"project": root_proj, "ref_kind": "local"})).await;
+    assert!(r_loc.success && r_loc.output["truncated"] == false, "{r_loc:?}");
+    let loc_refs = r_loc.output["refs"].as_array().unwrap();
+    assert_eq!(loc_refs.iter().find(|r| r["name"] == "main").unwrap()["is_head"], true);
+    assert!(loc_refs.iter().find(|r| r["name"] == "release/v1").unwrap().get("is_head").is_none());
+
+    let r_rem = call(root_cid, json!({"project": root_proj, "ref_kind": "remote", "prefix": "origin/"})).await;
+    assert!(r_rem.success, "{r_rem:?}");
+    let rem_refs = r_rem.output["refs"].as_array().unwrap();
+    assert!(rem_refs.iter().any(|r| r["name"] == "origin/main"));
+    assert_eq!(rem_refs.iter().find(|r| r["name"] == "origin/HEAD").unwrap()["is_symbolic"], true);
+
+    let r_q = call(root_cid, json!({"project": root_proj, "ref_kind": "remote", "query": "RELEASE"})).await;
+    assert!(r_q.success && r_q.output["count"] == 1 && r_q.output["refs"][0]["name"] == "origin/release/v1");
+
+    let s_loc = call(sub_cid, json!({"project": sub_proj, "sub_repo": "alpha", "ref_kind": "local"})).await;
+    assert!(s_loc.success && s_loc.output["sub_repo"] == "alpha", "{s_loc:?}");
+    assert_eq!(s_loc.output["refs"].as_array().unwrap().iter().find(|r| r["name"] == "feat/sub-branch").unwrap()["is_head"], true);
+
+    let alt = alpha.join(".git/objects/info/alternates");
+    fs::create_dir_all(alt.parent().unwrap()).unwrap();
+    fs::write(&alt, format!("{}\n", outside.display())).unwrap();
+    let alt_res = call(sub_cid, json!({"project": sub_proj, "sub_repo": "alpha", "ref_kind": "local"})).await;
+    fs::remove_file(&alt).unwrap();
+    assert!(!alt_res.success && alt_res.output["error_kind"] == "invalid_sub_repo");
+
+    for (args, expected) in [
+        (json!({"project": sub_proj, "sub_repo": "../outside", "ref_kind": "local"}), "invalid_sub_repo"),
+        (json!({"project": sub_proj, "sub_repo": ".env.example", "ref_kind": "local"}), "invalid_sub_repo"),
+        (json!({"project": sub_proj, "sub_repo": "secrets", "ref_kind": "local"}), "invalid_sub_repo"),
+        (json!({"project": sub_proj, "ref_kind": "local", "prefix": "--all"}), "invalid_prefix"),
+        (json!({"project": legacy_proj, "sub_repo": "alpha", "ref_kind": "local"}), "capability_unavailable"),
+    ] {
+        let res = rt.dispatch_with_auth(ToolCall::from_tool_name("read_git_refs", args).unwrap(), Some(&auth)).await;
+        assert!(!res.success && res.error.as_deref().unwrap_or_default().contains(expected), "{res:?}");
+    }
+
+    // 4. Deferred-root project rejects invalid sub_repo & prefix with zero Runner probes
+    let deferred_cid = "refs-deferred";
+    rt.runner_registry.register(crate::test_support::runner_registration(
+        deferred_cid, "inst",
+        RunnerCapabilities { shell: true, git: true, git_snapshot_v1: true, internal_posix_script: true, ..Default::default() },
+    )).await.unwrap();
+    let mut def_sum = named_registered_project(deferred_cid, "multi", "Multi", umbrella.to_str().unwrap(), 1);
+    def_sum.deferred_root_path = Some(umbrella.to_str().unwrap().to_string());
+    def_sum.root_fingerprint = None;
+    def_sum.registration_incarnation = Some("00000000-0000-4000-8000-000000000002".to_string());
+    def_sum.revision = Some(format!("sha256:{}", "b".repeat(64)));
+    crate::test_support::apply_project_inventory_snapshot(&rt.runner_registry, deferred_cid, "inst", vec![def_sum]).await;
+    let def_proj = format!("agent:{deferred_cid}:multi");
+    for (args, expected) in [
+        (json!({"project": def_proj, "sub_repo": ".env.example", "ref_kind": "local"}), "invalid_sub_repo"),
+        (json!({"project": def_proj, "sub_repo": "../outside", "ref_kind": "local"}), "invalid_sub_repo"),
+        (json!({"project": def_proj, "ref_kind": "local", "prefix": "--exec=id"}), "invalid_prefix"),
+        (json!({"project": def_proj, "ref_kind": "local", "query": "bad\nquery"}), "invalid_query"),
+    ] {
+        let (res, queued) = tokio::join!(
+            rt.dispatch_with_auth(ToolCall::from_tool_name("read_git_refs", args).unwrap(), Some(&auth)),
+            probe_patch_agent_request(&rt, deferred_cid),
+        );
+        assert!(!res.success && res.error.as_deref().unwrap_or_default().contains(expected) && queued.is_none(), "{res:?}");
+    }
+
+    // 5. Nested non-Git root dir cannot ascend to parent repo; packed-refs symlink & symlinked sub_repo fail closed
+    let nested_non_git = root_repo.join("plain_subdir");
+    fs::create_dir_all(&nested_non_git).unwrap();
+    let nested_proj = register_sub_repo_test_runner(&rt, "refs-nested", &nested_non_git, true).await;
+    let nested_res = dispatch_sub_repo_tool(&rt, "refs-nested", &auth, "read_git_refs", json!({"project": nested_proj, "ref_kind": "local"})).await;
+    assert!(!nested_res.success && nested_res.output["error_kind"] == "not_a_git_repository", "{nested_res:?}");
+
+    let packed_link = alpha.join(".git/packed-refs");
+    let _ = fs::remove_file(&packed_link);
+    symlink(outside.join("secret_refs"), &packed_link).unwrap();
+    let packed_res = dispatch_sub_repo_tool(&rt, sub_cid, &auth, "read_git_refs", json!({"project": sub_proj, "sub_repo": "alpha", "ref_kind": "local"})).await;
+    let _ = fs::remove_file(&packed_link);
+    assert!(!packed_res.success && packed_res.output["error_kind"] == "invalid_sub_repo", "{packed_res:?}");
+
+    fs::remove_dir_all(&alpha).unwrap();
+    symlink(&outside, &alpha).unwrap();
+    let sym_res = dispatch_sub_repo_tool(&rt, sub_cid, &auth, "read_git_refs", json!({"project": sub_proj, "sub_repo": "alpha", "ref_kind": "local"})).await;
+    assert!(!sym_res.success && sym_res.output["error_kind"] == "invalid_sub_repo");
+}

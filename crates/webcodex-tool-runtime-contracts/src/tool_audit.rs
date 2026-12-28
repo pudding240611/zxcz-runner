@@ -109,6 +109,7 @@ impl ToolCallAuditProjection for ToolCall {
                 StopJob { project, job_id, confirm },
                 FenceExecutionRequests { project },
                 ReadGitBlob { project, commit, path, start_line, end_line, max_result_bytes },
+                ReadGitRefs { project, sub_repo, ref_kind, prefix, query, limit },
                 DeleteProjectFiles { project, paths },
                 GitRestorePaths { project, paths },
                 DiscardUntracked { project, paths },

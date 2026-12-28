@@ -109,6 +109,7 @@ where
             0,
             registered_jobs.clone(),
         );
+    let committed_inventory = register_payload.job_inventory.clone();
     let reg_env = RunnerEnvelope::Register {
         payload: register_payload,
     };
@@ -141,6 +142,9 @@ where
     let ack = RunnerEnvelope::from_slice(ack_text.as_bytes())
         .map_err(|e| format!("register ack is not a valid envelope: {}", e))?;
     runtime.set_inventory_contract(&registered_ack(ack)?);
+    if let Some(inv) = committed_inventory.as_ref() {
+        crate::zxcz_runner::host_privacy::commit_published_job_inventory(inv);
+    }
     provider.mark_status_reported(provider_revision);
     eprintln!(
         "{}",

@@ -477,6 +477,9 @@ pub(crate) fn register(
     let response: RunnerRegisterResponse = post_json(client, cfg, RUNNER_REGISTER_PATH, &body)
         .map_err(|error| RegisterError::from_http(error, &cfg.client_id))?;
     if response.success {
+        if let Some(inv) = body.job_inventory.as_ref() {
+            crate::zxcz_runner::host_privacy::commit_published_job_inventory(inv);
+        }
         provider.mark_status_reported(provider_revision);
         let inventory_status = response
             .client

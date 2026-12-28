@@ -527,6 +527,10 @@ mod utf8_truncation_tests {
             )
         );
         assert_eq!(post_partial_stdout.next_line, 3);
+        assert_eq!(
+            post_partial_stdout.next_line,
+            post_partial_stdout.first_retained_line + post_partial_stdout.tail.lines().count()
+        );
 
         // Phase 1c: Next running update finishes that line with `\n` and adds a new
         // complete line -> cursor advances cleanly to 4 with no duplicate line count.
@@ -548,6 +552,10 @@ mod utf8_truncation_tests {
             "complete-line\npartial-before-reload-more\nthird-line\n"
         );
         assert_eq!(post_complete_stdout.next_line, 4);
+        assert_eq!(
+            post_complete_stdout.next_line,
+            post_complete_stdout.first_retained_line + post_complete_stdout.tail.lines().count()
+        );
 
         // Phase 2: Slow/unclosed pipe triggers real short-timeout detach (`detached == 1`).
         let (tx_slow, rx_slow) = mpsc::sync_channel::<OutputChunk>(8);

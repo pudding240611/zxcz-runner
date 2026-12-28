@@ -118,16 +118,62 @@ pub(super) fn apply_positive_jitter_percent(delay: Duration, offset_percent: u8)
     delay.saturating_add(Duration::new(extra_secs, extra_subsec_nanos))
 }
 
+/// Sample an unbiased integer percentage in `0..=20` using rejection sampling
+/// over random UUID bytes (`252 = 21 * 12` avoids modulo bias).
+fn sample_positive_jitter_percent() -> u8 {
+    loop {
+        for byte in uuid::Uuid::new_v4().into_bytes() {
+            if byte < 252 {
+                return byte % 21;
+            }
+        }
+    }
+}
+
 fn jittered_reconnect_delay(delay: Duration) -> Duration {
-    let sample = uuid::Uuid::new_v4().as_bytes()[0];
-    let offset_percent = sample % 21;
-    apply_positive_jitter_percent(delay, offset_percent)
+    apply_positive_jitter_percent(delay, sample_positive_jitter_percent())
 }
 
 pub(super) fn jittered_polling_recovery_delay(delay: Duration) -> Duration {
-    let sample = uuid::Uuid::new_v4().as_bytes()[0];
-    let offset_percent = sample % 21;
-    apply_positive_jitter_percent(delay, offset_percent)
+    apply_positive_jitter_percent(delay, sample_positive_jitter_percent())
+}
+
+/// Bounded exponential backoff with positive jitter (`0..=+20%`) for auto-mode
+/// polling fallback attempts to re-promote back to a preferred stream
+/// transport (QUIC/WebSocket). Prevents synchronized thundering-herd retries
+/// across public networks when stream transports are persistently blocked.
+#[derive(Debug, Clone)]
+pub(super) struct AutoStreamPromotionBackoff {
+    base: Duration,
+    max: Duration,
+    consecutive_fallbacks: u32,
+}
+
+impl AutoStreamPromotionBackoff {
+    pub(super) fn new(base: Duration, max: Duration) -> Self {
+        Self {
+            base,
+            max: max.max(base),
+            consecutive_fallbacks: 0,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.consecutive_fallbacks = 0;
+    }
+
+    pub(super) fn next_base_delay(&mut self) -> Duration {
+        let shift = self.consecutive_fallbacks.min(31);
+        let factor = 1u32 << shift;
+        let delay = self.base.saturating_mul(factor).min(self.max);
+        self.consecutive_fallbacks = self.consecutive_fallbacks.saturating_add(1);
+        delay
+    }
+
+    pub(super) fn next_jittered_delay(&mut self) -> Duration {
+        let base = self.next_base_delay();
+        apply_positive_jitter_percent(base, sample_positive_jitter_percent())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,15 +241,18 @@ pub(super) fn schedule_reconnect(
     emit_stderr: bool,
 ) -> Duration {
     let delay = jittered_reconnect_delay(backoff.next_delay());
+    let attempt = backoff.attempts;
     if emit_stderr {
         eprintln!(
-            "zxcz-runner reconnect attempt scheduled transport={} delay={}",
+            "zxcz-runner reconnect attempt scheduled transport={} attempt={} delay={}",
             transport,
+            attempt,
             format_delay(delay)
         );
     }
     tracing::debug!(
         transport,
+        attempt,
         delay_ms = delay.as_millis() as u64,
         "zxcz-runner reconnect attempt scheduled"
     );
@@ -439,5 +488,50 @@ mod jitter_tests {
             next_lease_conflict_delay(&mut backoff, POLLING_LEASE_CONFLICT_MAX_WAIT),
             None
         );
+    }
+
+    #[test]
+    fn auto_stream_promotion_backoff_escalates_caps_jitters_and_resets() {
+        let mut backoff =
+            AutoStreamPromotionBackoff::new(Duration::from_secs(30), Duration::from_secs(300));
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(30));
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(60));
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(120));
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(240));
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(300));
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(300));
+
+        // Saturating fallback counter must stay capped at max without overflow.
+        backoff.consecutive_fallbacks = u32::MAX;
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(300));
+        assert_eq!(backoff.consecutive_fallbacks, u32::MAX);
+
+        // Reset restores initial interval after a stable stream session.
+        backoff.reset();
+        assert_eq!(backoff.next_base_delay(), Duration::from_secs(30));
+
+        // Jittered promotion delay stays strictly within [base, base * 1.20].
+        for _ in 0..64 {
+            let mut probe =
+                AutoStreamPromotionBackoff::new(Duration::from_secs(30), Duration::from_secs(300));
+            let delay = probe.next_jittered_delay();
+            assert!(
+                delay >= Duration::from_secs(30) && delay <= Duration::from_secs(36),
+                "promotion jitter out of [30s, 36s]: {delay:?}"
+            );
+        }
+
+        // Misconfigured max < base clamps to base instead of shrinking below base.
+        let mut clamped =
+            AutoStreamPromotionBackoff::new(Duration::from_secs(60), Duration::from_secs(10));
+        assert_eq!(clamped.next_base_delay(), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn positive_jitter_sampler_always_stays_within_zero_to_twenty_percent() {
+        for _ in 0..256 {
+            let pct = sample_positive_jitter_percent();
+            assert!(pct <= 20, "jitter percent out of [0, 20]: {pct}");
+        }
     }
 }

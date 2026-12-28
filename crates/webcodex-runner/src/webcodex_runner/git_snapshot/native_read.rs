@@ -10,7 +10,7 @@ use webcodex_core::git_read_native::{
     MAX_GIT_LOG_LIMIT, MAX_GIT_LOG_RESPONSE_BYTES, MAX_GIT_LOG_SKIP, MAX_GIT_LOG_SUBJECT_BYTES,
 };
 
-const GIT_LOG_NATIVE_STDOUT_CAP: usize = 512 * 1024;
+const GIT_LOG_NATIVE_STDOUT_CAP: usize = 4 * 1024 * 1024;
 const GIT_LOG_FIELD_COUNT: usize = 8;
 
 fn is_protected_sub_repo(norm: &str) -> bool {
@@ -102,10 +102,44 @@ impl<'a> NativeGitRunner<'a> {
         }
         #[cfg(not(unix))]
         {
-            let _ = policy;
-            if std::fs::symlink_metadata(validated.common_dir.join("objects/info/alternates"))
-                .is_ok()
+            // Verify objects/, objects/info/, and objects/pack/ are real non-symlink
+            // directories contained within common_dir and Runner policy, and fail
+            // closed on objects/info/alternates.
+            let objects_path = validated.common_dir.join("objects");
+            let obj_meta = std::fs::symlink_metadata(&objects_path)
+                .map_err(|_| "git_repo_path_denied".to_string())?;
+            if obj_meta.file_type().is_symlink() || !obj_meta.file_type().is_dir() {
+                return Err("git_repo_path_denied".to_string());
+            }
+            let canonical_objects = objects_path
+                .canonicalize()
+                .map_err(|_| "git_repo_path_denied".to_string())?;
+            if !webcodex_runner_config::paths::path_is_within(
+                &canonical_objects,
+                &validated.common_dir,
+            ) || validate_project_path_policy(policy, &canonical_objects).is_err()
             {
+                return Err("git_repo_path_denied".to_string());
+            }
+            for sub in ["info", "pack"] {
+                let sub_path = canonical_objects.join(sub);
+                if let Ok(meta) = std::fs::symlink_metadata(&sub_path) {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err("git_repo_path_denied".to_string());
+                    }
+                    let canon_sub = sub_path
+                        .canonicalize()
+                        .map_err(|_| "git_repo_path_denied".to_string())?;
+                    if !webcodex_runner_config::paths::path_is_within(
+                        &canon_sub,
+                        &canonical_objects,
+                    ) || validate_project_path_policy(policy, &canon_sub).is_err()
+                    {
+                        return Err("git_repo_path_denied".to_string());
+                    }
+                }
+            }
+            if std::fs::symlink_metadata(canonical_objects.join("info/alternates")).is_ok() {
                 return Err("git_repo_path_denied".to_string());
             }
             let mut overrides = safe_git_filter_overrides(dir, ceiling, deadline)?;
@@ -613,7 +647,7 @@ fn parse_native_git_log_records(
     limit: usize,
     max_response_bytes: usize,
 ) -> Result<(Vec<GitLogCommit>, bool), &'static str> {
-    const MAX_PARENTS_PER_COMMIT: usize = 64;
+    const MAX_PARENTS_PER_COMMIT: usize = 16;
 
     if raw.is_empty() {
         if stdout_truncated {
@@ -671,8 +705,8 @@ fn parse_native_git_log_records(
             break;
         }
         let decorations = String::from_utf8_lossy(fields[base + 3]);
-        let author_name = bound_utf8_field(&String::from_utf8_lossy(fields[base + 4]), 512);
-        let author_email = bound_utf8_field(&String::from_utf8_lossy(fields[base + 5]), 512);
+        let author_name = bound_utf8_field(&String::from_utf8_lossy(fields[base + 4]), 256);
+        let author_email = bound_utf8_field(&String::from_utf8_lossy(fields[base + 5]), 256);
         let author_date = bound_utf8_field(&String::from_utf8_lossy(fields[base + 6]), 128);
         let subject = bound_utf8_field(
             &String::from_utf8_lossy(fields[base + 7]),
@@ -1255,5 +1289,35 @@ mod tests {
             );
             assert_eq!(sym.status, "invalid_sub_repo");
         }
+
+        // 5. Full limit=100 page with many >8 KiB subjects must NOT short-page
+        //    (keeps RemoteGitAdapter skip: page * 100 pagination gap-free).
+        let big_repo = root.join("big-log");
+        std::fs::create_dir_all(&big_repo).unwrap();
+        git(&big_repo, &["init", "-b", "main"]);
+        let huge_msg = format!("big-subject-{}", "m".repeat(8192));
+        for idx in 0..105 {
+            let msg = if idx % 5 == 0 {
+                huge_msg.as_str()
+            } else {
+                "normal commit"
+            };
+            git(&big_repo, &["commit", "--allow-empty", "-m", msg]);
+        }
+        let full_page = run_log(
+            &policy,
+            &GitLogRequest {
+                project_path: root.to_string_lossy().into_owned(),
+                sub_repo: Some("big-log".to_string()),
+                head_commit: None,
+                limit: 100,
+                skip: 0,
+                first_parent: false,
+            },
+        );
+        assert_eq!(full_page.status, "ok");
+        assert_eq!(full_page.commits.len(), 100);
+        assert!(full_page.truncated);
+        assert!(serde_json::to_vec(&full_page).unwrap().len() <= MAX_GIT_LOG_RESPONSE_BYTES);
     }
 }

@@ -10,14 +10,17 @@ pub const MAX_GIT_BLOB_RESULT_BYTES: usize = 180 * 1024;
 pub const DEFAULT_GIT_LOG_LIMIT: usize = 20;
 pub const MAX_GIT_LOG_LIMIT: usize = 100;
 pub const MAX_GIT_LOG_SKIP: usize = 10_000;
-/// Cap individual commit subject bytes in native `read_git_log` to prevent
-/// pathological single-commit subjects from starving a page.
-pub const MAX_GIT_LOG_SUBJECT_BYTES: usize = 4096;
+/// Cap individual commit subject bytes in native `read_git_log` so a full
+/// `limit = 100` page fits comfortably within the 240 KiB JSON budget without
+/// producing short pages for `skip: page * 100` consumers.
+pub const MAX_GIT_LOG_SUBJECT_BYTES: usize = 1024;
 /// Cap ref decorations per commit in native `read_git_log`.
-pub const MAX_GIT_LOG_REFS_PER_COMMIT: usize = 32;
+pub const MAX_GIT_LOG_REFS_PER_COMMIT: usize = 16;
+/// Cap individual ref decoration length in native `read_git_log`.
+pub const MAX_GIT_LOG_REF_BYTES: usize = 128;
 /// Target serialized JSON payload ceiling for a single native `read_git_log`
 /// response, kept safely under Runner's 256 KiB stdout retention cap.
-pub const MAX_GIT_LOG_RESPONSE_BYTES: usize = 220 * 1024;
+pub const MAX_GIT_LOG_RESPONSE_BYTES: usize = 240 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBlobRequest {
@@ -207,5 +210,16 @@ pub fn parse_git_log_refs(decorations: &str) -> Vec<String> {
             }
         })
         .take(MAX_GIT_LOG_REFS_PER_COMMIT)
+        .map(|ref_name| {
+            if ref_name.len() <= MAX_GIT_LOG_REF_BYTES {
+                ref_name
+            } else {
+                let mut end = MAX_GIT_LOG_REF_BYTES;
+                while end > 0 && !ref_name.is_char_boundary(end) {
+                    end -= 1;
+                }
+                ref_name[..end].to_string()
+            }
+        })
         .collect()
 }

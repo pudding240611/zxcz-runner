@@ -308,21 +308,40 @@ impl ToolRuntime {
         first_parent: bool,
         session_id: Option<&str>,
     ) -> Option<ToolResult> {
-        let supports_native = self
+        let supports_native = match self
             .runner_registry
             .get_runner_feature_set(&target.config.client_id)
             .await
-            .is_ok_and(|features| {
-                features.supports(crate::runner_http::RunnerFeature::GitReadNativeV1)
-            });
+        {
+            Ok(features) => features.supports(crate::runner_http::RunnerFeature::GitReadNativeV1),
+            Err(error) => return Some(ToolResult::err(error)),
+        };
         if !supports_native {
             return None;
         }
+        let Some(runner_project_id) =
+            crate::tool_runtime::runner_local_project_id(&target.resolved_project)
+        else {
+            return Some(ToolResult::err(
+                "read_git_log could not bind the resolved Project to a Runner-local project id",
+            ));
+        };
+        let Some(runner_view) = self
+            .runner_registry
+            .get_runner_view(&target.config.client_id)
+            .await
+        else {
+            return Some(ToolResult::err(format!(
+                "unknown shell client: {}",
+                target.config.client_id
+            )));
+        };
+        let project_path = target
+            .parent_project_path
+            .clone()
+            .unwrap_or_else(|| target.config.path.clone());
         let req = webcodex_core::git_read_native::GitLogRequest {
-            project_path: target
-                .parent_project_path
-                .clone()
-                .unwrap_or_else(|| target.config.path.clone()),
+            project_path: project_path.clone(),
             sub_repo: target.sub_repo.clone(),
             head_commit: head_commit.map(str::to_string),
             limit,
@@ -338,6 +357,9 @@ impl ToolRuntime {
             .enqueue_project_git_log(
                 target.config.client_id.clone(),
                 payload,
+                runner_project_id,
+                &project_path,
+                &runner_view.runner_instance_id,
                 "tool_runtime".to_string(),
             )
             .await

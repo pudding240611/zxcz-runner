@@ -410,21 +410,43 @@ impl ToolRuntime {
         end_line: Option<usize>,
         max_bytes: usize,
     ) -> Option<ToolResult> {
-        let supports_native = self
+        let supports_native = match self
             .runner_registry
             .get_runner_feature_set(&target.config.client_id)
             .await
-            .is_ok_and(|features| {
-                features.supports(crate::runner_http::RunnerFeature::GitReadNativeV1)
-            });
+        {
+            Ok(features) => features.supports(crate::runner_http::RunnerFeature::GitReadNativeV1),
+            Err(error) => return Some(ToolResult::err(error)),
+        };
         if !supports_native {
             return None;
         }
+        let Some(runner_project_id) =
+            crate::tool_runtime::runner_local_project_id(&target.resolved_project)
+        else {
+            return Some(read_git_blob_failure(
+                project,
+                commit,
+                path,
+                "blob_unavailable",
+            ));
+        };
+        let Some(runner_view) = self
+            .runner_registry
+            .get_runner_view(&target.config.client_id)
+            .await
+        else {
+            return Some(ToolResult::err(format!(
+                "unknown shell client: {}",
+                target.config.client_id
+            )));
+        };
+        let project_path = target
+            .parent_project_path
+            .clone()
+            .unwrap_or_else(|| target.config.path.clone());
         let req = webcodex_core::git_read_native::GitBlobRequest {
-            project_path: target
-                .parent_project_path
-                .clone()
-                .unwrap_or_else(|| target.config.path.clone()),
+            project_path: project_path.clone(),
             sub_repo: target.sub_repo.clone(),
             commit: commit.to_string(),
             path: path.to_string(),
@@ -448,6 +470,9 @@ impl ToolRuntime {
             .enqueue_project_git_blob(
                 target.config.client_id.clone(),
                 payload,
+                runner_project_id,
+                &project_path,
+                &runner_view.runner_instance_id,
                 "tool_runtime".to_string(),
             )
             .await

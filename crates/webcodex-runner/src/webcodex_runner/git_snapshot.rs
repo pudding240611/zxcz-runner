@@ -490,8 +490,17 @@ fn prepare_frozen_objects_dir(
     frozen_git_dir: &Path,
     pinned_dirs: &mut Vec<(PathBuf, (u64, u64))>,
     deadline: Instant,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+    let src_objects_dir = validate_no_symlink_contained(policy, src_objects_dir, true)?;
+    let info_src = src_objects_dir.join("info");
+    if std::fs::symlink_metadata(&info_src).is_ok() {
+        let validated_info = validate_no_symlink_contained(policy, &info_src, true)?;
+        if !webcodex_runner_config::paths::path_is_within(&validated_info, &src_objects_dir) {
+            return Err("git_repo_path_denied".to_string());
+        }
+    }
 
     // Fail closed if objects/info/alternates exists (regular file, symlink, or
     // dangling symlink): transitive or mutable alternates cannot be safely
@@ -501,12 +510,9 @@ fn prepare_frozen_objects_dir(
         return Err("git_repo_path_denied".to_string());
     }
 
-    let obj_meta = std::fs::symlink_metadata(src_objects_dir)
+    let obj_meta = std::fs::symlink_metadata(&src_objects_dir)
         .map_err(|_| "git_repo_path_denied".to_string())?;
-    pinned_dirs.push((
-        src_objects_dir.to_path_buf(),
-        (obj_meta.dev(), obj_meta.ino()),
-    ));
+    pinned_dirs.push((src_objects_dir.clone(), (obj_meta.dev(), obj_meta.ino())));
 
     let frozen_objects_dir = frozen_git_dir.join("objects");
     std::fs::create_dir(&frozen_objects_dir).map_err(|_| "git_frozen_dir_failed".to_string())?;
@@ -517,11 +523,11 @@ fn prepare_frozen_objects_dir(
     std::fs::set_permissions(&frozen_info_dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|_| "git_frozen_dir_failed".to_string())?;
 
-    let mut pinned_pack_dir = None;
+    let mut pinned_object_subdirs = Vec::new();
     let mut remaining_files = MAX_FROZEN_OBJECT_FILES;
     let mut remaining_bytes = GIT_OBJECTS_COPY_MAX_BYTES;
     let entries =
-        std::fs::read_dir(src_objects_dir).map_err(|_| "git_repo_path_denied".to_string())?;
+        std::fs::read_dir(&src_objects_dir).map_err(|_| "git_repo_path_denied".to_string())?;
     for (idx, entry_res) in entries.enumerate() {
         if idx >= MAX_OBJECTS_DIR_SCAN_ENTRIES {
             return Err("git_repo_path_denied".to_string());
@@ -541,7 +547,7 @@ fn prepare_frozen_objects_dir(
         }
         let sub_path = entry.path();
         let validated_sub = validate_no_symlink_contained(policy, &sub_path, true)?;
-        if !webcodex_runner_config::paths::path_is_within(&validated_sub, src_objects_dir) {
+        if !webcodex_runner_config::paths::path_is_within(&validated_sub, &src_objects_dir) {
             return Err("git_repo_path_denied".to_string());
         }
         let sub_meta = std::fs::symlink_metadata(&validated_sub)
@@ -566,14 +572,12 @@ fn prepare_frozen_objects_dir(
             remaining_bytes = sub_bytes;
         } else {
             let _ = std::fs::remove_dir_all(&dst_sub);
-            if name == "pack" {
-                verify_pack_dir_regular_entries(&validated_sub)?;
-                pinned_pack_dir = Some(validated_sub.clone());
-            }
+            verify_pack_dir_regular_entries(&validated_sub)?;
+            pinned_object_subdirs.push(validated_sub.clone());
             symlink(&validated_sub, &dst_sub).map_err(|_| "git_frozen_dir_failed".to_string())?;
         }
     }
-    Ok((frozen_objects_dir, pinned_pack_dir))
+    Ok((frozen_objects_dir, pinned_object_subdirs))
 }
 
 #[cfg(unix)]
@@ -768,7 +772,7 @@ struct FrozenGitContext {
     work_tree_fd: std::fs::File,
     common_dir_path: PathBuf,
     pinned_dirs: Vec<(PathBuf, (u64, u64))>,
-    pinned_pack_dir: Option<PathBuf>,
+    pinned_object_subdirs: Vec<PathBuf>,
     objects_dir: PathBuf,
     index_file: PathBuf,
     config_pairs: Vec<(String, String)>,
@@ -799,8 +803,8 @@ fn verify_frozen_context_unchanged(ctx: &FrozenGitContext) -> Result<(), String>
     for (path, expected) in &ctx.pinned_dirs {
         verify_pinned_dir_inode(path, *expected)?;
     }
-    if let Some(ref pack_dir) = ctx.pinned_pack_dir {
-        verify_pack_dir_regular_entries(pack_dir)?;
+    for obj_subdir in &ctx.pinned_object_subdirs {
+        verify_pack_dir_regular_entries(obj_subdir)?;
     }
     if std::fs::symlink_metadata(ctx.common_dir_path.join("objects/info/alternates")).is_ok() {
         return Err("git_repo_path_denied".to_string());
@@ -931,7 +935,7 @@ fn prepare_frozen_git_context(
         (canonical_wt, work_tree_id),
         (canonical_common.clone(), common_dir_id),
     ];
-    let (objects_dir, pinned_pack_dir) = prepare_frozen_objects_dir(
+    let (objects_dir, pinned_object_subdirs) = prepare_frozen_objects_dir(
         policy,
         &src_objects_dir,
         &frozen_git_dir,
@@ -1139,7 +1143,7 @@ fn prepare_frozen_git_context(
         work_tree_fd,
         common_dir_path: canonical_common,
         pinned_dirs,
-        pinned_pack_dir,
+        pinned_object_subdirs,
         objects_dir,
         index_file,
         config_pairs,

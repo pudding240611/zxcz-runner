@@ -1575,11 +1575,20 @@ impl RunnerRegistry {
         kind: RunnerProjectOperationKind,
         client_id: String,
         payload: String,
+        expected_project_id: &str,
+        expected_project_cwd: &str,
+        expected_runner_instance_id: &str,
         requested_by: String,
     ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
         validate_id(&client_id, "client_id")?;
         if payload.contains('\0') {
             return Err("project op payload must not contain NUL".to_string());
+        }
+        if expected_project_id.is_empty()
+            || expected_project_cwd.is_empty()
+            || expected_runner_instance_id.is_empty()
+        {
+            return Err("project git read target identity is invalid".to_string());
         }
         let request_id = next_request_id();
         let (tx, rx) = oneshot::channel();
@@ -1590,11 +1599,17 @@ impl RunnerRegistry {
             RunnerOperation::Project(RunnerProjectOperation { kind, payload }),
         )?;
         let mut inner = self.inner.lock().await;
-        let runner = inner
+        self.prune_expired_shared_key_runners_locked(&mut inner, now_ts());
+        let current = inner
             .runners
             .get(&client_id)
             .ok_or_else(|| format!("unknown shell client: {client_id}"))?;
-        if !runner
+        if current.runner_instance_id != expected_runner_instance_id {
+            return Err(
+                "stale_runner: target Runner changed before git read admission".to_string(),
+            );
+        }
+        if !current
             .runner_features
             .supports(RunnerFeature::GitReadNativeV1)
         {
@@ -1603,7 +1618,22 @@ impl RunnerRegistry {
                 RunnerFeature::GitReadNativeV1.as_wire_name()
             ));
         }
-        enqueue_pending_request_locked(
+        if !current.projects.iter().any(|project| {
+            !project.disabled
+                && project.id == expected_project_id
+                && project.path == expected_project_cwd
+        }) {
+            return Err(format!(
+                "stale_project: target project {expected_project_id} is no longer registered at the resolved path"
+            ));
+        }
+        let fence = PendingDispatchFence::Project(ProjectDispatchFence {
+            owner: current.owner.clone(),
+            project_id: expected_project_id.to_string(),
+            cwd: expected_project_cwd.to_string(),
+            runner_instance_id: Some(expected_runner_instance_id.to_string()),
+        });
+        enqueue_pending_request_with_fence_locked(
             self.telemetry.as_ref(),
             &mut inner,
             &client_id,
@@ -1611,40 +1641,53 @@ impl RunnerRegistry {
             request,
             Some(tx),
             None,
+            fence,
         )?;
         notify_runner_locked(&inner, &client_id);
         Ok((request_id, rx))
     }
 
     /// Enqueue a read-only native Git blob request (`project_git_blob`).
-    /// Gated by `RunnerFeature::GitReadNativeV1` so older Runners fail closed.
+    /// Fenced to the resolved project placement, Runner instance, and `GitReadNativeV1`.
     pub async fn enqueue_project_git_blob(
         &self,
         client_id: String,
         payload: String,
+        expected_project_id: &str,
+        expected_project_cwd: &str,
+        expected_runner_instance_id: &str,
         requested_by: String,
     ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
         self.enqueue_project_git_read_native(
             RunnerProjectOperationKind::GitBlob,
             client_id,
             payload,
+            expected_project_id,
+            expected_project_cwd,
+            expected_runner_instance_id,
             requested_by,
         )
         .await
     }
 
     /// Enqueue a read-only native Git log request (`project_git_log`).
-    /// Gated by `RunnerFeature::GitReadNativeV1` so older Runners fail closed.
+    /// Fenced to the resolved project placement, Runner instance, and `GitReadNativeV1`.
     pub async fn enqueue_project_git_log(
         &self,
         client_id: String,
         payload: String,
+        expected_project_id: &str,
+        expected_project_cwd: &str,
+        expected_runner_instance_id: &str,
         requested_by: String,
     ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
         self.enqueue_project_git_read_native(
             RunnerProjectOperationKind::GitLog,
             client_id,
             payload,
+            expected_project_id,
+            expected_project_cwd,
+            expected_runner_instance_id,
             requested_by,
         )
         .await

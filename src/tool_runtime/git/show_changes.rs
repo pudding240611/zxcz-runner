@@ -18,7 +18,7 @@ use super::diff_hunks::{
 };
 use super::shared::{
     parse_optional_bool, parse_optional_usize, parse_status_result_field, strip_wire_lf,
-    take_wire_block,
+    take_wire_block, GitTargetError, ValidatedGitTarget,
 };
 use crate::runner_protocol::ShellRunRequest;
 
@@ -1900,20 +1900,58 @@ pub(crate) fn show_changes_untracked_paths(output: &Value) -> Vec<String> {
         .collect()
 }
 
-fn show_changes_untracked_preview_probe_command(path: &str) -> String {
+#[cfg(test)]
+pub(crate) fn show_changes_untracked_preview_probe_command_for_test(path: &str) -> String {
+    show_changes_untracked_preview_probe_command(path, None)
+}
+
+fn show_changes_untracked_preview_probe_command(
+    path: &str,
+    target: Option<&ValidatedGitTarget>,
+) -> String {
+    let prelude = target
+        .and_then(|t| t.containment_prelude(true))
+        .unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').collect();
+    let leaf = segments.last().copied().unwrap_or(path);
+    let mut step_dirs = String::new();
+    for seg in &segments[..segments.len().saturating_sub(1)] {
+        let seg_q = shell_escape_simple(seg);
+        step_dirs.push_str(&format!(
+            "if [ -L {seg_q} ]; then printf 'SKIP\\tsensitive_or_excluded_path\\n'; exit 0; fi; \
+             if [ ! -e {seg_q} ]; then printf 'SKIP\\tnot_found\\n'; exit 0; fi; \
+             if [ ! -d {seg_q} ]; then printf 'SKIP\\tnot_regular_file\\n'; exit 0; fi; \
+             cd -- {seg_q} 2>/dev/null || {{ printf 'SKIP\\tread_error\\n'; exit 0; }}; \
+             wc_cur_phys=$(pwd -P) || {{ printf 'SKIP\\tread_error\\n'; exit 0; }}; \
+             case \"$wc_cur_phys/\" in \"$wc_repo_prefix\"*) ;; *) printf 'SKIP\\tsensitive_or_excluded_path\\n'; exit 0 ;; esac; "
+        ));
+    }
+    let read_limit = SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_BYTES + 1;
     format!(
-        "p={path}; \
-         if [ -L \"$p\" ]; then printf 'SKIP\\tsensitive_or_excluded_path\\n'; \
-         elif [ ! -e \"$p\" ]; then printf 'SKIP\\tnot_found\\n'; \
-         elif [ ! -f \"$p\" ]; then printf 'SKIP\\tnot_regular_file\\n'; \
-         else bytes=$(wc -c < \"$p\" 2>/dev/null | tr -d '[:space:]'); \
-           case \"$bytes\" in \
-             ''|*[!0-9]*) printf 'SKIP\\tread_error\\n' ;; \
-             *) if [ \"$bytes\" -gt {max_bytes} ]; then printf 'SKIP\\ttoo_large\\t%s\\n' \"$bytes\"; \
-                else printf 'DATA\\t%s\\n' \"$bytes\"; base64 < \"$p\" 2>/dev/null; fi ;; \
-           esac; \
-         fi",
-        path = shell_escape_simple(path),
+        "{prelude}umask 077; \
+         wc_repo_phys=$(pwd -P) || {{ printf 'SKIP\\tread_error\\n'; exit 0; }}; \
+         case \"$wc_repo_phys\" in /) wc_repo_prefix=/ ;; *) wc_repo_prefix=\"$wc_repo_phys/\" ;; esac; \
+         {step_dirs}\
+         p={leaf}; \
+         if [ -L \"$p\" ]; then printf 'SKIP\\tsensitive_or_excluded_path\\n'; exit 0; fi; \
+         if [ ! -e \"$p\" ]; then printf 'SKIP\\tnot_found\\n'; exit 0; fi; \
+         if [ ! -f \"$p\" ]; then printf 'SKIP\\tnot_regular_file\\n'; exit 0; fi; \
+         wc_pf=$(mktemp \"${{TMPDIR:-/tmp}}/webcodex-untracked.XXXXXX\" 2>/dev/null) || {{ printf 'SKIP\\tread_error\\n'; exit 0; }}; \
+         trap 'rm -f -- \"$wc_pf\"' 0 HUP INT TERM; \
+         if dd if=/dev/null of=/dev/null iflag=nofollow,nonblock 2>/dev/null; then \
+           if ! dd if=\"$p\" of=\"$wc_pf\" bs={read_limit} count=1 iflag=nofollow,nonblock 2>/dev/null; then \
+             if [ -L \"$p\" ]; then printf 'SKIP\\tsensitive_or_excluded_path\\n'; else printf 'SKIP\\tread_error\\n'; fi; exit 0; \
+           fi; \
+         else \
+           printf 'SKIP\\tread_error\\n'; exit 0; \
+         fi; \
+         bytes=$(wc -c < \"$wc_pf\" 2>/dev/null | tr -d '[:space:]'); \
+         case \"$bytes\" in \
+           ''|*[!0-9]*) printf 'SKIP\\tread_error\\n' ;; \
+           *) if [ \"$bytes\" -gt {max_bytes} ]; then printf 'SKIP\\ttoo_large\\t%s\\n' \"$bytes\"; \
+              else printf 'DATA\\t%s\\n' \"$bytes\"; base64 < \"$wc_pf\" 2>/dev/null; fi ;; \
+         esac",
+        leaf = shell_escape_simple(leaf),
         max_bytes = SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_BYTES,
     )
 }
@@ -2379,22 +2417,91 @@ fn push_unique_reason(reasons: &mut Vec<&'static str>, reason: &'static str) {
     }
 }
 
+pub(crate) fn validate_sub_repo_for_git_target(raw: &str) -> Result<String, GitTargetError> {
+    let norm = webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw)
+        .map_err(|err| GitTargetError::InvalidSubRepo(err.to_string()))?;
+    // Check both `norm` and directory-position `"{norm}/x"` so public dotenv
+    // template names (e.g. `.env.example`) cannot be used as a `sub_repo`
+    // directory bypassing path filters.
+    let as_dir = format!("{norm}/x");
+    if crate::sensitive_paths::is_secret_path(&norm)
+        || crate::sensitive_paths::is_secret_path(&as_dir)
+        || webcodex_workspace::path_policy::project_overview_protected_path(&norm)
+        || webcodex_workspace::path_policy::project_overview_protected_path(&as_dir)
+    {
+        return Err(GitTargetError::InvalidSubRepo(
+            "invalid_sub_repo: target path is protected by sensitive-path policy".to_string(),
+        ));
+    }
+    Ok(norm)
+}
+
 impl ToolRuntime {
+    pub(crate) async fn resolve_git_target(
+        &self,
+        project: &str,
+        sub_repo: Option<&str>,
+    ) -> Result<ValidatedGitTarget, GitTargetError> {
+        let normalized_sub_repo = sub_repo.map(validate_sub_repo_for_git_target).transpose()?;
+        let observed = self
+            .resolve_project_input(project)
+            .await
+            .map_err(GitTargetError::Project)?;
+        let Some(sub) = normalized_sub_repo else {
+            return Ok(ValidatedGitTarget {
+                resolved_project: observed.resolved_id,
+                config: observed.config,
+                parent_project_path: None,
+                sub_repo: None,
+            });
+        };
+        let supports_snapshot = self
+            .runner_registry
+            .get_runner_feature_set(&observed.config.client_id)
+            .await
+            .is_ok_and(|features| {
+                features.supports(crate::runner_http::RunnerFeature::GitSnapshotV1)
+            });
+        if !supports_snapshot {
+            return Err(GitTargetError::CapabilityUnavailable(
+                "capability_unavailable: Runner does not support git_snapshot_v1 for sub_repo targeting",
+            ));
+        }
+        let parent_project_path = observed.config.path.clone();
+        let mut target_config = observed.config;
+        target_config.path = std::path::Path::new(&parent_project_path)
+            .join(&sub)
+            .to_string_lossy()
+            .into_owned();
+        Ok(ValidatedGitTarget {
+            resolved_project: observed.resolved_id,
+            config: target_config,
+            parent_project_path: Some(parent_project_path),
+            sub_repo: Some(sub),
+        })
+    }
+
     async fn collect_show_changes_untracked_previews(
         &self,
         project: &str,
+        target: Option<&ValidatedGitTarget>,
         untracked_paths: &[String],
-    ) -> (Vec<Value>, bool) {
+    ) -> Result<(Vec<Value>, bool), &'static str> {
         let truncated = untracked_paths.len() > SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_FILES;
-        if self.resolve_project(project).await.is_err() {
-            return (Vec::new(), truncated);
+        if target.is_none() && self.resolve_project(project).await.is_err() {
+            return Ok((Vec::new(), truncated));
         }
         let mut previews = Vec::new();
         for path in untracked_paths
             .iter()
             .take(SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_FILES)
         {
-            if untracked_preview_path_is_invalid(path) || untracked_preview_path_is_sensitive(path)
+            let sub_prefixed_sensitive = target
+                .and_then(|t| t.sub_repo.as_deref())
+                .is_some_and(|sub| untracked_preview_path_is_sensitive(&format!("{sub}/{path}")));
+            if untracked_preview_path_is_invalid(path)
+                || untracked_preview_path_is_sensitive(path)
+                || sub_prefixed_sensitive
             {
                 previews.push(skipped_untracked_preview(
                     path,
@@ -2403,19 +2510,36 @@ impl ToolRuntime {
                 ));
                 continue;
             }
-            let command = show_changes_untracked_preview_probe_command(path);
-            let preview = match self
-                .run_project_internal_posix_script_capture(project, command, 10, None)
-                .await
-            {
+            let command = show_changes_untracked_preview_probe_command(path, target);
+            let output = match target {
+                Some(target) => {
+                    self.run_resolved_project_command_capture(
+                        &target.config,
+                        command,
+                        10,
+                        None,
+                        true,
+                    )
+                    .await
+                }
+                None => {
+                    self.run_project_internal_posix_script_capture(project, command, 10, None)
+                        .await
+                }
+            };
+            let preview = match output {
                 Ok(output) => {
+                    if let Some(reason) = target.and_then(|t| t.containment_error(output.exit_code))
+                    {
+                        return Err(reason);
+                    }
                     parse_show_changes_agent_preview_probe(path, &output.stdout, output.exit_code)
                 }
                 Err(_) => skipped_untracked_preview(path, "read_error", None),
             };
             previews.push(preview);
         }
-        (previews, truncated)
+        Ok((previews, truncated))
     }
 
     async fn fetch_git_snapshot(
@@ -2471,9 +2595,9 @@ impl ToolRuntime {
 
     pub(crate) async fn git_status(&self, project: String, sub_repo: Option<String>) -> ToolResult {
         let normalized_sub_repo = match sub_repo.as_deref() {
-            Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
+            Some(raw) => match validate_sub_repo_for_git_target(raw) {
                 Ok(norm) => Some(norm),
-                Err(err) => return ToolResult::err(err),
+                Err(err) => return err.into_tool_result(),
             },
             None => None,
         };
@@ -2568,7 +2692,7 @@ impl ToolRuntime {
     /// The later frozen diff observation rechecks this identity before publication.
     pub(crate) async fn workspace_review_metadata(
         &self,
-        project: &str,
+        target: &ValidatedGitTarget,
         session_id: Option<&str>,
     ) -> Result<
         (
@@ -2578,13 +2702,29 @@ impl ToolRuntime {
         ToolResult,
     > {
         const FRAME: &str = "WEBCODEX_REVIEW_METADATA_BEGIN";
-        let command = format!("(\n{}\n)\nwc_freeze_exit=$?\nif [ \"$wc_freeze_exit\" -ne 0 ]; then exit \"$wc_freeze_exit\"; fi\nprintf '{}\\n'\n{}",
-            super::super::changes::workspace_freeze_command(true), FRAME,
-            show_changes_command(false, SHOW_CHANGES_DEFAULT_MAX_HUNKS, SHOW_CHANGES_DEFAULT_MAX_HUNK_LINES));
+        let prelude = target.containment_prelude(true).unwrap_or_default();
+        let metadata_cmd = Self::wrap_show_changes_read_only_script(
+            show_changes_command(
+                false,
+                SHOW_CHANGES_DEFAULT_MAX_HUNKS,
+                SHOW_CHANGES_DEFAULT_MAX_HUNK_LINES,
+            ),
+            target.sub_repo.is_some().then_some(target),
+        );
+        let command = format!(
+            "{prelude}(\n{}\n)\nwc_freeze_exit=$?\nif [ \"$wc_freeze_exit\" -ne 0 ]; then exit \"$wc_freeze_exit\"; fi\nprintf '{FRAME}\\n'\n(\n{metadata_cmd}\n)",
+            super::super::changes::workspace_freeze_command(true),
+        );
         let mut output = self
-            .run_project_internal_posix_script_capture(project, command, 60, None)
+            .run_resolved_project_command_capture(&target.config, command, 60, None, true)
             .await
             .map_err(ToolResult::err)?;
+        if let Some(reason) = target.containment_error(output.exit_code) {
+            return Err(super::super::review_changes::review_changes_failure(
+                &target.resolved_project,
+                reason,
+            ));
+        }
         if output.stdout_truncated || output.error.is_some() || output.exit_code != Some(0) {
             return Err(ToolResult::err(
                 "workspace review metadata observation failed",
@@ -2604,7 +2744,8 @@ impl ToolRuntime {
         output.stdout = metadata.to_owned();
         let result = self
             .show_changes_from_capture(
-                project,
+                &target.resolved_project,
+                Some(target),
                 session_id,
                 false,
                 SHOW_CHANGES_DEFAULT_MAX_HUNKS,
@@ -2631,67 +2772,15 @@ impl ToolRuntime {
         max_hunk_lines: Option<usize>,
         session_event_limit: Option<usize>,
     ) -> ToolResult {
-        let normalized_sub_repo = match sub_repo.as_deref() {
-            Some(raw) => match webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw) {
-                Ok(norm) => Some(norm),
-                Err(err) => return ToolResult::err(err),
-            },
-            None => None,
-        };
-        if let Some(sub) = normalized_sub_repo {
-            let mut observed = match self.resolve_project_input(&project).await {
-                Ok(resolved) => resolved,
-                Err(e) => return e.into_tool_result(),
+        if sub_repo.is_some() {
+            let target = match self.resolve_git_target(&project, sub_repo.as_deref()).await {
+                Ok(target) => target,
+                Err(err) => return err.into_tool_result(),
             };
-            let proj = &observed.config;
-            let supports_snapshot = self
-                .runner_registry
-                .get_runner_feature_set(&proj.client_id)
-                .await
-                .is_ok_and(|features| {
-                    features.supports(crate::runner_http::RunnerFeature::GitSnapshotV1)
-                });
-            if !supports_snapshot {
-                return ToolResult::err(
-                    "capability_unavailable: Runner does not support git_snapshot_v1 for sub_repo targeting",
-                );
-            }
-            // Validate pure-Rust symlink containment and repository identity on
-            // the Runner before dispatching the script that reads actual status.
-            let snap = match self
-                .fetch_git_snapshot(
-                    proj,
-                    Some(sub.clone()),
-                    Some(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES),
-                )
-                .await
-            {
-                Ok(snap) => snap,
-                Err(err) => return ToolResult::err(err),
-            };
-            if !snap.is_git_repo {
-                let mut payload = non_git_show_changes_payload_with_observation(
-                    &project,
-                    include_diff.unwrap_or(false),
-                    ShowChangesStatusObservation {
-                        kind: ShowChangesStatusObservationKind::NonGit,
-                        reason_code: Some("not_a_git_repository"),
-                        exit_code: snap.exit_code,
-                        repository_probe: "outside_worktree",
-                        repository_probe_exit_code: snap.exit_code,
-                        git_available: false,
-                    },
-                );
-                payload["sub_repo"] = json!(sub);
-                payload["truncated"] = json!(false);
-                apply_show_changes_session(&mut payload, session_id.as_deref());
-                return ToolResult::ok(payload);
-            }
-            let parent_project_path = observed.config.path.clone();
-            observed.config.path = std::path::Path::new(&observed.config.path)
-                .join(&sub)
-                .to_string_lossy()
-                .into_owned();
+            let sub = target
+                .sub_repo
+                .clone()
+                .expect("sub_repo target carries normalized sub_repo");
             let mut result = self
                 .show_changes_observation(
                     project,
@@ -2701,8 +2790,7 @@ impl ToolRuntime {
                     max_hunk_lines,
                     session_event_limit,
                     true,
-                    Some(&observed),
-                    Some(&parent_project_path),
+                    Some(&target),
                 )
                 .await;
             if let Some(obj) = result.output.as_object_mut() {
@@ -2719,7 +2807,6 @@ impl ToolRuntime {
                 max_hunk_lines,
                 session_event_limit,
                 true,
-                None,
                 None,
             )
             .await;
@@ -2758,18 +2845,8 @@ impl ToolRuntime {
         &self,
         project: String,
     ) -> ToolResult {
-        self.show_changes_observation(
-            project,
-            None,
-            Some(false),
-            None,
-            None,
-            None,
-            true,
-            None,
-            None,
-        )
-        .await
+        self.show_changes_observation(project, None, Some(false), None, None, None, true, None)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2782,8 +2859,7 @@ impl ToolRuntime {
         max_hunk_lines: Option<usize>,
         session_event_limit: Option<usize>,
         read_only_presentation: bool,
-        observed: Option<&crate::tool_runtime::ResolvedProject>,
-        parent_project_root: Option<&str>,
+        target: Option<&ValidatedGitTarget>,
     ) -> ToolResult {
         let include_diff = include_diff.unwrap_or(false);
         let max_hunks = max_hunks
@@ -2802,30 +2878,86 @@ impl ToolRuntime {
             .min(SHOW_CHANGES_MAX_SESSION_EVENT_LIMIT);
         let mut command = show_changes_command(include_diff, max_hunks, max_hunk_lines);
         if read_only_presentation {
-            let exact_sub_repo_guard = if let Some(parent_root) = parent_project_root {
-                let escaped_parent = shell_escape_simple(parent_root);
-                format!(
-                    r#"changes_cwd_phys=$(pwd -P)
-changes_proj_phys=$(cd -- {escaped_parent} && pwd -P)
-GIT_CEILING_DIRECTORIES=$(dirname "$changes_cwd_phys"); export GIT_CEILING_DIRECTORIES"#
-                )
-            } else {
-                String::from("changes_proj_phys=")
-            };
-            let exact_top_check = if observed.is_some() {
-                r#"  if [ "$changes_real_top" != "$changes_cwd_phys" ]; then exit 72; fi
+            command = Self::wrap_show_changes_read_only_script(command, target);
+        }
+        let capture = match target {
+            Some(target) => {
+                self.run_resolved_project_command_capture(&target.config, command, 30, None, true)
+                    .await
+            }
+            None => {
+                self.run_project_internal_posix_script_capture(&project, command, 30, None)
+                    .await
+            }
+        };
+        let output = match capture {
+            Ok(output) => output,
+            Err(e) => return ToolResult::err(e),
+        };
+        if let Some(reason) = target.and_then(|t| t.containment_error(output.exit_code)) {
+            if reason == "not_a_git_repository" {
+                let mut payload = non_git_show_changes_payload_with_observation(
+                    &project,
+                    include_diff,
+                    ShowChangesStatusObservation {
+                        kind: ShowChangesStatusObservationKind::NonGit,
+                        reason_code: Some("not_a_git_repository"),
+                        exit_code: None,
+                        repository_probe: "outside_worktree",
+                        repository_probe_exit_code: None,
+                        git_available: false,
+                    },
+                );
+                if let Some(sub) = target.and_then(|t| t.sub_repo.as_deref()) {
+                    payload["sub_repo"] = json!(sub);
+                }
+                payload["truncated"] = json!(false);
+                apply_show_changes_session(&mut payload, session_id.as_deref());
+                return ToolResult::ok(payload);
+            }
+            return ToolResult::err(reason);
+        }
+        self.show_changes_from_capture(
+            &project,
+            target,
+            session_id.as_deref(),
+            include_diff,
+            max_hunks,
+            max_hunk_lines,
+            recent_events_limit,
+            session_summary_limit,
+            output,
+        )
+        .await
+    }
+
+    fn wrap_show_changes_read_only_script(
+        command: String,
+        target: Option<&ValidatedGitTarget>,
+    ) -> String {
+        let exact_sub_repo_guard = if let Some(sub_prelude) =
+            target.and_then(|t| t.containment_prelude(false))
+        {
+            format!(
+                "{sub_prelude}\nchanges_cwd_phys=\"$wc_sub_phys\"\nchanges_proj_phys=\"$wc_proj_phys\""
+            )
+        } else {
+            String::from("changes_proj_phys=")
+        };
+        let exact_top_check = if target.is_some_and(|t| t.sub_repo.is_some()) {
+            r#"  if [ "$changes_real_top" != "$changes_cwd_phys" ]; then exit 72; fi
   changes_require_within_proj "$changes_real_gd"
   changes_require_within_proj "$changes_real_cd""#
-            } else {
-                ""
-            };
-            let exact_missing_repo_guard = if observed.is_some() {
-                "else\n  exit 72\nfi"
-            } else {
-                "fi"
-            };
-            command = format!(
-                r#"set -eu
+        } else {
+            ""
+        };
+        let exact_missing_repo_guard = if target.is_some_and(|t| t.sub_repo.is_some()) {
+            "else\n  if [ -z \"$changes_real_top\" ] && [ ! -e \"$changes_cwd_phys/.git\" ] && [ ! -L \"$changes_cwd_phys/.git\" ]; then exit 73; fi\n  exit 72\nfi"
+        } else {
+            "fi"
+        };
+        format!(
+            r#"set -eu
 umask 077
 GIT_OPTIONAL_LOCKS=0; export GIT_OPTIONAL_LOCKS
 GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
@@ -2876,21 +3008,25 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
   if [ -d "$changes_real_cd/objects" ]; then
     changes_obj_phys=$(cd -- "$changes_real_cd/objects" && pwd -P)
     changes_require_within_proj "$changes_obj_phys"
-    if [ -e "$changes_obj_phys/info/alternates" ] || [ -L "$changes_obj_phys/info/alternates" ]; then
-      changes_copy_bounded "$changes_obj_phys/info/alternates" "$changes_frozen_gd/alternates.check" 65536
-      while IFS= read -r __alt || [ -n "$__alt" ]; do
-        case "$__alt" in ''|'#'*) continue ;; esac
-        case "$__alt" in /*) __alt_path=$__alt ;; *) __alt_path="$changes_obj_phys/$__alt" ;; esac
-        __alt_phys=$(cd -- "$__alt_path" 2>/dev/null && pwd -P) || exit 72
-        changes_require_within_proj "$__alt_phys"
-      done < "$changes_frozen_gd/alternates.check"
-      rm -f -- "$changes_frozen_gd/alternates.check"
-    fi
+    if [ -e "$changes_obj_phys/info/alternates" ] || [ -L "$changes_obj_phys/info/alternates" ]; then exit 72; fi
+    unset GIT_ALTERNATE_OBJECT_DIRECTORIES
+    for __oe in "$changes_obj_phys"/*; do
+      [ -e "$__oe" ] || [ -L "$__oe" ] || continue
+      [ ! -L "$__oe" ] || exit 72
+      case "${{__oe##*/}}" in
+        pack|[0-9a-f][0-9a-f])
+          [ -d "$__oe" ] || exit 72
+          for __of in "$__oe"/*; do
+            [ -e "$__of" ] || [ -L "$__of" ] || continue
+            [ ! -L "$__of" ] && [ -f "$__of" ] || exit 72
+          done ;;
+      esac
+    done
   else
     exit 72
   fi
-  changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.objectformat 2>/dev/null || true)
-  changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get extensions.refstorage 2>/dev/null || true)
+  changes_obj_fmt=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get extensions.objectformat 2>/dev/null || true)
+  changes_ref_st=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get extensions.refstorage 2>/dev/null || true)
   {{
     printf '[core]\n'
     if [ "$changes_obj_fmt" = sha1 ] || [ "$changes_obj_fmt" = sha256 ] || [ "$changes_ref_st" = files ] || [ "$changes_ref_st" = reftable ]; then
@@ -2901,6 +3037,15 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
       printf '\trepositoryformatversion = 0\n'
     fi
   }} >"$changes_frozen_gd/config"
+  for __ck in filemode ignorecase precomposeunicode autocrlf eol symlinks quotepath sparsecheckout sparsecheckoutcone; do
+    if __cv=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "core.$__ck" 2>/dev/null); then
+      if [ -n "$__cv" ]; then
+        command git config --file "$changes_frozen_gd/config" -- "core.$__ck" "$__cv"
+      elif [ "$__ck" != eol ] && [ "$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --type=bool --get "core.$__ck" 2>/dev/null || true)" = true ]; then
+        command git config --file "$changes_frozen_gd/config" -- "core.$__ck" true
+      fi
+    fi
+  done
   changes_copy_bounded "$changes_real_gd/HEAD" "$changes_frozen_gd/HEAD" 1024
   for __gdir in refs reftable; do
     if [ -e "$changes_real_cd/$__gdir" ] || [ -L "$changes_real_cd/$__gdir" ]; then
@@ -2925,12 +3070,12 @@ if [ -n "$changes_real_top" ] && [ -n "$changes_real_gd" ] && [ -n "$changes_rea
   fi
   changes_cur_br=$(sed -n 's|^ref: refs/heads/||p' "$changes_frozen_gd/HEAD")
   if [ -n "$changes_cur_br" ]; then
-    changes_br_rem=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.remote" 2>/dev/null || true)
-    changes_br_mrg=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "branch.$changes_cur_br.merge" 2>/dev/null || true)
+    changes_br_rem=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "branch.$changes_cur_br.remote" 2>/dev/null || true)
+    changes_br_mrg=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "branch.$changes_cur_br.merge" 2>/dev/null || true)
     if [ -n "$changes_br_rem" ]; then command git config --file "$changes_frozen_gd/config" -- "branch.$changes_cur_br.remote" "$changes_br_rem"; fi
     if [ -n "$changes_br_mrg" ]; then command git config --file "$changes_frozen_gd/config" -- "branch.$changes_cur_br.merge" "$changes_br_mrg"; fi
     if [ -n "$changes_br_rem" ]; then
-      changes_rem_fetch=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --get "remote.$changes_br_rem.fetch" 2>/dev/null || true)
+      changes_rem_fetch=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -c core.fsmonitor=false config --no-includes --get "remote.$changes_br_rem.fetch" 2>/dev/null || true)
       if [ -n "$changes_rem_fetch" ]; then command git config --file "$changes_frozen_gd/config" -- "remote.$changes_br_rem.fetch" "$changes_rem_fetch"; fi
     fi
   fi
@@ -2959,38 +3104,14 @@ git() {{
 }}
 set +e
 {command}"#,
-            );
-        }
-        let capture = match observed {
-            Some(target) => {
-                self.run_resolved_project_command_capture(&target.config, command, 30, None, true)
-                    .await
-            }
-            None => {
-                self.run_project_internal_posix_script_capture(&project, command, 30, None)
-                    .await
-            }
-        };
-        let output = match capture {
-            Ok(output) => output,
-            Err(e) => return ToolResult::err(e),
-        };
-        self.show_changes_from_capture(
-            &project,
-            session_id.as_deref(),
-            include_diff,
-            max_hunks,
-            max_hunk_lines,
-            recent_events_limit,
-            session_summary_limit,
-            output,
         )
-        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn show_changes_from_capture(
         &self,
         project: &str,
+        target: Option<&ValidatedGitTarget>,
         session_id: Option<&str>,
         include_diff: bool,
         max_hunks: usize,
@@ -3042,9 +3163,13 @@ set +e
         );
         if include_diff {
             let untracked_paths = show_changes_untracked_paths(&payload);
-            let (previews, truncated) = self
-                .collect_show_changes_untracked_previews(&project, &untracked_paths)
-                .await;
+            let (previews, truncated) = match self
+                .collect_show_changes_untracked_previews(&project, target, &untracked_paths)
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => return ToolResult::err(err),
+            };
             payload["untracked_previews"] = json!(previews);
             payload["untracked_previews_truncated"] = json!(truncated);
         }

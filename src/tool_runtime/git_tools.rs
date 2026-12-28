@@ -27,17 +27,29 @@ impl ToolRuntime {
             } => self.git_status(project, sub_repo).await,
             ToolCall::GitLog {
                 project,
+                sub_repo,
                 head_commit,
                 limit,
                 skip,
                 first_parent,
+                continuation,
                 session_id,
             } => {
-                self.git_log(project, head_commit, limit, skip, first_parent, session_id)
-                    .await
+                self.git_log(
+                    project,
+                    sub_repo,
+                    head_commit,
+                    limit,
+                    skip,
+                    first_parent,
+                    continuation,
+                    session_id,
+                )
+                .await
             }
             ToolCall::ReadGitBlob {
                 project,
+                sub_repo,
                 commit,
                 path,
                 start_line,
@@ -46,6 +58,7 @@ impl ToolRuntime {
             } => {
                 self.read_git_blob(
                     project,
+                    sub_repo,
                     commit,
                     path,
                     start_line,
@@ -56,6 +69,7 @@ impl ToolRuntime {
             }
             ToolCall::ReviewChanges {
                 project,
+                sub_repo,
                 scope,
                 session_id,
                 paths,
@@ -66,6 +80,7 @@ impl ToolRuntime {
             } => {
                 self.review_changes(
                     project,
+                    sub_repo,
                     scope,
                     session_id,
                     paths,

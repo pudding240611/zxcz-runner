@@ -1000,7 +1000,14 @@ async fn attach_zxcz_v1_capabilities(
     else {
         return;
     };
-    let (metadata_source, os, arch, max_output_bytes, git_snapshot_supported) = match runtime
+    let (
+        metadata_source,
+        os,
+        arch,
+        max_output_bytes,
+        git_snapshot_supported,
+        internal_posix_script_supported,
+    ) = match runtime
         .resolve_handshake_runner_metadata(default_project, auth)
         .await
     {
@@ -1010,13 +1017,15 @@ async fn attach_zxcz_v1_capabilities(
             runner.arch,
             runner.max_output_bytes,
             runner.git_snapshot_v1,
+            runner.internal_posix_script,
         ),
         None => (
             "server",
             std::env::consts::OS.to_string(),
             std::env::consts::ARCH.to_string(),
             ZXCZ_V1_DEFAULT_MAX_OUTPUT_BYTES,
-            true,
+            default_project.is_none(),
+            default_project.is_none(),
         ),
     };
     let supported_tools = cli::supported_tool_names_for_surface(
@@ -1025,6 +1034,26 @@ async fn attach_zxcz_v1_capabilities(
         exposure,
         request_policy::McpSurface::ZxczV1,
     );
+    let sub_repo_git_tools: Vec<&str> = if git_snapshot_supported {
+        let candidates: &[&str] = if internal_posix_script_supported {
+            &[
+                "get_git_status",
+                "read_workspace_changes",
+                "review_changes",
+                "read_git_log",
+                "read_git_blob",
+            ]
+        } else {
+            &["get_git_status"]
+        };
+        candidates
+            .iter()
+            .copied()
+            .filter(|tool| supported_tools.iter().any(|supported| supported == tool))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let experimental = capabilities
         .entry("experimental".to_string())
         .or_insert_with(|| json!({}));
@@ -1042,6 +1071,7 @@ async fn attach_zxcz_v1_capabilities(
                 "supported_tools": supported_tools,
                 "git_snapshot": git_snapshot_supported,
                 "multi_repo": git_snapshot_supported,
+                "sub_repo_git_tools": sub_repo_git_tools,
             }),
         );
     }

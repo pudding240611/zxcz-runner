@@ -16,6 +16,7 @@ fn git_log_suggested_call_schema() -> Value {
             "additionalProperties": false,
             "properties": {
                 "project": {"type": "string", "minLength": 1},
+                "sub_repo": {"type": "string", "minLength": 1, "maxLength": 256},
                 "head_commit": {
                     "type": "string",
                     "minLength": 40,
@@ -25,6 +26,7 @@ fn git_log_suggested_call_schema() -> Value {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
                 "skip": {"type": "integer", "minimum": 0, "maximum": 10000},
                 "first_parent": {"type": "boolean"},
+                "continuation": {"type": "string", "minLength": 1, "maxLength": 128},
                 "session_id": {"type": "string", "pattern": "^wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})$"}
             },
             "required": ["project", "head_commit", "limit", "skip"]
@@ -134,6 +136,10 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
         ])),
         "review_changes" => Some(wrapped_output_schema(vec![
             ("project", schema_type("string", "Runtime project input.")),
+            (
+                "sub_repo",
+                nullable_schema("string", "Normalized relative sub-repository path when targeted."),
+            ),
             ("snapshot", nullable_schema("object", "Exact retained Git review snapshot identity, scope/source fence, completeness, and reuse state.")),
             ("summary", nullable_schema("object", "Initial-page bounded review summary; continuation pages may omit it.")),
             ("files", array_schema(open_object_schema("Bounded changed-file metadata."), "Initial-page changed files; continuation pages may return an empty array.")),
@@ -156,6 +162,10 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
         ])),
         "read_git_log" => Some(wrapped_output_schema(vec![
             ("project", schema_type("string", "Runtime project id.")),
+            (
+                "sub_repo",
+                nullable_schema("string", "Normalized relative sub-repository path when targeted."),
+            ),
             (
                 "head_commit",
                 json!({
@@ -213,6 +223,10 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
         ])),
         "read_git_blob" => Some(wrapped_output_schema(vec![
             ("project", schema_type("string", "Runtime project id.")),
+            (
+                "sub_repo",
+                nullable_schema("string", "Normalized relative sub-repository path when targeted."),
+            ),
             ("commit", schema_type("string", "Resolved exact commit SHA.")),
             ("path", schema_type("string", "Normalized project-relative file path.")),
             ("text", schema_type("string", "Bounded UTF-8 file text for the requested line slice.")),

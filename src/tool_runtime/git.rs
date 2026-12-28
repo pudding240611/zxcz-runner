@@ -2,10 +2,10 @@ use super::tool_result::ToolResult;
 
 mod blob;
 mod diff_hunks;
-mod log;
+pub(super) mod log;
 mod mutations;
-mod shared;
-mod show_changes;
+pub(super) mod shared;
+pub(super) mod show_changes;
 
 #[cfg(test)]
 pub(crate) use self::blob::{

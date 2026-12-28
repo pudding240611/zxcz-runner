@@ -25,12 +25,19 @@ impl PresentationRuntime {
         snapshot_id: &str,
         caller_fingerprint: &str,
         project: &str,
+        sub_repo: Option<&str>,
         session_id: Option<&str>,
     ) -> Option<GitReviewSnapshot> {
         self.review_snapshots
             .lock()
             .expect("Git review snapshot registry mutex poisoned")
-            .get(snapshot_id, caller_fingerprint, project, session_id)
+            .get(
+                snapshot_id,
+                caller_fingerprint,
+                project,
+                sub_repo,
+                session_id,
+            )
     }
 
     #[cfg(test)]

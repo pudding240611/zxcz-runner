@@ -1,3 +1,4 @@
+use super::git::shared::ValidatedGitTarget;
 use super::helpers::shell_escape_simple;
 use super::ToolRuntime;
 
@@ -253,9 +254,13 @@ fn committed_git_isolated_view_setup_ref(head_expr: &str, failure: &str) -> Stri
             "cleanup_git_review_view() {{ rm -rf -- \"$view\"; }}; ",
             "trap cleanup_git_review_view EXIT; trap 'exit 130' HUP INT TERM; ",
             "mkdir -p \"$view/refs\" \"$view/objects/info\" \"$view/worktree\" || {{ {failure}; }}; ",
+            "for __od in \"$object_dir\"/pack \"$object_dir\"/[0-9a-f][0-9a-f]; do ",
+            "  if [ -d \"$__od\" ] && [ ! -L \"$__od\" ]; then ln -s -- \"$__od\" \"$view/objects/${{__od##*/}}\" || {{ {failure}; }}; fi; ",
+            "done; ",
             "printf 'ref: refs/heads/unused\\n' >\"$view/HEAD\" || {{ {failure}; }}; ",
             "printf '[core]\\n\\trepositoryformatversion = 0\\n\\tbare = true\\n\\tattributesFile = /dev/null\\n' >\"$view/config\" || {{ {failure}; }}; ",
-            "export GIT_DIR=\"$view\" GIT_OBJECT_DIRECTORY=\"$object_dir\" GIT_INDEX_FILE=\"$view/index\" GIT_WORK_TREE=\"$view/worktree\" ",
+            "unset GIT_ALTERNATE_OBJECT_DIRECTORIES; ",
+            "export GIT_DIR=\"$view\" GIT_OBJECT_DIRECTORY=\"$view/objects\" GIT_INDEX_FILE=\"$view/index\" GIT_WORK_TREE=\"$view/worktree\" ",
             "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1; ",
             "git read-tree {head_expr} >/dev/null 2>&1 || {{ {failure}; }}; ",
             "git ls-files -z -- .gitattributes ':(glob)**/.gitattributes' >\"$view/attr.paths\" || {{ {failure}; }}; ",
@@ -397,23 +402,22 @@ pub(crate) fn parse_committed_git_scope(stdout: &str) -> Result<CommittedGitScop
 }
 
 impl ToolRuntime {
-    pub(crate) async fn resolve_committed_git_scope(
+    pub(crate) async fn resolve_committed_git_scope_for_target(
         &self,
-        resolved_project: &str,
+        target: &ValidatedGitTarget,
         base_commit: &str,
         head_commit: &str,
     ) -> Result<CommittedGitScope, &'static str> {
         let base = normalize_exact_commit_id(base_commit)?;
         let head = normalize_exact_commit_id(head_commit)?;
+        let command = target.wrap_git_command(committed_git_scope_command(&base, &head), true);
         let output = self
-            .run_project_internal_posix_script_capture(
-                resolved_project,
-                committed_git_scope_command(&base, &head),
-                30,
-                None,
-            )
+            .run_resolved_project_command_capture(&target.config, command, 30, None, true)
             .await
             .map_err(|_| "scope_observation_unavailable")?;
+        if let Some(reason) = target.containment_error(output.exit_code) {
+            return Err(reason);
+        }
         if output.exit_code != Some(0) || output.error.is_some() {
             return Err("scope_observation_unavailable");
         }
@@ -424,9 +428,9 @@ impl ToolRuntime {
         Ok(scope)
     }
 
-    pub(crate) async fn resolve_single_commit_git_scope(
+    pub(crate) async fn resolve_single_commit_git_scope_for_target(
         &self,
-        resolved_project: &str,
+        target: &ValidatedGitTarget,
         commit_selector: &str,
         parent_policy: Option<&str>,
         parent_commit: Option<&str>,
@@ -441,19 +445,21 @@ impl ToolRuntime {
             Some(parent) => Some(normalize_exact_commit_id(parent)?),
             None => None,
         };
+        let command = target.wrap_git_command(
+            committed_single_commit_scope_command(
+                &selector,
+                parent_policy,
+                normalized_parent_commit.as_deref(),
+            ),
+            true,
+        );
         let output = self
-            .run_project_internal_posix_script_capture(
-                resolved_project,
-                committed_single_commit_scope_command(
-                    &selector,
-                    parent_policy,
-                    normalized_parent_commit.as_deref(),
-                ),
-                30,
-                None,
-            )
+            .run_resolved_project_command_capture(&target.config, command, 30, None, true)
             .await
             .map_err(|_| "scope_observation_unavailable")?;
+        if let Some(reason) = target.containment_error(output.exit_code) {
+            return Err(reason);
+        }
         if output.exit_code != Some(0) || output.error.is_some() {
             return Err("scope_observation_unavailable");
         }

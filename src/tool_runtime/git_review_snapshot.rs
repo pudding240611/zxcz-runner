@@ -66,6 +66,7 @@ pub(crate) struct GitReviewSnapshot {
     pub(crate) snapshot_id: String,
     pub(crate) caller_fingerprint: String,
     pub(crate) project: String,
+    pub(crate) sub_repo: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) source: GitReviewSourceIdentity,
     pub(crate) projection_identity: Value,
@@ -80,9 +81,11 @@ pub(crate) struct GitReviewSnapshot {
 }
 
 impl GitReviewSnapshot {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         caller_fingerprint: String,
         project: String,
+        sub_repo: Option<String>,
         session_id: Option<String>,
         source: GitReviewSourceIdentity,
         projection_identity: Value,
@@ -95,6 +98,7 @@ impl GitReviewSnapshot {
         let snapshot_id = review_snapshot_id(
             &caller_fingerprint,
             &project,
+            sub_repo.as_deref(),
             session_id.as_deref(),
             &source,
             &projection_identity,
@@ -103,6 +107,7 @@ impl GitReviewSnapshot {
             snapshot_id,
             caller_fingerprint,
             project,
+            sub_repo,
             session_id,
             source,
             projection_identity,
@@ -119,10 +124,12 @@ impl GitReviewSnapshot {
         &self,
         caller_fingerprint: &str,
         project: &str,
+        sub_repo: Option<&str>,
         session_id: Option<&str>,
     ) -> bool {
         self.caller_fingerprint == caller_fingerprint
             && self.project == project
+            && self.sub_repo.as_deref() == sub_repo
             && self.session_id.as_deref() == session_id
     }
 }
@@ -145,6 +152,7 @@ impl GitReviewSnapshotRegistry {
                 && existing.matches_identity(
                     &snapshot.caller_fingerprint,
                     &snapshot.project,
+                    snapshot.sub_repo.as_deref(),
                     snapshot.session_id.as_deref(),
                 )
         }) {
@@ -178,6 +186,7 @@ impl GitReviewSnapshotRegistry {
         snapshot_id: &str,
         caller_fingerprint: &str,
         project: &str,
+        sub_repo: Option<&str>,
         session_id: Option<&str>,
     ) -> Option<GitReviewSnapshot> {
         self.prune();
@@ -185,7 +194,7 @@ impl GitReviewSnapshotRegistry {
             .iter()
             .find(|snapshot| {
                 snapshot.snapshot_id == snapshot_id
-                    && snapshot.matches_identity(caller_fingerprint, project, session_id)
+                    && snapshot.matches_identity(caller_fingerprint, project, sub_repo, session_id)
             })
             .cloned()
     }
@@ -203,7 +212,7 @@ impl GitReviewSnapshotRegistry {
             .rev()
             .find(|snapshot| {
                 snapshot.source.is_workspace()
-                    && snapshot.matches_identity(caller_fingerprint, project, session_id)
+                    && snapshot.matches_identity(caller_fingerprint, project, None, session_id)
             })
             .cloned()
     }
@@ -212,6 +221,7 @@ impl GitReviewSnapshotRegistry {
 fn review_snapshot_id(
     caller_fingerprint: &str,
     project: &str,
+    sub_repo: Option<&str>,
     session_id: Option<&str>,
     source: &GitReviewSourceIdentity,
     projection_identity: &Value,
@@ -221,6 +231,11 @@ fn review_snapshot_id(
     for value in [caller_fingerprint, project, session_id.unwrap_or("")] {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value.as_bytes());
+    }
+    if let Some(sub_repo) = sub_repo {
+        hasher.update(b"sub_repo\0");
+        hasher.update((sub_repo.len() as u64).to_be_bytes());
+        hasher.update(sub_repo.as_bytes());
     }
     hasher.update(
         serde_json::to_vec(&source.presentation_value())
@@ -288,6 +303,7 @@ mod tests {
         GitReviewSnapshot::new(
             caller.to_string(),
             project.to_string(),
+            None,
             Some("wc_sess_test".to_string()),
             GitReviewSourceIdentity::Workspace {
                 head_commit: Some("a".repeat(40)),
@@ -373,6 +389,7 @@ mod tests {
                 &refreshed.snapshot_id,
                 "caller-refresh",
                 "project",
+                None,
                 Some("wc_sess_test"),
             )
             .unwrap();
@@ -395,6 +412,7 @@ mod tests {
                 &stored.snapshot_id,
                 "caller",
                 "project",
+                None,
                 Some("wc_sess_test")
             )
             .is_some());
@@ -404,6 +422,7 @@ mod tests {
                 &stored.snapshot_id,
                 "caller",
                 "project",
+                None,
                 Some("wc_sess_test")
             )
             .is_none());
@@ -432,6 +451,7 @@ mod tests {
                 &stored.snapshot_id,
                 "caller-a",
                 "project",
+                None,
                 Some("wc_sess_test")
             )
             .is_some());
@@ -441,6 +461,7 @@ mod tests {
                 &stored.snapshot_id,
                 "caller-b",
                 "project",
+                None,
                 Some("wc_sess_test")
             )
             .is_none());
@@ -450,6 +471,17 @@ mod tests {
                 &stored.snapshot_id,
                 "caller-a",
                 "project",
+                Some("frontend"),
+                Some("wc_sess_test")
+            )
+            .is_none());
+        assert!(runtime
+            .presentation
+            .review_snapshot(
+                &stored.snapshot_id,
+                "caller-a",
+                "project",
+                None,
                 Some("wc_sess_other")
             )
             .is_none());

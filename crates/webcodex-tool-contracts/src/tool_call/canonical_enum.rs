@@ -212,6 +212,10 @@ pub enum ToolCall {
     GitLog {
         /// Runner-registered project id.
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Optional exact 40-hex commit snapshot fence. Omit on the first page so Runtime resolves the
         /// current HEAD; parser-ready suggested_call carries the observed commit on later pages.
         #[schemars(length(min = 40, max = 40))]
@@ -227,6 +231,12 @@ pub enum ToolCall {
         /// When true, follow only the first parent commit upon seeing a merge commit (`git log --first-parent`).
         #[serde(default)]
         first_parent: Option<bool>,
+        /// Optional sub-repository continuation token emitted by `suggested_call` to bind
+        /// paginated `read_git_log` follow-ups to the originating project, sub-repository,
+        /// `head_commit`, and `first_parent` scope.
+        #[schemars(length(min = 1, max = 128))]
+        #[serde(default)]
+        continuation: Option<String>,
         /// Optional explicit session correlation id.
         #[serde(default)]
         session_id: Option<String>,
@@ -237,6 +247,10 @@ pub enum ToolCall {
         /// Runner-registered project id.
         #[schemars(length(min = 1, max = 512))]
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Exact 40/64-hex commit SHA or "HEAD".
         #[schemars(length(min = 4, max = 64))]
         #[schemars(regex(pattern = "^(HEAD|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$"))]
@@ -262,6 +276,10 @@ pub enum ToolCall {
     ReviewChanges {
         /// Runner-registered project id.
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default)]
+        sub_repo: Option<String>,
         /// Closed review scope. Continuation calls must repeat this exact scope.
         scope: GitReviewScopeInput,
         /// Optional explicit session correlation id. Snapshot reuse is fenced to this identity.

@@ -129,6 +129,16 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
     assert_eq!(zxcz["max_output_bytes"], 256 * 1024);
     assert_eq!(zxcz["git_snapshot"], true);
     assert_eq!(zxcz["multi_repo"], true);
+    assert_eq!(
+        zxcz["sub_repo_git_tools"],
+        json!([
+            "get_git_status",
+            "read_workspace_changes",
+            "review_changes",
+            "read_git_log",
+            "read_git_blob"
+        ])
+    );
     let supported = zxcz["supported_tools"].as_array().expect("supported_tools");
     assert_eq!(supported.len(), 19, "{zxcz}");
     assert!(supported.iter().any(|tool| tool == "list_projects"));
@@ -166,6 +176,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     let alice = seed_user(&db, "alice-caps");
     let bob = seed_user(&db, "bob-caps");
     let alice_pat = seed_user_token_with_scopes(&db, &alice, crate::auth::SCOPE_RUNTIME_READ);
+    let alice_read_pat = seed_user_token_with_scopes(&db, &alice, "runtime:read project:read");
     let bob_pat = seed_user_token_with_scopes(&db, &bob, crate::auth::SCOPE_RUNTIME_READ);
 
     let runtime = Arc::new(test_runtime());
@@ -175,6 +186,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
         RunnerCapabilities {
             shell: true,
             git_snapshot_v1: true,
+            internal_posix_script: true,
             ..Default::default()
         },
     );
@@ -192,32 +204,33 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
         ..Default::default()
     });
     runtime.runner_registry.register(reg).await.unwrap();
+    let repo_project = RunnerProjectSummary {
+        id: "repo".to_string(),
+        name: Some("Repo".to_string()),
+        path: "/srv/repo".to_string(),
+        allow_patch: true,
+        kind: Some("repo".to_string()),
+        registration_source: None,
+        description: None,
+        hooks: vec![],
+        disabled: false,
+        revision: None,
+        registration_incarnation: None,
+        root_fingerprint: None,
+        deferred_root_path: None,
+        lineage: None,
+        git_branch: None,
+        git_head: None,
+        git_dirty: None,
+        updated_at: 1,
+        shell_profile: None,
+    };
     apply_project_inventory_snapshot(
         &runtime.runner_registry,
         "seattle-x64",
         "inst-x64-1",
         vec![
-            RunnerProjectSummary {
-                id: "repo".to_string(),
-                name: Some("Repo".to_string()),
-                path: "/srv/repo".to_string(),
-                allow_patch: true,
-                kind: Some("repo".to_string()),
-                registration_source: None,
-                description: None,
-                hooks: vec![],
-                disabled: false,
-                revision: None,
-                registration_incarnation: None,
-                root_fingerprint: None,
-                deferred_root_path: None,
-                lineage: None,
-                git_branch: None,
-                git_head: None,
-                git_dirty: None,
-                updated_at: 1,
-                shell_profile: None,
-            },
+            repo_project.clone(),
             RunnerProjectSummary {
                 id: "deferred".to_string(),
                 name: Some("Deferred".to_string()),
@@ -243,7 +256,11 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     )
     .await;
 
-    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        runtime.clone(),
+    ));
 
     // Authorized owner (alice) with default project sees target runner's os/arch/max_output_bytes.
     let mut alice_resp = TestClient::post("http://localhost/mcp")
@@ -267,6 +284,68 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     assert_eq!(alice_zxcz["max_output_bytes"], 512 * 1024);
     assert_eq!(alice_zxcz["git_snapshot"], true);
     assert_eq!(alice_zxcz["multi_repo"], true);
+    // SCOPE_RUNTIME_READ alone does not admit git read tools, so sub_repo_git_tools stays empty.
+    assert_eq!(alice_zxcz["sub_repo_git_tools"], json!([]));
+
+    // With project:read, sub_repo_git_tools advertises all 5 tools; legacy runners emit [].
+    let init_with = |tok: String, proj: &'static str, id: u64| {
+        let svc = &service;
+        async move {
+            let mut r = TestClient::post("http://localhost/mcp")
+                .bearer_auth(&tok)
+                .add_header(SURFACE_HEADER, "zxcz-v1", true)
+                .add_header(PROJECT_HEADER, proj, true)
+                .json(&json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}))
+                .send(svc)
+                .await;
+            assert_eq!(effective_status(&r), StatusCode::OK);
+            r.take_json::<Value>().await.unwrap()["result"]["capabilities"]["experimental"]["zxcz"]
+                .clone()
+        }
+    };
+    assert_eq!(
+        init_with(alice_read_pat.clone(), "agent:seattle-x64:repo", 11).await["sub_repo_git_tools"],
+        json!([
+            "get_git_status",
+            "read_workspace_changes",
+            "review_changes",
+            "read_git_log",
+            "read_git_blob"
+        ])
+    );
+    let mut legacy_reg = runner_registration(
+        "legacy-x64",
+        "inst-legacy-1",
+        RunnerCapabilities {
+            shell: true,
+            git_snapshot_v1: false,
+            ..Default::default()
+        },
+    );
+    legacy_reg.owner = Some(alice.username.clone());
+    legacy_reg.build = Some(RunnerBuildInfo {
+        version: Some("0.5.1".into()),
+        git_commit: Some("deadbeef".into()),
+        git_dirty: Some(false),
+        built_at: None,
+        target: Some("x86_64-unknown-linux-gnu".into()),
+        architecture: Some("x86_64".into()),
+    });
+    runtime.runner_registry.register(legacy_reg).await.unwrap();
+    let mut old_project = repo_project;
+    old_project.id = "oldrepo".into();
+    old_project.path = "/srv/old".into();
+    apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        "legacy-x64",
+        "inst-legacy-1",
+        vec![old_project],
+    )
+    .await;
+    let legacy_zxcz = init_with(alice_read_pat, "agent:legacy-x64:oldrepo", 12).await;
+    assert_eq!(legacy_zxcz["metadata_source"], "runner", "{legacy_zxcz}");
+    assert_eq!(legacy_zxcz["multi_repo"], false);
+    assert_eq!(legacy_zxcz["sub_repo_git_tools"], json!([]));
     assert!(
         !alice_zxcz["supported_tools"]
             .as_array()

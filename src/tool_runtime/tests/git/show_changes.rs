@@ -1988,3 +1988,344 @@ fn structured_response_result_propagates_truncated_and_exact_total_bytes() {
     assert_eq!(legacy_res.output["truncated"], false);
     assert!(legacy_res.output.get("total_bytes").is_none());
 }
+
+#[cfg(unix)]
+async fn register_sub_repo_test_runner(
+    runtime: &ToolRuntime,
+    client_id: &str,
+    root: &std::path::Path,
+    git_snapshot_v1: bool,
+) -> String {
+    let reg = crate::test_support::runner_registration(
+        client_id,
+        "inst",
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1,
+            internal_posix_script: true,
+            ..Default::default()
+        },
+    );
+    runtime.runner_registry.register(reg).await.unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        client_id,
+        "inst",
+        vec![named_registered_project(
+            client_id,
+            "multi",
+            "Multi",
+            root.to_str().unwrap(),
+            1,
+        )],
+    )
+    .await;
+    format!("agent:{client_id}:multi")
+}
+
+#[cfg(unix)]
+async fn dispatch_sub_repo_tool(
+    runtime: &std::sync::Arc<ToolRuntime>,
+    client_id: &str,
+    auth: &crate::auth::AuthContext,
+    tool: &str,
+    args: Value,
+) -> ToolResult {
+    let call = ToolCall::from_tool_name(tool, args).unwrap();
+    let mut task = tokio::spawn({
+        let (rt, auth) = (runtime.clone(), auth.clone());
+        async move { rt.dispatch_with_auth(call, Some(&auth)).await }
+    });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !task.is_finished() {
+        assert!(tokio::time::Instant::now() < deadline, "{tool} timed out");
+        if let Some(req) = probe_patch_agent_request(runtime, client_id).await {
+            assert_ne!(
+                req.kind, "project_git_snapshot",
+                "{tool} must not dispatch unhardened project_git_snapshot preflight"
+            );
+            complete_agent_request_by_running_locally(runtime, client_id, req).await;
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+    (&mut task).await.unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    let (alpha, beta, outside) = (root.join("alpha"), root.join("beta"), tmp.path().join("outside"));
+    for dir in [&alpha, &beta, &outside] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(outside.join("secret.txt"), "TOP_SECRET_OUTSIDE\n").unwrap();
+    init_git_repo(&outside);
+    commit_file(&outside, "a.txt", "OUTSIDE_LEAK\n", "outside");
+    init_git_repo(&alpha);
+    commit_file(&alpha, "a.txt", "alpha-base-a\n", "alpha commit 1");
+    let git_head = |d: &std::path::Path| {
+        let out = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(d).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let alpha_base = git_head(&alpha);
+    fs::write(alpha.join("b.txt"), "alpha-base-b\n").unwrap();
+    fs::write(alpha.join("c.txt"), "alpha-base-c\n").unwrap();
+    git_test_command_ok(&alpha, "git add b.txt c.txt && git commit -m 'alpha commit 2'");
+    let alpha_head = git_head(&alpha);
+    fs::write(alpha.join("a.txt"), "alpha-dirty-a\n").unwrap();
+    fs::write(alpha.join("b.txt"), "alpha-dirty-b\n").unwrap();
+    fs::write(alpha.join("notes.txt"), "alpha-untracked-line\n").unwrap();
+    fs::write(root.join("notes.txt"), "WRONG_PARENT_FILE\n").unwrap();
+    symlink(outside.join("secret.txt"), alpha.join("leaf_link")).unwrap();
+    fs::create_dir_all(alpha.join("nested")).unwrap();
+    symlink(&outside, alpha.join("nested/linkdir")).unwrap();
+    init_git_repo(&beta);
+    commit_file(&beta, "only_beta.txt", "beta-content\n", "beta commit 1");
+
+    let rt = std::sync::Arc::new(test_runtime());
+    let cid = "sub-repo-e2e";
+    let project = register_sub_repo_test_runner(&rt, cid, &root, true).await;
+    let legacy = register_sub_repo_test_runner(&rt, "sub-repo-old", &root, false).await;
+    let auth = auth_context(None, true);
+
+    // 1. read_git_log pagination bound to sub_repo + cross-sub-repo rejection before Runner dispatch
+    let alpha_clone = root.join("alpha_clone");
+    git_test_command_ok(
+        &root,
+        &format!("git clone -q '{}' '{}'", alpha.display(), alpha_clone.display()),
+    );
+    let log_p1 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", json!({"project": project, "sub_repo": "alpha", "limit": 1})).await;
+    assert!(log_p1.success && log_p1.output["sub_repo"] == "alpha" && log_p1.output["commits"][0]["subject"] == "alpha commit 2");
+    let log_next = &log_p1.output["suggested_call"];
+    assert_eq!(log_next["arguments"]["sub_repo"], "alpha");
+    assert!(log_next["arguments"]["continuation"].as_str().is_some_and(|t| t.starts_with("wclg1.")));
+    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(log_next).unwrap();
+    let log_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", log_next["arguments"].clone()).await;
+    assert_eq!(log_p2.output["commits"][0]["subject"], "alpha commit 1");
+    for bad_sub in ["alpha_clone", "missing_sub"] {
+        let mut cross_same_commit = log_next["arguments"].clone();
+        cross_same_commit["sub_repo"] = json!(bad_sub);
+        let cross_log = rt
+            .dispatch_with_auth(
+                ToolCall::from_tool_name("read_git_log", cross_same_commit).unwrap(),
+                Some(&auth),
+            )
+            .await;
+        assert!(!cross_log.success && cross_log.output["error_kind"] == "continuation_mismatch", "{bad_sub}: {cross_log:?}");
+        assert!(probe_patch_agent_request(&rt, cid).await.is_none(), "cross-sub-repo log must not dispatch to Runner");
+    }
+    let cross_log_stripped = rt
+        .dispatch_with_auth(
+            ToolCall::from_tool_name("read_git_log", json!({"project": project, "sub_repo": "alpha_clone", "head_commit": alpha_head, "limit": 1, "skip": 1})).unwrap(),
+            Some(&auth),
+        )
+        .await;
+    assert!(!cross_log_stripped.success && cross_log_stripped.output["error_kind"] == "continuation_mismatch");
+    assert!(probe_patch_agent_request(&rt, cid).await.is_none());
+
+    // 2. read_git_blob inside sub_repo
+    let blob = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
+    assert!(blob.success && blob.output["sub_repo"] == "alpha" && blob.output["text"] == "alpha-base-a\n");
+
+    // 3. review_changes: workspace pagination, cross-sub-repo cursor rejection, committed & commit scopes
+    let rev_p1 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "alpha", "scope": {"kind": "workspace"}, "max_hunks": 1})).await;
+    assert!(rev_p1.success && rev_p1.output["sub_repo"] == "alpha");
+    let rev_next = &rev_p1.output["next_call"];
+    assert_eq!(rev_next["arguments"]["sub_repo"], "alpha");
+    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(rev_next).unwrap();
+    let token = rev_p1.output["continuation"].as_str().unwrap().to_string();
+    let cross_rev = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "beta", "scope": {"kind": "workspace"}, "max_hunks": 1, "continuation": token})).await;
+    assert!(!cross_rev.success && cross_rev.output["reason_code"] == "snapshot_unavailable");
+    let rev_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", rev_next["arguments"].clone()).await;
+    assert!(rev_p2.success && rev_p2.output["sub_repo"] == "alpha" && rev_p2.output["snapshot"]["reused"] == true);
+    for scope in [
+        json!({"kind": "committed", "base_commit": alpha_base, "head_commit": alpha_head}),
+        json!({"kind": "commit", "commit": "HEAD"}),
+    ] {
+        let r1 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "alpha", "scope": scope, "max_hunks": 1})).await;
+        assert!(r1.success && r1.output["sub_repo"] == "alpha");
+        let next = &r1.output["next_call"];
+        assert_eq!(next["arguments"]["sub_repo"], "alpha");
+        let r2 = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", next["arguments"].clone()).await;
+        assert!(r2.success && r2.output["sub_repo"] == "alpha" && r2.output["snapshot"]["reused"] == true);
+    }
+
+    // 4. read_workspace_changes untracked preview uses sub_repo, skips leaf & intermediate symlinks, and blocks outside alternates
+    let changes = dispatch_sub_repo_tool(&rt, cid, &auth, "read_workspace_changes", json!({"project": project, "sub_repo": "alpha", "include_diff": true})).await;
+    assert!(changes.success && changes.output["sub_repo"] == "alpha");
+    assert_eq!(preview_for_path(&changes.output, "notes.txt")["lines"][0]["text"], "alpha-untracked-line");
+    assert_eq!(preview_for_path(&changes.output, "leaf_link")["reason"], "sensitive_or_excluded_path");
+    assert!(!changes.output.to_string().contains("TOP_SECRET_OUTSIDE"));
+    let (probe_exit, probe_stdout, _) = run_command_full_capture(
+        &crate::tool_runtime::git::show_changes::show_changes_untracked_preview_probe_command_for_test("nested/linkdir/secret.txt"),
+        &alpha,
+        10,
+    );
+    assert_eq!(probe_exit, 0);
+    assert_eq!(probe_stdout.trim(), "SKIP\tsensitive_or_excluded_path");
+    let alt_file = alpha.join(".git/objects/info/alternates");
+    fs::create_dir_all(alt_file.parent().unwrap()).unwrap();
+    fs::write(&alt_file, format!("{}\n", outside.join(".git/objects").display())).unwrap();
+    let alt_res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
+    fs::remove_file(&alt_file).unwrap();
+    assert!(!alt_res.success && alt_res.output["error_kind"] == "invalid_sub_repo");
+
+    // 5. Reject traversal, protected sensitive sub_repo dirs (including `.env.example` dir), symlinked object shards, and legacy runners
+    let secrets_repo = root.join("secrets");
+    fs::create_dir_all(&secrets_repo).unwrap();
+    init_git_repo(&secrets_repo);
+    commit_file(&secrets_repo, "plain.txt", "SECRET_SUB_REPO_LEAK\n", "secret");
+    for (tool, args, expected) in [
+        ("read_git_log", json!({"project": project, "sub_repo": "../outside"}), "invalid_sub_repo"),
+        ("read_git_blob", json!({"project": project, "sub_repo": "../outside", "commit": "HEAD", "path": "a.txt"}), "invalid_sub_repo"),
+        ("review_changes", json!({"project": project, "sub_repo": "../outside", "scope": {"kind": "workspace"}}), "invalid_sub_repo"),
+        ("read_git_blob", json!({"project": project, "sub_repo": "secrets", "commit": "HEAD", "path": "plain.txt"}), "invalid_sub_repo"),
+        ("read_workspace_changes", json!({"project": project, "sub_repo": "secrets", "include_diff": true}), "invalid_sub_repo"),
+        ("read_workspace_changes", json!({"project": project, "sub_repo": ".env.example", "include_diff": true}), "invalid_sub_repo"),
+        ("read_git_blob", json!({"project": project, "sub_repo": ".env.example", "commit": "HEAD", "path": "plain.txt"}), "invalid_sub_repo"),
+        ("read_git_log", json!({"project": legacy, "sub_repo": "alpha"}), "capability_unavailable"),
+        ("read_git_blob", json!({"project": legacy, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"}), "capability_unavailable"),
+        ("review_changes", json!({"project": legacy, "sub_repo": "alpha", "scope": {"kind": "workspace"}}), "capability_unavailable"),
+    ] {
+        let res = rt.dispatch_with_auth(ToolCall::from_tool_name(tool, args).unwrap(), Some(&auth)).await;
+        assert!(!res.success && res.error.as_deref().unwrap_or_default().contains(expected), "{tool}: {res:?}");
+    }
+
+    // 5b. Symlinked object shard inside .git/objects fails closed
+    let outside_shard = outside.join("shard_ab");
+    fs::create_dir_all(&outside_shard).unwrap();
+    let alpha_shard = alpha.join(".git/objects/ab");
+    let _ = fs::remove_dir_all(&alpha_shard);
+    symlink(&outside_shard, &alpha_shard).unwrap();
+    let shard_res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
+    fs::remove_file(&alpha_shard).unwrap();
+    assert!(!shard_res.success && shard_res.output["error_kind"] == "invalid_sub_repo");
+
+    // 5c. Root-repo workspace freeze preserves valueless boolean `core.autocrlf` (clean CRLF checkout stays clean)
+    let crlf_repo = tmp.path().join("crlf_repo");
+    fs::create_dir_all(&crlf_repo).unwrap();
+    init_git_repo(&crlf_repo);
+    let mut crlf_cfg = fs::read_to_string(crlf_repo.join(".git/config")).unwrap();
+    crlf_cfg.push_str("\n[core]\n\tautocrlf\n");
+    fs::write(crlf_repo.join(".git/config"), crlf_cfg).unwrap();
+    fs::write(crlf_repo.join("crlf.txt"), "line1\r\nline2\r\n").unwrap();
+    git_test_command_ok(&crlf_repo, "git add crlf.txt && git commit -m crlf");
+    let crlf_proj = register_sub_repo_test_runner(&rt, "sub-repo-crlf", &crlf_repo, true).await;
+    let crlf_rev = dispatch_sub_repo_tool(&rt, "sub-repo-crlf", &auth, "review_changes", json!({"project": crlf_proj, "scope": {"kind": "workspace"}})).await;
+    assert!(crlf_rev.success, "{crlf_rev:?}");
+    assert_eq!(crlf_rev.output["files"].as_array().map(Vec::len), Some(0), "clean valueless core.autocrlf checkout must stay clean: {crlf_rev:?}");
+
+    // 6. Deferred-root project rejects cross-sub-repo/stripped log continuation & sensitive sub_repo
+    // BEFORE queueing any project_identity_probe on the Runner.
+    let deferred_cid = "sub-repo-deferred";
+    let deferred_reg = crate::test_support::runner_registration(
+        deferred_cid,
+        "inst",
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1: true,
+            internal_posix_script: true,
+            ..Default::default()
+        },
+    );
+    rt.runner_registry.register(deferred_reg).await.unwrap();
+    let mut deferred_summary =
+        named_registered_project(deferred_cid, "multi", "Multi", root.to_str().unwrap(), 1);
+    deferred_summary.deferred_root_path = Some(root.to_str().unwrap().to_string());
+    deferred_summary.root_fingerprint = None;
+    deferred_summary.registration_incarnation =
+        Some("00000000-0000-4000-8000-000000000001".to_string());
+    deferred_summary.revision = Some(format!("sha256:{}", "a".repeat(64)));
+    crate::test_support::apply_project_inventory_snapshot(
+        &rt.runner_registry,
+        deferred_cid,
+        "inst",
+        vec![deferred_summary],
+    )
+    .await;
+    let deferred_project = format!("agent:{deferred_cid}:multi");
+    // Mint continuation token for the SAME deferred project (bound to `sub_repo = "alpha"`)
+    // so only `sub_repo` differs in the replay below.
+    let deferred_alpha_token = crate::tool_runtime::git::log::encode_git_log_continuation(
+        &deferred_project,
+        Some("alpha"),
+        &alpha_head,
+        false,
+    );
+    for (tool, args, expected_kind) in [
+        (
+            "read_git_log",
+            json!({
+                "project": deferred_project,
+                "sub_repo": "missing_sub",
+                "head_commit": alpha_head,
+                "limit": 1,
+                "skip": 1,
+                "continuation": deferred_alpha_token,
+            }),
+            Some("continuation_mismatch"),
+        ),
+        (
+            "read_git_log",
+            json!({
+                "project": deferred_project,
+                "sub_repo": "missing_sub",
+                "head_commit": alpha_head,
+                "limit": 1,
+                "skip": 1,
+            }),
+            Some("continuation_mismatch"),
+        ),
+        (
+            "get_git_status",
+            json!({"project": deferred_project, "sub_repo": ".env.example"}),
+            None,
+        ),
+        (
+            "get_git_status",
+            json!({"project": deferred_project, "sub_repo": "../outside"}),
+            None,
+        ),
+        (
+            "read_workspace_changes",
+            json!({"project": deferred_project, "sub_repo": ".env.example", "include_diff": true}),
+            None,
+        ),
+        (
+            "read_git_blob",
+            json!({"project": deferred_project, "sub_repo": "secrets", "commit": "HEAD", "path": "plain.txt"}),
+            None,
+        ),
+    ] {
+        let res = rt
+            .dispatch_with_auth(ToolCall::from_tool_name(tool, args).unwrap(), Some(&auth))
+            .await;
+        assert!(!res.success, "deferred {tool} must fail closed: {res:?}");
+        if let Some(kind) = expected_kind {
+            assert_eq!(res.output["error_kind"], kind, "{tool}: {res:?}");
+        } else {
+            assert!(
+                res.error.as_deref().unwrap_or_default().contains("invalid_sub_repo"),
+                "{tool}: {res:?}"
+            );
+        }
+        assert!(
+            probe_patch_agent_request(&rt, deferred_cid).await.is_none(),
+            "deferred-root {tool} rejection must not queue project_identity_probe"
+        );
+    }
+
+    // 7. Symlinked sub_repo fails closed with invalid_sub_repo and never leaks outside content
+    fs::remove_dir_all(&alpha).unwrap();
+    symlink(&outside, &alpha).unwrap();
+    let res = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_blob", json!({"project": project, "sub_repo": "alpha", "commit": "HEAD", "path": "a.txt"})).await;
+    assert!(!res.success && res.output["error_kind"] == "invalid_sub_repo");
+    assert!(!res.output.to_string().contains("OUTSIDE_LEAK"));
+}

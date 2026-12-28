@@ -4,7 +4,6 @@
 //! `ToolRuntime::dispatch_with_auth()`. No HTTP framework types here — pure Rust I/O.
 
 pub mod activity;
-pub(crate) mod admin_dashboard;
 mod changes;
 mod discovery_tools;
 mod dispatch;
@@ -63,14 +62,10 @@ mod workspace_reads;
 use crate::auth::AuthContext;
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-pub(crate) use helpers::bounded_head_tail;
 pub(crate) use helpers::{bounded_tail, COMMAND_OUTPUT_MAX_LINES, COMMAND_STDIO_TAIL_CHARS};
 pub(crate) use project_resolution::{
     runner_local_project_id, runner_project_runtime_id, ProjectResolverError, ResolvedProject,
 };
-#[cfg(test)]
-pub(crate) use read_revisions::ReadRevisionTarget;
 pub(crate) use tool_audit::session_log_result_for_tool as audit_safe_result_for_tool;
 #[cfg(test)]
 pub(crate) use webcodex_core::project_listing as file_listing;
@@ -85,7 +80,6 @@ pub(crate) use webcodex_tool_contracts::MODEL_TOOL_DESCRIPTION_MAX_CHARS;
 #[cfg(test)]
 pub(crate) use runner_authorization::required_runner_capability;
 pub use runtime::ToolRuntime;
-pub(crate) use runtime_info::ListRunnersOptions;
 pub use runtime_info::RuntimeInfo;
 #[cfg(test)]
 pub use tool_definition::is_known_tool_name;

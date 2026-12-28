@@ -1,6 +1,5 @@
-//! Render the Runtime's model-facing projection without escaping source text.
-//! Direct execution tools declare their content fields. Specialized tools keep
-//! their existing adapters; source, revision fences and recovery remain exact.
+//! Render the `zxcz-v1` model-facing text content block while preserving the
+//! pre-sparsification canonical payload in `structuredContent`.
 mod compact;
 mod log_page;
 mod native;
@@ -8,29 +7,12 @@ mod native;
 use serde_json::{json, Value};
 use std::fmt::Write;
 
-pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
-    project_response_inner(tool, body, false, None);
-}
-
 pub(in crate::mcp) fn project_response_for_zxcz_v1(
     tool: Option<&str>,
     body: &mut Value,
     canonical_result: Option<crate::tool_runtime::ToolResult>,
 ) {
-    project_response_inner(tool, body, true, canonical_result);
-}
-
-fn project_response_inner(
-    tool: Option<&str>,
-    body: &mut Value,
-    preserve_structured_content: bool,
-    canonical_result: Option<crate::tool_runtime::ToolResult>,
-) {
     let Some(tool) = tool else { return };
-    // Third-party providers own their content blocks and failure semantics.
-    if matches!(tool, "mcp_tool" | "plugin_tool" | "ssh_resource") {
-        return;
-    }
     let Some(result) = body.get_mut("result").and_then(Value::as_object_mut) else {
         return;
     };
@@ -58,68 +40,12 @@ fn project_response_inner(
                 structured["error"].as_str().unwrap_or("Tool failed")
             );
         }
-        if let Some(fields) = output.as_object_mut() {
-            // Collaboration hints are already bounded and deduplicated by their
-            // owning Runtime. Keep them visible on text surfaces as on Adaptive.
-            // Native LSP failures already name the exact code and message in the
-            // error header. Keep the code and all state/recovery fields.
-            if !success
-                && matches!(
-                    tool,
-                    "get_lsp_status"
-                        | "list_document_symbols"
-                        | "read_document_diagnostics"
-                        | "read_symbol_hover"
-                        | "list_workspace_symbols"
-                        | "find_definition"
-                        | "find_references"
-                        | "read_call_hierarchy"
-                )
-                && fields
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .zip(fields.get("message").and_then(Value::as_str))
-                    .is_some_and(|(code, message)| {
-                        structured["error"].as_str() == Some(format!("{code}: {message}").as_str())
-                    })
-            {
-                fields.remove("message");
-            }
-        }
         match tool {
             "read_tool_manifest" if success => render_manifest(&mut text, output),
-            "find_definition" | "find_references" if success => {
-                compact::locations(&mut text, output)
-            }
-            "list_project_files" | "list_project_tracked_files" if success => {
-                compact::files(&mut text, output)
-            }
+            "list_project_files" if success => compact::files(&mut text, output),
             "list_jobs" if success => compact::inventory(&mut text, output, "jobs"),
             "list_projects" if success => compact::inventory(&mut text, output, "projects"),
-            "list_document_symbols" if success => compact::symbols(&mut text, output),
-            "list_workspace_symbols" if success => compact::workspace_symbols(&mut text, output),
-            "run_job" if success => compact::execution(&mut text, output),
-            "wait_for_job_readiness" => compact::jobs(&mut text, output),
             "search_project_texts" => render_search_batch(&mut text, output),
-            "search_file_context" => {
-                if let Some(fields) = output.as_object_mut() {
-                    if let Some(search) = fields.remove("search") {
-                        render_search_batch(&mut text, search);
-                    }
-                    if let Some(reads) = fields.remove("reads") {
-                        native::reads(&mut text, &reads);
-                    }
-                    // An empty read error is redundant only when the producer
-                    // confirms success. Partial/failed read diagnostics stay visible.
-                    if fields.get("read_success") == Some(&Value::Bool(true)) {
-                        fields.remove("read_success");
-                        if fields.get("read_error") == Some(&Value::Null) {
-                            fields.remove("read_error");
-                        }
-                    }
-                }
-                render_fields(&mut text, &output);
-            }
             _ => render_fields(&mut text, &output),
         }
         text
@@ -133,24 +59,19 @@ fn project_response_inner(
     if text.len() > canonical_bytes.saturating_add(1024) {
         text = ordered_json(structured);
     }
-    if preserve_structured_content {
-        if let Some(canonical) = canonical_result {
-            result.insert(
-                "structuredContent".into(),
-                json!({
-                    "success": canonical.success,
-                    "output": canonical.output,
-                    "error": canonical.error,
-                }),
-            );
-        }
-    } else {
-        result.remove("structuredContent");
+    if let Some(canonical) = canonical_result {
+        result.insert(
+            "structuredContent".into(),
+            json!({
+                "success": canonical.success,
+                "output": canonical.output,
+                "error": canonical.error,
+            }),
+        );
     }
     result.insert("isError".into(), json!(!success));
     let content = result.entry("content").or_insert_with(|| json!([]));
     if let Some(blocks) = content.as_array_mut() {
-        // Native image/resource blocks keep their host-native transport.
         blocks.retain(|block| block["type"] != "text");
         blocks.insert(0, json!({"type":"text", "text":text}));
     }
@@ -191,7 +112,6 @@ fn render_manifest(text: &mut String, mut output: Value) {
                         remaining.remove("route");
                     }
                 }
-                // Keep selection-relevant authority/effect and any future fields.
                 if !remaining.is_empty() {
                     let _ = writeln!(text, "  {}", ordered_json(&Value::Object(remaining)));
                 }
@@ -211,14 +131,12 @@ fn render_manifest(text: &mut String, mut output: Value) {
         .and_then(Value::as_array_mut)
     {
         for flow in std::mem::take(flows) {
-            // Canonical flow prose and partial/omitted membership stay together.
             let _ = writeln!(text, "flow: {}", ordered_json(&flow));
         }
         fields.remove("recommended_flows");
     }
     render_fields(text, &output);
     if let Some(schema) = schema {
-        // Exact lookup keeps the full necessary schema as one parser-ready JSON line.
         let _ = writeln!(text, "input_schema: {}", ordered_json(&schema));
     }
 }
@@ -277,7 +195,6 @@ fn render_search_context(text: &mut String, path: &str, matched: &mut Value, key
                 && line["text"].is_string()
         })
     }) else {
-        // Unknown context shapes retain every field in the generic projection.
         return;
     };
     for line in lines {
@@ -322,8 +239,6 @@ fn render_search(text: &mut String, mut output: Value) {
             })
         });
         for (index, mut matched) in std::mem::take(matches).into_iter().enumerate() {
-            // Keep context groups separate instead of deduplicating overlapping
-            // lines: a later hit must retain its own matching-line marker.
             if grouped && index > 0 {
                 text.push_str("--\n");
             }
@@ -339,8 +254,6 @@ fn render_search(text: &mut String, mut output: Value) {
             if let Some(preview) = matched.get("preview").and_then(Value::as_str) {
                 let _ = writeln!(text, "{path}:{}:{preview}", matched["line"]);
             } else {
-                // search_file_context removes previews already covered by its
-                // versioned read ranges. The match location still matters.
                 let _ = writeln!(text, "{path}:{}", matched["line"]);
             }
             render_search_context(text, &path, &mut matched, "context_after");
@@ -370,14 +283,9 @@ fn render_value(text: &mut String, value: &Value, depth: usize) {
                 let _ = writeln!(text, "{indent}{}", ordered_json(value));
                 return;
             }
-            // Tool-specific layouts above own their key order. Unknown fields
-            // use lexical order at the rendering boundary: preserve_order maps
-            // retain insertion order, and remove() may swap remaining entries.
             let mut entries: Vec<_> = fields.iter().collect();
             entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
             for (key, value) in entries {
-                // Do not recursively filter arbitrary keys: provider data,
-                // source text and error/recovery payloads retain their meaning.
                 if matches!(value, Value::Object(_) | Value::Array(_)) {
                     let _ = writeln!(text, "{indent}{key}:");
                     render_value(text, value, depth + 1);
@@ -408,8 +316,6 @@ fn scalar(value: &Value) -> String {
         .unwrap_or_else(|| ordered_json(value))
 }
 
-/// Only the CLI text projection sorts objects. Canonical JSON and provider
-/// payloads keep their own serialization; arrays retain their semantic order.
 fn ordered_json(value: &Value) -> String {
     let mut ordered = value.clone();
     ordered.sort_all_objects();

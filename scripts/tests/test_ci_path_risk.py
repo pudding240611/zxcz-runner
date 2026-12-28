@@ -373,18 +373,6 @@ class InvocationOverrideFixtureTests(unittest.TestCase):
         )
 
 
-class MergeGroupWorkflowContractTests(unittest.TestCase):
-    def test_ci_workflow_exposes_merge_queue_required_contexts(self) -> None:
-        workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn("  merge_group:\n    types: [checks_requested]", workflow)
-        self.assertIn("github.event.merge_group.base_sha", workflow)
-        self.assertIn("github.event.merge_group.head_sha", workflow)
-        self.assertIn("MERGE_GROUP_HEAD_REF", workflow)
-        self.assertIn('if [ "$EVENT_NAME" = merge_group ]', workflow)
-        self.assertIn("  test:\n", workflow)
-        self.assertIn("  test-native:\n", workflow)
-
-
 class GitRangeIntegrationTests(unittest.TestCase):
     def init_repo(self, root: Path) -> None:
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)

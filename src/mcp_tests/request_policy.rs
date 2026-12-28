@@ -17,35 +17,6 @@ fn deployment() -> McpHostRuntimePolicy {
 }
 
 #[test]
-fn json_text_auto_selection_requires_the_single_gemini_user_agent() {
-    use crate::mcp::request_policy::{text_json_compat, McpSurface};
-
-    for (values, gemini) in [
-        (vec![], false),
-        (vec!["Google"], true),
-        (vec!["Googlebot"], false),
-        (vec!["Google/1.0"], false),
-        (vec!["google"], false),
-        (vec!["openai-mcp/1.0.0"], false),
-        (vec!["Google", "other"], false),
-    ] {
-        let mut headers = HeaderMap::new();
-        for value in values {
-            headers.append("user-agent", HeaderValue::from_static(value));
-        }
-        assert_eq!(
-            text_json_compat(&headers, McpSurface::Adaptive, false),
-            gemini
-        );
-        assert!(text_json_compat(&headers, McpSurface::Adaptive, true));
-        assert!(!text_json_compat(&headers, McpSurface::Cli, false));
-    }
-    let mut headers = HeaderMap::new();
-    headers.insert("user-agent", HeaderValue::from_bytes(&[0xff]).unwrap());
-    assert!(!text_json_compat(&headers, McpSurface::Adaptive, false));
-}
-
-#[test]
 fn request_policy_is_explicit_bounded_and_never_sticky() {
     let base = deployment();
     let mut headers = HeaderMap::new();
@@ -170,29 +141,13 @@ async fn post(
     profile: Option<&str>,
     budget: Option<&str>,
 ) -> (StatusCode, Value) {
-    let name = params.get("name").and_then(Value::as_str);
-    let mut request = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, method, true);
-    if let Some(name) = name {
-        request = request.add_header(MCP_NAME_HEADER, name, true);
-    }
+    let mut request = TestClient::post("http://localhost/mcp").bearer_auth("secret");
     if let Some(profile) = profile {
         request = request.add_header(PROFILE_HEADER, profile, true);
     }
     if let Some(budget) = budget {
         request = request.add_header(BUDGET_HEADER, budget, true);
     }
-    let params = if request_protocol_version(&params) == Some(MCP_STATELESS_PROTOCOL_VERSION) {
-        params
-    } else {
-        mcp_2026_params(params)
-    };
     let mut response = request
         .json(&json!({"jsonrpc":"2.0", "id":810,
         "method":method, "params":params}))
@@ -204,12 +159,8 @@ async fn post(
     )
 }
 
-fn policy_call(gateway: bool) -> Value {
-    if gateway {
-        adaptive_runtime_gateway_params("get_runtime_status", json!({"compact": true}))
-    } else {
-        json!({"name":"get_runtime_status", "arguments":{"compact": true}})
-    }
+fn policy_call(_gateway: bool) -> Value {
+    adaptive_runtime_gateway_params("get_runtime_status", json!({"compact": true}))
 }
 
 fn policy_source_from_result(body: &Value) -> (&str, &str) {
@@ -270,7 +221,7 @@ async fn request_policy_isolated_across_concurrent_http_direct_and_gateway_calls
     let compact_status = post(
         &service,
         "tools/call",
-        json!({"name":"get_runtime_status", "arguments":{"compact":true}}),
+        adaptive_runtime_gateway_params("get_runtime_status", json!({"compact":true})),
         Some("direct"),
         Some("9"),
     )
@@ -283,7 +234,7 @@ async fn request_policy_isolated_across_concurrent_http_direct_and_gateway_calls
     let status = post(
         &service,
         "tools/call",
-        json!({"name":"get_runtime_status", "arguments":{"compact":false}}),
+        adaptive_runtime_gateway_params("get_runtime_status", json!({"compact":false})),
         Some("direct"),
         Some("9"),
     )
@@ -369,10 +320,7 @@ async fn request_policy_pending_wait_and_terminal_observe_keep_one_execution_wit
         }],
     )
     .await;
-    let info = crate::tool_runtime::RuntimeInfo {
-        mcp_apps_enabled: false,
-        ..Default::default()
-    };
+    let info = crate::tool_runtime::RuntimeInfo::default();
     let runtime = Arc::new(
         ToolRuntime::new(registry.clone(), Arc::new(info)).with_mcp_host_policy(deployment()),
     );
@@ -386,7 +334,8 @@ async fn request_policy_pending_wait_and_terminal_observe_keep_one_execution_wit
     }}), Some("direct"), Some("6")).await;
     assert_eq!(started.0, StatusCode::OK, "{}", started.1);
     let output = &started.1["result"]["structuredContent"]["output"];
-    assert_eq!(output["execution_state"], "pending");
+    assert_eq!(output["execution_state"], "queued");
+    assert_eq!(output["promoted_to_job"], true);
     assert_eq!(output["continuation"]["tool"], "observe_jobs");
     assert_eq!(output["continuation"]["arguments"]["wait_secs"], 1);
     let job = output["continuation"]["arguments"]["items"][0]["job_id"]
@@ -449,8 +398,8 @@ async fn request_policy_pending_wait_and_terminal_observe_keep_one_execution_wit
     assert_eq!(observed.0, StatusCode::OK, "{}", observed.1);
     let item = &observed.1["result"]["structuredContent"]["output"]["items"][0];
     assert_eq!(item["job_id"], job);
-    assert_eq!(item["terminal"], true);
-    assert_eq!(item["exit_code"], 0);
+    assert_eq!(item["output"]["terminal"], true);
+    assert_eq!(item["output"]["exit_code"], 0);
     assert_eq!(registry.list_jobs(None).await.len(), 1);
     assert!(registry
         .poll(RunnerPollRequest {
@@ -471,76 +420,59 @@ async fn client_contract_published_coding_primitives_and_manifest_routes_agree()
         db,
         Arc::new(test_runtime()),
     ));
-    for params in [mcp_2026_params(json!({})), mcp_2026_ui_params(json!({}))] {
-        let listed = post(&service, "tools/list", params, None, None).await;
-        assert_eq!(listed.0, StatusCode::OK);
-        let tools = listed.1["result"]["tools"].as_array().unwrap();
-        assert!(!tools.iter().any(|tool| tool["name"] == "apply_text_edits"));
-        for (name, read_only) in [
-            ("read_files", true),
-            ("search_project_texts", true),
-            ("observe_jobs", true),
-            ("edit_project_files", false),
-            ("run_process", false),
-        ] {
-            let spec = tools
-                .iter()
-                .find(|tool| tool["name"] == name)
-                .expect("frequent coding callable must be published");
-            assert!(spec["inputSchema"]["properties"]
-                .as_object()
-                .is_some_and(|p| !p.is_empty()));
-            assert_eq!(spec["annotations"]["readOnlyHint"], read_only);
-            let manifest = post(
-                &service,
-                "tools/call",
-                json!({"name":"read_tool_manifest","arguments":{"tool_name":name}}),
-                None,
-                None,
-            )
-            .await;
-            let canonical = &manifest.1["result"]["structuredContent"];
-            assert_eq!(canonical["success"], true, "{canonical}");
-            let route = &canonical["output"]["route"];
-            assert_eq!(route["primary"]["mode"], "direct");
-            assert_eq!(route["primary"]["tool"], name);
-            assert_eq!(route["fallback"]["tool"], "call_runtime_tool");
-            assert_eq!(route["tool_manifest_registers_host_tool"], false);
-        }
-        let gateway = tools
+    let listed = post(&service, "tools/list", json!({}), None, None).await;
+    assert_eq!(listed.0, StatusCode::OK);
+    let tools = listed.1["result"]["tools"].as_array().unwrap();
+    assert!(!tools.iter().any(|tool| tool["name"] == "apply_text_edits"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "call_runtime_tool"));
+    for (name, read_only) in [
+        ("read_files", true),
+        ("search_project_texts", true),
+        ("observe_jobs", true),
+        ("edit_project_files", false),
+        ("run_process", false),
+    ] {
+        let spec = tools
             .iter()
-            .find(|tool| tool["name"] == "call_runtime_tool")
-            .unwrap();
-        assert_eq!(
-            gateway["annotations"]["readOnlyHint"], false,
-            "generic writes must not become parallel read hints"
-        );
+            .find(|tool| tool["name"] == name)
+            .expect("frequent coding callable must be published");
+        assert!(spec["inputSchema"]["properties"]
+            .as_object()
+            .is_some_and(|p| !p.is_empty()));
+        assert_eq!(spec["annotations"]["readOnlyHint"], read_only);
+        let manifest = post(
+            &service,
+            "tools/call",
+            adaptive_runtime_gateway_params("read_tool_manifest", json!({"tool_name":name})),
+            None,
+            None,
+        )
+        .await;
+        let canonical = &manifest.1["result"]["structuredContent"];
+        assert_eq!(canonical["success"], true, "{canonical}");
+        let route = &canonical["output"]["route"];
+        assert_eq!(route["primary"]["mode"], "direct");
+        assert_eq!(route["primary"]["tool"], name);
+        assert_eq!(route["fallback"]["tool"], "call_runtime_tool");
+        assert_eq!(route["tool_manifest_registers_host_tool"], false);
     }
 }
 
 #[tokio::test]
-async fn request_policy_does_not_change_tools_apps_or_error_semantics() {
+async fn request_policy_does_not_change_tools_or_error_semantics() {
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime().with_mcp_host_policy(deployment()));
     let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
-    for params in [mcp_2026_params(json!({})), mcp_2026_ui_params(json!({}))] {
-        let baseline = post(&service, "tools/list", params.clone(), None, None).await;
-        let listed = post(
-            &service,
-            "tools/list",
-            params.clone(),
-            Some("direct"),
-            Some("9"),
-        )
-        .await;
-        assert_eq!(listed, baseline);
-    }
+    let baseline = post(&service, "tools/list", json!({}), None, None).await;
+    let listed = post(&service, "tools/list", json!({}), Some("direct"), Some("9")).await;
+    assert_eq!(listed, baseline);
     let failed = post(
         &service,
         "tools/call",
-        json!({
-            "name":"read_tool_manifest", "arguments":{"tool_name":"unknown_private_tool"}
-        }),
+        adaptive_runtime_gateway_params(
+            "read_tool_manifest",
+            json!({"tool_name":"unknown_private_tool"}),
+        ),
         Some("direct"),
         None,
     )

@@ -7,7 +7,7 @@
 //! embedded runtimes and tests pay nothing.
 
 use serde_json::Value;
-pub use webcodex_core::activity_contract::{ActivityRecord, ActivityScope, ActivityVisibility};
+pub use webcodex_core::activity_contract::{ActivityRecord, ActivityScope};
 
 /// Project the already-authenticated root context into the protocol-neutral
 /// persistence scope. Credential hashes and live client ownership are never

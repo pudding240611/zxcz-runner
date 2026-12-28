@@ -1,84 +1,6 @@
 use crate::tool_runtime::{bounded_tail, ToolResult, COMMAND_STDIO_TAIL_CHARS};
 use serde_json::{json, Value};
 
-pub(super) const MCP_STATELESS_CACHE_TTL_MS: u64 = 0;
-pub(super) const MCP_STATELESS_CACHE_SCOPE: &str = "private";
-
-/// MCP presentation only; canonical ToolResult success and protocol errors are unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum McpToolResultPresentation {
-    Standard,
-    OpenAiStructuredFailureCompat,
-}
-
-impl McpToolResultPresentation {
-    pub(super) fn from_request_params(params: &Value) -> Self {
-        match params
-            .get("_meta")
-            .and_then(|meta| meta.get("io.modelcontextprotocol/clientInfo"))
-            .and_then(|info| info.get("name"))
-            .and_then(Value::as_str)
-        {
-            Some("openai-mcp") => Self::OpenAiStructuredFailureCompat,
-            _ => Self::Standard,
-        }
-    }
-
-    fn is_error(self, success: bool) -> bool {
-        // The current OpenAI Host promotes isError into an exception that hides
-        // structuredContent. Preserve the complete WebCodex-owned result as a
-        // value, with business failure still authoritative in its success field.
-        matches!(self, Self::Standard) && !success
-    }
-}
-
-pub(super) fn mcp_complete_result(mut result: Value) -> Value {
-    let Some(object) = result.as_object_mut() else {
-        return result;
-    };
-    object
-        .entry("resultType".to_string())
-        .or_insert_with(|| Value::String("complete".to_string()));
-    result
-}
-
-pub(super) fn mcp_stateless_result(result: Value, cacheable: bool) -> Value {
-    let mut result = mcp_complete_result(result);
-    let Some(object) = result.as_object_mut() else {
-        return result;
-    };
-    if cacheable {
-        object
-            .entry("ttlMs".to_string())
-            .or_insert_with(|| Value::from(MCP_STATELESS_CACHE_TTL_MS));
-        object
-            .entry("cacheScope".to_string())
-            .or_insert_with(|| Value::String(MCP_STATELESS_CACHE_SCOPE.to_string()));
-    }
-    let meta = object
-        .entry("_meta".to_string())
-        .or_insert_with(|| json!({}));
-    if let Some(meta_object) = meta.as_object_mut() {
-        meta_object
-            .entry("io.modelcontextprotocol/serverInfo".to_string())
-            .or_insert_with(|| {
-                json!({
-                    "name": "webcodex",
-                    "version": env!("CARGO_PKG_VERSION")
-                })
-            });
-    }
-    result
-}
-
-fn mcp_tool_text_content(structured: &Value, concise: String, text_json_compat: bool) -> String {
-    if text_json_compat {
-        serde_json::to_string(structured).unwrap_or(concise)
-    } else {
-        concise
-    }
-}
-
 fn execution_failure_output(success: bool, output: &Value) -> Option<&Value> {
     let output = if output.get("execution").is_some() {
         &output["details"]
@@ -124,8 +46,8 @@ fn project_execution_failure_logs(result: &mut ToolResult) {
     }
 }
 
-/// Some standard Hosts expose only content[0].text for isError results. Add
-/// bounded diagnostics there without changing structured facts or recovery prose.
+/// Add bounded diagnostics to text for error results without changing
+/// structured facts or recovery prose.
 fn append_execution_failure_logs(text: &mut String, result: &ToolResult) {
     let Some(output) = execution_failure_output(result.success, &result.output) else {
         return;
@@ -152,28 +74,19 @@ fn append_execution_failure_logs(text: &mut String, result: &ToolResult) {
     }
 }
 
-pub(super) fn mcp_runtime_tool_result_fallback_with_compat(
-    mut result: ToolResult,
-    text_json_compat: bool,
-    presentation: McpToolResultPresentation,
-) -> Value {
+pub(super) fn mcp_runtime_tool_result(mut result: ToolResult) -> Value {
     project_execution_failure_logs(&mut result);
-    // `structuredContent` is the canonical machine-readable result. Repeating
-    // that full JSON object in `content.text` costs context, so emit the copy
-    // only when selected by the MCP adapter.
     let mut concise = if result.success {
-        "WebCodex tool completed successfully.".to_string()
+        "Tool completed successfully.".to_string()
     } else {
         result
             .error
             .clone()
-            .unwrap_or_else(|| "WebCodex tool failed.".to_string())
+            .unwrap_or_else(|| "Tool failed.".to_string())
     };
     let success = result.success;
-    let is_error = presentation.is_error(success);
-    // JSON compatibility already carries the logs; the OpenAI presentation
-    // exposes structuredContent without raising a Host exception.
-    if is_error && !text_json_compat {
+    let is_error = !success;
+    if is_error {
         append_execution_failure_logs(&mut concise, &result);
     }
     let structured = json!({
@@ -181,20 +94,11 @@ pub(super) fn mcp_runtime_tool_result_fallback_with_compat(
         "output": result.output,
         "error": result.error,
     });
-    let text = mcp_tool_text_content(&structured, concise, text_json_compat);
     json!({
-        "content": [{ "type": "text", "text": text }],
+        "content": [{ "type": "text", "text": concise }],
         "structuredContent": structured,
         "isError": is_error
     })
-}
-
-pub(super) fn mcp_runtime_tool_result_fallback(
-    result: ToolResult,
-    text_json_compat: bool,
-    presentation: McpToolResultPresentation,
-) -> Value {
-    mcp_runtime_tool_result_fallback_with_compat(result, text_json_compat, presentation)
 }
 
 pub(super) fn rpc_result(id: Option<Value>, result: Value) -> Value {

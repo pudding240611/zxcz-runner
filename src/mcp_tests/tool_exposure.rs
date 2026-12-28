@@ -1,6 +1,5 @@
 use super::*;
-use crate::mcp::request_policy::McpSurface;
-use crate::mcp::tool_exposure::{ToolExposure, ToolExposureConfig};
+use crate::mcp::tool_exposure::ToolExposureConfig;
 
 #[test]
 fn config_is_closed_bounded_private_and_matches_runtime_status_schema() {
@@ -29,15 +28,7 @@ fn config_is_closed_bounded_private_and_matches_runtime_status_schema() {
     }"#,
     )
     .unwrap();
-    assert_eq!(
-        config.resolve(McpSurface::Adaptive, None),
-        ToolExposure {
-            goals: true,
-            ..Default::default()
-        }
-    );
-    assert!(config.resolve(McpSurface::Cli, None).job_continuation);
-    assert!(config.resolve(McpSurface::ZxczV1, None).job_continuation);
+    assert!(config.resolve(None).job_continuation);
     let schema = crate::tool_runtime::registry::output_schema_for_tool("get_runtime_status");
     let schema = &schema["properties"]["output"]["properties"]["effective_config"]["properties"]
         ["mcp_tool_exposure"];

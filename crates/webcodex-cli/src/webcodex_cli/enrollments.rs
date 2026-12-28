@@ -15,7 +15,9 @@
 //! Server identity is the *canonical URL*, not the directory name. Every
 //! identity comparison goes through [`canonical_server_url`].
 
-use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 use webcodex_runner_config::paths;
 
@@ -95,6 +97,7 @@ pub(crate) fn canonical_server_url(raw: &str) -> Result<CanonicalServerUrl, Stri
 }
 
 /// Verify one already-resolved path component and create it if it is missing.
+#[cfg(test)]
 fn ensure_component(path: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_symlink() => Err(format!(
@@ -125,6 +128,7 @@ fn ensure_component(path: &Path) -> Result<(), String> {
 
 /// Walk `path` component by component, requiring every existing part to be a
 /// real directory and creating the missing tail one level at a time.
+#[cfg(test)]
 pub(crate) fn ensure_real_directory_tree(path: &Path) -> Result<PathBuf, String> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -173,6 +177,7 @@ pub(crate) fn ensure_real_directory_tree(path: &Path) -> Result<PathBuf, String>
 
 /// Resolve the directory that holds every user for one server, creating it if
 /// needed, and refuse anything that could place it outside `base`.
+#[cfg(test)]
 pub(crate) fn resolve_enrollment_parent(
     base: &Path,
     canonical: &CanonicalServerUrl,
@@ -270,6 +275,7 @@ pub(crate) struct Enrollment {
     pub(crate) paths: EnrollmentPaths,
 }
 
+#[cfg(test)]
 pub(crate) fn descriptor_toml(
     server_url: &str,
     username: &str,
@@ -290,6 +296,7 @@ pub(crate) fn descriptor_toml(
     )
 }
 
+#[cfg(test)]
 fn toml_string(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")

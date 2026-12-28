@@ -6,15 +6,17 @@
 //! protocol extensions are reachable only after the adapter independently
 //! admits their protocol capability.
 
+#[cfg(test)]
+use crate::tool_runtime::tool_definition::adaptive_runtime_direct_tool_definitions;
 use crate::tool_runtime::tool_definition::{
-    adaptive_runtime_direct_tool_definitions, is_adaptive_runtime_direct_tool,
-    is_model_visible_tool_name, lookup_tool_definition,
+    is_adaptive_runtime_direct_tool, is_model_visible_tool_name, lookup_tool_definition,
 };
 use crate::tool_runtime::ToolResult;
 #[cfg(test)]
 use crate::tool_runtime::{registered_tool_specs, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+#[cfg(test)]
 use webcodex_tool_contracts::registry::{registered_tool_descriptors, ToolDescriptor};
 
 pub(crate) const ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME: &str = "call_runtime_tool";
@@ -151,6 +153,7 @@ pub(crate) fn manifest_invocation_route(target: &str, route: SuggestedToolCallRo
 /// Project formally declared SuggestedToolCall schemas to the callable shape of
 /// one model surface. Domain ToolSpecs remain canonical; adapters apply this to
 /// response-schema copies only.
+#[cfg(test)]
 pub(crate) fn project_suggested_tool_call_schema<F>(schema: &mut Value, route_for: &F)
 where
     F: Fn(&str) -> SuggestedToolCallRoute,
@@ -160,6 +163,7 @@ where
     }
 }
 
+#[cfg(test)]
 fn project_suggested_tool_call_schema_node<F>(schema: &mut Value, route_for: &F) -> bool
 where
     F: Fn(&str) -> SuggestedToolCallRoute,
@@ -480,6 +484,7 @@ pub(crate) fn effective_mcp_compact_schemas(configured_override: Option<bool>) -
 }
 
 /// Schema-free direct inventory ordered by canonical ToolDefinition rank.
+#[cfg(test)]
 pub(crate) fn adaptive_runtime_direct_tool_descriptors() -> Vec<ToolDescriptor> {
     let mut by_name: std::collections::HashMap<String, ToolDescriptor> =
         registered_tool_descriptors()

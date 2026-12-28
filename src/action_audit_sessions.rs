@@ -1,15 +1,19 @@
 use crate::{ActionEventRecord, ActionSessionRecord, Database};
 use salvo::prelude::*;
+#[cfg(test)]
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub const ACTION_SESSION_IDLE_TIMEOUT_SECS: i64 = 1800;
 const MAX_SUMMARY_TEXT: usize = 500;
 const MAX_PREVIEW_TEXT: usize = 120;
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ActionAttributionStats {
     pub by_principal_kind: BTreeMap<String, i64>,
@@ -18,6 +22,7 @@ pub struct ActionAttributionStats {
     pub by_oauth_client: Vec<OAuthClientActionStats>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 pub struct OAuthClientActionStats {
     pub client_id: String,
@@ -27,6 +32,7 @@ pub struct OAuthClientActionStats {
 
 /// Aggregate audit statistics over a set of decoded action events. Returned by
 /// the read-only `POST /api/audit/stats` endpoint.
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionSessionStats {
     pub by_endpoint: BTreeMap<String, i64>,
@@ -57,6 +63,7 @@ pub struct ActionSessionStats {
     pub truncated: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionEventView {
     pub event_id: String,
@@ -165,6 +172,7 @@ pub fn sanitize_value(value: &Value) -> Value {
 /// [`sanitize_value`], secret-like keys are dropped entirely (not kept with a
 /// `[redacted]` placeholder) so an audit response never echoes sensitive field
 /// names.
+#[cfg(test)]
 pub fn sanitize_value_for_read(value: &Value) -> Value {
     sanitize_value_inner(value, true)
 }
@@ -444,6 +452,7 @@ fn count_job_ids(ids: &Value) -> usize {
     out.len()
 }
 
+#[cfg(test)]
 pub fn decode_event(record: ActionEventRecord) -> ActionEventView {
     let changed_files =
         serde_json::from_str::<Vec<String>>(&record.changed_files_json).unwrap_or_default();
@@ -471,6 +480,7 @@ pub fn decode_event(record: ActionEventRecord) -> ActionEventView {
     }
 }
 
+#[cfg(test)]
 pub fn compute_attribution_stats(records: &[ActionEventRecord]) -> ActionAttributionStats {
     let mut by_principal_kind = BTreeMap::new();
     let mut oauth_client_counts = BTreeMap::new();
@@ -524,6 +534,7 @@ pub fn compute_attribution_stats(records: &[ActionEventRecord]) -> ActionAttribu
     }
 }
 
+#[cfg(test)]
 pub fn compute_stats(events: &[ActionEventView]) -> ActionSessionStats {
     let mut by_endpoint = BTreeMap::new();
     let mut by_project = BTreeMap::new();

@@ -1,36 +1,18 @@
-//! HTTP adapter identity and authority fixtures. Requests traverse the real
-//! Salvo router and AuthMiddleware; no external service or Claude installation.
+//! HTTP adapter identity and authority fixtures for `zxcz-v1`. Requests
+//! traverse the real Salvo router and AuthMiddleware.
 use super::*;
 use crate::client_window::{ClientWindow, CLIENT_WINDOW_HEADER, MCP_SESSION_HEADER};
 
 async fn window_request(
     service: &Service,
     token: Option<&str>,
-    modern: bool,
     method: &str,
-    mut params: Value,
+    params: Value,
     headers: &[(&str, &str)],
 ) -> (StatusCode, Value, Option<String>) {
     let mut request = TestClient::post("http://localhost/mcp");
     if let Some(token) = token {
         request = request.bearer_auth(token);
-    }
-    if modern {
-        let host_meta = params.get("_meta").and_then(Value::as_object).cloned();
-        params = mcp_2026_params(params);
-        if let Some(meta) = host_meta {
-            params["_meta"].as_object_mut().unwrap().extend(meta);
-        }
-        request = request
-            .add_header(
-                MCP_PROTOCOL_VERSION_HEADER,
-                MCP_STATELESS_PROTOCOL_VERSION,
-                true,
-            )
-            .add_header(MCP_METHOD_HEADER, method, true);
-        if method == "tools/call" {
-            request = request.add_header(MCP_NAME_HEADER, params["name"].as_str().unwrap(), true);
-        }
     }
     for (name, value) in headers {
         request = request.add_header(
@@ -54,7 +36,9 @@ async fn window_request(
 }
 
 fn status_params(meta: Value) -> Value {
-    json!({"name":"get_runtime_status", "arguments":{}, "_meta":meta})
+    let mut params = adaptive_runtime_gateway_params("get_runtime_status", json!({}));
+    params["_meta"] = meta;
+    params
 }
 
 fn last_window(db: &crate::Database) -> (Option<String>, Option<String>) {
@@ -72,7 +56,7 @@ fn assert_success(status: StatusCode, body: &Value) {
 }
 
 #[tokio::test]
-async fn codex_window_survives_new_requests_and_legacy_transport_ids() {
+async fn codex_window_survives_new_requests_and_transport_ids() {
     let (_temp, db) = test_db();
     let user = seed_user(&db, "window-pat");
     let token = seed_action_audit_pat(&db, &user);
@@ -88,15 +72,14 @@ async fn codex_window_survives_new_requests_and_legacy_transport_ids() {
         runtime,
     ));
     let mut keys = Vec::new();
-    for (service, modern, transport) in [
-        (&first, true, "transport-one"),
-        (&second, true, "transport-two"),
-        (&second, false, "transport-three"),
+    for (service, transport) in [
+        (&first, "transport-one"),
+        (&second, "transport-two"),
+        (&second, "transport-three"),
     ] {
         let (status, body, issued) = window_request(
             service,
             Some(&token),
-            modern,
             "tools/call",
             status_params(json!({"threadId":"codex-thread-fixture"})),
             &[(MCP_SESSION_HEADER, transport)],
@@ -137,7 +120,6 @@ async fn thread_header_source_and_api_credential_scopes_stay_separate() {
         let (status, body, _) = window_request(
             &service,
             Some(token),
-            true,
             "tools/call",
             status_params(json!({"threadId":thread})),
             &[],
@@ -146,30 +128,23 @@ async fn thread_header_source_and_api_credential_scopes_stay_separate() {
         assert_success(status, &body);
         assert!(keys.insert(last_window(&db).0.unwrap()));
     }
-    for modern in [false, true] {
-        let (status, body, _) = window_request(
-            &service,
-            Some(&alice_one),
-            modern,
-            "tools/call",
-            status_params(json!({})),
-            &[(CLIENT_WINDOW_HEADER, "same")],
-        )
-        .await;
-        assert_success(status, &body);
-        let (key, source) = last_window(&db);
-        assert_eq!(source.as_deref(), Some("client-window-header"));
-        if !modern {
-            assert!(keys.insert(key.unwrap()));
-        } else {
-            assert!(keys.contains(&key.unwrap()));
-        }
-    }
+    let (status, body, _) = window_request(
+        &service,
+        Some(&alice_one),
+        "tools/call",
+        status_params(json!({})),
+        &[(CLIENT_WINDOW_HEADER, "same")],
+    )
+    .await;
+    assert_success(status, &body);
+    let (key, source) = last_window(&db);
+    assert_eq!(source.as_deref(), Some("client-window-header"));
+    assert!(keys.insert(key.unwrap()));
     assert_eq!(keys.len(), 5);
 }
 
 #[tokio::test]
-async fn explicit_precedence_applies_to_both_protocol_eras() {
+async fn explicit_precedence_applies_consistently() {
     let (_temp, db) = test_db();
     let user = seed_user(&db, "window-priority");
     let token = seed_action_audit_pat(&db, &user);
@@ -179,33 +154,30 @@ async fn explicit_precedence_applies_to_both_protocol_eras() {
         Arc::new(test_runtime()),
     ));
     let expected_openai = ClientWindow::from_opaque("openai-session", "compatible-openai").unwrap();
-    for modern in [false, true] {
-        for (meta, expected_source) in [
-            (
-                json!({"openai/session":"  compatible-openai  ", "threadId":"codex"}),
-                "openai-session",
-            ),
-            (json!({"threadId":"codex"}), "codex-thread"),
-            (json!({}), "client-window-header"),
-        ] {
-            let (status, body, _) = window_request(
-                &service,
-                Some(&token),
-                modern,
-                "tools/call",
-                status_params(meta),
-                &[
-                    (CLIENT_WINDOW_HEADER, "explicit"),
-                    (MCP_SESSION_HEADER, "transport"),
-                ],
-            )
-            .await;
-            assert_success(status, &body);
-            let (key, source) = last_window(&db);
-            assert_eq!(source.as_deref(), Some(expected_source));
-            if expected_source == "openai-session" {
-                assert_eq!(key.as_deref(), Some(expected_openai.key()));
-            }
+    for (meta, expected_source) in [
+        (
+            json!({"openai/session":"  compatible-openai  ", "threadId":"codex"}),
+            "openai-session",
+        ),
+        (json!({"threadId":"codex"}), "codex-thread"),
+        (json!({}), "client-window-header"),
+    ] {
+        let (status, body, _) = window_request(
+            &service,
+            Some(&token),
+            "tools/call",
+            status_params(meta),
+            &[
+                (CLIENT_WINDOW_HEADER, "explicit"),
+                (MCP_SESSION_HEADER, "transport"),
+            ],
+        )
+        .await;
+        assert_success(status, &body);
+        let (key, source) = last_window(&db);
+        assert_eq!(source.as_deref(), Some(expected_source));
+        if expected_source == "openai-session" {
+            assert_eq!(key.as_deref(), Some(expected_openai.key()));
         }
     }
 }
@@ -221,59 +193,55 @@ async fn invalid_identity_rejects_before_audit_or_tool_effect_without_echo() {
         db.clone(),
         runtime.clone(),
     ));
-    for modern in [false, true] {
-        for invalid in [
-            json!(""),
-            json!(" private-invalid-value "),
-            json!("a".repeat(257)),
-            json!(42),
-            json!(null),
-            json!("界"),
-            json!("private\nvalue"),
-        ] {
-            let (status, body, issued) = window_request(
-                &service,
-                Some(&token),
-                modern,
-                "tools/call",
-                status_params(json!({"threadId":invalid})),
-                &[
-                    (CLIENT_WINDOW_HEADER, "valid-fallback"),
-                    (MCP_SESSION_HEADER, "transport"),
-                ],
-            )
-            .await;
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert_eq!(body["error"]["code"], -32600);
-            assert_eq!(
-                body["error"]["message"],
-                "invalid_client_window: malformed or ambiguous window identity"
-            );
-            assert!(!body.to_string().contains("private"));
-            assert!(issued.is_none());
-        }
-        for headers in [
-            vec![(CLIENT_WINDOW_HEADER, "invalid/value")],
-            vec![
-                (CLIENT_WINDOW_HEADER, "same"),
-                (CLIENT_WINDOW_HEADER, "same"),
+    for invalid in [
+        json!(""),
+        json!(" private-invalid-value "),
+        json!("a".repeat(257)),
+        json!(42),
+        json!(null),
+        json!("界"),
+        json!("private\nvalue"),
+    ] {
+        let (status, body, issued) = window_request(
+            &service,
+            Some(&token),
+            "tools/call",
+            status_params(json!({"threadId":invalid})),
+            &[
+                (CLIENT_WINDOW_HEADER, "valid-fallback"),
+                (MCP_SESSION_HEADER, "transport"),
             ],
-            vec![
-                (CLIENT_WINDOW_HEADER, "first"),
-                (CLIENT_WINDOW_HEADER, "second"),
-            ],
-        ] {
-            let (status, body, _) = window_request(
-                &service,
-                Some(&token),
-                modern,
-                "tools/call",
-                status_params(json!({"openai/session":"higher-priority"})),
-                &headers,
-            )
-            .await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        }
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], -32600);
+        assert_eq!(
+            body["error"]["message"],
+            "invalid_client_window: malformed or ambiguous window identity"
+        );
+        assert!(!body.to_string().contains("private"));
+        assert!(issued.is_none());
+    }
+    for headers in [
+        vec![(CLIENT_WINDOW_HEADER, "invalid/value")],
+        vec![
+            (CLIENT_WINDOW_HEADER, "same"),
+            (CLIENT_WINDOW_HEADER, "same"),
+        ],
+        vec![
+            (CLIENT_WINDOW_HEADER, "first"),
+            (CLIENT_WINDOW_HEADER, "second"),
+        ],
+    ] {
+        let (status, body, _) = window_request(
+            &service,
+            Some(&token),
+            "tools/call",
+            status_params(json!({"openai/session":"higher-priority"})),
+            &headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
     let count: i64 = db
         .conn_for_tests()
@@ -283,7 +251,7 @@ async fn invalid_identity_rejects_before_audit_or_tool_effect_without_echo() {
 }
 
 #[tokio::test]
-async fn legacy_initialize_and_tools_call_keep_sessions_without_tools_list_ghosts() {
+async fn initialize_and_tools_call_keep_sessions_without_tools_list_ghosts() {
     let (_temp, db) = test_db();
     let service = Service::new(build_test_router(
         test_config(Some("bootstrap-fixture")),
@@ -293,7 +261,6 @@ async fn legacy_initialize_and_tools_call_keep_sessions_without_tools_list_ghost
     let (status, initialized, issued) = window_request(
         &service,
         Some("bootstrap-fixture"),
-        false,
         "initialize",
         json!({"_meta":{"openai/session":"host-window"}}),
         &[],
@@ -301,12 +268,11 @@ async fn legacy_initialize_and_tools_call_keep_sessions_without_tools_list_ghost
     .await;
     assert_eq!(status, StatusCode::OK, "{initialized}");
     let issued =
-        issued.expect("legacy initialize still issues transport session with higher Window source");
+        issued.expect("initialize still issues transport session with higher Window source");
     assert!(issued.starts_with("wc_mcp_"));
     let (status, listed, _) = window_request(
         &service,
         Some("bootstrap-fixture"),
-        false,
         "tools/list",
         json!({}),
         &[(MCP_SESSION_HEADER, &issued)],
@@ -318,7 +284,6 @@ async fn legacy_initialize_and_tools_call_keep_sessions_without_tools_list_ghost
     let (status, called, _) = window_request(
         &service,
         Some("bootstrap-fixture"),
-        false,
         "tools/call",
         status_params(json!({})),
         &[(MCP_SESSION_HEADER, &issued)],
@@ -331,109 +296,16 @@ async fn legacy_initialize_and_tools_call_keep_sessions_without_tools_list_ghost
     );
     assert_eq!(last_window(&db).1.as_deref(), Some("mcp"));
 
-    // The existing format-only legacy contract accepts a valid opaque value;
-    // there is intentionally no invented issued-session registry.
     let (status, body, _) = window_request(
         &service,
         Some("bootstrap-fixture"),
-        false,
         "tools/call",
         status_params(json!({})),
-        &[(MCP_SESSION_HEADER, "legacy-opaque-not-issued-here")],
+        &[(MCP_SESSION_HEADER, "opaque-not-issued-here")],
     )
     .await;
     assert_success(status, &body);
     assert_eq!(last_window(&db).1.as_deref(), Some("mcp"));
-}
-
-#[tokio::test]
-async fn explicit_tools_list_remains_window_liveness_and_unknown_hints_do_not_bind() {
-    let (_temp, db) = test_db();
-    let user = seed_user(&db, "window-list");
-    let token = seed_action_audit_pat(&db, &user);
-    let service = Service::new(build_test_router(
-        test_config(Some("unused-bootstrap")),
-        db.clone(),
-        Arc::new(test_runtime()),
-    ));
-    for (meta, headers, source) in [
-        (
-            json!({"openai/session":"host-list"}),
-            vec![],
-            "openai-session",
-        ),
-        (json!({"threadId":"codex-list"}), vec![], "codex-thread"),
-        (
-            json!({}),
-            vec![(CLIENT_WINDOW_HEADER, "header-list")],
-            "client-window-header",
-        ),
-    ] {
-        let (status, body, _) = window_request(
-            &service,
-            Some(&token),
-            true,
-            "tools/list",
-            json!({"_meta":meta}),
-            &headers,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(last_window(&db).1.as_deref(), Some(source));
-    }
-    let (status, body, issued) = window_request(
-        &service,
-        Some(&token),
-        true,
-        "tools/call",
-        status_params(json!({"windowId":"do-not-guess", "sessionId":"do-not-guess"})),
-        &[(MCP_SESSION_HEADER, "ignored-stateless-transport")],
-    )
-    .await;
-    assert_success(status, &body);
-    assert!(issued.is_none());
-    assert_eq!(last_window(&db), (None, None));
-}
-
-#[tokio::test]
-async fn valid_new_sources_without_verified_scope_allow_unidentified_tool_execution() {
-    let env = crate::auth::AuthEnvGuard::auth_required();
-    env.enable_open_anonymous();
-    for bootstrap in [false, true] {
-        let (_temp, db) = test_db();
-        let token = bootstrap.then_some("bootstrap-fixture");
-        let service = Service::new(build_test_router(
-            test_config(Some("bootstrap-fixture")),
-            db.clone(),
-            Arc::new(test_runtime()),
-        ));
-        for meta in [json!({"threadId":"valid-thread"}), json!({})] {
-            let (status, body, _) = window_request(
-                &service,
-                token,
-                true,
-                "tools/call",
-                status_params(meta),
-                &[(CLIENT_WINDOW_HEADER, "valid-header")],
-            )
-            .await;
-            assert_success(status, &body);
-            assert_eq!(last_window(&db), (None, None));
-        }
-    }
-}
-
-fn runtime_tool_params(name: &str, arguments: Value, meta: Value) -> Value {
-    let mut params = if matches!(
-        crate::model_surface::adaptive_runtime_gateway_target_route(name),
-        crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Gateway
-    ) {
-        adaptive_runtime_gateway_params(name, arguments)
-    } else {
-        json!({"name": name, "arguments": arguments})
-    };
-    params["_meta"] = meta;
-    params
 }
 
 #[tokio::test]
@@ -491,17 +363,15 @@ async fn supplied_window_identity_cannot_grant_foreign_project_authority() {
         json!({"threadId":"same-caller-controlled-thread"}),
         json!({"openai/session":"same-global-host-window"}),
     ] {
-        // Neither client metadata nor a custom header supplies Project authority.
         let (status, denied, _) = window_request(
             &service,
             Some(&foreign_token),
-            true,
             "tools/call",
-            runtime_tool_params(
-                "read_files",
-                json!({"project":project, "items":[{"path":"README.md"}]}),
-                meta,
-            ),
+            json!({
+                "name": "read_files",
+                "arguments": {"project": project, "items": [{"path": "README.md"}]},
+                "_meta": meta,
+            }),
             &[(CLIENT_WINDOW_HEADER, "same-header")],
         )
         .await;
@@ -551,7 +421,6 @@ async fn window_privacy_fixture() {
         let (status, body, _) = window_request(
             &service,
             Some(&token),
-            true,
             "tools/call",
             status_params(meta),
             &[(CLIENT_WINDOW_HEADER, raw_header)],
@@ -590,25 +459,26 @@ async fn window_privacy_fixture() {
     assert_eq!(parsed_sources.len(), 2);
     assert!(parsed_sources.contains("codex-thread"));
     assert!(parsed_sources.contains("client-window-header"));
-    let rows =
-        {
-            let conn = db.conn_for_tests();
-            let mut statement = conn.prepare(
-            "SELECT client_window_key, client_window_source, summary_json FROM action_events"
-        ).unwrap();
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            rows
-        };
+    let rows = {
+        let conn = db.conn_for_tests();
+        let mut statement = conn
+            .prepare(
+                "SELECT client_window_key, client_window_source, summary_json FROM action_events",
+            )
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    };
     assert_eq!(rows.len(), 2);
     let persisted = format!("{rows:?}");
     assert!(!persisted.contains(raw_thread));

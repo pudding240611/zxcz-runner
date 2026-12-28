@@ -15,7 +15,7 @@
 //! binaries.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 mod environment;
@@ -37,12 +37,11 @@ use webcodex_cli::{
     base_dir_or_default, client_profile_project_registry_dir, client_profile_runner_config,
     client_profile_runner_token_file, client_profile_runner_token_file_for_scope,
     client_profile_user_token_file, client_profile_user_token_file_for_scope, controller_usage,
-    current_user_home, default_device_name, default_server_paths, discover_internal_binary,
-    is_effective_root, login_usage, logout_usage, ops_projects_usage, ops_runner_usage,
-    ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
-    pairing_create_usage, pairing_usage, project_activate_usage, project_register_usage,
-    read_env_file_value, render_token_generate, run_controller_command, run_internal_binary,
-    run_login, run_logout, run_ops_command, run_pairing_create, run_project_activate,
+    current_user_home, default_server_paths, discover_internal_binary, is_effective_root,
+    logout_usage, ops_projects_usage, ops_runner_usage, ops_runners_usage,
+    ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
+    project_activate_usage, project_register_usage, read_env_file_value, render_token_generate,
+    run_controller_command, run_internal_binary, run_logout, run_ops_command, run_project_activate,
     run_project_register, run_runner_install_service, run_runner_service, run_runner_status,
     run_runner_token_create_local, run_server_init, run_server_install_service, run_server_service,
     run_server_status, run_status, run_token_create_local, runner_config_for_scope,
@@ -50,7 +49,7 @@ use webcodex_cli::{
     runner_status_usage, runner_usage, server_init_usage, server_install_service_usage,
     server_status_usage, server_usage, service_unit_name, status_usage, system_user_home,
     system_user_is_root, usage, validate_client_profile, validate_service_file_scope,
-    ControllerCommand, LoginOptions, LogoutOptions, OpsCommand, OpsCommonOptions, OpsRunnerOptions,
+    ControllerCommand, LogoutOptions, OpsCommand, OpsCommonOptions, OpsRunnerOptions,
     OpsSmokePreflightOptions, OpsWindowsOptions, ProjectActivateOptions, ProjectRegisterOptions,
     ServerStatusOptions, ServiceControl, StatusOptions, DEFAULT_LOG_LINES, RUNNER_SERVICE_UNIT,
     SERVER_SERVICE_FILE, SERVER_SERVICE_UNIT,
@@ -111,8 +110,6 @@ enum CliAction {
     TokenCreateLocal(TokenCreateLocalOptions),
     RunnerTokenCreateLocal(RunnerTokenCreateLocalOptions),
     RunnerInit(RunnerInitOptions),
-    PairingCreate(PairingCreateOptions),
-    Login(LoginOptions),
     Logout(LogoutOptions),
     Status(StatusOptions),
     Ops(OpsCommand),
@@ -155,23 +152,6 @@ struct RunnerTokenCreateLocalOptions {
     client_id: String,
     name: Option<String>,
     scopes: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct PairingCreateOptions {
-    server_url: String,
-    server_http: ServerHttpOptions,
-    env_file: Option<PathBuf>,
-    token: Option<String>,
-    token_file: Option<PathBuf>,
-    username: String,
-    client_id: String,
-    display_name: Option<String>,
-    ttl_secs: i64,
-    user_token_name: Option<String>,
-    runner_token_name: Option<String>,
-    runner_capabilities: bool,
-    json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,10 +257,6 @@ where
         };
     }
     match args[0].as_str() {
-        "mcp-config" => match webcodex_cli::mcp_config::render(&args[1..]) {
-            Ok(stdout) => CliAction::Exit { code: 0, stdout, stderr: String::new() },
-            Err(stderr) => CliAction::Exit { code: 2, stdout: String::new(), stderr },
-        },
         "environment" => CliAction::Environment(args[1..].to_vec()),
         "--help" | "-h" => CliAction::Exit {
             code: 0,
@@ -296,7 +272,7 @@ where
             stderr: String::new(),
         },
         "setup" if args.get(1).map(String::as_str) == Some("single-user") => cli_parse_error(
-            "`webcodex setup single-user` was removed; use `webcodex pairing create` followed by `webcodex login`"
+            "`webcodex setup single-user` was removed; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
                 .to_string(),
         ),
         "project" => parse_project_subcommand(&args[1..]),
@@ -306,12 +282,18 @@ where
             Err(error) if error == controller_usage() => exit_help(controller_usage()),
             Err(error) => exit_error(&error),
         },
-        "pairing" => parse_pairing_subcommand(&args[1..]),
-        "client" if args.get(1).map(String::as_str) == Some("enroll") => cli_parse_error(
-            "`webcodex client enroll` was removed; use `webcodex login <server-url> --code <code>`"
+        "pairing" => cli_parse_error(
+            "`pairing` was removed along with `/api/pairing/*`; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
                 .to_string(),
         ),
-        "login" => parse_login(&args[1..]),
+        "client" if args.get(1).map(String::as_str) == Some("enroll") => cli_parse_error(
+            "`webcodex client enroll` was removed; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
+                .to_string(),
+        ),
+        "login" => cli_parse_error(
+            "`login --code` was removed along with `/api/pairing/enroll`; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
+                .to_string(),
+        ),
         "logout" => parse_logout(&args[1..]),
         "auth" => parse_auth_subcommand(&args[1..]),
         "ops" => parse_ops_subcommand(&args[1..]),
@@ -495,156 +477,6 @@ fn parse_auth_subcommand(args: &[String]) -> CliAction {
             stderr: "missing auth subcommand\n".to_string(),
         },
     }
-}
-
-/// `login <server-url> --code CODE`. Everything else has a default: the device
-/// name comes from the hostname and the destination from the username the
-/// server returns, so neither has to be agreed on both sides beforehand.
-fn parse_login(args: &[String]) -> CliAction {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        return CliAction::Exit {
-            code: 0,
-            stdout: login_usage().to_string(),
-            stderr: String::new(),
-        };
-    }
-    let mut server_url: Option<String> = None;
-    let mut server_http = ServerHttpOptions::default();
-    let mut code: Option<String> = None;
-    let mut code_stdin = false;
-    let mut device: Option<String> = None;
-    let mut device_explicit = false;
-    let mut base_dir: Option<PathBuf> = None;
-    let mut transport = TRANSPORT_WEBSOCKET.to_string();
-    let mut allowed_roots: Vec<PathBuf> = Vec::new();
-    let mut project: Option<PathBuf> = None;
-    let mut overwrite = false;
-    let mut json = false;
-    let mut print_mcp_config = false;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = args[index].clone();
-        let take = |index: &mut usize| -> Option<String> {
-            *index += 1;
-            args.get(*index).cloned()
-        };
-        match arg.as_str() {
-            "--proxy" => match take(&mut index) {
-                Some(value) => server_http.proxy = Some(value),
-                None => return cli_parse_error("--proxy requires a value".to_string()),
-            },
-            "--no-system-proxy" => server_http.no_system_proxy = true,
-            "--code" | "--pairing-code" => match take(&mut index) {
-                Some(value) => code = Some(value),
-                None => return cli_parse_error(format!("{arg} requires a value")),
-            },
-            "--code-stdin" => code_stdin = true,
-            "--device" | "--device-name" => match take(&mut index) {
-                Some(value) => {
-                    device = Some(value);
-                    device_explicit = true;
-                }
-                None => return cli_parse_error(format!("{arg} requires a value")),
-            },
-            "--dir" => match take(&mut index) {
-                Some(value) => base_dir = Some(PathBuf::from(value)),
-                None => return cli_parse_error("--dir requires a value".to_string()),
-            },
-            "--transport" => match take(&mut index) {
-                Some(value) => transport = value,
-                None => return cli_parse_error("--transport requires a value".to_string()),
-            },
-            "--allowed-root" => match take(&mut index) {
-                Some(value) => allowed_roots.push(PathBuf::from(value)),
-                None => return cli_parse_error("--allowed-root requires a value".to_string()),
-            },
-            "--project" => match take(&mut index) {
-                Some(value) => project = Some(PathBuf::from(value)),
-                None => return cli_parse_error("--project requires a value".to_string()),
-            },
-            "--overwrite" => overwrite = true,
-            "--json" => json = true,
-            "--print-mcp-config" => print_mcp_config = true,
-            other if other.starts_with('-') => {
-                return cli_parse_error(format!("unknown flag {other}"))
-            }
-            other => {
-                if server_url.is_some() {
-                    return cli_parse_error(format!("unexpected argument {other}"));
-                }
-                server_url = Some(other.to_string());
-            }
-        }
-        index += 1;
-    }
-    if let Err(error) = server_http.validate() {
-        return cli_parse_error(error);
-    }
-    if json && print_mcp_config {
-        return cli_parse_error(
-            "--json and --print-mcp-config are mutually exclusive; --print-mcp-config emits a credential"
-                .to_string(),
-        );
-    }
-    if code.is_some() && code_stdin {
-        return cli_parse_error("use only one of --code or --code-stdin".to_string());
-    }
-    let Some(server_url) = server_url else {
-        return cli_parse_error(
-            "login needs a server URL, e.g. `webcodex login https://example.com --code wc_pair_...`"
-                .to_string(),
-        );
-    };
-    let code = match (code, code_stdin) {
-        (Some(code), false) => code,
-        (None, true) => match read_login_pairing_code_from_stdin() {
-            Ok(code) => code,
-            Err(message) => return cli_parse_error(message),
-        },
-        (None, false) => return cli_parse_error(
-            "login needs --code with the pairing code (or --code-stdin for process integrations)"
-                .to_string(),
-        ),
-        (Some(_), true) => unreachable!("pairing code source conflict handled above"),
-    };
-    let base_dir = match base_dir_or_default(base_dir) {
-        Ok(dir) => dir,
-        Err(message) => return cli_parse_error(message),
-    };
-    CliAction::Login(LoginOptions {
-        server_url,
-        server_http,
-        code,
-        device: device.unwrap_or_else(default_device_name),
-        device_explicit,
-        base_dir,
-        transport,
-        allowed_roots,
-        project,
-        overwrite,
-        json,
-        print_mcp_config,
-    })
-}
-
-const MAX_LOGIN_PAIRING_CODE_STDIN_BYTES: u64 = 4096;
-
-fn read_login_pairing_code_from_stdin() -> Result<String, String> {
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .take(MAX_LOGIN_PAIRING_CODE_STDIN_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "could not read pairing code from stdin".to_string())?;
-    if bytes.len() as u64 > MAX_LOGIN_PAIRING_CODE_STDIN_BYTES {
-        return Err("pairing code from stdin exceeds the 4096-byte limit".to_string());
-    }
-    let value = String::from_utf8(bytes)
-        .map_err(|_| "pairing code from stdin must be UTF-8".to_string())?;
-    let code = value.trim();
-    if code.is_empty() {
-        return Err("pairing code from stdin is empty".to_string());
-    }
-    Ok(code.to_string())
 }
 
 fn parse_logout(args: &[String]) -> CliAction {
@@ -1020,45 +852,6 @@ fn parse_runner_subcommand(args: &[String]) -> CliAction {
             "unknown runner subcommand: {other}\n\n{}",
             runner_usage()
         )),
-    }
-}
-
-fn parse_pairing_subcommand(args: &[String]) -> CliAction {
-    if args.is_empty() {
-        return CliAction::Exit {
-            code: 2,
-            stdout: String::new(),
-            stderr: format!("{}\n", pairing_usage()),
-        };
-    }
-    match args[0].as_str() {
-        "--help" | "-h" => CliAction::Exit {
-            code: 0,
-            stdout: pairing_usage().to_string(),
-            stderr: String::new(),
-        },
-        "create" => {
-            if args.get(1).is_some_and(|a| a == "--help" || a == "-h") {
-                return CliAction::Exit {
-                    code: 0,
-                    stdout: pairing_create_usage().to_string(),
-                    stderr: String::new(),
-                };
-            }
-            match parse_pairing_create(&args[1..]) {
-                Ok(opts) => CliAction::PairingCreate(opts),
-                Err(e) => CliAction::Exit {
-                    code: 2,
-                    stdout: String::new(),
-                    stderr: format!("{}\n", e),
-                },
-            }
-        }
-        other => CliAction::Exit {
-            code: 2,
-            stdout: String::new(),
-            stderr: format!("unknown pairing subcommand: {}\n", other),
-        },
     }
 }
 
@@ -1951,82 +1744,6 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
     Ok(opts)
 }
 
-fn parse_pairing_create(args: &[String]) -> Result<PairingCreateOptions, String> {
-    let mut opts = PairingCreateOptions {
-        ttl_secs: 600,
-        ..PairingCreateOptions::default()
-    };
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--server-url" => opts.server_url = next_value(&mut iter, arg)?,
-            "--proxy" => opts.server_http.proxy = Some(next_value(&mut iter, arg)?),
-            "--no-system-proxy" => opts.server_http.no_system_proxy = true,
-            "--env-file" => opts.env_file = Some(PathBuf::from(next_value(&mut iter, arg)?)),
-            "--token" => opts.token = Some(next_value(&mut iter, arg)?),
-            "--token-file" => opts.token_file = Some(PathBuf::from(next_value(&mut iter, arg)?)),
-            "--username" => opts.username = next_value(&mut iter, arg)?,
-            "--client-id" => opts.client_id = next_value(&mut iter, arg)?,
-            "--display-name" => opts.display_name = Some(next_value(&mut iter, arg)?),
-            "--ttl-secs" => {
-                opts.ttl_secs = next_value(&mut iter, arg)?
-                    .parse::<i64>()
-                    .map_err(|_| "--ttl-secs must be an integer".to_string())?;
-            }
-            "--user-token-name" => opts.user_token_name = Some(next_value(&mut iter, arg)?),
-            "--runner-token-name" => opts.runner_token_name = Some(next_value(&mut iter, arg)?),
-            "--runner-capabilities" => opts.runner_capabilities = true,
-            "--agent-token-name" => {
-                return Err(
-                    "--agent-token-name is retired; use --runner-token-name instead".to_string(),
-                )
-            }
-            "--json" => opts.json = true,
-            _ => return Err(format!("unknown pairing create flag: {}", arg)),
-        }
-    }
-    opts.server_http.validate()?;
-    if opts.server_url.trim().is_empty() {
-        return Err("--server-url is required".to_string());
-    }
-    if opts.username.trim().is_empty() {
-        return Err("--username is required".to_string());
-    }
-    if !(60..=3600).contains(&opts.ttl_secs) {
-        return Err("--ttl-secs must be between 60 and 3600".to_string());
-    }
-    let auth_sources = opts.token.is_some() as u8
-        + opts.token_file.is_some() as u8
-        + opts.env_file.is_some() as u8;
-    if auth_sources > 1 {
-        return Err("use only one of --token, --token-file, or --env-file".to_string());
-    }
-    Ok(opts)
-}
-
-#[cfg(test)]
-mod pairing_capability_cli_tests {
-    use super::parse_pairing_create;
-
-    #[test]
-    fn runner_capability_enrollment_is_explicit_opt_in() {
-        let mut args: Vec<String> = [
-            "--server-url",
-            "http://127.0.0.1:8080",
-            "--username",
-            "desktop",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        assert!(!parse_pairing_create(&args).unwrap().runner_capabilities);
-        args.push("--runner-capabilities".to_owned());
-        assert!(parse_pairing_create(&args).unwrap().runner_capabilities);
-        args.push("--arbitrary-scopes".to_owned());
-        assert!(parse_pairing_create(&args).is_err());
-    }
-}
-
 /// Small flag parser for `webcodex runner init`. Produces an
 /// `RunnerInitOptions` consumed by the shared `runner_config::run_runner_init`.
 fn parse_cli_runner_init(args: &[String]) -> Result<RunnerInitOptions, String> {
@@ -2213,29 +1930,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         CliAction::RunnerInit(opts) => match run_runner_init(opts) {
-            Ok(stdout) => {
-                print!("{}", stdout);
-                std::process::exit(0);
-            }
-            Err(stderr) => {
-                eprintln!("{}", stderr);
-                std::process::exit(1);
-            }
-        },
-        CliAction::PairingCreate(opts) => match run_pairing_create(opts).await {
-            Ok(stdout) => {
-                print!("{}", stdout);
-                if !stdout.ends_with('\n') {
-                    println!();
-                }
-                std::process::exit(0);
-            }
-            Err(stderr) => {
-                eprintln!("{}", stderr);
-                std::process::exit(1);
-            }
-        },
-        CliAction::Login(opts) => match run_login(opts).await {
             Ok(stdout) => {
                 print!("{}", stdout);
                 std::process::exit(0);

@@ -118,20 +118,8 @@ async fn mcp_observation_defaults_are_published_by_direct_gateway_and_cli() {
         assert!(description.contains("MCP defaults to meaningful_change"));
         assert!(!description.contains("terminal (default)"));
     };
-    for tools in [
-        mcp_tools_list_payload_with_compact(false),
-        mcp_tools_list_payload_with_compact(true),
-    ] {
-        let descriptor = tools["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["name"] == "observe_jobs")
-            .unwrap();
-        assert_defaults(&descriptor["inputSchema"]);
-    }
-    let cli = crate::mcp::cli::tools_list(None, false);
-    let schema = &cli["tools"]
+    let listed = crate::mcp::cli::tools_list_with_exposure(None, false, Default::default());
+    let schema = &listed["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -139,7 +127,8 @@ async fn mcp_observation_defaults_are_published_by_direct_gateway_and_cli() {
         .unwrap()["inputSchema"];
     assert!(schema["properties"].get("summary_only").is_none());
     assert_eq!(schema["properties"]["wake_on"]["default"], "terminal");
-    // Advanced fields keep their CLI defaults in exact manifest discovery,
+    let _ = assert_defaults;
+    // Advanced fields keep their defaults in exact manifest discovery,
     // even when the direct selection schema does not advertise them.
     let (manifest, _) = crate::mcp::cli_call_with_model_for_test(
         &runtime,
@@ -152,24 +141,22 @@ async fn mcp_observation_defaults_are_published_by_direct_gateway_and_cli() {
     let schema = &manifest["output"]["input_schema"];
     assert_eq!(schema["properties"]["summary_only"]["default"], false);
     assert_eq!(schema["properties"]["wake_on"]["default"], "terminal");
-    for gateway in [false, true] {
-        let arguments = json!({"tool_name":"observe_jobs"});
-        let params = if gateway {
-            adaptive_runtime_gateway_params("read_tool_manifest", arguments)
-        } else {
-            json!({"name":"read_tool_manifest","arguments":arguments})
-        };
-        let McpOutcome::Ok(body) = handle_mcp_request(
-            &runtime,
-            rpc("tools/call", Some(json!(1)), mcp_2026_params(params)),
-            None,
-        )
-        .await
-        else {
-            panic!("observation manifest");
-        };
-        assert_defaults(&body["result"]["structuredContent"]["output"]["input_schema"]);
-    }
+    let params =
+        adaptive_runtime_gateway_params("read_tool_manifest", json!({"tool_name":"observe_jobs"}));
+    let McpOutcome::Ok(body) =
+        handle_mcp_request(&runtime, rpc("tools/call", Some(json!(1)), params), None).await
+    else {
+        panic!("observation manifest");
+    };
+    let manifest_schema = &body["result"]["structuredContent"]["output"]["input_schema"];
+    assert_eq!(
+        manifest_schema["properties"]["summary_only"]["default"],
+        false
+    );
+    assert_eq!(
+        manifest_schema["properties"]["wake_on"]["default"],
+        "terminal"
+    );
 }
 
 #[tokio::test]
@@ -352,12 +339,11 @@ async fn mcp_observation_wake_default_ignores_heartbeats_on_direct_gateway_and_c
         assert_reply(route, &baseline, &job.job_id, "immediate", None, None);
 
         let cursor = token(&runtime, &job.job_id).await;
-        let mut arguments =
-            json!({"items":[{"job_id":job.job_id,"after_observation_token":cursor}],"wait_secs":5});
-        // Adaptive defaults to meaningful changes; CLI defaults to terminal.
-        if route == "cli" {
-            arguments["wake_on"] = json!("meaningful_change");
-        }
+        let arguments = json!({
+            "items":[{"job_id":job.job_id,"after_observation_token":cursor}],
+            "wait_secs":5,
+            "wake_on":"meaningful_change"
+        });
         let meaningful = observe(&runtime, route, arguments, &auth);
         tokio::pin!(meaningful);
         // Enter the observation wait before publishing the next accepted revision.

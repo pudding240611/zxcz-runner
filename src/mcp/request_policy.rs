@@ -1,58 +1,37 @@
-//! Connection-configured, request-local MCP ergonomics. These headers are
-//! preferences, never capability or authority claims.
+//! Connection-configured, request-local MCP ergonomics for `zxcz-v1`.
+//! These headers are preferences, never capability or authority claims.
+//!
+//! Only canonical `X-Zxcz-MCP-*` headers are recognized; legacy
+//! `X-WebCodex-MCP-*` headers are retired and ignored.
 use crate::mcp_host::{
     McpHostConfig, McpHostPolicySelection, McpHostPolicySource, McpHostProfile,
     McpHostRuntimePolicy,
 };
 use salvo::http::HeaderMap;
 
-pub(super) const PROFILE_HEADER: &str = "x-webcodex-mcp-profile";
-pub(super) const BUDGET_HEADER: &str = "x-webcodex-mcp-budget-secs";
-pub(super) const SURFACE_HEADER: &str = "x-webcodex-mcp-surface";
-pub(super) const PROJECT_HEADER: &str = "x-webcodex-mcp-project";
+pub(super) const PROFILE_HEADER: &str = "x-zxcz-mcp-profile";
+pub(super) const BUDGET_HEADER: &str = "x-zxcz-mcp-budget-secs";
+pub(super) const SURFACE_HEADER: &str = "x-zxcz-mcp-surface";
+pub(super) const PROJECT_HEADER: &str = "x-zxcz-mcp-project";
 
-/// Request-local presentation and discovery, independent of Host wait strategy.
-/// Never inferred from clientInfo, credentials, transport sessions or prior calls.
+/// Canonical `zxcz-v1` MCP surface. Legacy `adaptive` and `cli` surfaces are retired.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum McpSurface {
     #[default]
-    Adaptive,
-    Cli,
     ZxczV1,
-}
-
-impl McpSurface {
-    pub(super) const fn is_cli_like(self) -> bool {
-        matches!(self, Self::Cli | Self::ZxczV1)
-    }
 }
 
 pub(super) fn resolve_surface(headers: &HeaderMap) -> Result<McpSurface, &'static str> {
     match singleton(headers, SURFACE_HEADER)? {
-        None | Some("adaptive") => Ok(McpSurface::Adaptive),
-        Some("cli") => Ok(McpSurface::Cli),
-        Some("zxcz-v1") => Ok(McpSurface::ZxczV1),
-        Some(_) => Err("X-WebCodex-MCP-Surface must be adaptive, cli, or zxcz-v1"),
+        None | Some("zxcz-v1") => Ok(McpSurface::ZxczV1),
+        Some(_) => Err("X-Zxcz-MCP-Surface must be zxcz-v1"),
     }
 }
 
-/// Gemini's observed User-Agent selects a text copy for this request only.
-pub(super) fn text_json_compat(headers: &HeaderMap, surface: McpSurface, force_json: bool) -> bool {
-    force_json
-        || (surface == McpSurface::Adaptive
-            && matches!(singleton(headers, "user-agent"), Ok(Some("Google"))))
-}
-
-pub(super) fn resolve_default_project(
-    headers: &HeaderMap,
-    surface: McpSurface,
-) -> Result<Option<String>, &'static str> {
+pub(super) fn resolve_default_project(headers: &HeaderMap) -> Result<Option<String>, &'static str> {
     let Some(value) = singleton(headers, PROJECT_HEADER)? else {
         return Ok(None);
     };
-    if !surface.is_cli_like() {
-        return Err("X-WebCodex-MCP-Project requires the cli or zxcz-v1 surface");
-    }
     // A saved server-issued reference is principal/root-bound. A configured
     // runtime ID has exactly the same resolver semantics as an explicit tool
     // argument. Never accept short names or infer a target from discovery.
@@ -73,7 +52,7 @@ pub(super) fn resolve_default_project(
         || value.chars().any(|c| c.is_whitespace() || c.is_control())
         || !(reference || runtime_id)
     {
-        return Err("X-WebCodex-MCP-Project must be a bounded ~p<n> project_ref or full agent:<runner>:<project> id");
+        return Err("X-Zxcz-MCP-Project must be a bounded ~p<n> project_ref or full agent:<runner>:<project> id");
     }
     Ok(Some(value.to_string()))
 }
@@ -100,7 +79,7 @@ pub(super) fn resolve(
     let profile = match profile {
         None => default.profile,
         Some("direct") => McpHostProfile::Direct,
-        Some(_) => return Err("X-WebCodex-MCP-Profile must be direct"),
+        Some(_) => return Err("X-Zxcz-MCP-Profile must be direct"),
     };
     let requested_budget_secs = budget
         .map(|value| {
@@ -108,7 +87,7 @@ pub(super) fn resolve(
                 .parse::<u64>()
                 .ok()
                 .filter(|value| *value > 0)
-                .ok_or("X-WebCodex-MCP-Budget-Secs must be a positive integer")
+                .ok_or("X-Zxcz-MCP-Budget-Secs must be a positive integer")
         })
         .transpose()?;
     let effective =

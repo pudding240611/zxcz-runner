@@ -603,14 +603,6 @@ wait_for_server_health() {
     fail "timed out waiting for WebCodex Server health; run '$0 status' and '$0 resume' after fixing the cause"
 }
 
-create_pairing_code() {
-    PAIRING_OUTPUT=$(compose_full exec -T webcodex sh -lc \
-        'webcodex pairing create --server-url "$WEBCODEX_PUBLIC_URL" --username admin --ttl-secs 600') \
-        || fail "Server is healthy but pairing-code creation failed; run '$0 resume' to retry only this final stage"
-    printf '%s\n' "$PAIRING_OUTPUT"
-    write_receipt PairingReady "$ENV_DIGEST"
-}
-
 print_success() {
     if [ "$MODE" = source ]; then
         DEPLOYMENT_SOURCE="local source build"
@@ -619,31 +611,20 @@ print_success() {
     fi
     cat <<EOF_DONE
 
-WebCodex server is healthy.
-Bootstrap phase:          PairingReady
+zxcz server is healthy.
+Bootstrap phase:         ServerHealthy
 Deployment source:       $DEPLOYMENT_SOURCE
 Installation receipt:    $RECEIPT_FILE
 
 Reverse-proxy upstream: http://127.0.0.1:$HOST_PORT
 Public URL:            $PUBLIC_URL
-Console:               $PUBLIC_URL/runtime
 MCP:                   $PUBLIC_URL/mcp
 
-This Compose stack runs webcodex-server only. It does not run webcodex-runner
+This Compose stack runs the server only. It does not run a runner
 and does not mount any source repository.
 
-A short-lived pairing code was created only after the Server became healthy.
-If that code expires, create another with:
-  docker compose -f "$COMPOSE_FILE" exec webcodex sh -lc 'webcodex pairing create --server-url "\$WEBCODEX_PUBLIC_URL" --username admin --ttl-secs 600'
-
-On each repository machine, redeem only the short-lived pairing code as the
-ordinary user who will run project commands:
-  webcodex login "$PUBLIC_URL" --code <wc_pair_...> --allowed-root "\$HOME/git"
-  webcodex runner install --scope user --config <login-reported-agent-config>
-
-Keep $ENV_FILE private. It contains the bootstrap administrator token. Do not copy
-that token to a repository machine or pass it to webcodex connect; connect is
-the separate hosted shared-key path.
+Create scoped user/runner tokens with the CLI inside the container as needed.
+Keep $ENV_FILE private. It contains the bootstrap administrator token.
 EOF_DONE
 }
 
@@ -669,11 +650,11 @@ resume_install() {
         wait_for_server_health
     fi
 
-    if [ "$PHASE" = ServerHealthy ]; then
-        create_pairing_code
+    if [ "$PHASE" = PairingReady ]; then
+        PHASE=ServerHealthy
     fi
 
-    [ "$PHASE" = PairingReady ] || fail "bootstrap stopped at unexpected phase: $PHASE"
+    [ "$PHASE" = ServerHealthy ] || fail "bootstrap stopped at unexpected phase: $PHASE"
     print_success
 }
 

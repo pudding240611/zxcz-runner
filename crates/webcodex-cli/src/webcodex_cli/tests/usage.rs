@@ -95,7 +95,6 @@ fn webcodex_cli_help_presents_primary_mental_model() {
         assert!(stdout.contains(section), "help missing {section}: {stdout}");
     }
     for command in [
-        "pairing create",
         "project register",
         "project activate",
         "auth status",
@@ -113,7 +112,7 @@ fn webcodex_cli_help_presents_primary_mental_model() {
 }
 
 #[test]
-fn project_registration_activation_and_login_help_prioritize_user_language() {
+fn project_registration_and_activation_help_prioritize_user_language() {
     let project_help = cli_exit(["project", "register", "--help"]).unwrap();
     assert!(project_help.contains("Add one existing project to a Runner configuration"));
     assert!(project_help.contains("Advanced: project_registry_dir"));
@@ -125,41 +124,6 @@ fn project_registration_activation_and_login_help_prioritize_user_language() {
     assert!(activate_help.contains("canonical exact project root"));
     assert!(activate_help.contains("generation CAS"));
     assert!(activate_help.contains("--user-token-file PATH"));
-    let login_help = cli_exit(["login", "--help"]).unwrap();
-    assert!(login_help.contains("one-time login code"));
-    assert!(login_help.contains("--project PATH"));
-    assert!(login_help.contains("--code-stdin"));
-    assert!(login_help.contains("projects may be added later"));
-
-    assert!(matches!(
-        cli_action([
-            "login",
-            "https://example.test",
-            "--code",
-            "wc_pair_example",
-            "--allowed-root",
-            "/tmp",
-            "--project",
-            "/tmp/repo",
-        ]),
-        CliAction::Login(opts)
-            if opts.allowed_roots == vec![std::path::PathBuf::from("/tmp")]
-                && opts.project == Some(std::path::PathBuf::from("/tmp/repo"))
-    ));
-
-    match cli_action([
-        "login",
-        "https://example.test",
-        "--code",
-        "wc_pair_example",
-        "--code-stdin",
-    ]) {
-        CliAction::Exit { code, stderr, .. } => {
-            assert_eq!(code, 2);
-            assert!(stderr.contains("use only one of --code or --code-stdin"));
-        }
-        other => panic!("expected pairing-code source conflict, got {other:?}"),
-    }
 }
 
 #[test]
@@ -409,11 +373,8 @@ fn existing_removed_lifecycle_stubs_stay_fail_closed() {
 #[test]
 fn removed_legacy_onboarding_paths_fail_closed_with_migration_guidance() {
     for (args, replacement) in [
-        (
-            vec!["setup", "single-user", "--help"],
-            "webcodex pairing create",
-        ),
-        (vec!["client", "enroll", "--help"], "webcodex login"),
+        (vec!["setup", "single-user", "--help"], "runner init"),
+        (vec!["client", "enroll", "--help"], "runner init"),
     ] {
         match cli_action(args) {
             CliAction::Exit {
@@ -609,83 +570,23 @@ fn removed_user_selection_aliases_are_rejected() {
 }
 
 #[test]
-fn pairing_create_rejects_retired_agent_token_name_flag() {
-    match cli_action(["pairing", "create", "--agent-token-name", "legacy"]) {
-        CliAction::Exit {
-            code,
-            stdout,
-            stderr,
-        } => {
-            assert_eq!(code, 2);
-            assert!(stdout.is_empty());
-            assert!(stderr.contains("--agent-token-name is retired"), "{stderr}");
-            assert!(stderr.contains("--runner-token-name"), "{stderr}");
+fn retired_pairing_and_login_commands_fail_closed() {
+    for args in [
+        vec!["pairing", "create", "--server-url", "https://example.test"],
+        vec!["login", "https://example.test", "--code", "wc_pair_x"],
+    ] {
+        match cli_action(args) {
+            CliAction::Exit {
+                code,
+                stdout,
+                stderr,
+            } => {
+                assert_eq!(code, 2);
+                assert!(stdout.is_empty());
+                assert!(stderr.contains("was removed"), "{stderr}");
+            }
+            other => panic!("retired pairing/login command still dispatched: {other:?}"),
         }
-        other => panic!("retired --agent-token-name still dispatched: {other:?}"),
-    }
-}
-
-#[test]
-fn pairing_create_help_marks_client_id_optional_and_explains_matching_device() {
-    match cli_action(["pairing", "create", "--help"]) {
-        CliAction::Exit { code, stdout, .. } => {
-            assert_eq!(code, 0);
-            assert!(
-                stdout.contains("[--client-id CLIENT_ID]"),
-                "optional client id is missing from synopsis: {stdout}"
-            );
-            assert!(stdout.contains("let the login device claim it"), "{stdout}");
-            assert!(stdout.contains("same --device value"), "{stdout}");
-        }
-        other => panic!("expected help exit, got {other:?}"),
-    }
-}
-
-#[test]
-fn login_help_describes_root_and_non_root_default_directories() {
-    match cli_action(["login", "--help"]) {
-        CliAction::Exit { code, stdout, .. } => {
-            assert_eq!(code, 0);
-            assert!(stdout.contains("root /etc/webcodex"), "{stdout}");
-            assert!(stdout.contains("non-root ~/.config/webcodex"), "{stdout}");
-        }
-        other => panic!("expected help exit, got {other:?}"),
-    }
-}
-
-#[test]
-fn login_print_mcp_config_and_json_are_mutually_exclusive() {
-    // `--json --print-mcp-config` together is a parse-time error.
-    match cli_action([
-        "login",
-        "https://example.com",
-        "--code",
-        "wc_pair_x",
-        "--json",
-        "--print-mcp-config",
-    ]) {
-        CliAction::Exit { code, stderr, .. } => {
-            assert_eq!(code, 2);
-            assert!(
-                stderr.contains("mutually exclusive"),
-                "expected mutual-exclusion error, got {stderr}"
-            );
-        }
-        other => panic!("expected a parse error, got {other:?}"),
-    }
-    // `--print-mcp-config` alone dispatches to Login with the flag set.
-    match cli_action([
-        "login",
-        "https://example.com",
-        "--code",
-        "wc_pair_x",
-        "--print-mcp-config",
-    ]) {
-        CliAction::Login(opts) => {
-            assert!(opts.print_mcp_config);
-            assert!(!opts.json);
-        }
-        other => panic!("expected Login dispatch, got {other:?}"),
     }
 }
 

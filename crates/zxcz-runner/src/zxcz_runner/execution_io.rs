@@ -130,13 +130,13 @@ pub(crate) fn drain_output_chunks_bounded(
     true
 }
 
-pub(crate) fn drain_output_chunks(
+fn drain_output_chunks_pass(
     rx: &mpsc::Receiver<OutputChunk>,
     stdout: &mut String,
     stderr: &mut String,
-) -> DrainedOutputStats {
+) -> (bool, DrainedOutputStats) {
     let mut stats = DrainedOutputStats::default();
-    let _ = drain_output_chunks_bounded(
+    let more = drain_output_chunks_bounded(
         rx,
         stdout,
         stderr,
@@ -147,7 +147,16 @@ pub(crate) fn drain_output_chunks(
     stats.stdout.record_trim(out_bytes, out_nl);
     let (err_bytes, err_nl) = trim_utf8_tail_in_place(stderr, JOB_SNAPSHOT_STREAM_MAX_BYTES);
     stats.stderr.record_trim(err_bytes, err_nl);
-    stats
+    (more, stats)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn drain_output_chunks(
+    rx: &mpsc::Receiver<OutputChunk>,
+    stdout: &mut String,
+    stderr: &mut String,
+) -> DrainedOutputStats {
+    drain_output_chunks_pass(rx, stdout, stderr).1
 }
 
 /// Drain the bounded output channel while joining reader threads until
@@ -173,7 +182,7 @@ pub(crate) fn drain_and_join_reader_threads_until(
             .record_trim(pass.stderr.dropped_bytes, pass.stderr.dropped_newlines);
     };
     loop {
-        record(drain_output_chunks(rx, stdout, stderr));
+        record(drain_output_chunks_pass(rx, stdout, stderr).1);
         let mut index = 0;
         while index < readers.len() {
             if readers[index].is_finished() {
@@ -184,9 +193,16 @@ pub(crate) fn drain_and_join_reader_threads_until(
             }
         }
         if readers.is_empty() {
-            // A finished reader may have sent its final chunk just before the
-            // join became observable.
-            record(drain_output_chunks(rx, stdout, stderr));
+            // All reader threads have exited, so the bounded channel is closed.
+            // Drain every remaining buffered chunk (trimming each pass to 64 KiB
+            // and accumulating stats) so no right-side truncation occurs.
+            loop {
+                let (more, pass) = drain_output_chunks_pass(rx, stdout, stderr);
+                record(pass);
+                if !more {
+                    break;
+                }
+            }
             return (0, stats);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -194,7 +210,7 @@ pub(crate) fn drain_and_join_reader_threads_until(
             // Dropping a JoinHandle detaches it. The output channel is bounded,
             // so an abnormal pipe holder cannot retain unbounded runner memory
             // or block process shutdown.
-            record(drain_output_chunks(rx, stdout, stderr));
+            record(drain_output_chunks_pass(rx, stdout, stderr).1);
             return (readers.len(), stats);
         }
         std::thread::sleep(Duration::from_millis(10).min(remaining));

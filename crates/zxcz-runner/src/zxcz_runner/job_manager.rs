@@ -274,6 +274,7 @@ struct RunnerJobDelta {
     stderr_pre_truncated: bool,
     stderr_pre_dropped_lines: usize,
     stderr_pre_dropped_bytes: usize,
+    output_right_detached: bool,
     stdout_truncated: bool,
     stderr_truncated: bool,
     stdout_total_bytes: Option<u64>,
@@ -352,5 +353,140 @@ mod utf8_truncation_tests {
         assert!(stream.truncated);
         assert!(stream.tail.len() <= max_bytes);
         assert!(stream.tail.bytes().all(|byte| byte == b'x'));
+    }
+
+    #[test]
+    fn terminal_drain_and_record_update_exhaust_closed_channel_and_guard_right_detach() {
+        let manager = JobManager::new(1);
+        let job_id = "job-terminal-pretrim";
+        {
+            let mut jobs = lock_unpoison(&manager.jobs);
+            jobs.insert(
+                job_id.to_string(),
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: test_job_snapshot(job_id),
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: true,
+                },
+            );
+        }
+
+        // Running update adds 2 earlier lines (lines 1..=2, next_line=3).
+        let (running_update, _) = manager
+            .record_update(
+                job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("earlier-1\nearlier-2\n".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("running update recorded");
+        let running_stdout = &running_update.log_snapshot.unwrap().stdout;
+        assert_eq!(running_stdout.first_retained_line, 1);
+        assert_eq!(running_stdout.next_line, 3);
+
+        // Producer sends >160 KiB (>2x 64 KiB budget) before exiting so
+        // `drain_and_join_reader_threads_until` must loop until the closed
+        // channel is completely empty rather than stopping after 1 pass.
+        let (tx, rx) = mpsc::sync_channel::<OutputChunk>(64);
+        let total_lines = 4000usize;
+        let payload: String = (1..=total_lines)
+            .map(|n| format!("line-{n:04}-0123456789abcdefghijklmnopqrstuvwxyz\n"))
+            .collect();
+        assert!(payload.len() > 2 * JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        let producer = std::thread::spawn(move || {
+            for chunk in payload.as_bytes().chunks(8 * 1024) {
+                tx.send(OutputChunk::Stdout(
+                    String::from_utf8(chunk.to_vec()).unwrap(),
+                ))
+                .unwrap();
+            }
+        });
+        let mut out = String::new();
+        let mut err = String::new();
+        let (detached, stats) = drain_and_join_reader_threads_until(
+            vec![producer],
+            &rx,
+            &mut out,
+            &mut err,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(detached, 0);
+        assert!(stats.stdout.pre_truncated);
+        assert!(
+            out.ends_with(&format!(
+                "line-{total_lines:04}-0123456789abcdefghijklmnopqrstuvwxyz\n"
+            )),
+            "closed channel must be drained completely through the final line"
+        );
+
+        let (terminal_update, _) = manager
+            .record_update(
+                job_id,
+                RunnerJobDelta {
+                    status: "completed".to_string(),
+                    stdout_chunk: Some(out),
+                    stdout_pre_truncated: stats.stdout.pre_truncated,
+                    stdout_pre_dropped_lines: stats.stdout.dropped_newlines,
+                    stdout_pre_dropped_bytes: stats.stdout.dropped_bytes,
+                    output_right_detached: detached > 0,
+                    exit_code: Some(0),
+                    finished: true,
+                    ..Default::default()
+                },
+            )
+            .expect("terminal update recorded");
+        let term_stdout = &terminal_update.log_snapshot.unwrap().stdout;
+        assert!(term_stdout.truncated);
+        assert!(!term_stdout.tail.contains("earlier-1"));
+        // Exact cursor accounting: 2 earlier lines + all 4000 terminal lines = 4002 total lines.
+        let expected_first = 1 + 2 + stats.stdout.dropped_newlines;
+        assert_eq!(term_stdout.first_retained_line, expected_first);
+        assert_eq!(
+            term_stdout.next_line,
+            term_stdout.first_retained_line + term_stdout.tail.lines().count()
+        );
+        assert_eq!(term_stdout.next_line, 1 + 2 + total_lines);
+
+        // Also verify `output_right_detached = true` drops an incomplete trailing line.
+        let detached_job_id = "job-right-detached";
+        {
+            let mut jobs = lock_unpoison(&manager.jobs);
+            jobs.insert(
+                detached_job_id.to_string(),
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: test_job_snapshot(detached_job_id),
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: true,
+                },
+            );
+        }
+        let (detached_update, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "timeout".to_string(),
+                    stdout_chunk: Some("complete-line\nhttp://user:half_secret".to_string()),
+                    output_right_detached: true,
+                    exit_code: Some(-1),
+                    finished: true,
+                    ..Default::default()
+                },
+            )
+            .expect("detached terminal update recorded");
+        let detached_stdout = &detached_update.log_snapshot.unwrap().stdout;
+        assert_eq!(detached_stdout.tail, "complete-line\n");
+        assert!(detached_stdout.truncated);
+        assert_eq!(
+            detached_stdout.next_line,
+            detached_stdout.first_retained_line + detached_stdout.tail.lines().count()
+        );
     }
 }

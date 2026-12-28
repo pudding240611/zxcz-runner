@@ -1036,6 +1036,9 @@ impl HostFingerprintRedactor {
                 }
             };
 
+            let mut all_v6 = self.fingerprints.ipv6_addrs.clone();
+            all_v6.extend_from_slice(&extra.ipv6_addrs);
+
             loop {
                 let prev_k = best_k;
                 for cred in self
@@ -1055,6 +1058,10 @@ impl HostFingerprintRedactor {
                 for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
                     extend_union(&mut best_k, ip, true, Some(is_ipv6_boundary));
                 }
+                if !all_v6.is_empty() && text.contains(':') {
+                    best_k = find_overlapping_parsed_ipv6_end(text, best_k, &all_v6);
+                }
+                best_k = find_overlapping_url_userinfo_end(text, best_k);
                 for host in self
                     .fingerprints
                     .hostnames
@@ -1287,6 +1294,24 @@ fn hold_incomplete_trailing_line(text: String) -> String {
     }
 }
 
+/// When a terminal job detaches pipe readers on timeout, the right end of the
+/// stream may have been cut mid-credential/token. Drop any incomplete trailing
+/// line (without `\n`) and update truncation/cursor metadata so neither the
+/// terminal update nor reconnect inventory can leak a partial right-edge secret.
+pub(crate) fn drop_incomplete_trailing_line_for_detached_stream(
+    stream: &mut zxcz_core::runner_protocol::ShellJobStreamSnapshot,
+) {
+    if stream.tail.is_empty() || stream.tail.ends_with('\n') {
+        return;
+    }
+    let kept = hold_incomplete_trailing_line(std::mem::take(&mut stream.tail));
+    stream.tail = kept;
+    stream.truncated = true;
+    stream.next_line = stream
+        .first_retained_line
+        .saturating_add(stream.tail.lines().count());
+}
+
 fn redact_stream_snapshot(
     stream: &mut zxcz_core::runner_protocol::ShellJobStreamSnapshot,
     redactor: &HostFingerprintRedactor,
@@ -1495,6 +1520,77 @@ fn extract_proxy_fingerprints(
             record_hostname(hostnames, host);
         }
     }
+}
+
+/// Return the extended right boundary `>= best_k` if any parsed IPv6 token
+/// matching `targets` starts at `<= best_k` and ends beyond `best_k`.
+fn find_overlapping_parsed_ipv6_end(text: &str, mut best_k: usize, targets: &[Ipv6Addr]) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && i <= best_k {
+        if bytes[i].is_ascii_hexdigit() || bytes[i] == b':' {
+            let start = i;
+            let mut colon_count = 0usize;
+            while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b':') {
+                if bytes[i] == b':' {
+                    colon_count += 1;
+                }
+                i += 1;
+            }
+            if i > best_k && colon_count >= 2 && i - start >= 4 {
+                if let Ok(parsed) = text[start..i].parse::<Ipv6Addr>() {
+                    if targets.contains(&parsed) {
+                        best_k = i;
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    best_k
+}
+
+/// Return the extended right boundary `>= best_k` if a `scheme://user:pass@host`
+/// URL starting at `<= best_k` has its userinfo (`user:pass`) extending past
+/// `best_k`, so rewriting `[0..best_k]` cannot split and expose the password tail.
+fn find_overlapping_url_userinfo_end(text: &str, mut best_k: usize) -> usize {
+    let mut search_from = 0usize;
+    while search_from <= best_k && search_from < text.len() {
+        let Some(rel_sep) = text[search_from..].find("://") else {
+            break;
+        };
+        let sep = search_from + rel_sep;
+        // Walk backwards to find the scheme start.
+        let mut scheme_start = sep;
+        while scheme_start > 0 {
+            let b = text.as_bytes()[scheme_start - 1];
+            if b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.' {
+                scheme_start -= 1;
+            } else {
+                break;
+            }
+        }
+        if scheme_start > best_k {
+            break;
+        }
+        let authority_start = sep + 3;
+        let rest = &text[authority_start..];
+        let authority_end_rel = rest
+            .find([' ', '\t', '\r', '\n', '"', '\'', '/', '?', '#'])
+            .unwrap_or(rest.len());
+        let authority = &rest[..authority_end_rel];
+        if let Some(at_rel) = authority.rfind('@') {
+            if at_rel > 0 {
+                let at_abs = authority_start + at_rel;
+                if at_abs > best_k {
+                    best_k = at_abs;
+                }
+            }
+        }
+        search_from = authority_start;
+    }
+    best_k
 }
 
 fn redact_parsed_ipv6_tokens(text: &str, targets: &[Ipv6Addr]) -> String {
@@ -2264,6 +2360,49 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         assert_eq!(redacted, format!("{REDACTED_HOST} ok"));
         assert!(!redacted.contains("full_secret"));
         assert!(!redacted.contains("overlap"));
+    }
+
+    #[test]
+    fn left_truncated_leading_suffix_merges_noncanonical_ipv6_and_url_userinfo() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &[],
+            &[],
+            &["fd00::1234:5678"],
+            &[],
+            None,
+            None,
+        );
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["prefix_fd00".to_string(), "prefix_http".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+
+        // Suffix "fd00" matches start of expanded non-canonical IPv6 address.
+        let ipv6_redacted = redactor.redact_with_extra_and_truncation(
+            "fd00:0000:0000:0000:0000:0000:1234:5678 connected",
+            &extra,
+            false,
+            true,
+        );
+        assert_eq!(ipv6_redacted, format!("{REDACTED_HOST} connected"));
+        assert!(!ipv6_redacted.contains("1234:5678"));
+        assert!(!ipv6_redacted.contains("0000"));
+
+        // Suffix "http" matches start of URL with embedded userinfo.
+        let url_redacted = redactor.redact_with_extra_and_truncation(
+            "http://svcuser:topsecretpass@proxy.example:8080/ok",
+            &extra,
+            false,
+            true,
+        );
+        assert!(
+            !url_redacted.contains("topsecretpass"),
+            "URL password tail leaked: {url_redacted}"
+        );
+        assert!(
+            !url_redacted.contains("svcuser"),
+            "URL username leaked: {url_redacted}"
+        );
     }
 
     #[test]

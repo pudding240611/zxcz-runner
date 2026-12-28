@@ -140,20 +140,31 @@ fn execute_configured_command_impl(
     // lifetime. Starting independent bounded readers before any lifecycle wait
     // prevents either stdout or stderr pipe capacity from throttling the child,
     // even when no caller observes Job logs until terminal completion.
-    let drains =
-        match ContinuousPipeDrain::start_with_prefix(&mut child, policy.max_output_bytes, prefix) {
-            Ok(drains) => drains,
-            Err(error) => {
-                let cleanup = terminate_child_process_tree(&mut child).err();
-                return ShellCommandResult::outcome_unknown(CommandResult {
-                    exit_code: None,
-                    stdout: None,
-                    stderr: None,
-                    duration_ms: Some(start.elapsed().as_millis() as u64),
-                    error: Some(with_cleanup_error(error, cleanup)),
-                });
-            }
+    // Capture an extra 512-byte overlap window when host-privacy redaction is
+    // active so fingerprints straddling the `policy.max_output_bytes` boundary
+    // are matched and redacted in full before final presentation trimming.
+    const HOST_PRIVACY_CAPTURE_OVERLAP_BYTES: usize = 512;
+    let capture_limit =
+        if prefix.is_none() && crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
+            policy
+                .max_output_bytes
+                .saturating_add(HOST_PRIVACY_CAPTURE_OVERLAP_BYTES)
+        } else {
+            policy.max_output_bytes
         };
+    let drains = match ContinuousPipeDrain::start_with_prefix(&mut child, capture_limit, prefix) {
+        Ok(drains) => drains,
+        Err(error) => {
+            let cleanup = terminate_child_process_tree(&mut child).err();
+            return ShellCommandResult::outcome_unknown(CommandResult {
+                exit_code: None,
+                stdout: None,
+                stderr: None,
+                duration_ms: Some(start.elapsed().as_millis() as u64),
+                error: Some(with_cleanup_error(error, cleanup)),
+            });
+        }
+    };
     if let Some(on_started) = on_started {
         on_started();
     }

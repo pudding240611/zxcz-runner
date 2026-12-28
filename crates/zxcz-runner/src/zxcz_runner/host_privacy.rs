@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use zxcz_core::runner_protocol::{
     HostPrivacyTier, RunnerHostContext, RunnerJobUpdateRequest, RunnerResultPayload,
+    JOB_SNAPSHOT_STREAM_MAX_BYTES,
 };
 use zxcz_process::{
     probe_linux_namespace_isolation, LinuxNamespaceConfig, LinuxNamespaceUnavailableReason,
@@ -180,6 +181,7 @@ pub(crate) fn apply_host_privacy_env_to_map(
 pub(crate) struct HostFingerprints {
     pub(crate) proxy_credentials: Vec<String>,
     pub(crate) hostnames: Vec<String>,
+    pub(crate) host_usernames: Vec<String>,
     pub(crate) cidrs: Vec<String>,
     pub(crate) ipv4s: Vec<String>,
     pub(crate) ipv6s: Vec<String>,
@@ -461,9 +463,16 @@ pub(crate) fn redact_file_content(text: &str) -> String {
     global_host_redactor().redact_with_extra(text, &extra, true)
 }
 
-/// Sanitize optional `RunnerHostContext` before registration so no host
-/// fingerprints leak via `list_runners` / `runtime_info` while strictly
-/// preserving Server registration charset validation (`RunnerHostContext::normalized`).
+/// Standard CPU architecture identifiers permitted in sanitized `host_context`.
+const ALLOWED_HOST_CONTEXT_ARCHITECTURES: &[&str] = &[
+    "x86_64", "amd64", "aarch64", "arm64", "armv7", "arm", "riscv64", "ppc64le", "s390x", "i686",
+    "x86",
+];
+
+/// Sanitize optional `RunnerHostContext` before registration using a strict
+/// whitelist so quoted paths, arbitrary absolute paths, and host usernames
+/// cannot leak via `list_runners` / `runtime_info`, while strictly preserving
+/// Server registration charset validation (`RunnerHostContext::normalized`).
 pub(crate) fn sanitize_registration_host_context(
     privacy: &HostPrivacyConfig,
     ctx: Option<RunnerHostContext>,
@@ -478,40 +487,50 @@ pub(crate) fn sanitize_registration_host_context(
         .unwrap_or_default();
     let redactor = global_host_redactor();
 
-    let sanitize_role = |raw: Option<String>| -> Option<String> {
-        let val = raw?;
-        let redacted = redactor.redact_with_extra(&val, &extra, false);
-        if redacted != val || redacted.contains('<') || redacted.contains('>') {
-            Some("redacted".to_string())
-        } else {
-            Some(redacted)
-        }
-    };
-    let sanitize_text = |raw: Option<String>| -> Option<String> {
-        let val = raw?;
-        let redacted = redactor.redact_with_extra(&val, &extra, false);
-        let scrubbed = scrub_host_paths_and_identities(&redacted);
-        let cleaned = scrubbed
-            .replace(REDACTED_HOST_IP, "redacted-ip")
-            .replace(REDACTED_HOST_TZ, "redacted-tz")
-            .replace(REDACTED_HOST, "redacted-host");
-        let trimmed = cleaned.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
+    ctx.role = ctx
+        .role
+        .map(|val| sanitize_host_context_role(&val, redactor, &extra));
+    // Omit free-text deployment notes (`service`, `network`, `runtime`) under
+    // host-privacy redaction so arbitrary paths/usernames never leak.
+    ctx.service = None;
+    ctx.network = None;
+    ctx.runtime = None;
+    ctx.architecture = ctx.architecture.and_then(|val| {
+        let trimmed = val.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if ALLOWED_HOST_CONTEXT_ARCHITECTURES.contains(&lower.as_str())
+            && redactor.redact_with_extra(trimmed, &extra, false) == trimmed
+        {
             Some(trimmed.to_string())
+        } else {
+            None
         }
-    };
+    });
 
-    ctx.role = sanitize_role(ctx.role);
-    ctx.runtime = sanitize_text(ctx.runtime);
-    ctx.service = sanitize_text(ctx.service);
-    ctx.network = sanitize_text(ctx.network);
-    ctx.architecture = sanitize_text(ctx.architecture);
-
-    // Self-check against the exact Server normalization contract so redaction
-    // can never cause Runner registration rejection.
     ctx.normalized().ok()
+}
+
+fn sanitize_host_context_role(
+    raw: &str,
+    redactor: &HostFingerprintRedactor,
+    extra: &ExtraProxyFingerprints,
+) -> String {
+    let trimmed = raw.trim();
+    let is_safe_ident = !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let matches_username = redactor
+        .fingerprints
+        .host_usernames
+        .iter()
+        .any(|u| u.eq_ignore_ascii_case(trimmed));
+    let redacted = redactor.redact_with_extra(trimmed, extra, false);
+    if !is_safe_ident || matches_username || redacted != trimmed {
+        "redacted".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 impl HostFingerprintRedactor {
@@ -520,6 +539,7 @@ impl HostFingerprintRedactor {
     pub(crate) fn collect_from_host() -> Self {
         let mut proxy_credentials = BTreeSet::new();
         let mut hostnames = BTreeSet::new();
+        let mut host_usernames = BTreeSet::new();
         let mut cidrs = BTreeSet::new();
         let mut ipv4s = BTreeSet::new();
         let mut ipv6s = BTreeSet::new();
@@ -539,6 +559,25 @@ impl HostFingerprintRedactor {
         for key in ["HOSTNAME", "HOST"] {
             if let Ok(val) = std::env::var(key) {
                 record_hostname(&mut hostnames, &val);
+            }
+        }
+        for key in ["USER", "LOGNAME", "USERNAME"] {
+            if let Ok(val) = std::env::var(key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    host_usernames.insert(trimmed.to_string());
+                }
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if let Some(leaf) = std::path::Path::new(&home)
+                .file_name()
+                .and_then(|n| n.to_str())
+            {
+                let trimmed = leaf.trim();
+                if !trimmed.is_empty() {
+                    host_usernames.insert(trimmed.to_string());
+                }
             }
         }
 
@@ -588,6 +627,7 @@ impl HostFingerprintRedactor {
         Self::from_raw_sets(
             proxy_credentials,
             hostnames,
+            host_usernames,
             cidrs,
             ipv4s,
             ipv6s,
@@ -652,6 +692,7 @@ impl HostFingerprintRedactor {
         Self::from_raw_sets(
             BTreeSet::new(),
             hostnames,
+            BTreeSet::new(),
             cidrs,
             ipv4s,
             ipv6s,
@@ -667,6 +708,7 @@ impl HostFingerprintRedactor {
     fn from_raw_sets(
         proxy_credentials: BTreeSet<String>,
         hostnames: BTreeSet<String>,
+        host_usernames: BTreeSet<String>,
         cidrs: BTreeSet<String>,
         ipv4s: BTreeSet<String>,
         ipv6s: BTreeSet<String>,
@@ -689,6 +731,7 @@ impl HostFingerprintRedactor {
             fingerprints: HostFingerprints {
                 proxy_credentials: sort_desc(proxy_credentials),
                 hostnames: sort_desc(hostnames),
+                host_usernames: sort_desc(host_usernames),
                 cidrs: sort_desc(cidrs),
                 ipv4s: sort_desc(ipv4s),
                 ipv6s: sort_desc(ipv6s),
@@ -940,48 +983,20 @@ fn bound_redacted_tail(text: String, max_bytes: usize) -> String {
     text[start..].to_string()
 }
 
-/// For non-terminal (`running`) streaming chunks/snapshots, align output to
+/// For non-terminal (`running`) streaming snapshots, align output strictly to
 /// complete newline-terminated lines so an incomplete trailing line is held
 /// back atomically until `\n` or terminal completion. This guarantees:
-/// 1. No split IP, hostname, or proxy credential can leak across chunk edges.
-/// 2. `next_line` only advances on complete redacted lines, so incremental
-///    `since_*_line` readers never skip the final line when it flushes at exit.
-///
-/// If a single unterminated line exceeds 4096 bytes (e.g. a CR-only progress
-/// bar), hold back its final 512 bytes and never emit an unverified tail.
+/// 1. No split IP, hostname, or long proxy URL/credential can leak across chunk edges.
+/// 2. `next_line == first_retained_line + tail.lines().count()` always holds
+///    identically to Server `validate_stream_snapshot`.
 fn hold_incomplete_trailing_line(text: String) -> String {
-    const MAX_UNTERMINATED_LINE_BYTES: usize = 4096;
-    const OVERFLOW_TAIL_HOLDBACK: usize = 512;
-
     if text.is_empty() || text.ends_with('\n') {
         return text;
     }
     if let Some(last_nl) = text.rfind('\n') {
-        return text[..=last_nl].to_string();
-    }
-    if text.len() <= MAX_UNTERMINATED_LINE_BYTES {
-        return String::new();
-    }
-    let mut cut = text.len().saturating_sub(OVERFLOW_TAIL_HOLDBACK);
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    text[..cut].to_string()
-}
-
-fn stream_line_count(tail: &str, non_terminal: bool) -> usize {
-    if tail.is_empty() {
-        return 0;
-    }
-    let newlines = tail.as_bytes().iter().filter(|&&b| b == b'\n').count();
-    if non_terminal {
-        // Only count complete newline-terminated lines while running so
-        // `next_line` never advances past an incomplete held-back line.
-        newlines
-    } else if tail.ends_with('\n') {
-        newlines
+        text[..=last_nl].to_string()
     } else {
-        newlines + 1
+        String::new()
     }
 }
 
@@ -991,14 +1006,28 @@ fn redact_stream_snapshot(
     extra: &ExtraProxyFingerprints,
     non_terminal: bool,
 ) {
-    let mut redacted = redactor.redact_with_extra(&stream.tail, extra, false);
+    let mut tail = redactor.redact_with_extra(&stream.tail, extra, false);
     if non_terminal {
-        redacted = hold_incomplete_trailing_line(redacted);
+        tail = hold_incomplete_trailing_line(tail);
     }
-    stream.tail = bound_redacted_tail(redacted, DEFAULT_MAX_OUTPUT_BYTES);
+    if tail.len() > JOB_SNAPSHOT_STREAM_MAX_BYTES {
+        let min_start = tail.len() - JOB_SNAPSHOT_STREAM_MAX_BYTES;
+        let mut cut = min_start;
+        while cut < tail.len() && !tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        if let Some(rel_nl) = tail[cut..].find('\n') {
+            cut += rel_nl + 1;
+            let dropped_lines = tail[..cut].bytes().filter(|&b| b == b'\n').count();
+            stream.first_retained_line = stream.first_retained_line.saturating_add(dropped_lines);
+        }
+        tail = tail[cut..].to_string();
+        stream.truncated = true;
+    }
+    stream.tail = tail;
     stream.next_line = stream
         .first_retained_line
-        .saturating_add(stream_line_count(&stream.tail, non_terminal));
+        .saturating_add(stream.tail.lines().count());
 }
 
 /// Redact all text fields in an outgoing `RunnerJobUpdateRequest` when enabled,
@@ -1060,31 +1089,6 @@ pub(crate) fn redact_job_inventory(
         redact_stream_snapshot(&mut job.stdout, redactor, &extra, non_terminal);
         redact_stream_snapshot(&mut job.stderr, redactor, &extra, non_terminal);
     }
-}
-
-/// Scrub arbitrary host home paths (`/home/<user>`, `/Users/<user>`, `/root/...`,
-/// `C:\Users\<user>`) and `user@host` tokens from free-text `host_context` notes.
-fn scrub_host_paths_and_identities(input: &str) -> String {
-    let mut out = Vec::new();
-    for token in input.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        let is_user_path = lower.starts_with("/home/")
-            || lower.starts_with("/users/")
-            || lower.starts_with("/root/")
-            || lower == "/root"
-            || lower.starts_with("c:\\users\\")
-            || lower.starts_with("c:/users/");
-        let is_user_at_host = token.contains('@')
-            && !token.starts_with('@')
-            && !token.ends_with('@')
-            && token.split('@').count() == 2;
-        if is_user_path || is_user_at_host {
-            out.push("redacted");
-        } else {
-            out.push(token);
-        }
-    }
-    out.join(" ")
 }
 
 fn is_neutral_tz(tz: &str) -> bool {
@@ -1699,13 +1703,84 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         redact_stream_snapshot(&mut terminal, &redactor, &extra, false);
         assert_eq!(terminal.tail, "line1 ok\nconnecting <redacted-host-ip>\n");
         assert_eq!(terminal.next_line, 3);
+
+        // >4096B unterminated running line is held back completely (0 bytes, 0 lines)
+        let mut huge_running = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: format!("{}http://user:pass@192.0.2.10", "a".repeat(5000)),
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot(&mut huge_running, &redactor, &extra, true);
+        assert!(huge_running.tail.is_empty());
+        assert_eq!(huge_running.next_line, 1);
+
+        // Redaction expansion exceeding JOB_SNAPSHOT_STREAM_MAX_BYTES (64 KiB) trims
+        // on newline boundary, advances first_retained_line, sets truncated=true, and
+        // preserves next_line == first_retained_line + tail.lines().count().
+        let line = "ip=192.0.2.10\n";
+        let repeats = (JOB_SNAPSHOT_STREAM_MAX_BYTES / line.len()) + 50;
+        let mut oversized_terminal = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: line.repeat(repeats),
+            first_retained_line: 1,
+            next_line: 1 + repeats,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot(&mut oversized_terminal, &redactor, &extra, false);
+        assert!(oversized_terminal.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        assert!(oversized_terminal.truncated);
+        assert!(oversized_terminal.first_retained_line > 1);
+        assert_eq!(
+            oversized_terminal.next_line,
+            oversized_terminal.first_retained_line + oversized_terminal.tail.lines().count()
+        );
+        assert!(!oversized_terminal.tail.contains("192.0.2.10"));
     }
 
     #[test]
-    fn host_context_scrubs_home_paths_and_user_at_host() {
-        let scrubbed =
-            scrub_host_paths_and_identities("runner at /home/alice/work for alice@mock-host ok");
-        assert_eq!(scrubbed, "runner at redacted for redacted ok");
+    fn host_context_uses_strict_whitelist_and_strips_paths_and_usernames() {
+        let mut redactor = HostFingerprintRedactor::from_fingerprints(
+            &["mock-runner-host"],
+            &[],
+            &["192.0.2.10"],
+            &[],
+            None,
+            None,
+        );
+        redactor.fingerprints.host_usernames = vec!["alice".to_string()];
+        let extra = ExtraProxyFingerprints::default();
+
+        assert_eq!(
+            sanitize_host_context_role("alice", &redactor, &extra),
+            "redacted"
+        );
+        assert_eq!(
+            sanitize_host_context_role("dir=\"/srv/secret\"", &redactor, &extra),
+            "redacted"
+        );
+        assert_eq!(
+            sanitize_host_context_role("build-worker", &redactor, &extra),
+            "build-worker"
+        );
+
+        let sanitized = sanitize_registration_host_context(
+            &HostPrivacyConfig::default(),
+            Some(RunnerHostContext {
+                role: Some("build-worker".to_string()),
+                runtime: Some("dir=\"/srv/secret\"".to_string()),
+                service: Some("key=C:\\work".to_string()),
+                network: Some("192.0.2.10".to_string()),
+                architecture: Some("x86_64".to_string()),
+            }),
+        )
+        .expect("valid normalized context");
+        assert_eq!(sanitized.role.as_deref(), Some("build-worker"));
+        assert!(sanitized.runtime.is_none());
+        assert!(sanitized.service.is_none());
+        assert!(sanitized.network.is_none());
+        assert_eq!(sanitized.architecture.as_deref(), Some("x86_64"));
     }
 
     #[test]

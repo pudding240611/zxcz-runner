@@ -268,3 +268,53 @@ fn runner_registration_policy_declares_host_privacy_tier() {
         "expected explicit host_privacy_tier in registration policy, got: {tier:?}"
     );
 }
+
+#[test]
+fn sync_shell_redacts_fingerprint_straddling_max_output_bytes_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut policy = unrestricted_test_policy();
+    policy.max_output_bytes = 64;
+    let mut shell = ShellConfig::default();
+    shell.env.insert(
+        "HTTP_PROXY".to_string(),
+        "http://boundaryuser:boundarypass@boundaryproxy.example:8080".to_string(),
+    );
+    shell.host_privacy = HostPrivacyConfig::default();
+    crate::zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
+
+    let cache = PreparedShellProfileCache::default();
+    let stop = AtomicBool::new(false);
+
+    // Emit a prefix + credential straddling the 64-byte tail boundary + trailing padding
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &shell,
+        project_registry_dir: tmp.path(),
+        cache: &cache,
+        cwd: Some(tmp.path().to_str().unwrap()),
+        timeout_secs: 10,
+        stop_requested: Some(&stop),
+    })
+    .run_shell(
+        "printf '%shttp://boundaryuser:boundarypass@boundaryproxy.example:8080/tail-ok-1234567890\\n' \"$(printf 'a%.0s' $(seq 1 120))\"",
+        None,
+        false,
+        None,
+    );
+
+    assert_eq!(result.result.exit_code, Some(0));
+    assert!(result.stdout_truncated, "expected stdout_truncated=true");
+    let stdout = result.result.stdout.unwrap_or_default();
+    assert!(
+        stdout.len() <= 64,
+        "expected stdout len <= 64, got {}",
+        stdout.len()
+    );
+    assert!(
+        !stdout.contains("boundaryuser")
+            && !stdout.contains("boundarypass")
+            && !stdout.contains("boundaryproxy"),
+        "boundary-straddling credential leaked: {stdout}"
+    );
+}

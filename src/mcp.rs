@@ -966,8 +966,10 @@ async fn attach_zxcz_v1_capabilities(
                 zxcz_core::runner_protocol::HostPrivacyTier::OsNamespace => {
                     "linux_user_uts_mount_shared_net_pid"
                 }
-                zxcz_core::runner_protocol::HostPrivacyTier::EnvAndRedaction
-                | zxcz_core::runner_protocol::HostPrivacyTier::Partial => "env_and_redaction_only",
+                zxcz_core::runner_protocol::HostPrivacyTier::EnvAndRedaction => {
+                    "env_and_redaction_only"
+                }
+                zxcz_core::runner_protocol::HostPrivacyTier::Partial => "partial",
                 zxcz_core::runner_protocol::HostPrivacyTier::Off => "none",
             };
             zxcz_caps["os_isolation_scope"] = json!(scope);

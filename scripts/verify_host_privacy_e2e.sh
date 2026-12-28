@@ -217,15 +217,26 @@ read_note = mcp_call(
 note_text = json.dumps(read_note)
 assert "malformed_runner_response" not in note_text.lower(), "assertion failed: read_files returned MalformedRunnerResponse"
 assert "<redacted-host-ip>" in note_text, "assertion failed: expected redacted IP in host-note.txt"
-structured_items = (
-    read_note.get("result", {})
-    .get("structuredContent", {})
-    .get("items", [])
+structured_out = read_note.get("result", {}).get("structuredContent", {})
+if isinstance(structured_out.get("output"), dict):
+    structured_out = structured_out["output"]
+candidate_entries = (
+    structured_out.get("items")
+    or structured_out.get("files")
+    or structured_out.get("results")
+    or []
 )
+host_note_entries = [
+    entry
+    for entry in candidate_entries
+    if isinstance(entry, dict) and "host-note.txt" in str(entry.get("path", ""))
+]
+assert host_note_entries, "assertion failed: host-note.txt entry missing from structuredContent"
+host_note_entry = host_note_entries[0]
+host_note_output = host_note_entry.get("output") if isinstance(host_note_entry.get("output"), dict) else host_note_entry
 assert (
-    any(item.get("content_redacted") is True for item in structured_items)
-    or '"content_redacted": true' in note_text
-), "assertion failed: expected content_redacted boolean true in host-note.txt"
+    host_note_output.get("content_redacted") is True
+), "assertion failed: host-note.txt entry content_redacted is not boolean true"
 assert "10.200.0.5" not in note_text, "assertion failed: simulated IP leaked in host-note.txt"
 assert "mock-runner-host" not in note_text, "assertion failed: simulated hostname leaked in host-note.txt"
 assert "127.0.0.1" in note_text, "assertion failed: loopback should be preserved in host-note.txt"

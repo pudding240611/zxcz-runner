@@ -2691,3 +2691,424 @@ async fn show_changes_runtime_propagates_full_diff_failure_as_tool_failure() {
     assert_eq!(result.output["status_observation"]["status"], "observed");
     assert_show_changes_envelope_matches_schema("runtime diff failure", &result);
 }
+
+fn spawn_review_changes_json(
+    runtime: &ToolRuntime,
+    arguments: Value,
+) -> tokio::task::JoinHandle<ToolResult> {
+    let runtime = runtime.clone();
+    tokio::spawn(async move {
+        let call = ToolCall::from_tool_name("review_changes", arguments)
+            .expect("valid review_changes JSON arguments");
+        let bootstrap = auth_context(None, true);
+        runtime.dispatch_with_auth(call, Some(&bootstrap)).await
+    })
+}
+
+fn git_rev_parse_head(repo: &Path) -> String {
+    let (exit, out, stderr) = run_command_full_capture("git rev-parse HEAD", repo, 30);
+    assert_eq!(exit, 0, "git rev-parse HEAD failed: {stderr}");
+    out.trim().to_string()
+}
+
+#[tokio::test]
+async fn review_changes_root_commit_diffs_against_empty_tree_and_rejects_parent_selector() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+    fs::write(tmp.path().join("README.md"), "root readme\n").unwrap();
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::write(tmp.path().join("src/init.rs"), "pub fn root() -> u8 { 1 }\n").unwrap();
+    git_test_command_ok(tmp.path(), "git add README.md src/init.rs && git commit -m root");
+    let root_sha = git_rev_parse_head(tmp.path());
+    commit_file(tmp.path(), "later.txt", "second\n", "second commit");
+    let second_sha = git_rev_parse_head(tmp.path());
+
+    let runtime = test_runtime();
+    let client = "review-root-commit";
+    let project = register_structured_git_agent_at_path(&runtime, client, "repo", tmp.path()).await;
+
+    // Reviewing the root commit succeeds by diffing against Git's empty tree.
+    let ok = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": { "kind": "commit", "commit": root_sha },
+            }),
+        ),
+    )
+    .await;
+    assert!(ok.success, "root commit review failed: {ok:?}");
+    let paths: Vec<&str> = ok.output["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert!(paths.contains(&"README.md"), "missing README.md: {paths:?}");
+    assert!(paths.contains(&"src/init.rs"), "missing src/init.rs: {paths:?}");
+    assert!(
+        !paths.contains(&"later.txt"),
+        "later commit file leaked into root review: {paths:?}"
+    );
+    let diff_text = ok.output["diff"].to_string();
+    assert!(diff_text.contains("pub fn root() -> u8 { 1 }"), "{diff_text}");
+
+    // Explicitly passing parent_commit or parent_policy="exact" for a root commit fails closed.
+    let with_parent = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": {
+                    "kind": "commit",
+                    "commit": root_sha,
+                    "parent_commit": second_sha,
+                },
+            }),
+        ),
+    )
+    .await;
+    assert!(!with_parent.success, "{with_parent:?}");
+    assert_eq!(with_parent.output["reason_code"], "root_commit_has_no_parent");
+
+    let with_exact = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": {
+                    "kind": "commit",
+                    "commit": root_sha,
+                    "parent_policy": "exact",
+                },
+            }),
+        ),
+    )
+    .await;
+    assert!(!with_exact.success, "{with_exact:?}");
+    assert_eq!(with_exact.output["reason_code"], "root_commit_has_no_parent");
+}
+
+#[tokio::test]
+async fn review_changes_merge_commit_enforces_parent_policy_and_diffs_selected_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+    commit_file(tmp.path(), "base.txt", "base\n", "base");
+    let base_sha = git_rev_parse_head(tmp.path());
+
+    git_test_command_ok(tmp.path(), "git checkout -b feat");
+    commit_file(tmp.path(), "feat.rs", "pub fn feat() -> u8 { 2 }\n", "feat change");
+    let p2_sha = git_rev_parse_head(tmp.path());
+
+    git_test_command_ok(tmp.path(), "git checkout -");
+    commit_file(tmp.path(), "main.rs", "pub fn main_only() -> u8 { 3 }\n", "main change");
+    let p1_sha = git_rev_parse_head(tmp.path());
+
+    git_test_command_ok(tmp.path(), "git merge --no-ff -m 'merge feat' feat");
+    let merge_sha = git_rev_parse_head(tmp.path());
+
+    let runtime = test_runtime();
+    let client = "review-merge-commit";
+    let project = register_structured_git_agent_at_path(&runtime, client, "repo", tmp.path()).await;
+
+    // 1. Omitting parent_policy on a merge commit fails closed.
+    let no_policy = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": { "kind": "commit", "commit": merge_sha },
+            }),
+        ),
+    )
+    .await;
+    assert!(!no_policy.success, "{no_policy:?}");
+    assert_eq!(
+        no_policy.output["reason_code"],
+        "merge_commit_parent_policy_required"
+    );
+
+    // 2. parent_policy="exact" without parent_commit fails closed.
+    let exact_missing = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": {
+                    "kind": "commit",
+                    "commit": merge_sha,
+                    "parent_policy": "exact",
+                },
+            }),
+        ),
+    )
+    .await;
+    assert!(!exact_missing.success, "{exact_missing:?}");
+    assert_eq!(
+        exact_missing.output["reason_code"],
+        "merge_commit_parent_commit_required"
+    );
+
+    // 3. parent_policy="first_parent" diffs P1..M (shows feat.rs, not main.rs).
+    let first_parent = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": {
+                    "kind": "commit",
+                    "commit": merge_sha,
+                    "parent_policy": "first_parent",
+                },
+            }),
+        ),
+    )
+    .await;
+    assert!(first_parent.success, "{first_parent:?}");
+    let fp_paths: Vec<&str> = first_parent.output["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(fp_paths, vec!["feat.rs"]);
+    assert_ne!(p1_sha, p2_sha);
+
+    // 4. parent_policy="exact" with P2 diffs P2..M (shows main.rs, not feat.rs).
+    let second_parent = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": {
+                    "kind": "commit",
+                    "commit": merge_sha,
+                    "parent_policy": "exact",
+                    "parent_commit": p2_sha,
+                },
+            }),
+        ),
+    )
+    .await;
+    assert!(second_parent.success, "{second_parent:?}");
+    let sp_paths: Vec<&str> = second_parent.output["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(sp_paths, vec!["main.rs"]);
+
+    // 5. Non-parent ancestor SHA fails closed with parent_commit_not_a_parent.
+    let bad_parent = collect_review_task(
+        &runtime,
+        client,
+        spawn_review_changes_json(
+            &runtime,
+            json!({
+                "project": project,
+                "scope": {
+                    "kind": "commit",
+                    "commit": merge_sha,
+                    "parent_policy": "exact",
+                    "parent_commit": base_sha,
+                },
+            }),
+        ),
+    )
+    .await;
+    assert!(!bad_parent.success, "{bad_parent:?}");
+    assert_eq!(bad_parent.output["reason_code"], "parent_commit_not_a_parent");
+}
+
+#[tokio::test]
+async fn review_changes_large_commit_diff_paginates_within_budget_and_concurrent_reads_stay_isolated()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+    for name in ["f1.rs", "f2.rs", "f3.rs", "f4.rs", "other.rs"] {
+        let base = (0..120).map(|i| format!("// {name} base {i:03}\n")).collect::<String>();
+        fs::write(tmp.path().join(name), base).unwrap();
+    }
+    git_test_command_ok(tmp.path(), "git add . && git commit -m baseline");
+
+    // Commit A: large multi-file diff across f1..f4.
+    for name in ["f1.rs", "f2.rs", "f3.rs", "f4.rs"] {
+        let updated = (0..120)
+            .map(|i| {
+                if i % 20 == 0 {
+                    format!("pub fn {}_{i:03}() -> usize {{ {i} }}\n", name.trim_end_matches(".rs"))
+                } else {
+                    format!("// {name} base {i:03}\n")
+                }
+            })
+            .collect::<String>();
+        fs::write(tmp.path().join(name), updated).unwrap();
+    }
+    git_test_command_ok(tmp.path(), "git add f1.rs f2.rs f3.rs f4.rs && git commit -m large_a");
+    let commit_a = git_rev_parse_head(tmp.path());
+
+    // Commit B: distinct single-file commit on other.rs.
+    commit_file(tmp.path(), "other.rs", "pub fn isolated_commit_b() {}\n", "commit_b");
+    let commit_b = git_rev_parse_head(tmp.path());
+
+    let runtime = test_runtime();
+    let client = "review-large-concurrent";
+    let project = register_structured_git_agent_at_path(&runtime, client, "repo", tmp.path()).await;
+
+    // Drive two concurrent review_changes requests (commit A paged + commit B) on the same runner.
+    let task_a = spawn_review_changes_json(
+        &runtime,
+        json!({
+            "project": project,
+            "scope": { "kind": "commit", "commit": commit_a },
+            "max_hunks": 2,
+            "max_hunk_lines": 25,
+        }),
+    );
+    let task_b = spawn_review_changes_json(
+        &runtime,
+        json!({
+            "project": project,
+            "scope": { "kind": "commit", "commit": commit_b },
+        }),
+    );
+    // Require BOTH requests to be simultaneously in-flight on the runner queue
+    // before completing either, then resolve them out-of-order.
+    let first_inflight = wait_for_patch_agent_request(&runtime, client).await;
+    let second_inflight = wait_for_patch_agent_request(&runtime, client).await;
+    assert_ne!(
+        first_inflight.request_id, second_inflight.request_id,
+        "expected two distinct in-flight runner requests"
+    );
+    complete_agent_request_by_running_locally(&runtime, client, second_inflight).await;
+    complete_agent_request_by_running_locally(&runtime, client, first_inflight).await;
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !task_a.is_finished() || !task_b.is_finished() {
+        assert!(tokio::time::Instant::now() < deadline, "concurrent review timed out");
+        if let Some(request) = probe_patch_agent_request(&runtime, client).await {
+            complete_agent_request_by_running_locally(&runtime, client, request).await;
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    let first_a = task_a.await.unwrap();
+    let res_b = task_b.await.unwrap();
+    assert!(first_a.success, "commit A page 1 failed: {first_a:?}");
+    assert!(res_b.success, "commit B failed: {res_b:?}");
+
+    // Commit B stayed strictly isolated to other.rs.
+    let b_paths: Vec<&str> = res_b.output["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(b_paths, vec!["other.rs"]);
+
+    // Commit A respected max_hunks=2 and produced an actionable continuation token.
+    let first_a_diff_files = first_a.output["diff"]["files"].as_array().unwrap();
+    let mut seen_hunks: HashSet<(String, String)> = HashSet::new();
+    let mut first_hunk_count = 0usize;
+    for f in first_a_diff_files {
+        let path = f["path"].as_str().unwrap().to_string();
+        for h in f["hunks"].as_array().unwrap() {
+            let header = h["header"].as_str().unwrap().to_string();
+            assert!(
+                seen_hunks.insert((path.clone(), header)),
+                "duplicate hunk on page 1 for {path}"
+            );
+            first_hunk_count += 1;
+        }
+    }
+    assert!(
+        first_hunk_count <= 2,
+        "max_hunks=2 violated: {first_a_diff_files:?}"
+    );
+    assert!(
+        first_a.output["continuation"].is_string(),
+        "large commit A must paginate"
+    );
+
+    // Cross-scope replay: clone the exact generated next_call arguments (preserving
+    // max_hunks/max_hunk_lines) and mutate ONLY scope.commit to commit B. Must fail
+    // closed with `continuation_scope_mismatch` before dispatching any runner request.
+    let mut cross_args = first_a.output["next_call"]["arguments"].clone();
+    cross_args["scope"]["commit"] = json!(commit_b);
+    let cross_scope = spawn_review_changes_json(&runtime, cross_args).await.unwrap();
+    assert!(
+        !cross_scope.success,
+        "cross-commit continuation must fail closed: {cross_scope:?}"
+    );
+    assert_eq!(
+        cross_scope.output["reason_code"], "continuation_scope_mismatch",
+        "unexpected cross-commit rejection reason: {cross_scope:?}"
+    );
+    assert!(
+        probe_patch_agent_request(&runtime, client).await.is_none(),
+        "cross-commit continuation must not dispatch to runner"
+    );
+
+    // Follow commit A's generated next_call to completion and verify exact unique hunk
+    // coverage (4 files * 6 hunks = 24 unique hunks) without duplicates or other.rs.
+    let mut seen_a: HashSet<String> = first_a_diff_files
+        .iter()
+        .filter_map(|f| f["path"].as_str().map(str::to_string))
+        .collect();
+    let mut current = first_a;
+    let mut page_count = 1usize;
+    for _ in 0..20 {
+        let Some(next_args) = current.output.get("next_call").and_then(|nc| nc.get("arguments"))
+        else {
+            break;
+        };
+        let next = collect_review_task(
+            &runtime,
+            client,
+            spawn_review_changes_json(&runtime, next_args.clone()),
+        )
+        .await;
+        assert!(next.success, "commit A continuation failed: {next:?}");
+        assert_eq!(next.output["snapshot"]["reused"], true);
+        let diff_files = next.output["diff"]["files"].as_array().unwrap();
+        let mut hunk_count = 0usize;
+        for f in diff_files {
+            let path = f["path"].as_str().unwrap().to_string();
+            seen_a.insert(path.clone());
+            for h in f["hunks"].as_array().unwrap() {
+                let header = h["header"].as_str().unwrap().to_string();
+                assert!(
+                    seen_hunks.insert((path.clone(), header)),
+                    "duplicate hunk across pages for {path}"
+                );
+                hunk_count += 1;
+            }
+        }
+        assert!(hunk_count <= 2, "continuation page exceeded max_hunks=2");
+        page_count += 1;
+        current = next;
+    }
+    assert_eq!(seen_hunks.len(), 24, "expected all 4*6=24 unique hunks across pages");
+    assert!(page_count >= 12, "expected 12 pages at max_hunks=2, got {page_count}");
+    assert!(current.output["continuation"].is_null(), "expected final page");
+    assert!(!seen_a.contains("other.rs"), "commit B leaked into commit A: {seen_a:?}");
+    for expected in ["f1.rs", "f2.rs", "f3.rs", "f4.rs"] {
+        assert!(seen_a.contains(expected), "missing {expected} across pages: {seen_a:?}");
+    }
+}

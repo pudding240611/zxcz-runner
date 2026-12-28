@@ -452,10 +452,13 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
         let candidate = sub_repo_path.join(&request.path);
         let target = match candidate.canonicalize() {
             Ok(target) => target,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Distinguish a genuinely missing file inside sub_repo from a
-                // dangling symlink or symlinked ancestor whose boundary cannot
-                // be proven inside canonical_sub_repo.
+            Err(error) => {
+                // On ANY canonicalize error (NotFound, NotADirectory/ENOTDIR,
+                // PermissionDenied/EACCES, ELOOP, etc.), first walk the relative
+                // path under sub_repo_path without following symlinks. If any
+                // segment or the leaf itself is a symlink whose boundary cannot
+                // be proven inside canonical_sub_repo, fail closed as
+                // OutsideProject so error codes never oracle external host state.
                 if std::fs::symlink_metadata(&candidate)
                     .is_ok_and(|meta| meta.file_type().is_symlink())
                 {
@@ -474,9 +477,8 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
                         }
                     }
                 }
-                return Err(ReadFileReason::NotFound);
+                return Err(read_file_reason_from_io(&error));
             }
-            Err(error) => return Err(read_file_reason_from_io(&error)),
         };
         if !webcodex_runner_config::paths::path_is_within(&target, &canonical_sub_repo)
             || !webcodex_runner_config::paths::path_is_within(&target, &project_root)

@@ -686,7 +686,8 @@ fn runner_file_read_sub_repo_reads_valid_file_and_enforces_confinement() {
         Some("read_file failed: sensitive_path")
     );
 
-    // 7. Dangling symlink escaping sub_repo returns outside_project (never not_found).
+    // 7. Dangling symlink and non-directory symlink ancestor escaping sub_repo
+    //    must both return outside_project (never not_found or io_error/ENOTDIR).
     std::os::unix::fs::symlink(
         sub_b.join("does_not_exist.txt"),
         sub_a.join("dangling_escape.txt"),
@@ -696,6 +697,16 @@ fn runner_file_read_sub_repo_reads_valid_file_and_enforces_confinement() {
     assert_eq!(dangling_res.exit_code, None);
     assert_eq!(
         dangling_res.error.as_deref(),
+        Some("read_file failed: outside_project")
+    );
+
+    let enotdir_res = handle_file_request(
+        &policy,
+        &mk_req(Some("sub-a"), "leak_outside.txt/child.txt"),
+    );
+    assert_eq!(enotdir_res.exit_code, None);
+    assert_eq!(
+        enotdir_res.error.as_deref(),
         Some("read_file failed: outside_project")
     );
 

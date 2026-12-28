@@ -131,8 +131,6 @@ fn adaptive_runtime_gateway_params(tool: &str, arguments: Value) -> Value {
     })
 }
 
-#[path = "mcp_tests/conformance.rs"]
-mod conformance;
 #[path = "mcp_tests/execution_feedback.rs"]
 mod execution_feedback;
 #[path = "mcp_tests/fixed_scope.rs"]

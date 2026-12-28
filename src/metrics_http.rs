@@ -282,7 +282,7 @@ mod tests {
         // Global list_projects over zxcz-v1 -> attributed to ~none + surface=zxcz-v1.
         let list_res = TestClient::post("http://localhost/mcp")
             .bearer_auth("bootstrap-secret")
-            .add_header("x-webcodex-mcp-surface", "zxcz-v1", true)
+            .add_header("x-zxcz-mcp-surface", "zxcz-v1", true)
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -309,7 +309,7 @@ mod tests {
         // attribution survives post-binding failures.
         let mut bound_res = TestClient::post("http://localhost/mcp")
             .bearer_auth("bootstrap-secret")
-            .add_header("x-webcodex-mcp-surface", "zxcz-v1", true)
+            .add_header("x-zxcz-mcp-surface", "zxcz-v1", true)
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -356,7 +356,7 @@ mod tests {
         // project-filtered list_jobs attributes to seattle-stage without probing.
         let run_res = TestClient::post("http://localhost/mcp")
             .bearer_auth("bootstrap-secret")
-            .add_header("x-webcodex-mcp-surface", "zxcz-v1", true)
+            .add_header("x-zxcz-mcp-surface", "zxcz-v1", true)
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(effective_status(&run_res), StatusCode::OK);
         let list_jobs_res = TestClient::post("http://localhost/mcp")
             .bearer_auth("bootstrap-secret")
-            .add_header("x-webcodex-mcp-surface", "zxcz-v1", true)
+            .add_header("x-zxcz-mcp-surface", "zxcz-v1", true)
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 4,

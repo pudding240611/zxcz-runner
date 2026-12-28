@@ -1,8 +1,7 @@
 use super::*;
 use crate::mcp::request_policy::{
-    resolve, resolve_default_project, resolve_surface, McpSurface, BUDGET_HEADER,
-    LEGACY_BUDGET_HEADER, LEGACY_PROFILE_HEADER, LEGACY_PROJECT_HEADER, LEGACY_SURFACE_HEADER,
-    PROFILE_HEADER, PROJECT_HEADER, SURFACE_HEADER,
+    resolve, resolve_default_project, resolve_surface, McpSurface, BUDGET_HEADER, PROFILE_HEADER,
+    PROJECT_HEADER, SURFACE_HEADER,
 };
 use crate::runner_protocol::{RunnerResultPayload, ShellCommandExecutionState};
 use salvo::http::{HeaderMap, HeaderValue};
@@ -87,37 +86,20 @@ fn zxcz_v1_surface_header_and_default_project_parsing() {
         );
     }
 
-    // Legacy X-WebCodex-MCP-Surface alias accepts zxcz-v1 and rejects adaptive/cli.
+    // Legacy X-WebCodex-MCP-* headers are retired and ignored.
     let mut legacy_headers = HeaderMap::new();
-    legacy_headers.insert(LEGACY_SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
+    legacy_headers.insert("x-webcodex-mcp-surface", HeaderValue::from_static("cli"));
     assert_eq!(
         resolve_surface(&legacy_headers).unwrap(),
         McpSurface::ZxczV1
     );
-    for rejected in ["adaptive", "cli"] {
-        legacy_headers.insert(
-            LEGACY_SURFACE_HEADER,
-            HeaderValue::from_str(rejected).unwrap(),
-        );
-        assert!(
-            resolve_surface(&legacy_headers).is_err(),
-            "legacy surface '{rejected}' must be rejected"
-        );
-    }
-
-    // Both headers consistent -> accepted; both headers conflicting -> fail-closed.
-    let mut dual = HeaderMap::new();
-    dual.insert(SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
-    dual.insert(LEGACY_SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
-    assert_eq!(resolve_surface(&dual).unwrap(), McpSurface::ZxczV1);
-
-    dual.insert(LEGACY_SURFACE_HEADER, HeaderValue::from_static("cli"));
-    assert!(
-        resolve_surface(&dual).unwrap_err().contains("Conflicting"),
-        "conflicting primary and legacy surface headers must fail closed"
+    legacy_headers.insert(
+        "x-webcodex-mcp-project",
+        HeaderValue::from_static("agent:runner-a:repo-b"),
     );
+    assert_eq!(resolve_default_project(&legacy_headers).unwrap(), None);
 
-    // Dual-stack project header: primary, legacy alias, consistent dual, conflicting dual.
+    // Canonical X-Zxcz-MCP-Project header parsing.
     let mut project_headers = HeaderMap::new();
     project_headers.insert(
         PROJECT_HEADER,
@@ -133,34 +115,7 @@ fn zxcz_v1_surface_header_and_default_project_parsing() {
         Some("~p1".to_string())
     );
 
-    let mut legacy_project = HeaderMap::new();
-    legacy_project.insert(
-        LEGACY_PROJECT_HEADER,
-        HeaderValue::from_static("agent:runner-a:repo-b"),
-    );
-    assert_eq!(
-        resolve_default_project(&legacy_project).unwrap(),
-        Some("agent:runner-a:repo-b".to_string())
-    );
-
-    legacy_project.insert(
-        PROJECT_HEADER,
-        HeaderValue::from_static("agent:runner-a:repo-b"),
-    );
-    assert_eq!(
-        resolve_default_project(&legacy_project).unwrap(),
-        Some("agent:runner-a:repo-b".to_string())
-    );
-
-    legacy_project.insert(
-        PROJECT_HEADER,
-        HeaderValue::from_static("agent:runner-a:repo-other"),
-    );
-    assert!(resolve_default_project(&legacy_project)
-        .unwrap_err()
-        .contains("Conflicting"));
-
-    // Dual-stack profile and budget headers: primary, legacy alias, consistent dual, conflicting dual.
+    // Canonical X-Zxcz-MCP-Profile and X-Zxcz-MCP-Budget-Secs headers; legacy headers ignored.
     let default_policy = crate::mcp_host::McpHostConfig {
         profile: crate::mcp_host::McpHostProfile::Direct,
         host_budget_secs: None,
@@ -175,32 +130,21 @@ fn zxcz_v1_surface_header_and_default_project_parsing() {
             .requested_budget_secs,
         Some(15)
     );
+    policy_headers.insert(PROFILE_HEADER, HeaderValue::from_static("legacy"));
+    assert_eq!(
+        resolve(&policy_headers, default_policy).unwrap_err(),
+        "X-Zxcz-MCP-Profile must be direct"
+    );
+
     let mut legacy_policy = HeaderMap::new();
-    legacy_policy.insert(LEGACY_PROFILE_HEADER, HeaderValue::from_static("direct"));
-    legacy_policy.insert(LEGACY_BUDGET_HEADER, HeaderValue::from_static("12"));
+    legacy_policy.insert("x-webcodex-mcp-profile", HeaderValue::from_static("legacy"));
+    legacy_policy.insert("x-webcodex-mcp-budget-secs", HeaderValue::from_static("12"));
     assert_eq!(
         resolve(&legacy_policy, default_policy)
             .unwrap()
             .requested_budget_secs,
-        Some(12)
+        None
     );
-    legacy_policy.insert(PROFILE_HEADER, HeaderValue::from_static("direct"));
-    legacy_policy.insert(BUDGET_HEADER, HeaderValue::from_static("12"));
-    assert_eq!(
-        resolve(&legacy_policy, default_policy)
-            .unwrap()
-            .requested_budget_secs,
-        Some(12)
-    );
-    legacy_policy.insert(BUDGET_HEADER, HeaderValue::from_static("20"));
-    assert!(resolve(&legacy_policy, default_policy)
-        .unwrap_err()
-        .contains("Conflicting"));
-    legacy_policy.insert(BUDGET_HEADER, HeaderValue::from_static("12"));
-    legacy_policy.insert(LEGACY_PROFILE_HEADER, HeaderValue::from_static("legacy"));
-    assert!(resolve(&legacy_policy, default_policy)
-        .unwrap_err()
-        .contains("Conflicting"));
 }
 
 #[tokio::test]
@@ -274,46 +218,6 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}: {err}");
         assert!(err.get("error").is_some(), "{rejected}: {err}");
     }
-
-    // Legacy X-WebCodex-MCP-Surface: zxcz-v1 alias continues to work over HTTP,
-    // and conflicting primary + legacy headers fail closed with HTTP 400.
-    let mut legacy_resp = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(LEGACY_SURFACE_HEADER, "zxcz-v1", true)
-        .add_header(LEGACY_PROFILE_HEADER, "direct", true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 78,
-            "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26"},
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&legacy_resp), StatusCode::OK);
-    let legacy_json: Value = legacy_resp.take_json().await.unwrap();
-    assert_eq!(
-        legacy_json["result"]["capabilities"]["experimental"]["zxcz"]["surface"],
-        "zxcz-v1"
-    );
-
-    let mut conflict_resp = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(SURFACE_HEADER, "zxcz-v1", true)
-        .add_header(LEGACY_SURFACE_HEADER, "cli", true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 79,
-            "method": "initialize",
-            "params": {},
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&conflict_resp), StatusCode::BAD_REQUEST);
-    let conflict_json: Value = conflict_resp.take_json().await.unwrap();
-    assert!(conflict_json["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("Conflicting"));
 }
 
 #[tokio::test]

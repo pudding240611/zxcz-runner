@@ -1,16 +1,6 @@
-use super::RouteAuth::{AuthMiddleware, HandlerManaged};
+use super::RouteAuth::AuthMiddleware;
 use super::{route, AuditClass::*, RouteId::*, RouteMethod::*, RouteSpec, RouteSurface::*};
 use webcodex_core::authority::{OAuthRouteScopePolicy::*, SCOPE_ACCOUNT_MANAGE};
-
-pub(super) const ENROLLMENT_ROUTES: &[RouteSpec] = &[route(
-    PairingEnroll,
-    Post,
-    "/api/pairing/enroll",
-    AgentSurface,
-    Pairing,
-    Other,
-    HandlerManaged,
-)];
 
 pub(super) const ROUTES: &[RouteSpec] = &[
     route(
@@ -109,15 +99,6 @@ pub(super) const ROUTES: &[RouteSpec] = &[
         "/api/agent-tokens/revoke",
         Require(SCOPE_ACCOUNT_MANAGE),
         AccountManagement,
-        Other,
-        AuthMiddleware,
-    ),
-    route(
-        PairingCreate,
-        Post,
-        "/api/pairing/create",
-        Require(SCOPE_ACCOUNT_MANAGE),
-        Pairing,
         Other,
         AuthMiddleware,
     ),

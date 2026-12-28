@@ -32,9 +32,6 @@ pub(crate) enum RouteAuth {
     /// No bearer AuthMiddleware. The endpoint is intentionally public at the
     /// HTTP route layer (it may still validate protocol credentials in-body).
     Public,
-    /// No bearer AuthMiddleware because the handler owns its current identity
-    /// or short-lived authorization contract.
-    HandlerManaged,
     /// Mounted behind the shared bearer AuthMiddleware.
     AuthMiddleware,
 }
@@ -46,7 +43,6 @@ pub(crate) enum RouteSurface {
     Audit,
     AccountManagement,
     AccountControl,
-    Pairing,
     RunnerTransport,
     /// Public browser/document delivery only. This surface carries no bearer
     /// authentication or token-admission semantics.
@@ -68,7 +64,6 @@ pub(crate) enum AuditClass {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RouteId {
-    PairingEnroll,
     McpGet,
     McpPost,
     ToolsList,
@@ -88,7 +83,6 @@ pub(crate) enum RouteId {
     AgentTokensRegisterHash,
     AgentTokensList,
     AgentTokensRevoke,
-    PairingCreate,
     RunnerRegister,
     RunnerOffline,
     RunnerPoll,
@@ -141,7 +135,6 @@ use RouteId::*;
 use RouteSurface::*;
 
 const ROUTE_GROUPS: &[&[RouteSpec]] = &[
-    account::ENROLLMENT_ROUTES,
     mcp::ROUTES,
     runtime::ROUTES,
     account::ROUTES,

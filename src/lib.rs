@@ -29,7 +29,6 @@ mod metrics_http;
 mod model_surface;
 pub(crate) use webcodex_store::models;
 
-mod pairing_http;
 mod projects;
 mod route_metadata;
 mod runner_http;
@@ -467,17 +466,7 @@ explicitly allow remote shared-key auth."
                 .get(runner_ws::runner_ws),
         );
 
-    let api_router = Router::with_path("api")
-        .push(
-            Router::with_path(route_metadata::api_path(RouteId::PairingEnroll))
-                .post(pairing_http::pairing_enroll),
-        )
-        .push(
-            authed_api_router.push(
-                Router::with_path(route_metadata::api_path(RouteId::PairingCreate))
-                    .post(pairing_http::pairing_create),
-            ),
-        );
+    let api_router = Router::with_path("api").push(authed_api_router);
 
     let health_router = Router::with_path(route_metadata::root_path(RouteId::Healthz)).get(healthz);
 

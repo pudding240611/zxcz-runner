@@ -300,7 +300,6 @@ mod tests {
     #[test]
     fn oauth_route_policy_agent_surfaces() {
         for (method, path) in [
-            ("POST", "/api/pairing/enroll"),
             ("POST", "/api/shell/agent/register"),
             ("POST", "/api/shell/agent/offline"),
             ("POST", "/api/shell/agent/poll"),
@@ -430,7 +429,6 @@ mod tests {
             "/api/agent-tokens/register_hash",
             "/api/agent-tokens/list",
             "/api/agent-tokens/revoke",
-            "/api/pairing/create",
         ];
 
         for path in paths {

@@ -1,9 +1,8 @@
 //! Connection-configured, request-local MCP ergonomics for `zxcz-v1`.
 //! These headers are preferences, never capability or authority claims.
 //!
-//! During migration, both `X-Zxcz-MCP-*` (canonical) and `X-WebCodex-MCP-*`
-//! (legacy alias) are accepted. If both headers are sent with differing values,
-//! resolution fails closed.
+//! Only canonical `X-Zxcz-MCP-*` headers are recognized; legacy
+//! `X-WebCodex-MCP-*` headers are retired and ignored.
 use crate::mcp_host::{
     McpHostConfig, McpHostPolicySelection, McpHostPolicySource, McpHostProfile,
     McpHostRuntimePolicy,
@@ -15,11 +14,6 @@ pub(super) const BUDGET_HEADER: &str = "x-zxcz-mcp-budget-secs";
 pub(super) const SURFACE_HEADER: &str = "x-zxcz-mcp-surface";
 pub(super) const PROJECT_HEADER: &str = "x-zxcz-mcp-project";
 
-pub(super) const LEGACY_PROFILE_HEADER: &str = "x-webcodex-mcp-profile";
-pub(super) const LEGACY_BUDGET_HEADER: &str = "x-webcodex-mcp-budget-secs";
-pub(super) const LEGACY_SURFACE_HEADER: &str = "x-webcodex-mcp-surface";
-pub(super) const LEGACY_PROJECT_HEADER: &str = "x-webcodex-mcp-project";
-
 /// Canonical `zxcz-v1` MCP surface. Legacy `adaptive` and `cli` surfaces are retired.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum McpSurface {
@@ -28,14 +22,14 @@ pub(super) enum McpSurface {
 }
 
 pub(super) fn resolve_surface(headers: &HeaderMap) -> Result<McpSurface, &'static str> {
-    match singleton_dual_stack(headers, SURFACE_HEADER, LEGACY_SURFACE_HEADER)? {
+    match singleton(headers, SURFACE_HEADER)? {
         None | Some("zxcz-v1") => Ok(McpSurface::ZxczV1),
         Some(_) => Err("X-Zxcz-MCP-Surface must be zxcz-v1"),
     }
 }
 
 pub(super) fn resolve_default_project(headers: &HeaderMap) -> Result<Option<String>, &'static str> {
-    let Some(value) = singleton_dual_stack(headers, PROJECT_HEADER, LEGACY_PROJECT_HEADER)? else {
+    let Some(value) = singleton(headers, PROJECT_HEADER)? else {
         return Ok(None);
     };
     // A saved server-issued reference is principal/root-bound. A configured
@@ -71,8 +65,8 @@ pub(super) fn resolve(
     headers: &HeaderMap,
     default: McpHostRuntimePolicy,
 ) -> Result<McpHostPolicySelection, &'static str> {
-    let profile = singleton_dual_stack(headers, PROFILE_HEADER, LEGACY_PROFILE_HEADER)?;
-    let budget = singleton_dual_stack(headers, BUDGET_HEADER, LEGACY_BUDGET_HEADER)?;
+    let profile = singleton(headers, PROFILE_HEADER)?;
+    let budget = singleton(headers, BUDGET_HEADER)?;
     let source = |present| {
         if present {
             McpHostPolicySource::RequestHeader
@@ -118,22 +112,6 @@ pub(super) fn resolve(
         requested_budget_secs,
         deployment_budget_secs: default.host_budget_secs,
     })
-}
-
-fn singleton_dual_stack<'a>(
-    headers: &'a HeaderMap,
-    primary: &str,
-    legacy: &str,
-) -> Result<Option<&'a str>, &'static str> {
-    let primary_value = singleton(headers, primary)?;
-    let legacy_value = singleton(headers, legacy)?;
-    match (primary_value, legacy_value) {
-        (Some(p), Some(l)) if p == l => Ok(Some(p)),
-        (Some(_), Some(_)) => Err("Conflicting X-Zxcz-MCP-* and X-WebCodex-MCP-* headers"),
-        (Some(p), None) => Ok(Some(p)),
-        (None, Some(l)) => Ok(Some(l)),
-        (None, None) => Ok(None),
-    }
 }
 
 fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, &'static str> {

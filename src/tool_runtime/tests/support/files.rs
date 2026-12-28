@@ -49,7 +49,14 @@ pub(in crate::tool_runtime::tests) fn commit_file(
     let message_path = root.join(".git").join("webcodex-test-commit-message");
     fs::write(&message_path, subject).unwrap();
     let commit = std::process::Command::new("git")
-        .args(["commit", "-F"])
+        .args([
+            "-c",
+            "user.name=Zxcz Test",
+            "-c",
+            "user.email=zxcz-test@example.com",
+            "commit",
+            "-F",
+        ])
         .arg(&message_path)
         .current_dir(root)
         .output()

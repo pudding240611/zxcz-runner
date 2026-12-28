@@ -9,6 +9,7 @@ pub mod authority;
 pub mod build_info;
 pub mod compact;
 pub mod desktop_runtime_contract;
+pub mod git_read_native;
 pub mod git_snapshot;
 pub mod job_input;
 pub mod job_observation;

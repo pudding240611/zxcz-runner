@@ -1260,6 +1260,15 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub sub_repo_file_read_v1: bool = false;
     }
+    /// Native cross-platform read-only Git blob and commit-log operations built on
+    /// `FrozenGitContext` without POSIX shell pipelines or temporary files.
+    /// Missing on older Runners is false; Servers fall back to legacy POSIX scripts.
+    GitReadNativeV1 => RUNNER_CAPABILITY_GIT_READ_NATIVE_V1("git_read_native_v1"),
+    v2_baseline = false {
+        /// Runner implements native `project_git_blob` and `project_git_log` operations.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub git_read_native_v1: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -3163,6 +3172,7 @@ mod envelope_tests {
                 git_snapshot_v1: false,
                 untracked_preview_v1: false,
                 sub_repo_file_read_v1: false,
+                git_read_native_v1: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),

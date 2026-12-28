@@ -45,7 +45,12 @@ impl PendingDispatchFence {
     ) -> Result<(), &'static str> {
         let valid = match (self, operation) {
             (Self::Unfenced, RunnerOperation::Project(op))
-                if op.kind == RunnerProjectOperationKind::ProbeIdentity =>
+                if matches!(
+                    op.kind,
+                    RunnerProjectOperationKind::ProbeIdentity
+                        | RunnerProjectOperationKind::GitBlob
+                        | RunnerProjectOperationKind::GitLog
+                ) =>
             {
                 false
             }
@@ -77,6 +82,23 @@ impl PendingDispatchFence {
                         .as_ref()
                         .is_none_or(|id| !id.is_empty())
             }
+            (Self::Project(fence), RunnerOperation::Project(op))
+                if matches!(
+                    op.kind,
+                    RunnerProjectOperationKind::GitBlob | RunnerProjectOperationKind::GitLog
+                ) =>
+            {
+                !fence.project_id.is_empty()
+                    && !fence.cwd.is_empty()
+                    && fence
+                        .runner_instance_id
+                        .as_ref()
+                        .is_none_or(|id| !id.is_empty())
+                    && serde_json::from_str::<serde_json::Value>(&op.payload).is_ok_and(|v| {
+                        v.get("project_path").and_then(serde_json::Value::as_str)
+                            == Some(fence.cwd.as_str())
+                    })
+            }
             (
                 Self::RunnerInstruction { runner_instance_id },
                 RunnerOperation::RunnerInstruction(_),
@@ -101,7 +123,7 @@ impl PendingDispatchFence {
     ) -> Option<String> {
         if let Err(message) = self.validate_operation(operation) {
             let code = match operation {
-                RunnerOperation::File(_) => "stale_project",
+                RunnerOperation::File(_) | RunnerOperation::Project(_) => "stale_project",
                 _ => "runner_replaced",
             };
             return Some(format!("{code}: {message}"));
@@ -208,6 +230,14 @@ impl ProjectDispatchFence {
         }
         let required = match operation {
             RunnerOperation::File(RunnerFileOperation::Read(_)) => RunnerFeature::FileRead,
+            RunnerOperation::Project(op)
+                if matches!(
+                    op.kind,
+                    RunnerProjectOperationKind::GitBlob | RunnerProjectOperationKind::GitLog
+                ) =>
+            {
+                RunnerFeature::GitReadNativeV1
+            }
             _ => RunnerFeature::FileWrite,
         };
         if !runner.runner_features.supports(required) {

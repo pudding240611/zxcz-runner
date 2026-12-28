@@ -428,6 +428,7 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             git_snapshot_v1: false,
             untracked_preview_v1: false,
             sub_repo_file_read_v1: false,
+            git_read_native_v1: false,
         },
         policy: GeneratedRunnerPolicy {
             allow_raw_shell: true,

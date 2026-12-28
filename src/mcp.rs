@@ -987,6 +987,36 @@ async fn handle_mcp_request_with_lifecycle(
 const ZXCZ_V1_PROTOCOL_VERSION: &str = "1.1";
 const ZXCZ_V1_DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
+pub(crate) fn zxcz_v1_sub_repo_git_tools(
+    git_snapshot_supported: bool,
+    internal_posix_script_supported: bool,
+    git_read_native_supported: bool,
+    supported_tools: &[String],
+) -> Vec<&'static str> {
+    if !git_snapshot_supported {
+        return Vec::new();
+    }
+    let candidates: &[&str] = if internal_posix_script_supported {
+        &[
+            "get_git_status",
+            "read_workspace_changes",
+            "review_changes",
+            "read_git_log",
+            "read_git_blob",
+            "read_git_refs",
+        ]
+    } else if git_read_native_supported {
+        &["get_git_status", "read_git_log", "read_git_blob"]
+    } else {
+        &["get_git_status"]
+    };
+    candidates
+        .iter()
+        .copied()
+        .filter(|tool| supported_tools.iter().any(|supported| supported == tool))
+        .collect()
+}
+
 async fn attach_zxcz_v1_capabilities(
     payload: &mut Value,
     runtime: &ToolRuntime,
@@ -1008,6 +1038,7 @@ async fn attach_zxcz_v1_capabilities(
         git_snapshot_supported,
         internal_posix_script_supported,
         sub_repo_file_read_supported,
+        git_read_native_supported,
     ) = match runtime
         .resolve_handshake_runner_metadata(default_project, auth)
         .await
@@ -1021,6 +1052,7 @@ async fn attach_zxcz_v1_capabilities(
                 runner.git_snapshot_v1,
                 runner.internal_posix_script,
                 runner.sub_repo_file_read_v1,
+                runner.git_read_native_v1,
             ),
             _ => (
                 "server",
@@ -1030,6 +1062,7 @@ async fn attach_zxcz_v1_capabilities(
                 runner.git_snapshot_v1,
                 runner.internal_posix_script,
                 runner.sub_repo_file_read_v1,
+                runner.git_read_native_v1,
             ),
         },
         None => (
@@ -1040,6 +1073,7 @@ async fn attach_zxcz_v1_capabilities(
             default_project.is_none(),
             default_project.is_none(),
             false,
+            default_project.is_none(),
         ),
     };
     let supported_tools = cli::supported_tool_names_for_surface(
@@ -1048,27 +1082,12 @@ async fn attach_zxcz_v1_capabilities(
         exposure,
         request_policy::McpSurface::ZxczV1,
     );
-    let sub_repo_git_tools: Vec<&str> = if git_snapshot_supported {
-        let candidates: &[&str] = if internal_posix_script_supported {
-            &[
-                "get_git_status",
-                "read_workspace_changes",
-                "review_changes",
-                "read_git_log",
-                "read_git_blob",
-                "read_git_refs",
-            ]
-        } else {
-            &["get_git_status"]
-        };
-        candidates
-            .iter()
-            .copied()
-            .filter(|tool| supported_tools.iter().any(|supported| supported == tool))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let sub_repo_git_tools = zxcz_v1_sub_repo_git_tools(
+        git_snapshot_supported,
+        internal_posix_script_supported,
+        git_read_native_supported,
+        &supported_tools,
+    );
     let sub_repo_file_tools: Vec<&str> = if sub_repo_file_read_supported
         && supported_tools
             .iter()

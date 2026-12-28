@@ -233,3 +233,72 @@ async fn exact_project_read_gates_sub_repo_on_sub_repo_file_read_v1_capability()
         "{unfenced_err}"
     );
 }
+
+#[tokio::test]
+async fn project_git_read_native_revalidates_project_placement_before_dequeue() {
+    let registry = RunnerRegistry::default();
+    let client_id = "project-git-read-dequeue-race";
+    let mut reg = current_runner_registration(runner_registration(client_id, "inst-a", Vec::new()));
+    reg.capabilities.git_read_native_v1 = true;
+    registry.register(reg).await.unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &registry,
+        client_id,
+        "inst-a",
+        vec![project_summary("demo", "/tmp/project")],
+    )
+    .await;
+
+    let payload = serde_json::json!({
+        "project_path": "/tmp/project",
+        "commit": "HEAD",
+        "path": "README.md",
+    })
+    .to_string();
+    let (_req_id, rx) = registry
+        .enqueue_project_git_blob(
+            client_id.to_string(),
+            payload,
+            "demo",
+            "/tmp/project",
+            "inst-a",
+            "tool_runtime".to_string(),
+        )
+        .await
+        .expect("fenced native git blob enqueue");
+
+    // Unregister/disable project before Runner polls.
+    crate::test_support::apply_project_inventory_snapshot(
+        &registry,
+        client_id,
+        "inst-a",
+        Vec::new(),
+    )
+    .await;
+    assert!(registry
+        .poll(RunnerPollRequest {
+            client_id: client_id.to_string(),
+            runner_instance_id: "inst-a".to_string(),
+        })
+        .await
+        .unwrap()
+        .is_none());
+
+    let response = tokio::time::timeout(std::time::Duration::from_secs(1), rx)
+        .await
+        .expect("stale project response timed out")
+        .expect("stale project response channel closed");
+    assert_eq!(response.request_dispatched, Some(false));
+    assert_eq!(
+        response.command_execution_state,
+        Some(ShellCommandExecutionState::NotStarted)
+    );
+    assert!(
+        response
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("stale_project"),
+        "{response:?}"
+    );
+}

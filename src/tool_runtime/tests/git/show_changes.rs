@@ -2692,3 +2692,246 @@ async fn read_git_refs_supports_root_and_sub_repo_and_fails_closed_on_containmen
     let sym_res = dispatch_sub_repo_tool(&rt, sub_cid, &auth, "read_git_refs", json!({"project": sub_proj, "sub_repo": "alpha", "ref_kind": "local"})).await;
     assert!(!sym_res.success && sym_res.output["error_kind"] == "invalid_sub_repo");
 }
+
+#[tokio::test]
+async fn read_git_blob_and_log_prefer_native_runner_op_and_fallback_for_legacy_runners() {
+    use crate::runner_protocol::RunnerPollRequest;
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let alpha = root.join("alpha");
+    std::fs::create_dir_all(&alpha).unwrap();
+    let git_in = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}: {:?}", args, out);
+    };
+    git_in(&alpha, &["init", "-b", "main"]);
+    std::fs::write(alpha.join("hello.txt"), "line-1\nline-2\nline-3\n").unwrap();
+    git_in(&alpha, &["add", "."]);
+    git_in(&alpha, &["commit", "-m", "alpha commit 1"]);
+    std::fs::write(alpha.join("hello.txt"), "line-1\nline-2-v2\nline-3\n").unwrap();
+    git_in(&alpha, &["add", "."]);
+    git_in(&alpha, &["commit", "-m", "alpha commit 2"]);
+
+    let rt = Arc::new(ToolRuntime::new_for_tests());
+    let auth = auth_context(None, true);
+
+    // 1. Non-POSIX Runner advertising GitReadNativeV1 (with internal_posix_script = false)
+    //    must serve both read_git_blob and read_git_log natively via project_git_blob / project_git_log.
+    let native_cid = "native-git-read-runner";
+    let native_proj = register_runner_project_at_path_with_capabilities(
+        &rt,
+        native_cid,
+        "umbrella",
+        &root,
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1: true,
+            git_read_native_v1: true,
+            internal_posix_script: false,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    // 1a. Native read_git_blob
+    let rt_blob = Arc::clone(&rt);
+    let auth_blob = auth.clone();
+    let blob_proj = native_proj.clone();
+    let blob_task = tokio::spawn(async move {
+        rt_blob
+            .dispatch_with_auth(
+                ToolCall::from_tool_name(
+                    "read_git_blob",
+                    json!({
+                        "project": blob_proj,
+                        "sub_repo": "alpha",
+                        "commit": "HEAD",
+                        "path": "hello.txt",
+                        "start_line": 2,
+                        "end_line": 3,
+                    }),
+                )
+                .unwrap(),
+                Some(&auth_blob),
+            )
+            .await
+    });
+    let blob_req = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(req) = rt
+                .runner_registry
+                .poll(RunnerPollRequest {
+                    client_id: native_cid.to_string(),
+                    runner_instance_id: "inst".to_string(),
+                })
+                .await
+                .unwrap()
+            {
+                return req;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for project_git_blob request");
+    assert_eq!(blob_req.kind, "project_git_blob");
+    let decoded_blob_req: webcodex_core::git_read_native::GitBlobRequest =
+        serde_json::from_str(blob_req.stdin.as_deref().unwrap()).unwrap();
+    assert_eq!(decoded_blob_req.sub_repo.as_deref(), Some("alpha"));
+    assert_eq!(decoded_blob_req.path, "hello.txt");
+    let head_sha = "1".repeat(40);
+    let blob_resp = webcodex_core::git_read_native::GitBlobResponse {
+        status: "ok".to_string(),
+        commit: Some(head_sha.clone()),
+        text: Some("line-2-v2\nline-3\n".to_string()),
+        start_line: 2,
+        end_line: 3,
+        total_lines: 3,
+        byte_length: 23,
+        truncated: true,
+    };
+    rt.runner_registry
+        .complete(RunnerResultRequest {
+            client_id: native_cid.to_string(),
+            runner_instance_id: "inst".to_string(),
+            request_id: blob_req.request_id,
+            exit_code: Some(0),
+            stdout: Some(serde_json::to_string(&blob_resp).unwrap()),
+            stderr: Some(String::new()),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            duration_ms: Some(1),
+            error: None,
+        })
+        .await
+        .unwrap();
+    let blob_res = blob_task.await.unwrap();
+    assert!(blob_res.success, "{blob_res:?}");
+    assert_eq!(blob_res.output["sub_repo"], "alpha");
+    assert_eq!(blob_res.output["text"], "line-2-v2\nline-3\n");
+    assert_eq!(blob_res.output["commit"], head_sha);
+
+    // 1b. Native read_git_log
+    let rt_log = Arc::clone(&rt);
+    let auth_log = auth.clone();
+    let log_proj = native_proj.clone();
+    let log_task = tokio::spawn(async move {
+        rt_log
+            .dispatch_with_auth(
+                ToolCall::from_tool_name(
+                    "read_git_log",
+                    json!({
+                        "project": log_proj,
+                        "sub_repo": "alpha",
+                        "limit": 1,
+                    }),
+                )
+                .unwrap(),
+                Some(&auth_log),
+            )
+            .await
+    });
+    let log_req = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(req) = rt
+                .runner_registry
+                .poll(RunnerPollRequest {
+                    client_id: native_cid.to_string(),
+                    runner_instance_id: "inst".to_string(),
+                })
+                .await
+                .unwrap()
+            {
+                return req;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for project_git_log request");
+    assert_eq!(log_req.kind, "project_git_log");
+    let decoded_log_req: webcodex_core::git_read_native::GitLogRequest =
+        serde_json::from_str(log_req.stdin.as_deref().unwrap()).unwrap();
+    assert_eq!(decoded_log_req.sub_repo.as_deref(), Some("alpha"));
+    assert_eq!(decoded_log_req.limit, 1);
+    let log_resp = webcodex_core::git_read_native::GitLogResponse {
+        status: "ok".to_string(),
+        head_commit: Some(head_sha.clone()),
+        commits: vec![webcodex_core::git_read_native::GitLogCommit {
+            hash: head_sha.clone(),
+            short_hash: "1111111".to_string(),
+            parents: vec!["2".repeat(40)],
+            subject: "alpha commit 2".to_string(),
+            author_name: "Tester".to_string(),
+            author_email: "tester@example.com".to_string(),
+            author_date: "2026-01-01T00:00:00Z".to_string(),
+            refs: vec!["HEAD".to_string(), "main".to_string()],
+        }],
+        truncated: true,
+        exit_code: Some(0),
+        stderr: None,
+    };
+    rt.runner_registry
+        .complete(RunnerResultRequest {
+            client_id: native_cid.to_string(),
+            runner_instance_id: "inst".to_string(),
+            request_id: log_req.request_id,
+            exit_code: Some(0),
+            stdout: Some(serde_json::to_string(&log_resp).unwrap()),
+            stderr: Some(String::new()),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            duration_ms: Some(1),
+            error: None,
+        })
+        .await
+        .unwrap();
+    let log_res = log_task.await.unwrap();
+    assert!(log_res.success, "{log_res:?}");
+    assert_eq!(log_res.output["sub_repo"], "alpha");
+    assert_eq!(log_res.output["commits"][0]["subject"], "alpha commit 2");
+    assert!(log_res.output["suggested_call"]["arguments"]["continuation"]
+        .as_str()
+        .unwrap()
+        .starts_with("wclg1."));
+
+    // 2. Legacy Runner lacking GitReadNativeV1 gracefully falls back to POSIX script path.
+    #[cfg(unix)]
+    {
+        let legacy_cid = "legacy-git-read-runner";
+        let legacy_proj = register_sub_repo_test_runner(&rt, legacy_cid, &root, true).await;
+        let legacy_blob = dispatch_sub_repo_tool(
+            &rt,
+            legacy_cid,
+            &auth,
+            "read_git_blob",
+            json!({"project": legacy_proj, "sub_repo": "alpha", "commit": "HEAD", "path": "hello.txt"}),
+        )
+        .await;
+        assert!(legacy_blob.success, "{legacy_blob:?}");
+        assert_eq!(legacy_blob.output["text"], "line-1\nline-2-v2\nline-3\n");
+
+        let legacy_log = dispatch_sub_repo_tool(
+            &rt,
+            legacy_cid,
+            &auth,
+            "read_git_log",
+            json!({"project": legacy_proj, "sub_repo": "alpha", "limit": 1}),
+        )
+        .await;
+        assert!(legacy_log.success, "{legacy_log:?}");
+        assert_eq!(legacy_log.output["commits"][0]["subject"], "alpha commit 2");
+    }
+}

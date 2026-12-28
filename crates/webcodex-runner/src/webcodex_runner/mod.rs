@@ -39,7 +39,9 @@ pub(crate) use files::is_basic_file_request_kind;
 pub(crate) use files::resolve_requested_path;
 #[cfg(test)]
 pub(crate) use files::sha256_hex_bytes;
-pub(crate) use git_snapshot::handle_git_snapshot_operation;
+pub(crate) use git_snapshot::{
+    handle_git_blob_operation, handle_git_log_operation, handle_git_snapshot_operation,
+};
 pub(crate) use output::{CommandResult, ShellCommandResult};
 #[cfg(test)]
 pub(crate) use patches::is_structured_edit_request_kind;

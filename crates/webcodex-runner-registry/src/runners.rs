@@ -33,6 +33,7 @@ pub struct RunnerHandshakeProjectMetadata {
     pub git_snapshot_v1: bool,
     pub internal_posix_script: bool,
     pub sub_repo_file_read_v1: bool,
+    pub git_read_native_v1: bool,
 }
 use tokio::sync::{watch, Notify};
 use webcodex_core::runner_protocol::{
@@ -1307,6 +1308,9 @@ impl RunnerRegistry {
             sub_repo_file_read_v1: runner
                 .runner_features
                 .supports(RunnerFeature::SubRepoFileReadV1),
+            git_read_native_v1: runner
+                .runner_features
+                .supports(RunnerFeature::GitReadNativeV1),
         })
     }
 

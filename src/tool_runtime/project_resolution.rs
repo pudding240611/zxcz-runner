@@ -15,6 +15,7 @@ pub(crate) struct HandshakeRunnerMetadata {
     pub(crate) git_snapshot_v1: bool,
     pub(crate) internal_posix_script: bool,
     pub(crate) sub_repo_file_read_v1: bool,
+    pub(crate) git_read_native_v1: bool,
 }
 
 fn os_from_target_triple(target: &str) -> Option<&'static str> {
@@ -103,6 +104,7 @@ impl ToolRuntime {
             git_snapshot_v1: metadata.git_snapshot_v1,
             internal_posix_script: metadata.internal_posix_script,
             sub_repo_file_read_v1: metadata.sub_repo_file_read_v1,
+            git_read_native_v1: metadata.git_read_native_v1,
         })
     }
 }

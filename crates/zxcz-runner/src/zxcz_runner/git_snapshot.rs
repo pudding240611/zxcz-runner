@@ -2772,7 +2772,16 @@ mod tests {
         let merge_status = Command::new("git")
             .arg("-C")
             .arg(&conflict_repo)
-            .args(["merge", "side"])
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "side",
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

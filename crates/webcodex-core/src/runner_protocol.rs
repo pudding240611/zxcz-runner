@@ -1244,6 +1244,14 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub git_snapshot_v1: bool = false;
     }
+    /// Native cross-platform bounded untracked-file preview using pinned
+    /// `O_NOFOLLOW | O_NONBLOCK` open. Missing on older Runners is false.
+    UntrackedPreviewV1 => RUNNER_CAPABILITY_UNTRACKED_PREVIEW_V1("untracked_preview_v1"),
+    v2_baseline = false {
+        /// Runner implements native `file_untracked_preview` with single-FD bounded reads.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub untracked_preview_v1: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -3136,6 +3144,7 @@ mod envelope_tests {
                 runner_config_control: false,
                 instruction_runtime: false,
                 git_snapshot_v1: false,
+                untracked_preview_v1: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),

@@ -274,6 +274,7 @@ pub(super) fn validate_file_request(body: &ShellFileOpRequest) -> Result<(), Str
     validate_id(&body.client_id, "client_id")?;
     match body.op.as_str() {
         "read"
+        | "untracked_preview"
         | "write"
         | "list"
         | "list_page"
@@ -314,8 +315,12 @@ pub(super) fn validate_file_request(body: &ShellFileOpRequest) -> Result<(), Str
     );
     let checkpoint_payload = matches!(body.op.as_str(), "checkpoint_create" | "checkpoint_restore");
 
-    let path = body.path.trim();
-    if path.is_empty() {
+    let path_empty = if body.op == "untracked_preview" {
+        body.path.is_empty()
+    } else {
+        body.path.trim().is_empty()
+    };
+    if path_empty {
         return Err("path cannot be empty".to_string());
     }
     if body.path.len() > MAX_FILE_PATH_LEN {
@@ -355,6 +360,8 @@ pub(super) fn validate_file_request(body: &ShellFileOpRequest) -> Result<(), Str
     if let Some(content) = &body.content {
         let max_content_bytes = if body.op == "list_page" {
             256
+        } else if body.op == "untracked_preview" {
+            512
         } else if artifact_payload {
             MAX_ARTIFACT_PAYLOAD_BYTES
         } else if checkpoint_payload {
@@ -371,6 +378,7 @@ pub(super) fn validate_file_request(body: &ShellFileOpRequest) -> Result<(), Str
             ));
         }
         if body.op != "write"
+            && body.op != "untracked_preview"
             && body.op != "project_overview"
             && body.op != "list_page"
             && body.op != "apply_text_edits"

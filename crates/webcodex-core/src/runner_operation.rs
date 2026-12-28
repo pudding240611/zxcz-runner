@@ -322,9 +322,14 @@ macro_rules! runner_file_operations {
             }
 
             pub fn from_server_request(body: &ShellFileOpRequest) -> Result<Self, String> {
+                let path = if body.op == "untracked_preview" {
+                    body.path.clone()
+                } else {
+                    body.path.trim().to_string()
+                };
                 let payload = RunnerFilePayload {
                     cwd: body.cwd.clone().map(|cwd| cwd.trim().to_string()),
-                    path: body.path.trim().to_string(),
+                    path,
                     content: body.content.clone(),
                     max_bytes: body.max_bytes,
                     expected_sha256: body.expected_sha256.clone(),
@@ -344,6 +349,11 @@ macro_rules! runner_file_operations {
 
 runner_file_operations!(
     (Read, "file_read", "read"),
+    (
+        ReadUntrackedPreview,
+        "file_untracked_preview",
+        "untracked_preview"
+    ),
     (Write, "file_write", "write"),
     (List, "file_list", "list"),
     (ListPage, "file_list_page", "list_page"),
@@ -1991,6 +2001,21 @@ fn validate_file_payload(kind: &str, payload: &RunnerFilePayload) -> Result<(), 
             .validate()?;
         if payload.max_bytes.is_some() {
             return Err("directory page does not accept max_bytes".into());
+        }
+    }
+    if kind == "file_untracked_preview" {
+        if payload.start_line.is_some() || payload.end_line.is_some() {
+            return Err("file_untracked_preview does not accept line bounds".into());
+        }
+        if payload
+            .content
+            .as_deref()
+            .is_some_and(|raw| raw.len() > 512)
+        {
+            return Err("file_untracked_preview metadata payload is oversized".into());
+        }
+        if payload.max_bytes.is_some_and(|n| n == 0 || n > 8192) {
+            return Err("file_untracked_preview max_bytes must be within 1..=8192".into());
         }
     }
     let write = kind == "file_write";

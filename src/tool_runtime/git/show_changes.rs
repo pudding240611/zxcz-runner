@@ -2488,9 +2488,27 @@ impl ToolRuntime {
         untracked_paths: &[String],
     ) -> Result<(Vec<Value>, bool), &'static str> {
         let truncated = untracked_paths.len() > SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_FILES;
-        if target.is_none() && self.resolve_project(project).await.is_err() {
-            return Ok((Vec::new(), truncated));
-        }
+        let resolved_proj = match target {
+            Some(t) => Some((
+                t.config.client_id.clone(),
+                t.parent_project_path
+                    .clone()
+                    .unwrap_or_else(|| t.config.path.clone()),
+                t.sub_repo.clone(),
+            )),
+            None => match self.resolve_project(project).await {
+                Ok(p) => Some((p.client_id, p.path, None)),
+                Err(_) => return Ok((Vec::new(), truncated)),
+            },
+        };
+        let use_native_preview = match resolved_proj.as_ref() {
+            Some((client_id, _, _)) => self
+                .runner_registry
+                .get_runner_feature_set(client_id)
+                .await
+                .is_ok_and(|f| f.supports(crate::runner_http::RunnerFeature::UntrackedPreviewV1)),
+            None => false,
+        };
         let mut previews = Vec::new();
         for path in untracked_paths
             .iter()
@@ -2509,6 +2527,20 @@ impl ToolRuntime {
                     None,
                 ));
                 continue;
+            }
+            if use_native_preview {
+                if let Some((client_id, root_path, sub_repo)) = resolved_proj.as_ref() {
+                    let preview = self
+                        .fetch_native_untracked_preview(
+                            client_id,
+                            root_path,
+                            sub_repo.as_deref(),
+                            path,
+                        )
+                        .await?;
+                    previews.push(preview);
+                    continue;
+                }
             }
             let command = show_changes_untracked_preview_probe_command(path, target);
             let output = match target {
@@ -2540,6 +2572,88 @@ impl ToolRuntime {
             previews.push(preview);
         }
         Ok((previews, truncated))
+    }
+
+    async fn fetch_native_untracked_preview(
+        &self,
+        client_id: &str,
+        project_root: &str,
+        sub_repo: Option<&str>,
+        path: &str,
+    ) -> Result<Value, &'static str> {
+        use base64::Engine as _;
+
+        let content = sub_repo.map(|s| json!({"sub_repo": s}).to_string());
+        let body = crate::runner_protocol::ShellFileOpRequest {
+            client_id: client_id.to_string(),
+            op: "untracked_preview".to_string(),
+            cwd: Some(project_root.to_string()),
+            path: path.to_string(),
+            content,
+            pattern: None,
+            old_text: None,
+            line: None,
+            max_bytes: Some(SHOW_CHANGES_UNTRACKED_PREVIEW_MAX_BYTES as usize),
+            expected_sha256: None,
+            expected_prefix: None,
+            start_line: None,
+            end_line: None,
+            create_dirs: false,
+            wait_timeout_secs: 10,
+        };
+        let Ok((req_id, rx)) = self
+            .runner_registry
+            .enqueue_file_op(body, "tool_runtime".to_string())
+            .await
+        else {
+            return Ok(skipped_untracked_preview(path, "read_error", None));
+        };
+        let resp = match tokio::time::timeout(Duration::from_secs(12), rx).await {
+            Ok(Ok(resp)) => resp,
+            _ => {
+                self.runner_registry.cancel_request(&req_id).await;
+                return Ok(skipped_untracked_preview(path, "read_error", None));
+            }
+        };
+        if resp.exit_code != Some(0) {
+            return Ok(skipped_untracked_preview(path, "read_error", None));
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(resp.stdout.as_deref().unwrap_or("")) else {
+            return Ok(skipped_untracked_preview(path, "read_error", None));
+        };
+        match parsed.get("status").and_then(Value::as_str) {
+            Some("error") => match parsed.get("reason").and_then(Value::as_str) {
+                Some("invalid_sub_repo") => Err("invalid_sub_repo"),
+                Some("not_a_git_repository") => Err("not_a_git_repository"),
+                _ => Ok(skipped_untracked_preview(path, "read_error", None)),
+            },
+            Some("ok") => {
+                let Some(b64) = parsed.get("content_base64").and_then(Value::as_str) else {
+                    return Ok(skipped_untracked_preview(path, "read_error", None));
+                };
+                match base64::engine::general_purpose::STANDARD.decode(b64) {
+                    Ok(bytes) => {
+                        let byte_count = parsed
+                            .get("bytes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(bytes.len() as u64);
+                        Ok(untracked_preview_from_bytes(path, &bytes, Some(byte_count)))
+                    }
+                    Err(_) => Ok(skipped_untracked_preview(path, "read_error", None)),
+                }
+            }
+            Some("skip") => {
+                let reason = match parsed.get("reason").and_then(Value::as_str) {
+                    Some("too_large") => "too_large",
+                    Some("sensitive_or_excluded_path") => "sensitive_or_excluded_path",
+                    Some("not_found") => "not_found",
+                    _ => "read_error",
+                };
+                let bytes = parsed.get("bytes").and_then(Value::as_u64);
+                Ok(skipped_untracked_preview(path, reason, bytes))
+            }
+            _ => Ok(skipped_untracked_preview(path, "read_error", None)),
+        }
     }
 
     async fn fetch_git_snapshot(

@@ -417,3 +417,156 @@ fn runner_file_read_allows_in_project_alias_but_rejects_target_swap_before_open(
         webcodex_workspace::file_read_range::ReadFileReason::IoError
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn runner_untracked_preview_enforces_security_toctou_special_files_caps_and_sub_repo() {
+    use base64::Engine as _;
+    use std::os::unix::{fs::symlink, net::UnixListener};
+
+    let (project, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let policy = project_policy(project.path());
+    let outside_secret = outside.path().join("outside.txt");
+    std::fs::write(&outside_secret, "TOP_SECRET_OUTSIDE\n").unwrap();
+    let run = |path: &str, sub: Option<&str>, max: Option<usize>| {
+        let mut req = file_read_request(project.path(), path, None, None, max);
+        req.kind = "file_untracked_preview".to_string();
+        req.content = sub.map(|s| serde_json::json!({"sub_repo": s}).to_string());
+        file_read_json(handle_file_request(&policy, &req))
+    };
+    let decode = |v: &serde_json::Value| {
+        base64::engine::general_purpose::STANDARD
+            .decode(v["content_base64"].as_str().unwrap())
+            .unwrap()
+    };
+    let mk_payload = |cwd: &Path, path: &str| webcodex_core::runner_operation::RunnerFilePayload {
+        cwd: Some(cwd.to_string_lossy().to_string()),
+        path: path.to_string(),
+        content: None,
+        max_bytes: Some(1024),
+        expected_sha256: None,
+        expected_prefix: None,
+        start_line: None,
+        end_line: None,
+        create_dirs: false,
+    };
+
+    // 1. Leaf symlink, intermediate symlink dir, and deterministic before_leaf TOCTOU swap
+    symlink(&outside_secret, project.path().join("leaf_link.txt")).unwrap();
+    assert_eq!(
+        run("leaf_link.txt", None, None)["reason"],
+        "sensitive_or_excluded_path"
+    );
+    symlink(outside.path(), project.path().join("linkdir")).unwrap();
+    assert_eq!(
+        run("linkdir/outside.txt", None, None)["reason"],
+        "sensitive_or_excluded_path"
+    );
+
+    let swap_dir = project.path().join("swapdir");
+    std::fs::create_dir_all(&swap_dir).unwrap();
+    let swap_file = swap_dir.join("target.txt");
+    std::fs::write(&swap_file, "safe\n").unwrap();
+    let toctou = file_read_json(
+        crate::webcodex_runner::files::handle_untracked_preview_request_with_hook(
+            &policy,
+            &mk_payload(project.path(), "swapdir/target.txt"),
+            std::time::Instant::now(),
+            || {
+                std::fs::remove_file(&swap_file).unwrap();
+                symlink(&outside_secret, &swap_file).unwrap();
+            },
+        ),
+    );
+    assert!(
+        toctou["reason"] == "sensitive_or_excluded_path"
+            && !toctou.to_string().contains("TOP_SECRET_OUTSIDE")
+    );
+
+    // 2. Non-blocking special-file rejection: FIFO, Unix socket, subdirectory
+    let fifo = project.path().join("pipe.fifo");
+    let fifo_c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+    assert_eq!(run("pipe.fifo", None, None)["reason"], "read_error");
+    let _listener = UnixListener::bind(project.path().join("s.sock")).unwrap();
+    assert_eq!(run("s.sock", None, None)["reason"], "read_error");
+    std::fs::create_dir_all(project.path().join("subdir")).unwrap();
+    assert_eq!(run("subdir", None, None)["reason"], "read_error");
+
+    // 3. Sensitive-credential symlink blocking
+    for name in [".env", ".netrc", ".ssh/id_rsa", "secrets/token.txt"] {
+        let p = project.path().join(name);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        symlink(&outside_secret, &p).unwrap();
+        assert_eq!(
+            run(name, None, None)["reason"],
+            "sensitive_or_excluded_path",
+            "{name}"
+        );
+    }
+
+    // 4. Oversize cap boundary & 5. Early/late NUL binary bytes
+    std::fs::write(project.path().join("exact.txt"), vec![b'a'; 64]).unwrap();
+    std::fs::write(project.path().join("over.txt"), vec![b'a'; 65]).unwrap();
+    let exact = run("exact.txt", None, Some(64));
+    assert!(exact["status"] == "ok" && exact["bytes"] == 64 && decode(&exact).len() == 64);
+    assert_eq!(run("over.txt", None, Some(64))["reason"], "too_large");
+    std::fs::write(project.path().join("nul_early.bin"), b"\x00abc").unwrap();
+    std::fs::write(project.path().join("nul_late.bin"), b"abc\x00").unwrap();
+    for name in ["nul_early.bin", "nul_late.bin"] {
+        assert!(decode(&run(name, None, Some(64))).contains(&0));
+    }
+
+    // 6. Edge-whitespace names, sub_repo git worktree re-check, root-swap TOCTOU, & bad sub_repo
+    std::fs::write(project.path().join("spaced.txt"), "TRIMMED_WRONG\n").unwrap();
+    std::fs::write(project.path().join(" spaced.txt "), "EXACT_SPACED\n").unwrap();
+    assert_eq!(
+        decode(&run(" spaced.txt ", None, Some(1024))),
+        b"EXACT_SPACED\n"
+    );
+
+    let sub = project.path().join("alpha");
+    std::fs::create_dir_all(sub.join(".git")).unwrap();
+    std::fs::write(sub.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(sub.join("note.txt"), "sub-hello\n").unwrap();
+    assert_eq!(
+        decode(&run("note.txt", Some("alpha"), Some(1024))),
+        b"sub-hello\n"
+    );
+
+    let plain_sub = project.path().join("plain_dir");
+    std::fs::create_dir_all(&plain_sub).unwrap();
+    std::fs::write(plain_sub.join("note.txt"), "plain\n").unwrap();
+    let non_git = run("note.txt", Some("plain_dir"), Some(1024));
+    assert!(non_git["status"] == "error" && non_git["reason"] == "not_a_git_repository");
+
+    let swap_parent = tempfile::tempdir().unwrap();
+    let (sw_root, alt_root) = (
+        swap_parent.path().join("proj"),
+        swap_parent.path().join("moved"),
+    );
+    std::fs::create_dir_all(&sw_root).unwrap();
+    std::fs::write(sw_root.join("a.txt"), "orig\n").unwrap();
+    let root_swapped = file_read_json(
+        crate::webcodex_runner::files::handle_untracked_preview_request_with_hook(
+            &project_policy(swap_parent.path()),
+            &mk_payload(&sw_root, "a.txt"),
+            std::time::Instant::now(),
+            || {
+                std::fs::rename(&sw_root, &alt_root).unwrap();
+                std::fs::create_dir_all(&sw_root).unwrap();
+            },
+        ),
+    );
+    assert_eq!(root_swapped["reason"], "sensitive_or_excluded_path");
+
+    for bad_sub in ["../outside", ".env.example"] {
+        assert_eq!(
+            run("note.txt", Some(bad_sub), Some(1024))["reason"],
+            "sensitive_or_excluded_path",
+            "{bad_sub}"
+        );
+    }
+}

@@ -406,6 +406,20 @@ impl RunnerRegistry {
                 );
             }
         }
+        if body.op == "untracked_preview" {
+            let runner = inner
+                .runners
+                .get(&body.client_id)
+                .ok_or("unknown shell client")?;
+            if !runner
+                .runner_features
+                .supports(RunnerFeature::UntrackedPreviewV1)
+            {
+                return Err(
+                    "capability_unavailable: Runner does not support untracked_preview_v1".into(),
+                );
+            }
+        }
         enqueue_pending_request_locked(
             self.telemetry.as_ref(),
             &mut inner,

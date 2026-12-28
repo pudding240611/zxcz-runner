@@ -165,6 +165,9 @@ pub(crate) fn handle_file_operation_with_locks(
     if matches!(operation, RunnerFileOperation::ApplyTextEdits(_)) {
         return handle_apply_text_edits_file_request(policy, request, start);
     }
+    if matches!(operation, RunnerFileOperation::ReadUntrackedPreview(_)) {
+        return super::files::handle_untracked_preview_request(policy, request, start);
+    }
     if matches!(operation, RunnerFileOperation::Read(_)) {
         if path.trim().is_empty() {
             return CommandResult {
@@ -261,6 +264,7 @@ pub(crate) fn handle_file_operation_with_locks(
             }
         }
         RunnerFileOperation::Read(_)
+        | RunnerFileOperation::ReadUntrackedPreview(_)
         | RunnerFileOperation::Write(_)
         | RunnerFileOperation::List(_)
         | RunnerFileOperation::ListPage(_)

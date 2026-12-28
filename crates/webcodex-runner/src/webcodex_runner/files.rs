@@ -56,6 +56,7 @@ pub(crate) fn is_basic_file_request_kind(kind: &str) -> bool {
     matches!(
         kind,
         "file_read"
+            | "file_untracked_preview"
             | "file_write"
             | "file_list"
             | "file_list_page"
@@ -671,3 +672,218 @@ fn handle_file_list_request(resolved: &Path, start: Instant) -> CommandResult {
 }
 
 mod directory_page;
+
+const UNTRACKED_PREVIEW_MAX_BYTES: usize = 8192;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UntrackedPreviewMeta {
+    #[serde(default)]
+    sub_repo: Option<String>,
+}
+
+fn untracked_preview_json(payload: serde_json::Value, start: Instant) -> CommandResult {
+    CommandResult {
+        exit_code: Some(0),
+        stdout: Some(payload.to_string()),
+        stderr: Some(String::new()),
+        duration_ms: Some(start.elapsed().as_millis() as u64),
+        error: None,
+    }
+}
+
+fn untracked_preview_skip(
+    reason: &'static str,
+    bytes: Option<u64>,
+    start: Instant,
+) -> CommandResult {
+    untracked_preview_json(
+        serde_json::json!({"status": "skip", "reason": reason, "bytes": bytes}),
+        start,
+    )
+}
+
+fn path_is_protected(path: &str) -> bool {
+    webcodex_core::sensitive_paths::is_secret_path(path)
+        || webcodex_workspace::path_policy::project_overview_protected_path(path)
+}
+
+pub(crate) fn handle_untracked_preview_request(
+    policy: &RunnerPolicy,
+    request: &RunnerFilePayload,
+    start: Instant,
+) -> CommandResult {
+    handle_untracked_preview_request_with_hook(policy, request, start, || {})
+}
+
+pub(crate) fn handle_untracked_preview_request_with_hook(
+    policy: &RunnerPolicy,
+    request: &RunnerFilePayload,
+    start: Instant,
+    before_leaf: impl FnOnce(),
+) -> CommandResult {
+    let rel = request.path.as_str();
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.contains(['\\', '\0'])
+        || rel.chars().any(char::is_control)
+        || rel
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return untracked_preview_skip("sensitive_or_excluded_path", None, start);
+    }
+    let sub_repo = match request.content.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let Ok(meta) = serde_json::from_str::<UntrackedPreviewMeta>(raw) else {
+                return untracked_preview_skip("read_error", None, start);
+            };
+            match meta.sub_repo.as_deref() {
+                Some(raw_sub) => {
+                    let Ok(norm) =
+                        webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw_sub)
+                    else {
+                        return untracked_preview_skip("sensitive_or_excluded_path", None, start);
+                    };
+                    if path_is_protected(&norm) || path_is_protected(&format!("{norm}/x")) {
+                        return untracked_preview_skip("sensitive_or_excluded_path", None, start);
+                    }
+                    Some(norm)
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let combined = sub_repo
+        .as_deref()
+        .map_or_else(|| rel.to_string(), |s| format!("{s}/{rel}"));
+    if path_is_protected(rel) || path_is_protected(&combined) {
+        return untracked_preview_skip("sensitive_or_excluded_path", None, start);
+    }
+    let Some(cwd) = request.cwd.as_deref().filter(|c| !c.trim().is_empty()) else {
+        return untracked_preview_skip("read_error", None, start);
+    };
+    let Ok(canonical_root) = Path::new(cwd).canonicalize() else {
+        return untracked_preview_skip("read_error", None, start);
+    };
+    #[cfg(not(unix))]
+    {
+        let _ = before_leaf;
+        return untracked_preview_skip(
+            if cwd_allowed(policy, &canonical_root).is_err() {
+                "sensitive_or_excluded_path"
+            } else {
+                "read_error"
+            },
+            None,
+            start,
+        );
+    }
+    #[cfg(unix)]
+    {
+        use base64::Engine as _;
+        use std::io::Read as _;
+        use std::os::fd::AsRawFd;
+
+        let root_fd = match super::file_access::open_unix_directory_pinned(&canonical_root) {
+            Ok(fd) => fd,
+            Err(err) => {
+                return untracked_preview_skip(
+                    if err.raw_os_error() == Some(libc::ELOOP) {
+                        "sensitive_or_excluded_path"
+                    } else {
+                        "read_error"
+                    },
+                    None,
+                    start,
+                );
+            }
+        };
+        if cwd_allowed(policy, &canonical_root).is_err()
+            || !super::file_access::unix_dir_still_current(&canonical_root, root_fd.as_raw_fd())
+        {
+            return untracked_preview_skip("sensitive_or_excluded_path", None, start);
+        }
+        let cap = request
+            .max_bytes
+            .unwrap_or(UNTRACKED_PREVIEW_MAX_BYTES)
+            .min(UNTRACKED_PREVIEW_MAX_BYTES)
+            .min(policy.max_output_bytes);
+        let file_res = if let Some(sub) = sub_repo.as_deref() {
+            let sub_path = canonical_root.join(sub);
+            let sub_fd = match super::file_access::open_subdir_under_pinned_dir_unix(
+                root_fd.as_raw_fd(),
+                Path::new(sub),
+            ) {
+                Ok(fd) => fd,
+                Err(err) => {
+                    let reason = if err.kind() == std::io::ErrorKind::NotFound {
+                        "not_a_git_repository"
+                    } else {
+                        "invalid_sub_repo"
+                    };
+                    return untracked_preview_json(
+                        serde_json::json!({"status": "error", "reason": reason}),
+                        start,
+                    );
+                }
+            };
+            if let Err(reason) = super::file_access::verify_pinned_sub_repo_git_worktree_unix(
+                sub_fd.as_raw_fd(),
+                &sub_path,
+                &canonical_root,
+            ) {
+                return untracked_preview_json(
+                    serde_json::json!({"status": "error", "reason": reason}),
+                    start,
+                );
+            }
+            super::file_access::open_regular_file_from_pinned_dir_unix(
+                sub_fd.as_raw_fd(),
+                &sub_path,
+                Path::new(rel),
+                before_leaf,
+            )
+        } else {
+            super::file_access::open_regular_file_from_pinned_dir_unix(
+                root_fd.as_raw_fd(),
+                &canonical_root,
+                Path::new(rel),
+                before_leaf,
+            )
+        };
+        let file = match file_res {
+            Ok(f) => f,
+            Err(err) => {
+                let reason = if err.raw_os_error() == Some(libc::ELOOP) {
+                    "sensitive_or_excluded_path"
+                } else if err.kind() == std::io::ErrorKind::NotFound {
+                    "not_found"
+                } else {
+                    "read_error"
+                };
+                return untracked_preview_skip(reason, None, start);
+            }
+        };
+        if !super::file_access::unix_dir_still_current(&canonical_root, root_fd.as_raw_fd()) {
+            return untracked_preview_skip("sensitive_or_excluded_path", None, start);
+        }
+        let mut buf =
+            Vec::with_capacity(cap.saturating_add(1).min(UNTRACKED_PREVIEW_MAX_BYTES + 1));
+        if file
+            .take((cap as u64).saturating_add(1))
+            .read_to_end(&mut buf)
+            .is_err()
+        {
+            return untracked_preview_skip("read_error", None, start);
+        }
+        if buf.len() > cap {
+            return untracked_preview_skip("too_large", Some(buf.len() as u64), start);
+        }
+        untracked_preview_json(
+            serde_json::json!({"status": "ok", "bytes": buf.len(), "content_base64": base64::engine::general_purpose::STANDARD.encode(&buf)}),
+            start,
+        )
+    }
+}

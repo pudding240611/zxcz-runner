@@ -2379,6 +2379,123 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     assert!(!res.output.to_string().contains("OUTSIDE_LEAK"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn untracked_preview_routes_native_capability_and_falls_back_for_legacy_runner() {
+    use base64::Engine as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    commit_file(&repo, "base.txt", "base\n", "init");
+    fs::write(repo.join("hello.txt"), "native-preview-line\n").unwrap();
+    fs::write(repo.join("bin.dat"), b"abc\x00def").unwrap();
+    fs::write(repo.join("spaced.txt"), "TRIMMED_WRONG\n").unwrap();
+    fs::write(repo.join(" spaced.txt "), "EXACT_SPACED_LINE\n").unwrap();
+    git_test_command_ok(&repo, "git add spaced.txt && git commit -m spaced");
+
+    let rt = std::sync::Arc::new(test_runtime());
+    let native_cid = "native-preview-runner";
+    let native_reg = crate::test_support::runner_registration(
+        native_cid,
+        "inst",
+        RunnerCapabilities {
+            shell: true,
+            git: true,
+            git_snapshot_v1: true,
+            internal_posix_script: true,
+            untracked_preview_v1: true,
+            ..Default::default()
+        },
+    );
+    rt.runner_registry.register(native_reg).await.unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &rt.runner_registry,
+        native_cid,
+        "inst",
+        vec![named_registered_project(
+            native_cid,
+            "proj",
+            "Proj",
+            repo.to_str().unwrap(),
+            1,
+        )],
+    )
+    .await;
+    let native_proj = format!("agent:{native_cid}:proj");
+
+    // Native runner receives `file_untracked_preview` requests (not shell `dd`), and NUL binary skips cleanly
+    let auth = auth_context(None, true);
+    let call = ToolCall::from_tool_name(
+        "read_workspace_changes",
+        json!({"project": native_proj, "include_diff": true}),
+    )
+    .unwrap();
+    let mut task = tokio::spawn({
+        let (rt, auth) = (rt.clone(), auth.clone());
+        async move { rt.dispatch_with_auth(call, Some(&auth)).await }
+    });
+    let mut saw_native_preview = 0usize;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !task.is_finished() {
+        assert!(tokio::time::Instant::now() < deadline, "native preview timed out");
+        if let Some(req) = probe_patch_agent_request(&rt, native_cid).await {
+            if req.kind == "file_untracked_preview" {
+                saw_native_preview += 1;
+                let data = fs::read(repo.join(req.path.as_deref().unwrap())).unwrap();
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+                let stdout =
+                    json!({"status": "ok", "bytes": data.len(), "content_base64": b64}).to_string();
+                complete_patch_agent_request(&rt, native_cid, &req.request_id, 0, &stdout, "").await;
+            } else {
+                complete_agent_request_by_running_locally(&rt, native_cid, req).await;
+            }
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+    let res = (&mut task).await.unwrap();
+    assert!(res.success, "{res:?}");
+    assert!(
+        saw_native_preview >= 2,
+        "Runner with UntrackedPreviewV1 must receive file_untracked_preview ops"
+    );
+    assert_eq!(
+        preview_for_path(&res.output, "hello.txt")["lines"][0]["text"],
+        "native-preview-line"
+    );
+    assert_eq!(
+        preview_for_path(&res.output, "bin.dat")["reason"],
+        "binary_or_non_utf8"
+    );
+    assert_eq!(
+        preview_for_path(&res.output, " spaced.txt ")["lines"][0]["text"],
+        "EXACT_SPACED_LINE"
+    );
+
+    // Legacy Runner without UntrackedPreviewV1 falls back seamlessly to POSIX probe
+    let legacy_cid = "legacy-preview-runner";
+    let legacy_proj = register_sub_repo_test_runner(&rt, legacy_cid, &repo, true).await;
+    let legacy_res = dispatch_sub_repo_tool(
+        &rt,
+        legacy_cid,
+        &auth,
+        "read_workspace_changes",
+        json!({"project": legacy_proj, "include_diff": true}),
+    )
+    .await;
+    assert!(legacy_res.success, "{legacy_res:?}");
+    assert_eq!(
+        preview_for_path(&legacy_res.output, "hello.txt")["lines"][0]["text"],
+        "native-preview-line"
+    );
+    assert_eq!(
+        preview_for_path(&legacy_res.output, " spaced.txt ")["lines"][0]["text"],
+        "EXACT_SPACED_LINE"
+    );
+}
+
 #[test]
 fn read_git_refs_validates_filters_and_enforces_exact_truncation_and_byte_budget() {
     use crate::tool_runtime::git::{

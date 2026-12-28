@@ -220,6 +220,7 @@ pub(crate) fn runner_register_capabilities(cfg: &RunnerConfig) -> RunnerCapabili
     capabilities.set(RunnerCapabilityId::RunnerConfigControl, true);
     capabilities.set(RunnerCapabilityId::InstructionRuntime, true);
     capabilities.set(RunnerCapabilityId::GitSnapshotV1, true);
+    capabilities.set(RunnerCapabilityId::UntrackedPreviewV1, cfg!(unix));
     capabilities.set(
         RunnerCapabilityId::JobStateReconciliation,
         !disable_job_state_reconciliation_for_test(),

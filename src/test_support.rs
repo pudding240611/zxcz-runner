@@ -373,6 +373,7 @@ pub(crate) fn reconcile_running_job_snapshot(
             next_line,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         },
         stderr: crate::runner_protocol::ShellJobStreamSnapshot::default(),
         validation_progress: None,

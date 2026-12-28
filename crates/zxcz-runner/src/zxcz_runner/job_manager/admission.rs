@@ -316,6 +316,7 @@ impl JobManager {
                     slot_reserved,
                 },
             );
+            crate::zxcz_runner::host_privacy::register_live_retained_job(&job_id);
             drop(jobs);
             if queue_locally {
                 lock_unpoison(&self.queued).push_back(start.clone());

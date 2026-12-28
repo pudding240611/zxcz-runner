@@ -25,16 +25,10 @@ pub(crate) const REDACTED_HOST: &str = "<redacted-host>";
 pub(crate) const REDACTED_HOST_TZ: &str = "<redacted-host-tz>";
 pub(crate) const REDACTED_HOST_CREDENTIAL: &str = "[REDACTED_CREDENTIAL]";
 
-const MAX_TRACKED_JOB_PRIVACY_ENTRIES: usize = 8192;
-
 #[derive(Default)]
 struct JobStreamPrivacyState {
-    right_detached_jobs: BTreeSet<String>,
-    right_detached_order: std::collections::VecDeque<String>,
+    live_retained_jobs: BTreeSet<String>,
     published_next_lines: HashMap<(String, bool), usize>,
-    published_order: std::collections::VecDeque<(String, bool)>,
-    retired_jobs: BTreeSet<String>,
-    retired_order: std::collections::VecDeque<String>,
 }
 
 static JOB_STREAM_PRIVACY_STATE: OnceLock<RwLock<JobStreamPrivacyState>> = OnceLock::new();
@@ -43,55 +37,26 @@ fn job_stream_privacy_state() -> &'static RwLock<JobStreamPrivacyState> {
     JOB_STREAM_PRIVACY_STATE.get_or_init(|| RwLock::new(JobStreamPrivacyState::default()))
 }
 
-/// Record that a job's terminal output drain detached one or more pipe readers
-/// on timeout, so its right edge may have been cut mid-token regardless of
-/// whether redaction was enabled at the moment the snapshot was recorded.
-pub(crate) fn mark_job_output_right_detached(job_id: &str) {
+/// Register a job as live/retained in `JobManager` so its published stream
+/// cursors are tracked for the exact lifetime of the job record.
+pub(crate) fn register_live_retained_job(job_id: &str) {
     if let Ok(mut guard) = job_stream_privacy_state().write() {
-        if guard.right_detached_jobs.insert(job_id.to_string()) {
-            guard.right_detached_order.push_back(job_id.to_string());
-            while guard.right_detached_order.len() > MAX_TRACKED_JOB_PRIVACY_ENTRIES {
-                if let Some(oldest) = guard.right_detached_order.pop_front() {
-                    guard.right_detached_jobs.remove(&oldest);
-                }
-            }
-        }
+        guard.live_retained_jobs.insert(job_id.to_string());
     }
 }
 
-pub(crate) fn is_job_output_right_detached(job_id: &str) -> bool {
-    job_stream_privacy_state()
-        .read()
-        .map(|g| g.right_detached_jobs.contains(job_id))
-        .unwrap_or(false)
-}
-
-/// Release per-job published cursor state once `JobManager` prunes a terminal
-/// job, and mark the `job_id` retired so late in-flight HTTP responses cannot
-/// recreate stale cursor entries. `right_detached_jobs` is intentionally kept
-/// in its bounded ring so any in-flight update or inventory cloned before
-/// pruning still observes `right_detached == true` without any race window.
+/// Atomically remove a job from the live whitelist and drop its published
+/// cursor state when `JobManager` prunes or drops the job, preventing late
+/// in-flight HTTP responses from recreating stale cursor entries.
 pub(crate) fn forget_job_privacy_state(job_id: &str) {
     if let Ok(mut guard) = job_stream_privacy_state().write() {
-        let removed_out = guard
+        guard.live_retained_jobs.remove(job_id);
+        guard
             .published_next_lines
-            .remove(&(job_id.to_string(), false))
-            .is_some();
-        let removed_err = guard
+            .remove(&(job_id.to_string(), false));
+        guard
             .published_next_lines
-            .remove(&(job_id.to_string(), true))
-            .is_some();
-        if removed_out || removed_err {
-            guard.published_order.retain(|(id, _)| id != job_id);
-        }
-        if guard.retired_jobs.insert(job_id.to_string()) {
-            guard.retired_order.push_back(job_id.to_string());
-            while guard.retired_order.len() > MAX_TRACKED_JOB_PRIVACY_ENTRIES {
-                if let Some(oldest) = guard.retired_order.pop_front() {
-                    guard.retired_jobs.remove(&oldest);
-                }
-            }
-        }
+            .remove(&(job_id.to_string(), true));
     }
 }
 
@@ -117,22 +82,13 @@ pub(crate) fn commit_published_job_inventory(
 
 fn record_published_next_line(job_id: &str, is_stderr: bool, next_line: usize) {
     if let Ok(mut guard) = job_stream_privacy_state().write() {
-        if guard.retired_jobs.contains(job_id) {
+        if !guard.live_retained_jobs.contains(job_id) {
             return;
         }
         let key = (job_id.to_string(), is_stderr);
-        let is_new = !guard.published_next_lines.contains_key(&key);
-        let entry = guard.published_next_lines.entry(key.clone()).or_insert(0);
+        let entry = guard.published_next_lines.entry(key).or_insert(0);
         if next_line > *entry {
             *entry = next_line;
-        }
-        if is_new {
-            guard.published_order.push_back(key);
-            while guard.published_order.len() > MAX_TRACKED_JOB_PRIVACY_ENTRIES * 2 {
-                if let Some(oldest) = guard.published_order.pop_front() {
-                    guard.published_next_lines.remove(&oldest);
-                }
-            }
         }
     }
 }
@@ -1514,14 +1470,162 @@ fn scrub_trailing_credential_prefix(
         }
     }
 
-    let Some(rel_cut) = cut_in_trailing else {
+    let Some(mut rel_cut) = cut_in_trailing else {
         return (text, false);
     };
+
+    // Fixed-point leftward union loop: before rewriting `trailing[rel_cut..]`,
+    // expand `rel_cut` leftward across any full fingerprint / parsed IPv6 / URL
+    // userinfo interval `[m_start, m_end)` with `m_start < rel_cut && m_end >= rel_cut`
+    // so rewriting the suffix cannot split a full credential ending at the tail.
+    let mut all_v6 = redactor.fingerprints.ipv6_addrs.clone();
+    all_v6.extend_from_slice(&extra.ipv6_addrs);
+    loop {
+        let prev_cut = rel_cut;
+        let extend_left = |rel_cut: &mut usize,
+                           needle: &str,
+                           case_insensitive: bool,
+                           boundary_ok: Option<
+            fn(Option<char>, Option<char>, Option<char>) -> bool,
+        >| {
+            if needle.is_empty() || trailing.len() < needle.len() {
+                return;
+            }
+            let haystack_lower;
+            let needle_lower;
+            let (haystack_search, needle_search) = if case_insensitive && needle.is_ascii() {
+                haystack_lower = trailing.to_ascii_lowercase();
+                needle_lower = needle.to_ascii_lowercase();
+                (haystack_lower.as_str(), needle_lower.as_str())
+            } else {
+                (trailing, needle)
+            };
+            let mut search_from = 0usize;
+            while search_from < *rel_cut
+                && search_from <= haystack_search.len().saturating_sub(needle_search.len())
+            {
+                let Some(rel_pos) = haystack_search[search_from..].find(needle_search) else {
+                    break;
+                };
+                let start = search_from + rel_pos;
+                if start >= *rel_cut {
+                    break;
+                }
+                let end = start + needle_search.len();
+                if end >= *rel_cut
+                    && trailing.is_char_boundary(start)
+                    && trailing.is_char_boundary(end)
+                {
+                    let ok = match boundary_ok {
+                        Some(pred) => {
+                            let prev = trailing[..start].chars().next_back();
+                            let mut after = trailing[end..].chars();
+                            pred(prev, after.next(), after.next())
+                        }
+                        None => true,
+                    };
+                    if ok {
+                        *rel_cut = start;
+                        break;
+                    }
+                }
+                let step = trailing[start..].chars().next().map_or(1, char::len_utf8);
+                search_from = start + step;
+            }
+        };
+
+        for cred in redactor
+            .fingerprints
+            .proxy_credentials
+            .iter()
+            .chain(extra.proxy_credentials.iter())
+        {
+            extend_left(&mut rel_cut, cred, false, None);
+        }
+        for cidr in redactor.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
+            extend_left(&mut rel_cut, cidr, false, Some(is_ip_boundary));
+        }
+        for ip in redactor.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
+            extend_left(&mut rel_cut, ip, true, Some(is_ipv6_boundary));
+        }
+        if !all_v6.is_empty() && trailing.contains(':') {
+            for (start, end) in scan_parsed_ipv6_matches(trailing, &all_v6, Some(rel_cut)) {
+                if start < rel_cut && end >= rel_cut {
+                    rel_cut = start;
+                }
+            }
+        }
+        for ip in redactor.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
+            extend_left(&mut rel_cut, ip, false, Some(is_ipv4_boundary));
+        }
+        for host in redactor
+            .fingerprints
+            .hostnames
+            .iter()
+            .chain(extra.hostnames.iter())
+        {
+            extend_left(&mut rel_cut, host, true, Some(is_hostname_boundary));
+        }
+        for tz in redactor
+            .fingerprints
+            .tz_combos
+            .iter()
+            .chain(redactor.fingerprints.tz_names.iter())
+        {
+            extend_left(&mut rel_cut, tz, false, Some(is_tz_boundary));
+        }
+        rel_cut = find_overlapping_url_userinfo_start(trailing, rel_cut);
+
+        if rel_cut == prev_cut {
+            break;
+        }
+    }
+
     let abs_cut = line_start + rel_cut;
     let mut out = String::with_capacity(abs_cut + REDACTED_HOST_CREDENTIAL.len());
     out.push_str(&text[..abs_cut]);
     out.push_str(REDACTED_HOST_CREDENTIAL);
     (out, true)
+}
+
+/// Return the extended left boundary `<= rel_cut` if any `scheme://user:pass@`
+/// URL userinfo interval `[scheme_start, at_abs)` straddles `rel_cut`.
+fn find_overlapping_url_userinfo_start(text: &str, mut rel_cut: usize) -> usize {
+    let mut search_from = 0usize;
+    while search_from < rel_cut && search_from < text.len() {
+        let Some(rel_sep) = text[search_from..].find("://") else {
+            break;
+        };
+        let sep = search_from + rel_sep;
+        let mut scheme_start = sep;
+        while scheme_start > 0 {
+            let b = text.as_bytes()[scheme_start - 1];
+            if b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.' {
+                scheme_start -= 1;
+            } else {
+                break;
+            }
+        }
+        if scheme_start >= rel_cut {
+            break;
+        }
+        let authority_start = sep + 3;
+        let rest = &text[authority_start..];
+        let authority_end_rel = rest
+            .find([' ', '\t', '\r', '\n', '"', '\'', '/', '?', '#'])
+            .unwrap_or(rest.len());
+        let authority = &rest[..authority_end_rel];
+        if let Some(at_rel) = authority.rfind('@') {
+            if at_rel > 0 {
+                let at_abs = authority_start + at_rel;
+                if at_abs >= rel_cut {
+                    rel_cut = scheme_start;
+                }
+            }
+        }
+        search_from = authority_start;
+    }
+    rel_cut
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1531,7 +1635,7 @@ fn redact_stream_snapshot(
     extra: &ExtraProxyFingerprints,
     non_terminal: bool,
 ) {
-    redact_stream_snapshot_with_options(stream, redactor, extra, non_terminal, false, 0);
+    redact_stream_snapshot_with_options(stream, redactor, extra, non_terminal, 0);
 }
 
 fn redact_stream_snapshot_with_options(
@@ -1539,12 +1643,13 @@ fn redact_stream_snapshot_with_options(
     redactor: &HostFingerprintRedactor,
     extra: &ExtraProxyFingerprints,
     non_terminal: bool,
-    right_detached: bool,
     min_next_line: usize,
 ) {
+    let left_truncated = stream.truncated;
+    let right_detached = stream.right_detached;
     let mut tail = if non_terminal {
         let redacted =
-            redactor.redact_with_extra_and_truncation(&stream.tail, extra, false, stream.truncated);
+            redactor.redact_with_extra_and_truncation(&stream.tail, extra, false, left_truncated);
         let had_incomplete_trailing_line = !redacted.is_empty() && !redacted.ends_with('\n');
         let held = hold_incomplete_trailing_line(redacted);
         let held_next = stream
@@ -1571,7 +1676,7 @@ fn redact_stream_snapshot_with_options(
                 &stream.tail[..=last_nl],
                 extra,
                 false,
-                stream.truncated,
+                left_truncated,
             );
             let mut out = String::with_capacity(prefix.len() + REDACTED_HOST_CREDENTIAL.len());
             out.push_str(&prefix);
@@ -1586,13 +1691,12 @@ fn redact_stream_snapshot_with_options(
         // (`user:pass`) cannot split a longer credential prefix (`user:pass_ext`).
         let (pre_scrubbed, changed) =
             scrub_trailing_credential_prefix(stream.tail.clone(), redactor, extra);
-        let left_truncated = stream.truncated;
         if changed {
             stream.truncated = true;
         }
         redactor.redact_with_extra_and_truncation(&pre_scrubbed, extra, false, left_truncated)
     } else {
-        redactor.redact_with_extra_and_truncation(&stream.tail, extra, false, stream.truncated)
+        redactor.redact_with_extra_and_truncation(&stream.tail, extra, false, left_truncated)
     };
     if tail.len() > JOB_SNAPSHOT_STREAM_MAX_BYTES {
         let min_start = tail.len() - JOB_SNAPSHOT_STREAM_MAX_BYTES;
@@ -1630,7 +1734,6 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
         .unwrap_or_default();
     let redactor = global_host_redactor();
     let non_terminal = !update.finished;
-    let right_detached = is_job_output_right_detached(&update.job_id);
     let min_stdout_next = get_published_next_line(&update.job_id, false);
     let min_stderr_next = get_published_next_line(&update.job_id, true);
     if let Some(chunk) = update.stdout_chunk.as_mut() {
@@ -1651,7 +1754,6 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
             redactor,
             &extra,
             non_terminal,
-            right_detached,
             min_stdout_next,
         );
         redact_stream_snapshot_with_options(
@@ -1659,7 +1761,6 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
             redactor,
             &extra,
             non_terminal,
-            right_detached,
             min_stderr_next,
         );
     }
@@ -1694,7 +1795,6 @@ pub(crate) fn redact_job_inventory(
             job.status.as_str(),
             "runner_queued" | "running" | "stop_requested" | "queued"
         );
-        let right_detached = is_job_output_right_detached(&job.job_id);
         let min_stdout_next = get_published_next_line(&job.job_id, false);
         let min_stderr_next = get_published_next_line(&job.job_id, true);
         redact_stream_snapshot_with_options(
@@ -1702,7 +1802,6 @@ pub(crate) fn redact_job_inventory(
             redactor,
             &extra,
             non_terminal,
-            right_detached,
             min_stdout_next,
         );
         redact_stream_snapshot_with_options(
@@ -1710,7 +1809,6 @@ pub(crate) fn redact_job_inventory(
             redactor,
             &extra,
             non_terminal,
-            right_detached,
             min_stderr_next,
         );
     }
@@ -2508,6 +2606,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 3,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot(&mut running, &redactor, &extra, true);
         assert_eq!(running.tail, "line1 ok\n");
@@ -2520,6 +2619,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 3,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot(&mut terminal, &redactor, &extra, false);
         assert_eq!(terminal.tail, "line1 ok\nconnecting <redacted-host-ip>\n");
@@ -2532,6 +2632,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 2,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot(&mut huge_running, &redactor, &extra, true);
         assert!(huge_running.tail.is_empty());
@@ -2548,6 +2649,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 1 + repeats,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot(&mut oversized_terminal, &redactor, &extra, false);
         assert!(oversized_terminal.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
@@ -2569,6 +2671,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 7,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot(&mut run_five, &redactor, &extra, true);
         assert_eq!(run_five.tail, five_lines);
@@ -2581,6 +2684,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 7,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot(&mut term_sixth, &redactor, &extra, false);
         assert!(term_sixth.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
@@ -2663,6 +2767,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 11,
             truncated: true,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot(&mut snap, &redactor, &extra, false);
         assert!(
@@ -2817,8 +2922,9 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 3,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
-        redact_stream_snapshot_with_options(&mut cred_snap, &redactor, &extra, false, false, 0);
+        redact_stream_snapshot_with_options(&mut cred_snap, &redactor, &extra, false, 0);
         assert_eq!(cred_snap.tail, format!("done\n{REDACTED_HOST_CREDENTIAL}"));
         assert!(cred_snap.truncated);
         assert_eq!(cred_snap.next_line, 3);
@@ -2830,8 +2936,9 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 2,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
-        redact_stream_snapshot_with_options(&mut plain_snap, &redactor, &extra, false, false, 0);
+        redact_stream_snapshot_with_options(&mut plain_snap, &redactor, &extra, false, 0);
         assert_eq!(plain_snap.tail, "hello world");
         assert!(!plain_snap.truncated);
         assert_eq!(plain_snap.next_line, 2);
@@ -2848,19 +2955,63 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 3,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
-        redact_stream_snapshot_with_options(
-            &mut overlap_snap,
-            &redactor,
-            &overlap_extra,
-            false,
-            false,
-            0,
-        );
+        redact_stream_snapshot_with_options(&mut overlap_snap, &redactor, &overlap_extra, false, 0);
         assert_eq!(overlap_snap.tail, format!("ok\n{REDACTED_HOST_CREDENTIAL}"));
         assert!(!overlap_snap.tail.contains("_ext"));
         assert!(overlap_snap.truncated);
         assert_eq!(overlap_snap.next_line, 3);
+
+        // Leftward union: full credential `alpha-user:pass` ending at tail while
+        // `user:pass_beta` also exists must pull the cut left to cover `alpha-`.
+        let leftward_extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["alpha-user:pass".to_string(), "user:pass_beta".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+        let mut leftward_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "ok alpha-user:pass".to_string(),
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+            ..Default::default()
+        };
+        redact_stream_snapshot_with_options(
+            &mut leftward_snap,
+            &redactor,
+            &leftward_extra,
+            false,
+            0,
+        );
+        assert_eq!(leftward_snap.tail, format!("ok {REDACTED_HOST_CREDENTIAL}"));
+        assert!(!leftward_snap.tail.contains("alpha-"));
+        assert!(leftward_snap.truncated);
+        assert_eq!(leftward_snap.next_line, 2);
+
+        // Left-intact (`truncated=false`) + `right_detached=true` must NOT falsely
+        // trigger left-truncation suffix scrubbing on line 1.
+        let mut right_only_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "pass ok\npartial_secret".to_string(),
+            first_retained_line: 1,
+            next_line: 3,
+            truncated: false,
+            total_bytes: None,
+            right_detached: true,
+        };
+        redact_stream_snapshot_with_options(
+            &mut right_only_snap,
+            &redactor,
+            &overlap_extra,
+            false,
+            0,
+        );
+        assert_eq!(
+            right_only_snap.tail,
+            format!("pass ok\n{REDACTED_HOST_CREDENTIAL}")
+        );
+        assert!(right_only_snap.truncated);
+        assert_eq!(right_only_snap.next_line, 3);
 
         // Bracketed IPv6 URL without userinfo (`http://[2001:db8::5]`) is NOT
         // misclassified as an unclosed `user:pass` authority.
@@ -2870,12 +3021,12 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 2,
             truncated: false,
             total_bytes: None,
+            ..Default::default()
         };
         redact_stream_snapshot_with_options(
             &mut ipv6_url_snap,
             &redactor,
             &overlap_extra,
-            false,
             false,
             0,
         );
@@ -2903,6 +3054,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             next_line: 3,
             truncated: false,
             total_bytes: Some(30),
+            ..Default::default()
         };
 
         // Terminal drain receives >64 KiB: prefix lines + split 900B credential at the 64 KiB

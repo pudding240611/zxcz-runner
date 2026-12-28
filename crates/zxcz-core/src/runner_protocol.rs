@@ -3636,6 +3636,7 @@ mod envelope_tests {
                     next_line: 2,
                     truncated: false,
                     total_bytes: None,
+                    ..Default::default()
                 },
                 stderr: ShellJobStreamSnapshot::default(),
                 validation_progress: None,

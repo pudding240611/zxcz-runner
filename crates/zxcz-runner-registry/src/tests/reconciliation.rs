@@ -159,6 +159,7 @@ fn stream(tail: &str, first_retained_line: usize, truncated: bool) -> ShellJobSt
         next_line: first_retained_line.saturating_add(tail.lines().count()),
         truncated,
         total_bytes: None,
+        ..Default::default()
     }
 }
 

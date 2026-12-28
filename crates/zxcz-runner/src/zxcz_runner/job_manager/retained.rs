@@ -163,6 +163,7 @@ impl JobManager {
         let (update, semantic) = {
             let mut jobs = lock_unpoison(&self.jobs);
             let job = jobs.get_mut(job_id)?;
+            crate::zxcz_runner::host_privacy::register_live_retained_job(job_id);
             if runner_job_is_terminal(&job.snapshot.status) {
                 // The first locally observed terminal outcome is immutable.
                 // In particular, a racing stop request or late output poll
@@ -215,7 +216,8 @@ impl JobManager {
                 trim_runner_stream_to(&mut job.snapshot.stderr, max_bytes);
             }
             if delta.output_right_detached {
-                crate::zxcz_runner::host_privacy::mark_job_output_right_detached(job_id);
+                job.snapshot.stdout.right_detached = true;
+                job.snapshot.stderr.right_detached = true;
             }
             job.snapshot.update_seq = job.snapshot.update_seq.saturating_add(1);
             if !delta.status.trim().is_empty() {

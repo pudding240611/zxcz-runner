@@ -318,3 +318,52 @@ fn sync_shell_redacts_fingerprint_straddling_max_output_bytes_boundary() {
         "boundary-straddling credential leaked: {stdout}"
     );
 }
+
+#[test]
+fn sync_shell_redacts_900_byte_proxy_credential_straddling_raw_pipe_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut policy = unrestricted_test_policy();
+    policy.max_output_bytes = 64;
+    let long_secret = format!("longuser:{}", "S".repeat(900));
+    let proxy_url = format!("http://{long_secret}@longproxy.example:8080");
+    let mut shell = ShellConfig::default();
+    shell
+        .env
+        .insert("HTTP_PROXY".to_string(), proxy_url.clone());
+    shell.host_privacy = HostPrivacyConfig::default();
+    crate::zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
+
+    assert!(
+        crate::zxcz_runner::host_privacy::redaction_capture_overlap_bytes() > 900,
+        "dynamic overlap must exceed 900-byte proxy credential"
+    );
+
+    let cache = PreparedShellProfileCache::default();
+    let stop = AtomicBool::new(false);
+    let script = format!(
+        "printf '%s%s/tail-900-ok\\n' \"$(printf 'x%.0s' $(seq 1 1200))\" '{}'",
+        proxy_url
+    );
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &shell,
+        project_registry_dir: tmp.path(),
+        cache: &cache,
+        cwd: Some(tmp.path().to_str().unwrap()),
+        timeout_secs: 10,
+        stop_requested: Some(&stop),
+    })
+    .run_shell(&script, None, false, None);
+
+    assert_eq!(result.result.exit_code, Some(0));
+    assert!(result.stdout_truncated, "expected stdout_truncated=true");
+    let stdout = result.result.stdout.unwrap_or_default();
+    assert!(stdout.len() <= 64, "stdout len={} > 64", stdout.len());
+    assert!(
+        !stdout.contains("longuser")
+            && !stdout.contains("SSSSSSSS")
+            && !stdout.contains("longproxy"),
+        "900-byte proxy credential fragment leaked across raw pipe boundary: {stdout}"
+    );
+}

@@ -140,15 +140,15 @@ fn execute_configured_command_impl(
     // lifetime. Starting independent bounded readers before any lifecycle wait
     // prevents either stdout or stderr pipe capacity from throttling the child,
     // even when no caller observes Job logs until terminal completion.
-    // Capture an extra 512-byte overlap window when host-privacy redaction is
-    // active so fingerprints straddling the `policy.max_output_bytes` boundary
-    // are matched and redacted in full before final presentation trimming.
-    const HOST_PRIVACY_CAPTURE_OVERLAP_BYTES: usize = 512;
+    // Capture a dynamic overlap window beyond `policy.max_output_bytes` sized
+    // to at least the longest known host fingerprint/proxy credential so any
+    // secret straddling the raw pipe truncation boundary is matched in full
+    // before final presentation trimming.
     let capture_limit =
         if prefix.is_none() && crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
             policy
                 .max_output_bytes
-                .saturating_add(HOST_PRIVACY_CAPTURE_OVERLAP_BYTES)
+                .saturating_add(crate::zxcz_runner::host_privacy::redaction_capture_overlap_bytes())
         } else {
             policy.max_output_bytes
         };

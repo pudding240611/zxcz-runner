@@ -229,14 +229,22 @@ candidate_entries = (
 host_note_entries = [
     entry
     for entry in candidate_entries
-    if isinstance(entry, dict) and "host-note.txt" in str(entry.get("path", ""))
+    if isinstance(entry, dict)
+    and (
+        str(entry.get("path", "")) == "host-note.txt"
+        or str(entry.get("path", "")).endswith("/host-note.txt")
+    )
 ]
-assert host_note_entries, "assertion failed: host-note.txt entry missing from structuredContent"
-host_note_entry = host_note_entries[0]
-host_note_output = host_note_entry.get("output") if isinstance(host_note_entry.get("output"), dict) else host_note_entry
-assert (
-    host_note_output.get("content_redacted") is True
-), "assertion failed: host-note.txt entry content_redacted is not boolean true"
+assert len(host_note_entries) >= 1, "assertion failed: host-note.txt entry missing from structuredContent"
+for host_note_entry in host_note_entries:
+    host_note_output = (
+        host_note_entry.get("output")
+        if isinstance(host_note_entry.get("output"), dict)
+        else host_note_entry
+    )
+    assert (
+        host_note_output.get("content_redacted") is True
+    ), "assertion failed: host-note.txt entry content_redacted is not boolean true"
 assert "10.200.0.5" not in note_text, "assertion failed: simulated IP leaked in host-note.txt"
 assert "mock-runner-host" not in note_text, "assertion failed: simulated hostname leaked in host-note.txt"
 assert "127.0.0.1" in note_text, "assertion failed: loopback should be preserved in host-note.txt"

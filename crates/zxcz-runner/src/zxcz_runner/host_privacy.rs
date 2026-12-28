@@ -247,6 +247,42 @@ pub(crate) fn runtime_redaction_enabled() -> bool {
     RUNTIME_REDACT_ENABLED.load(Ordering::Acquire)
 }
 
+/// Compute the capture overlap window beyond `policy.max_output_bytes` needed
+/// to guarantee that even the longest collected host fingerprint or proxy
+/// credential straddling the raw pipe truncation boundary is matched in full
+/// before final presentation trimming.
+pub(crate) fn redaction_capture_overlap_bytes() -> usize {
+    let mut max_fp_len = 0usize;
+    let fp = &global_host_redactor().fingerprints;
+    for list in [
+        &fp.proxy_credentials,
+        &fp.hostnames,
+        &fp.cidrs,
+        &fp.ipv4s,
+        &fp.ipv6s,
+        &fp.tz_names,
+        &fp.tz_combos,
+    ] {
+        for item in list {
+            max_fp_len = max_fp_len.max(item.len());
+        }
+    }
+    if let Ok(extra) = extra_proxy_lock().read() {
+        for list in [
+            &extra.proxy_credentials,
+            &extra.hostnames,
+            &extra.cidrs,
+            &extra.ipv4s,
+            &extra.ipv6s,
+        ] {
+            for item in list {
+                max_fp_len = max_fp_len.max(item.len());
+            }
+        }
+    }
+    512usize.max(max_fp_len.saturating_add(16))
+}
+
 /// Collect proxy URL credentials, internal IPs/CIDRs, and proxy hostnames from
 /// `[shell.env]` and `[shell.profiles.*.env]` into the in-memory redactor.
 ///
@@ -498,7 +534,13 @@ pub(crate) fn sanitize_registration_host_context(
     ctx.architecture = ctx.architecture.and_then(|val| {
         let trimmed = val.trim();
         let lower = trimmed.to_ascii_lowercase();
+        let matches_username = redactor
+            .fingerprints
+            .host_usernames
+            .iter()
+            .any(|u| u.eq_ignore_ascii_case(trimmed));
         if ALLOWED_HOST_CONTEXT_ARCHITECTURES.contains(&lower.as_str())
+            && !matches_username
             && redactor.redact_with_extra(trimmed, &extra, false) == trimmed
         {
             Some(trimmed.to_string())
@@ -580,6 +622,7 @@ impl HostFingerprintRedactor {
                 }
             }
         }
+        collect_os_usernames_from_uids(&mut host_usernames);
 
         // 2. Non-loopback interface IPs (getifaddrs + Linux /proc/net/fib_trie fallback)
         collect_interface_ips(&mut ipv4s, &mut ipv6s);
@@ -1016,11 +1059,12 @@ fn redact_stream_snapshot(
         while cut < tail.len() && !tail.is_char_boundary(cut) {
             cut += 1;
         }
-        if let Some(rel_nl) = tail[cut..].find('\n') {
+        let interior = tail[cut..].strip_suffix('\n').unwrap_or(&tail[cut..]);
+        if let Some(rel_nl) = interior.find('\n') {
             cut += rel_nl + 1;
-            let dropped_lines = tail[..cut].bytes().filter(|&b| b == b'\n').count();
-            stream.first_retained_line = stream.first_retained_line.saturating_add(dropped_lines);
         }
+        let dropped_lines = tail[..cut].bytes().filter(|&b| b == b'\n').count();
+        stream.first_retained_line = stream.first_retained_line.saturating_add(dropped_lines);
         tail = tail[cut..].to_string();
         stream.truncated = true;
     }
@@ -1242,6 +1286,98 @@ fn redact_parsed_ipv6_tokens(text: &str, targets: &[Ipv6Addr]) -> String {
     }
     out.push_str(&text[last..]);
     out
+}
+
+#[cfg(unix)]
+fn collect_os_usernames_from_uids(host_usernames: &mut BTreeSet<String>) {
+    let euid = unsafe { libc::geteuid() };
+    let ruid = unsafe { libc::getuid() };
+    let mut uids = vec![euid];
+    if ruid != euid {
+        uids.push(ruid);
+    }
+    for uid in &uids {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let mut buf = vec![0u8; 4096];
+        let rc = unsafe {
+            libc::getpwuid_r(
+                *uid,
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == 0 && !result.is_null() {
+            if !pwd.pw_name.is_null() {
+                if let Ok(name) = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) }.to_str() {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        host_usernames.insert(trimmed.to_string());
+                    }
+                }
+            }
+            if !pwd.pw_dir.is_null() {
+                if let Ok(dir) = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }.to_str() {
+                    if let Some(leaf) = std::path::Path::new(dir)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                    {
+                        let trimmed = leaf.trim();
+                        if !trimmed.is_empty() {
+                            host_usernames.insert(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Fallback parse of /etc/passwd in case NSS/getpwuid_r is unavailable
+    if let Ok(content) = std::fs::read_to_string("/etc/passwd") {
+        for line in content.lines() {
+            let mut parts = line.split(':');
+            let (Some(name), Some(_), Some(uid_str), Some(_), Some(_), Some(home)) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
+                continue;
+            };
+            if let Ok(parsed_uid) = uid_str.parse::<libc::uid_t>() {
+                if uids.contains(&parsed_uid) {
+                    if !name.trim().is_empty() {
+                        host_usernames.insert(name.trim().to_string());
+                    }
+                    if let Some(leaf) = std::path::Path::new(home)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                    {
+                        if !leaf.trim().is_empty() {
+                            host_usernames.insert(leaf.trim().to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn collect_os_usernames_from_uids(host_usernames: &mut BTreeSet<String>) {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if let Some(leaf) = std::path::Path::new(&profile)
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            if !leaf.trim().is_empty() {
+                host_usernames.insert(leaf.trim().to_string());
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1737,6 +1873,41 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             oversized_terminal.first_retained_line + oversized_terminal.tail.lines().count()
         );
         assert!(!oversized_terminal.tail.contains("192.0.2.10"));
+
+        // Running snapshot emits 5 complete lines (next_line=6), then terminal appends
+        // a 6th unterminated line that expands past 64 KiB: first_retained_line must
+        // advance to 6 (counting the 5 dropped complete lines) and next_line == 7 >= 6.
+        let five_lines = "l1\nl2\nl3\nl4\nl5\n";
+        let mut run_five = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: format!("{five_lines}partial_192.0.2"),
+            first_retained_line: 1,
+            next_line: 7,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot(&mut run_five, &redactor, &extra, true);
+        assert_eq!(run_five.tail, five_lines);
+        assert_eq!(run_five.next_line, 6);
+
+        let huge_sixth_line = "192.0.2.10 ".repeat((JOB_SNAPSHOT_STREAM_MAX_BYTES / 10) + 100);
+        let mut term_sixth = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: format!("{five_lines}{huge_sixth_line}"),
+            first_retained_line: 1,
+            next_line: 7,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot(&mut term_sixth, &redactor, &extra, false);
+        assert!(term_sixth.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        assert!(term_sixth.truncated);
+        assert_eq!(term_sixth.first_retained_line, 6);
+        assert_eq!(term_sixth.next_line, 7);
+        assert!(term_sixth.next_line >= run_five.next_line);
+        assert_eq!(
+            term_sixth.next_line,
+            term_sixth.first_retained_line + term_sixth.tail.lines().count()
+        );
+        assert!(!term_sixth.tail.contains("192.0.2.10"));
     }
 
     #[test]

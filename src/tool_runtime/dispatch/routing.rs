@@ -67,7 +67,12 @@ impl AuthorizedDispatch<'_, '_> {
             | ToolCall::ReviewChanges { .. }
             | ToolCall::GitLog { .. }
             | ToolCall::ReadGitBlob { .. }
-            | ToolCall::ShowChanges { .. }) => runtime.dispatch_git_tool(call, auth).await,
+            | ToolCall::ReadGitRefs { .. }
+            | ToolCall::ShowChanges { .. }) => {
+                runtime
+                    .dispatch_git_tool(call, auth, project_resolution)
+                    .await
+            }
 
             ToolCall::FenceExecutionRequests { project, items } => {
                 runtime.fence_execution_requests(project, items, auth).await

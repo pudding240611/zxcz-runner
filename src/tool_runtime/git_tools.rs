@@ -8,6 +8,7 @@ impl ToolRuntime {
         &self,
         call: ToolCall,
         auth: Option<&AuthContext>,
+        project_resolution: Option<Result<super::ResolvedProject, super::ProjectResolverError>>,
     ) -> ToolResult {
         match call {
             ToolCall::GitRestorePaths {
@@ -64,6 +65,27 @@ impl ToolRuntime {
                     start_line,
                     end_line,
                     max_result_bytes,
+                )
+                .await
+            }
+            ToolCall::ReadGitRefs {
+                project,
+                sub_repo,
+                ref_kind,
+                prefix,
+                query,
+                limit,
+                session_id,
+            } => {
+                self.read_git_refs(
+                    project,
+                    sub_repo,
+                    ref_kind,
+                    prefix,
+                    query,
+                    limit,
+                    session_id,
+                    project_resolution,
                 )
                 .await
             }

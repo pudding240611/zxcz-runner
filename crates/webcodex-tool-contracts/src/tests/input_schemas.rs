@@ -390,6 +390,32 @@ fn git_log_head_commit_schema_requires_exact_40_hex() {
 }
 
 #[test]
+fn read_git_refs_schema_exposes_closed_ref_kind_and_bounded_filters() {
+    let specs = registered_tool_specs();
+    let spec = spec_named(&specs, "read_git_refs");
+    let props = spec.input_schema["properties"].as_object().unwrap();
+    assert_schema_fields!(
+        props,
+        "read_git_refs input schema",
+        present: ["project", "sub_repo", "ref_kind", "prefix", "query", "limit", "session_id"]
+    );
+    assert_eq!(props["ref_kind"]["enum"], json!(["local", "remote"]));
+    assert_eq!(props["sub_repo"]["minLength"], 1);
+    assert_eq!(props["sub_repo"]["maxLength"], 256);
+    assert_eq!(props["prefix"]["minLength"], 1);
+    assert_eq!(props["prefix"]["maxLength"], 256);
+    assert_eq!(props["query"]["minLength"], 1);
+    assert_eq!(props["query"]["maxLength"], 256);
+    let required = required_fields(spec);
+    assert!(required.contains(&"project".to_string()));
+    assert!(required.contains(&"ref_kind".to_string()));
+    assert!(!required.contains(&"sub_repo".to_string()));
+    assert!(!required.contains(&"prefix".to_string()));
+    assert!(!required.contains(&"query".to_string()));
+    assert!(!required.contains(&"limit".to_string()));
+}
+
+#[test]
 fn tool_specs_covers_expected_tool_set() {
     let names = registered_tool_names();
     let expected = [
@@ -412,6 +438,7 @@ fn tool_specs_covers_expected_tool_set() {
         "read_workspace_changes",
         "read_git_log",
         "read_git_blob",
+        "read_git_refs",
         "list_projects",
         "register_project",
         "unregister_project",

@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn all_canonical_tool_schemas_are_closed_objects_or_closed_unions() {
         let schemas = tool_input_schemas();
-        assert_eq!(schemas.len(), 35);
+        assert_eq!(schemas.len(), 36);
         for (name, schema) in schemas {
             assert_closed_schema(name, schema);
             let encoded = serde_json::to_string(schema).unwrap();

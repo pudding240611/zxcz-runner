@@ -26,6 +26,7 @@ pub(super) fn canonical_execution_project_binding(
         | ToolCall::GitStatus { project, .. }
         | ToolCall::GitLog { project, .. }
         | ToolCall::ReadGitBlob { project, .. }
+        | ToolCall::ReadGitRefs { project, .. }
         | ToolCall::ListProjectFiles { project, .. }
         | ToolCall::ProjectOverview { project, .. }
         | ToolCall::WriteProjectFile { project, .. }

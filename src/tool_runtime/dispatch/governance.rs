@@ -29,13 +29,21 @@ fn defers_root_probe_for_git_preflight(call: &ToolCall) -> bool {
         } | ToolCall::ReadGitBlob {
             sub_repo: Some(_),
             ..
-        } | ToolCall::ReviewChanges {
+        } | ToolCall::ReadGitRefs {
             sub_repo: Some(_),
             ..
-        } | ToolCall::ShowChanges {
-            sub_repo: Some(_),
+        } | ToolCall::ReadGitRefs {
+            prefix: Some(_),
             ..
-        }
+        } | ToolCall::ReadGitRefs { query: Some(_), .. }
+            | ToolCall::ReviewChanges {
+                sub_repo: Some(_),
+                ..
+            }
+            | ToolCall::ShowChanges {
+                sub_repo: Some(_),
+                ..
+            }
     )
 }
 
@@ -47,6 +55,7 @@ fn preflight_git_sub_repo_or_log_continuation(
         ToolCall::GitStatus { sub_repo, .. }
         | ToolCall::GitLog { sub_repo, .. }
         | ToolCall::ReadGitBlob { sub_repo, .. }
+        | ToolCall::ReadGitRefs { sub_repo, .. }
         | ToolCall::ReviewChanges { sub_repo, .. }
         | ToolCall::ShowChanges { sub_repo, .. } => sub_repo.as_deref(),
         _ => return None,
@@ -69,6 +78,30 @@ fn preflight_git_sub_repo_or_log_continuation(
         }
         None => None,
     };
+    if let ToolCall::ReadGitRefs {
+        project,
+        prefix,
+        query,
+        ..
+    } = call
+    {
+        if let Err(reason) = prefix
+            .as_deref()
+            .map(crate::tool_runtime::git::refs::validate_git_ref_prefix)
+            .transpose()
+            .and_then(|_| {
+                query
+                    .as_deref()
+                    .map(crate::tool_runtime::git::refs::validate_git_ref_query)
+                    .transpose()
+            })
+        {
+            return Some(crate::tool_runtime::git::refs::refs_error(
+                project, None, reason,
+            ));
+        }
+        return None;
+    }
     let ToolCall::GitLog {
         project,
         head_commit,

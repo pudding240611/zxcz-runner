@@ -118,14 +118,28 @@ pub(super) fn apply_positive_jitter_percent(delay: Duration, offset_percent: u8)
     delay.saturating_add(Duration::new(extra_secs, extra_subsec_nanos))
 }
 
+/// Pure random byte indices of an RFC 4122 UUID v4 (skipping byte 6 version
+/// bits and byte 8 variant bits so rejection sampling has zero bit bias).
+const UUID_V4_RANDOM_BYTE_INDICES: [usize; 14] = [0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 14, 15];
+
+fn sample_positive_jitter_percent_from_uuid_bytes(bytes: &[u8; 16]) -> Option<u8> {
+    for index in UUID_V4_RANDOM_BYTE_INDICES {
+        let byte = bytes[index];
+        if byte < 252 {
+            return Some(byte % 21);
+        }
+    }
+    None
+}
+
 /// Sample an unbiased integer percentage in `0..=20` using rejection sampling
-/// over random UUID bytes (`252 = 21 * 12` avoids modulo bias).
+/// over pure random UUID v4 bytes (`252 = 21 * 12` avoids modulo bias).
 fn sample_positive_jitter_percent() -> u8 {
     loop {
-        for byte in uuid::Uuid::new_v4().into_bytes() {
-            if byte < 252 {
-                return byte % 21;
-            }
+        if let Some(pct) =
+            sample_positive_jitter_percent_from_uuid_bytes(&uuid::Uuid::new_v4().into_bytes())
+        {
+            return pct;
         }
     }
 }
@@ -533,5 +547,22 @@ mod jitter_tests {
             let pct = sample_positive_jitter_percent();
             assert!(pct <= 20, "jitter percent out of [0, 20]: {pct}");
         }
+
+        // Fixed version (byte 6) and variant (byte 8) bytes must be skipped even
+        // when all 14 pure random bytes are >= 252.
+        let mut all_rejected = [255u8; 16];
+        all_rejected[6] = 0x40;
+        all_rejected[8] = 0x80;
+        assert_eq!(
+            sample_positive_jitter_percent_from_uuid_bytes(&all_rejected),
+            None
+        );
+
+        let mut last_random_accepted = all_rejected;
+        last_random_accepted[15] = 41; // 41 % 21 == 20
+        assert_eq!(
+            sample_positive_jitter_percent_from_uuid_bytes(&last_random_accepted),
+            Some(20)
+        );
     }
 }

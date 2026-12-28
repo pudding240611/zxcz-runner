@@ -1,6 +1,7 @@
 //! Transport error classification and credential-safe logging.
 
 use super::*;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RunnerTransportError {
@@ -145,12 +146,22 @@ pub(super) fn redact_url_queries(message: &str) -> String {
     redacted
 }
 
-pub(super) fn concise_log_error(message: &str, token: &str) -> String {
+pub(super) fn redacted_log_error(message: &str, token: &str) -> String {
     let mut sanitized = redact_url_queries(message).replace(['\r', '\n'], " ");
     let token = token.trim();
     if !token.is_empty() {
         sanitized = sanitized.replace(token, "[redacted]");
     }
+    sanitized
+}
+
+pub(super) fn log_error_dedupe_fingerprint(message: &str, token: &str) -> String {
+    let full = redacted_log_error(message, token);
+    format!("{:x}", Sha256::digest(full.as_bytes()))
+}
+
+pub(super) fn concise_log_error(message: &str, token: &str) -> String {
+    let sanitized = redacted_log_error(message, token);
     const MAX_CHARS: usize = 180;
     if sanitized.chars().count() > MAX_CHARS {
         let mut out = sanitized.chars().take(MAX_CHARS).collect::<String>();

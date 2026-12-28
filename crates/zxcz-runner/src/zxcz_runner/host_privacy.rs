@@ -815,7 +815,7 @@ impl HostFingerprintRedactor {
             return String::new();
         }
         let mut out = if left_truncated {
-            self.scrub_truncated_leading_fragment(input, extra)
+            self.scrub_truncated_leading_fragment(input, extra, is_source_code)
         } else {
             input.to_string()
         };
@@ -895,6 +895,7 @@ impl HostFingerprintRedactor {
         &self,
         text: &str,
         extra: &ExtraProxyFingerprints,
+        is_source_code: bool,
     ) -> String {
         if text.is_empty() {
             return String::new();
@@ -974,6 +975,109 @@ impl HostFingerprintRedactor {
             .chain(self.fingerprints.tz_names.iter())
         {
             check_suffix(tz, REDACTED_HOST_TZ, 3, false, true);
+        }
+
+        // Before rewriting `[0..best_k]`, merge with any overlapping or adjacent
+        // full fingerprint match `[m_start..m_end]` (`m_start <= best_k && m_end > best_k`)
+        // on the original unrewritten text. Otherwise a suffix of credential A
+        // matching the prefix of full credential B would split B and leave B's
+        // tail unredacted.
+        if best_k > 0 {
+            let extend_union = |best_k: &mut usize,
+                                needle: &str,
+                                case_insensitive: bool,
+                                boundary_ok: Option<
+                fn(Option<char>, Option<char>, Option<char>) -> bool,
+            >| {
+                if needle.is_empty() || text.len() < needle.len() {
+                    return;
+                }
+                let mut window_end = best_k.saturating_add(needle.len()).min(text.len());
+                while window_end < text.len() && !text.is_char_boundary(window_end) {
+                    window_end += 1;
+                }
+                let slice = &text[..window_end];
+                let haystack_lower;
+                let needle_lower;
+                let (haystack_search, needle_search) = if case_insensitive && needle.is_ascii() {
+                    haystack_lower = slice.to_ascii_lowercase();
+                    needle_lower = needle.to_ascii_lowercase();
+                    (haystack_lower.as_str(), needle_lower.as_str())
+                } else {
+                    (slice, needle)
+                };
+                let mut search_from = 0usize;
+                while search_from <= *best_k
+                    && search_from <= haystack_search.len().saturating_sub(needle_search.len())
+                {
+                    let Some(rel_pos) = haystack_search[search_from..].find(needle_search) else {
+                        break;
+                    };
+                    let start = search_from + rel_pos;
+                    if start > *best_k {
+                        break;
+                    }
+                    let end = start + needle_search.len();
+                    if end > *best_k && text.is_char_boundary(start) && text.is_char_boundary(end) {
+                        let ok = match boundary_ok {
+                            Some(pred) => {
+                                let prev = text[..start].chars().next_back();
+                                let mut after = text[end..].chars();
+                                pred(prev, after.next(), after.next())
+                            }
+                            None => true,
+                        };
+                        if ok {
+                            *best_k = end;
+                        }
+                    }
+                    let step = text[start..].chars().next().map_or(1, char::len_utf8);
+                    search_from = start + step;
+                }
+            };
+
+            loop {
+                let prev_k = best_k;
+                for cred in self
+                    .fingerprints
+                    .proxy_credentials
+                    .iter()
+                    .chain(extra.proxy_credentials.iter())
+                {
+                    extend_union(&mut best_k, cred, false, None);
+                }
+                for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
+                    extend_union(&mut best_k, cidr, false, Some(is_ip_boundary));
+                }
+                for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
+                    extend_union(&mut best_k, ip, false, Some(is_ipv4_boundary));
+                }
+                for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
+                    extend_union(&mut best_k, ip, true, Some(is_ipv6_boundary));
+                }
+                for host in self
+                    .fingerprints
+                    .hostnames
+                    .iter()
+                    .chain(extra.hostnames.iter())
+                {
+                    if is_source_code && host.len() <= 3 {
+                        continue;
+                    }
+                    extend_union(&mut best_k, host, true, Some(is_hostname_boundary));
+                }
+                for tz in self
+                    .fingerprints
+                    .tz_combos
+                    .iter()
+                    .chain(self.fingerprints.tz_names.iter())
+                {
+                    extend_union(&mut best_k, tz, false, Some(is_tz_boundary));
+                }
+                if best_k == prev_k {
+                    break;
+                }
+            }
         }
 
         let mut out = if best_k > 0 {
@@ -2138,6 +2242,113 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             snap.tail.starts_with(REDACTED_HOST),
             "expected leading fragment replaced with placeholder: {}",
             snap.tail
+        );
+    }
+
+    #[test]
+    fn left_truncated_leading_suffix_merges_overlapping_full_credential_interval() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(&[], &[], &[], &[], None, None);
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec![
+                "prefix_overlap".to_string(),
+                "overlap_full_secret".to_string(),
+            ],
+            ..ExtraProxyFingerprints::default()
+        };
+        let redacted = redactor.redact_with_extra_and_truncation(
+            "overlap_full_secret ok",
+            &extra,
+            false,
+            true,
+        );
+        assert_eq!(redacted, format!("{REDACTED_HOST} ok"));
+        assert!(!redacted.contains("full_secret"));
+        assert!(!redacted.contains("overlap"));
+    }
+
+    #[test]
+    fn drain_output_chunks_terminal_pre_trim_evicts_stale_tail_and_scrubs_split_credential() {
+        use crate::zxcz_runner::execution_io::{drain_and_join_reader_threads_until, OutputChunk};
+        use crate::zxcz_runner::job_manager::append_runner_stream_with_pre_trim;
+        use std::sync::mpsc;
+
+        let redactor = HostFingerprintRedactor::from_fingerprints(&[], &[], &[], &[], None, None);
+        let cred = format!("u900:{}", "Q".repeat(895));
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec![cred.clone()],
+            ..ExtraProxyFingerprints::default()
+        };
+
+        // Pre-existing retained tail from earlier running polls.
+        let mut stream = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "earlier-line-1\nearlier-line-2\n".to_string(),
+            first_retained_line: 1,
+            next_line: 3,
+            truncated: false,
+            total_bytes: Some(30),
+        };
+
+        // Terminal drain receives >64 KiB: prefix lines + split 900B credential at the 64 KiB
+        // cut boundary + repeated full 900B credentials that shrink dramatically after redaction.
+        let (tx, rx) = mpsc::sync_channel::<OutputChunk>(64);
+        let pad_lines = "old-log-line\n".repeat(100); // 1_300 bytes
+        let repeated_creds = format!("{cred}\n").repeat(73); // 65_773 bytes -> 64 KiB cut splits cred #1 at offset 251
+        let combined = format!("{pad_lines}{repeated_creds}terminal-done\n");
+        let producer = std::thread::spawn(move || {
+            for chunk in combined.as_bytes().chunks(8 * 1024) {
+                tx.send(OutputChunk::Stdout(
+                    String::from_utf8(chunk.to_vec()).unwrap(),
+                ))
+                .unwrap();
+            }
+        });
+
+        let mut out = String::new();
+        let mut err = String::new();
+        let (detached, total_stats) = drain_and_join_reader_threads_until(
+            vec![producer],
+            &rx,
+            &mut out,
+            &mut err,
+            std::time::Instant::now() + std::time::Duration::from_secs(2),
+        );
+        assert_eq!(detached, 0);
+        assert!(
+            total_stats.stdout.pre_truncated,
+            "expected terminal drain to pre-trim >64 KiB stdout"
+        );
+        assert!(out.len() <= zxcz_core::runner_protocol::JOB_SNAPSHOT_STREAM_MAX_BYTES);
+
+        append_runner_stream_with_pre_trim(
+            &mut stream,
+            Some(&out),
+            total_stats.stdout.pre_truncated,
+            total_stats.stdout.dropped_newlines,
+            total_stats.stdout.dropped_bytes,
+        );
+        assert!(
+            stream.truncated,
+            "pre-trimmed terminal drain must force stream.truncated = true"
+        );
+        assert!(
+            !stream.tail.contains("earlier-line-1"),
+            "stale pre-existing tail must be evicted to prevent internal truncation seams"
+        );
+        assert!(
+            stream.first_retained_line > 3,
+            "first_retained_line must advance past evicted and dropped lines"
+        );
+
+        redact_stream_snapshot(&mut stream, &redactor, &extra, false);
+        assert!(
+            !stream.tail.contains("QQQQQQ"),
+            "no credential fragment may survive terminal redaction: {}",
+            &stream.tail[..stream.tail.len().min(200)]
+        );
+        assert!(stream.tail.ends_with("terminal-done\n"));
+        assert_eq!(
+            stream.next_line,
+            stream.first_retained_line + stream.tail.lines().count()
         );
     }
 

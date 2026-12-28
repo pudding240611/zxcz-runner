@@ -268,6 +268,12 @@ struct RunnerJobDelta {
     status: String,
     stdout_chunk: Option<String>,
     stderr_chunk: Option<String>,
+    stdout_pre_truncated: bool,
+    stdout_pre_dropped_lines: usize,
+    stdout_pre_dropped_bytes: usize,
+    stderr_pre_truncated: bool,
+    stderr_pre_dropped_lines: usize,
+    stderr_pre_dropped_bytes: usize,
     stdout_truncated: bool,
     stderr_truncated: bool,
     stdout_total_bytes: Option<u64>,
@@ -301,6 +307,8 @@ use lifecycle::{
 mod lifecycle;
 mod local_shell;
 mod process;
+#[cfg(test)]
+pub(crate) use retained::append_runner_stream_with_pre_trim;
 #[cfg(test)]
 use retained::{append_runner_stream, trim_runner_stream_to};
 mod retained;

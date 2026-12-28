@@ -90,6 +90,7 @@ pub(super) fn handle_poll_failure(
     recovering: &mut bool,
     session_refreshed_during_recovery: &mut bool,
     recovery_backoff: &mut RetryBackoff,
+    log_throttle: &mut super::backoff::RepeatedErrorLogThrottle,
 ) -> Result<PollFailureDirective, String> {
     match error.recovery_action() {
         PollingRecoveryAction::Shutdown => Ok(PollFailureDirective::Shutdown),
@@ -102,12 +103,22 @@ pub(super) fn handle_poll_failure(
             if !*session_refreshed_during_recovery {
                 *registered = false;
             }
-            let delay = recovery_backoff.next_delay();
-            eprintln!(
-                "webcodex-runner transient poll failure; retrying delay={} error={}",
-                format_delay(delay),
-                concise_log_error(&error.to_string(), &cfg.token)
-            );
+            let delay =
+                super::backoff::jittered_polling_recovery_delay(recovery_backoff.next_delay());
+            let log_error = concise_log_error(&error.to_string(), &cfg.token);
+            match log_throttle.record(&format!("poll:{log_error}")) {
+                super::backoff::LogEmission::Emit { suppressed } => eprintln!(
+                    "webcodex-runner transient poll failure; retrying delay={} error={}{}",
+                    format_delay(delay),
+                    log_error,
+                    super::backoff::format_suppressed_suffix(suppressed)
+                ),
+                super::backoff::LogEmission::Suppress => tracing::debug!(
+                    delay_ms = delay.as_millis() as u64,
+                    error = %log_error,
+                    "webcodex-runner transient poll failure; retrying"
+                ),
+            }
             if sleep_or_shutdown(delay, shutdown) {
                 Ok(PollFailureDirective::Shutdown)
             } else {
@@ -118,12 +129,22 @@ pub(super) fn handle_poll_failure(
             *recovering = true;
             *registered = false;
             *session_refreshed_during_recovery = false;
-            let delay = recovery_backoff.next_delay();
-            eprintln!(
-                "webcodex-runner polling session lost; re-registering delay={} error={}",
-                format_delay(delay),
-                concise_log_error(&error.to_string(), &cfg.token)
-            );
+            let delay =
+                super::backoff::jittered_polling_recovery_delay(recovery_backoff.next_delay());
+            let log_error = concise_log_error(&error.to_string(), &cfg.token);
+            match log_throttle.record(&format!("reregister:{log_error}")) {
+                super::backoff::LogEmission::Emit { suppressed } => eprintln!(
+                    "webcodex-runner polling session lost; re-registering delay={} error={}{}",
+                    format_delay(delay),
+                    log_error,
+                    super::backoff::format_suppressed_suffix(suppressed)
+                ),
+                super::backoff::LogEmission::Suppress => tracing::debug!(
+                    delay_ms = delay.as_millis() as u64,
+                    error = %log_error,
+                    "webcodex-runner polling session lost; re-registering"
+                ),
+            }
             if sleep_or_shutdown(delay, shutdown) {
                 Ok(PollFailureDirective::Shutdown)
             } else {
@@ -196,6 +217,7 @@ pub(super) fn run_polling_session(
     let mut recovering = false;
     let mut session_refreshed_during_recovery = false;
     let mut recovery_backoff = RetryBackoff::new(&POLLING_RECOVERY_BACKOFF_STEPS);
+    let mut log_throttle = super::backoff::RepeatedErrorLogThrottle::default();
     let mut lease_conflict_started: Option<Instant> = None;
     let mut project_inventory_sync: Option<ProjectInventorySync> = None;
     loop {
@@ -219,6 +241,7 @@ pub(super) fn run_polling_session(
                 &mut recovering,
                 &mut session_refreshed_during_recovery,
                 &mut recovery_backoff,
+                &mut log_throttle,
             )? {
                 PollFailureDirective::Continue => continue,
                 PollFailureDirective::Shutdown => {
@@ -261,6 +284,7 @@ pub(super) fn run_polling_session(
                     registered = true;
                     lease_conflict_started = None;
                     recovery_backoff.reset();
+                    log_throttle.reset();
                     idle_backoff.reset();
                     project_refresh.mark_sent(Instant::now());
                     project_inventory_sync = Some(paged_sync_after_registration(
@@ -292,12 +316,23 @@ pub(super) fn run_polling_session(
                     RegisterRecoveryAction::Fatal => return Err(error.into_message()),
                     RegisterRecoveryAction::Retry => {
                         recovering = true;
-                        let delay = recovery_backoff.next_delay();
-                        eprintln!(
-                            "webcodex-runner recoverable register failure; retaining job inventory and retrying delay={} error={}",
-                            format_delay(delay),
-                            concise_log_error(&error.to_string(), &cfg.token)
+                        let delay = super::backoff::jittered_polling_recovery_delay(
+                            recovery_backoff.next_delay(),
                         );
+                        let log_error = concise_log_error(&error.to_string(), &cfg.token);
+                        match log_throttle.record(&format!("register:{log_error}")) {
+                            super::backoff::LogEmission::Emit { suppressed } => eprintln!(
+                                "webcodex-runner recoverable register failure; retaining job inventory and retrying delay={} error={}{}",
+                                format_delay(delay),
+                                log_error,
+                                super::backoff::format_suppressed_suffix(suppressed)
+                            ),
+                            super::backoff::LogEmission::Suppress => tracing::debug!(
+                                delay_ms = delay.as_millis() as u64,
+                                error = %log_error,
+                                "webcodex-runner recoverable register failure; retrying"
+                            ),
+                        }
                         if sleep_or_shutdown(delay, shutdown.as_ref()) {
                             return complete_polling_after_shutdown(
                                 &client,
@@ -355,6 +390,7 @@ pub(super) fn run_polling_session(
                     &mut recovering,
                     &mut session_refreshed_during_recovery,
                     &mut recovery_backoff,
+                    &mut log_throttle,
                 )? {
                     PollFailureDirective::Continue => continue,
                     PollFailureDirective::Shutdown => {
@@ -471,6 +507,7 @@ pub(super) fn run_polling_session(
                     }
                 }
                 recovery_backoff.reset();
+                log_throttle.reset();
                 lease_conflict_started = None;
                 if recovering {
                     idle_backoff.reset();
@@ -535,6 +572,7 @@ pub(super) fn run_polling_session(
                 &mut recovering,
                 &mut session_refreshed_during_recovery,
                 &mut recovery_backoff,
+                &mut log_throttle,
             )? {
                 PollFailureDirective::Continue => {}
                 PollFailureDirective::Shutdown => {
@@ -550,5 +588,94 @@ pub(super) fn run_polling_session(
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::webcodex_runner::transport::poll_dispatch::{PollError, PollErrorKind};
+
+    fn test_cfg() -> RunnerConfig {
+        toml::from_str(
+            r#"
+server_url = "http://127.0.0.1:1"
+client_id = "runner-poll-test"
+token = "secret-token-value"
+transport = "polling"
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn sleep_or_shutdown_exits_promptly_on_preexisting_and_mid_wait_shutdown() {
+        let shutdown = AtomicBool::new(true);
+        let started = Instant::now();
+        assert!(sleep_or_shutdown(Duration::from_secs(30), &shutdown));
+        assert!(started.elapsed() < Duration::from_millis(100));
+
+        let shared = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            trigger.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        assert!(sleep_or_shutdown(Duration::from_secs(30), shared.as_ref()));
+        handle.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "mid-sleep shutdown hung for {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn handle_poll_failure_exits_immediately_on_shutdown_and_tracks_recovery_state() {
+        let cfg = test_cfg();
+        let shutdown = AtomicBool::new(true);
+        let mut registered = true;
+        let mut recovering = false;
+        let mut refreshed = false;
+        let mut backoff = RetryBackoff::new(&POLLING_RECOVERY_BACKOFF_STEPS);
+        let mut throttle = super::super::backoff::RepeatedErrorLogThrottle::default();
+
+        let started = Instant::now();
+        let directive = handle_poll_failure(
+            PollError::new(PollErrorKind::Transient, "503 unavailable"),
+            &cfg,
+            &shutdown,
+            &mut registered,
+            &mut recovering,
+            &mut refreshed,
+            &mut backoff,
+            &mut throttle,
+        )
+        .unwrap();
+        assert_eq!(directive, PollFailureDirective::Shutdown);
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(recovering);
+        assert!(!registered);
+        assert_eq!(backoff.attempts, 1);
+
+        // SessionLost resets refreshed flag and triggers ReRegister shutdown exit.
+        refreshed = true;
+        registered = true;
+        let directive = handle_poll_failure(
+            PollError::new(PollErrorKind::SessionLost, "unknown runner instance"),
+            &cfg,
+            &shutdown,
+            &mut registered,
+            &mut recovering,
+            &mut refreshed,
+            &mut backoff,
+            &mut throttle,
+        )
+        .unwrap();
+        assert_eq!(directive, PollFailureDirective::Shutdown);
+        assert!(!registered);
+        assert!(!refreshed);
+        assert_eq!(backoff.attempts, 2);
     }
 }

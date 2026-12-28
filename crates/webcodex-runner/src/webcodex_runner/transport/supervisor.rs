@@ -114,15 +114,28 @@ pub(super) async fn supervise_stream_transports(
     mode: StreamSupervisorMode,
 ) -> Result<StreamSupervisorExit, String> {
     let mut backoff = RetryBackoff::new(&RECONNECT_BACKOFF_STEPS);
+    let mut log_throttle = super::backoff::RepeatedErrorLogThrottle::default();
+    let mut logged_quic_not_configured = false;
+    let mut last_auto_trying: Option<StreamTransport> = None;
     'supervisor: loop {
         if mode == StreamSupervisorMode::Auto && cfg.quic.is_none() {
-            eprintln!("{}", auto_quic_not_configured_log_line());
+            if !logged_quic_not_configured {
+                eprintln!("{}", auto_quic_not_configured_log_line());
+                logged_quic_not_configured = true;
+            } else {
+                tracing::debug!("{}", auto_quic_not_configured_log_line());
+            }
         }
         for transport in stream_transport_plan(cfg, mode) {
             if mode == StreamSupervisorMode::Auto {
-                eprintln!("{}", auto_trying_log_line(transport.name()));
+                if last_auto_trying != Some(transport) {
+                    eprintln!("{}", auto_trying_log_line(transport.name()));
+                    last_auto_trying = Some(transport);
+                } else {
+                    tracing::debug!("{}", auto_trying_log_line(transport.name()));
+                }
             }
-            let session_started = Instant::now();
+            runtime.clear_stream_registered_at();
             let result = run_stream_session(
                 transport,
                 cfg,
@@ -132,6 +145,18 @@ pub(super) async fn supervise_stream_transports(
                 runtime,
             )
             .await;
+            // Measure stable session duration strictly from post-registration
+            // ack (never dial/handshake timeout) and apply before branching on
+            // `decide_stream_session` so Auto-mode `TryNext` after a healthy
+            // session resets state just like Strict-mode `Reconnect`.
+            if runtime
+                .take_stream_registered_at()
+                .is_some_and(|registered_at| {
+                    reset_backoff_after_elapsed(&mut backoff, registered_at.elapsed())
+                })
+            {
+                log_throttle.reset();
+            }
             match decide_stream_session(mode, transport, once, result) {
                 StreamSessionDecision::Complete { shutdown } => {
                     if shutdown {
@@ -140,25 +165,47 @@ pub(super) async fn supervise_stream_transports(
                     return Ok(StreamSupervisorExit::Completed);
                 }
                 StreamSessionDecision::Reconnect(error) => {
-                    if let Some(error) = error {
-                        eprintln!(
-                            "webcodex-runner {} error: {}; reconnecting",
-                            transport.name(),
-                            error
-                        );
+                    let emit_stderr = if let Some(error) = error {
+                        let log_error = concise_log_error(&error.to_string(), &cfg.token);
+                        let key = format!("reconnect:{}:{log_error}", transport.name());
                         tracing::debug!(
                             transport = transport.name(),
-                            error = %error,
+                            error = %log_error,
                             "webcodex-runner stream transport transient error"
                         );
+                        match log_throttle.record(&key) {
+                            super::backoff::LogEmission::Emit { suppressed } => {
+                                eprintln!(
+                                    "webcodex-runner {} error: {}; reconnecting{}",
+                                    transport.name(),
+                                    log_error,
+                                    super::backoff::format_suppressed_suffix(suppressed)
+                                );
+                                true
+                            }
+                            super::backoff::LogEmission::Suppress => false,
+                        }
                     } else {
-                        reset_backoff_after_stable_session(&mut backoff, session_started);
-                        eprintln!(
-                            "webcodex-runner {} connection closed; reconnecting",
-                            transport.name()
-                        );
-                    }
-                    let delay = schedule_reconnect(transport.name(), &mut backoff);
+                        let key = format!("closed:{}", transport.name());
+                        match log_throttle.record(&key) {
+                            super::backoff::LogEmission::Emit { suppressed } => {
+                                eprintln!(
+                                    "webcodex-runner {} connection closed; reconnecting{}",
+                                    transport.name(),
+                                    super::backoff::format_suppressed_suffix(suppressed)
+                                );
+                                true
+                            }
+                            super::backoff::LogEmission::Suppress => {
+                                tracing::debug!(
+                                    transport = transport.name(),
+                                    "webcodex-runner stream connection closed; reconnecting"
+                                );
+                                false
+                            }
+                        }
+                    };
+                    let delay = schedule_reconnect(transport.name(), &mut backoff, emit_stderr);
                     if async_sleep_or_shutdown(delay, runtime).await {
                         runtime.shutdown();
                         return Ok(StreamSupervisorExit::Completed);
@@ -260,5 +307,99 @@ pub(super) fn run_auto_runner_with_retry_interval(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_runtime() -> (tempfile::TempDir, RunnerRuntimeState) {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg: RunnerConfig = toml::from_str(
+            r#"
+server_url = "http://127.0.0.1:1"
+client_id = "runner-test"
+token = ""
+transport = "websocket"
+"#,
+        )
+        .unwrap();
+        let runtime = RunnerRuntimeState::new(&cfg, dir.path().join("runner.toml"));
+        (dir, runtime)
+    }
+
+    #[tokio::test]
+    async fn async_backoff_wait_exits_immediately_on_shutdown_signal() {
+        let (_dir, runtime) = test_runtime();
+        runtime.request_shutdown_signal();
+        let started = Instant::now();
+        assert!(async_sleep_or_shutdown(Duration::from_secs(30), &runtime).await);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "pre-signaled shutdown hung for {:?}",
+            started.elapsed()
+        );
+
+        let (_dir2, runtime2) = test_runtime();
+        let trigger = runtime2.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            trigger.request_shutdown_signal();
+        });
+        let started = Instant::now();
+        assert!(async_sleep_or_shutdown(Duration::from_secs(30), &runtime2).await);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "mid-backoff shutdown hung for {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn supervisor_decisions_route_strict_transient_errors_to_reconnect_and_shutdown_to_complete() {
+        assert_eq!(
+            decide_stream_session(
+                StreamSupervisorMode::Strict(StreamTransport::WebSocket),
+                StreamTransport::WebSocket,
+                false,
+                Ok(RunnerSessionExit::Shutdown),
+            ),
+            StreamSessionDecision::Complete { shutdown: true }
+        );
+        assert!(matches!(
+            decide_stream_session(
+                StreamSupervisorMode::Strict(StreamTransport::Quic),
+                StreamTransport::Quic,
+                false,
+                Err(RunnerTransportError::Transient("peer reset".to_string())),
+            ),
+            StreamSessionDecision::Reconnect(Some(RunnerTransportError::Transient(_)))
+        ));
+    }
+
+    #[test]
+    fn unregistered_dial_attempt_does_not_record_session_start_for_backoff_reset() {
+        let (_dir, runtime) = test_runtime();
+        let mut backoff = RetryBackoff::new(&RECONNECT_BACKOFF_STEPS);
+        let _ = backoff.next_delay();
+        let _ = backoff.next_delay();
+        assert_eq!(backoff.attempts, 2);
+
+        // Before registration ack (e.g. long dial timeout), no timestamp is recorded.
+        runtime.clear_stream_registered_at();
+        assert!(runtime.take_stream_registered_at().is_none());
+        assert_eq!(backoff.attempts, 2);
+
+        // Once registration ack sets the inventory contract, the post-ack start is recorded.
+        runtime.set_inventory_contract(&ShellProjectInventoryStatus::pending(0));
+        let registered_at = runtime
+            .take_stream_registered_at()
+            .expect("registration ack must record session start");
+        assert!(registered_at.elapsed() < Duration::from_secs(5));
+        assert!(
+            runtime.take_stream_registered_at().is_none(),
+            "timestamp must be consumed once per session"
+        );
     }
 }

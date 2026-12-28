@@ -95,9 +95,11 @@ pub(super) fn run_prepare_command(
     }
     // ManagedChild owns the whole profile-prepare process tree: a private
     // process group on Unix, a kill-on-close Job Object on Windows.
-    let mut child =
-        ManagedChild::spawn_background(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))
-            .map_err(|e| format!("failed to spawn profile prepare command: {}", e))?;
+    let mut child = ManagedChild::spawn_with_options(
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped()),
+        crate::zxcz_runner::host_privacy::active_spawn_options(),
+    )
+    .map_err(|e| format!("failed to spawn profile prepare command: {}", e))?;
     let stdout = match child.child_mut().stdout.take() {
         Some(stdout) => stdout,
         None => {

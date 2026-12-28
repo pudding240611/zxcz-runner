@@ -112,7 +112,10 @@ impl JobManager {
             return;
         }
         let start = Instant::now();
-        let mut child = match ManagedChild::spawn_background(&mut command) {
+        let mut child = match ManagedChild::spawn_with_options(
+            &mut command,
+            crate::zxcz_runner::host_privacy::active_spawn_options(),
+        ) {
             Ok(child) => child,
             Err(e) => {
                 let error = prepared_profile

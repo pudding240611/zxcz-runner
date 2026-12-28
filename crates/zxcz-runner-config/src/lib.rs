@@ -8,7 +8,7 @@
 //! Default policy: when `allowed_roots` is not explicitly configured, it
 //! defaults to `$HOME` (see `effective_allowed_roots`).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
@@ -43,6 +43,62 @@ pub const TRANSPORT_QUIC: &str = "quic";
 /// Recommended fallback mode for new deployments: try QUIC when `[quic]` is
 /// configured, then WebSocket, then polling.
 pub const TRANSPORT_AUTO: &str = "auto";
+
+fn default_host_privacy_true() -> bool {
+    true
+}
+
+/// OS-level Linux namespace isolation policy under `[host_privacy]`.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostPrivacyOsIsolation {
+    /// Use unprivileged Linux user+uts+mount namespaces when supported by the
+    /// host kernel; otherwise fall back to `env_and_redaction` and declare the
+    /// active tier explicitly.
+    #[default]
+    Auto,
+    /// Require Linux OS-level namespace isolation; fail closed at Runner
+    /// startup if unavailable.
+    Required,
+    /// Disable OS-level namespace wrapping (keep env neutralization and
+    /// fingerprint redaction according to their flags).
+    Off,
+}
+
+/// Host privacy and fingerprint isolation policy (`[host_privacy]` in
+/// `runner.toml`). All protections default to enabled so existing configs gain
+/// the hardened baseline without requiring manual edits.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct HostPrivacyConfig {
+    /// Force UTC timezone (`TZ=UTC`) and neutral UTF-8 locale (`LC_ALL=C.UTF-8`,
+    /// `LANG=C.UTF-8`) for child processes, overriding host timezone settings.
+    #[serde(default = "default_host_privacy_true")]
+    pub neutralize_timezone: bool,
+    /// Strip host-identifying environment variables (`HOSTNAME`, `USER`,
+    /// `SSH_CLIENT`, `DISPLAY`, `XDG_SESSION_*`, etc.) from child processes
+    /// while preserving build-toolchain variables.
+    #[serde(default = "default_host_privacy_true")]
+    pub strip_host_env: bool,
+    /// Dynamically redact runner host fingerprints (hostname, non-loopback
+    /// interface IPs, original host timezone, proxy internal endpoints) from
+    /// tool outputs, job logs, and error messages.
+    #[serde(default = "default_host_privacy_true")]
+    pub redact_host_fingerprints: bool,
+    /// Optional Linux OS-level namespace isolation (`"auto"` | `"required"` | `"off"`).
+    #[serde(default)]
+    pub os_isolation: HostPrivacyOsIsolation,
+}
+
+impl Default for HostPrivacyConfig {
+    fn default() -> Self {
+        Self {
+            neutralize_timezone: true,
+            strip_host_env: true,
+            redact_host_fingerprints: true,
+            os_isolation: HostPrivacyOsIsolation::Auto,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerInitOptions {
@@ -638,6 +694,23 @@ mod tests {
             assert!(generated_runner_config_toml(&opts).is_err());
         }
     }
+    #[test]
+    fn host_privacy_config_defaults_to_enabled_and_backward_compatible() {
+        let parsed: HostPrivacyConfig = toml::from_str("").unwrap();
+        assert_eq!(parsed, HostPrivacyConfig::default());
+        assert!(parsed.neutralize_timezone);
+        assert!(parsed.strip_host_env);
+        assert!(parsed.redact_host_fingerprints);
+        assert_eq!(parsed.os_isolation, HostPrivacyOsIsolation::Auto);
+
+        let partial: HostPrivacyConfig =
+            toml::from_str("strip_host_env = false\nos_isolation = \"required\"\n").unwrap();
+        assert!(partial.neutralize_timezone);
+        assert!(!partial.strip_host_env);
+        assert!(partial.redact_host_fingerprints);
+        assert_eq!(partial.os_isolation, HostPrivacyOsIsolation::Required);
+    }
+
     #[test]
     fn polling_capable_init_rejects_interval_beyond_online_window_slack() {
         for transport in [TRANSPORT_POLLING, TRANSPORT_AUTO] {

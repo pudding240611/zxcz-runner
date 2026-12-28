@@ -881,6 +881,7 @@ async fn attach_zxcz_v1_capabilities(
         os,
         arch,
         max_output_bytes,
+        host_privacy_tier,
         git_snapshot_supported,
         internal_posix_script_supported,
         sub_repo_file_read_supported,
@@ -895,6 +896,7 @@ async fn attach_zxcz_v1_capabilities(
                 os,
                 arch,
                 runner.max_output_bytes,
+                runner.host_privacy_tier,
                 runner.git_snapshot_v1,
                 runner.internal_posix_script,
                 runner.sub_repo_file_read_v1,
@@ -905,6 +907,7 @@ async fn attach_zxcz_v1_capabilities(
                 std::env::consts::OS.to_string(),
                 std::env::consts::ARCH.to_string(),
                 runner.max_output_bytes,
+                runner.host_privacy_tier,
                 runner.git_snapshot_v1,
                 runner.internal_posix_script,
                 runner.sub_repo_file_read_v1,
@@ -916,6 +919,7 @@ async fn attach_zxcz_v1_capabilities(
             std::env::consts::OS.to_string(),
             std::env::consts::ARCH.to_string(),
             ZXCZ_V1_DEFAULT_MAX_OUTPUT_BYTES,
+            None,
             default_project.is_none(),
             default_project.is_none(),
             false,
@@ -942,23 +946,24 @@ async fn attach_zxcz_v1_capabilities(
         .entry("experimental".to_string())
         .or_insert_with(|| json!({}));
     if let Some(experimental) = experimental.as_object_mut() {
-        experimental.insert(
-            "zxcz".to_string(),
-            json!({
-                "surface": SURFACE_LABEL_ZXCZ_V1,
-                "protocol_version": ZXCZ_V1_PROTOCOL_VERSION,
-                "current_admission_seq": runtime.current_execution_admission_seq(),
-                "metadata_source": metadata_source,
-                "os": os,
-                "arch": arch,
-                "max_output_bytes": max_output_bytes,
-                "supported_tools": supported_tools,
-                "git_snapshot": git_snapshot_supported,
-                "multi_repo": git_snapshot_supported,
-                "sub_repo_git_tools": sub_repo_git_tools,
-                "sub_repo_file_tools": sub_repo_file_tools,
-            }),
-        );
+        let mut zxcz_caps = json!({
+            "surface": SURFACE_LABEL_ZXCZ_V1,
+            "protocol_version": ZXCZ_V1_PROTOCOL_VERSION,
+            "current_admission_seq": runtime.current_execution_admission_seq(),
+            "metadata_source": metadata_source,
+            "os": os,
+            "arch": arch,
+            "max_output_bytes": max_output_bytes,
+            "supported_tools": supported_tools,
+            "git_snapshot": git_snapshot_supported,
+            "multi_repo": git_snapshot_supported,
+            "sub_repo_git_tools": sub_repo_git_tools,
+            "sub_repo_file_tools": sub_repo_file_tools,
+        });
+        if let Some(tier) = host_privacy_tier {
+            zxcz_caps["host_privacy_tier"] = json!(tier);
+        }
+        experimental.insert("zxcz".to_string(), zxcz_caps);
     }
 }
 

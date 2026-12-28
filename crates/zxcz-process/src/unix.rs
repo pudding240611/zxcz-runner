@@ -44,16 +44,25 @@ impl ManagedChild {
         Self::spawn_with_options(command, SpawnOptions::default())
     }
 
-    /// Like [`ManagedChild::spawn`]. `options` is accepted for API symmetry;
-    /// it has no Unix effect.
-    pub fn spawn_with_options(command: &mut Command, _options: SpawnOptions) -> io::Result<Self> {
+    /// Like [`ManagedChild::spawn`], applying optional Linux namespace
+    /// isolation in `pre_exec` when configured.
+    pub fn spawn_with_options(command: &mut Command, options: SpawnOptions) -> io::Result<Self> {
         // The child becomes the leader of a new process group whose id equals
         // the child's pid; every descendant it spawns inherits the group.
-        // Keep this on CommandExt rather than a pre_exec closure: adding any
-        // pre_exec hook changes normal Command spawn semantics for ENOEXEC.
-        // Callers that need a conflicting setsid pre_exec require a dedicated
-        // future spawn mode rather than changing the default contract.
+        // Keep this on CommandExt rather than a pre_exec closure when no
+        // namespace isolation is requested.
         command.process_group(0);
+        #[cfg(target_os = "linux")]
+        if let Some(ns) = options.linux_namespace {
+            unsafe {
+                command.pre_exec(move || {
+                    crate::linux_namespace::apply_linux_namespace_in_child(&ns)
+                        .map_err(|_| io::Error::from_raw_os_error(libc::EPERM))
+                });
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = options;
         let child = command.spawn()?;
         let pgid = child.id();
         Ok(Self {

@@ -30,6 +30,7 @@ pub struct RunnerHandshakeProjectMetadata {
     pub runner_instance_id: String,
     pub build: Option<zxcz_core::runner_protocol::RunnerBuildInfo>,
     pub max_output_bytes: Option<usize>,
+    pub host_privacy_tier: Option<zxcz_core::runner_protocol::HostPrivacyTier>,
     pub git_snapshot_v1: bool,
     pub internal_posix_script: bool,
     pub sub_repo_file_read_v1: bool,
@@ -1299,6 +1300,10 @@ impl RunnerRegistry {
             runner_instance_id: runner.runner_instance_id.clone(),
             build: runner.build.clone(),
             max_output_bytes: runner.policy.as_ref().map(|policy| policy.max_output_bytes),
+            host_privacy_tier: runner
+                .policy
+                .as_ref()
+                .and_then(|policy| policy.host_privacy_tier),
             git_snapshot_v1: runner
                 .runner_features
                 .supports(RunnerFeature::GitSnapshotV1),

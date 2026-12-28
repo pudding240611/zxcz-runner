@@ -133,6 +133,7 @@ fn test_config(project_registry_dir: PathBuf) -> RunnerConfig {
         max_concurrent_jobs: None,
         policy: unrestricted_test_policy(),
         shell: ShellConfig::default(),
+        host_privacy: zxcz_runner_config::HostPrivacyConfig::default(),
         instructions: crate::zxcz_runner::config::InstructionsConfig::default(),
         transport: None,
         websocket_connect_timeout_secs: default_websocket_connect_timeout_secs(),
@@ -195,6 +196,8 @@ mod dispatch_file;
 mod dispatch_shell;
 #[path = "main_tests/file_read.rs"]
 mod file_read;
+#[path = "main_tests/host_privacy.rs"]
+mod host_privacy;
 #[path = "main_tests/http_recovery.rs"]
 mod http_recovery;
 #[path = "main_tests/profile_process_lifecycle.rs"]

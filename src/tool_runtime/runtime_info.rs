@@ -91,6 +91,9 @@ impl RunnerInventoryPage {
                 value["project_inventory"] = json!(client.project_inventory);
                 value["capabilities"] = json!(client.capabilities);
                 value["policy"] = sanitized_policy_summary(client.policy.as_ref());
+                if let Some(tier) = client.policy.as_ref().and_then(|p| p.host_privacy_tier) {
+                    value["host_privacy_tier"] = json!(tier);
+                }
                 value["shell_profiles"] = sanitized_shell_profiles_summary(
                     client.policy.as_ref().and_then(|policy| policy.shell_profiles.as_ref()),
                 );
@@ -1643,13 +1646,19 @@ fn runtime_status_runners_summary(
 /// present-but-null for clients that expect it.
 fn sanitized_policy_summary(policy: Option<&crate::runner_protocol::RunnerPolicySummary>) -> Value {
     match policy {
-        Some(p) => json!({
-            "allow_raw_shell": p.allow_raw_shell,
-            "allow_cwd_anywhere": p.file_access.allow_cwd_anywhere,
-            "allowed_roots": p.file_access.allowed_roots,
-            "max_timeout_secs": p.max_timeout_secs,
-            "max_output_bytes": p.max_output_bytes,
-        }),
+        Some(p) => {
+            let mut value = json!({
+                "allow_raw_shell": p.allow_raw_shell,
+                "allow_cwd_anywhere": p.file_access.allow_cwd_anywhere,
+                "allowed_roots": p.file_access.allowed_roots,
+                "max_timeout_secs": p.max_timeout_secs,
+                "max_output_bytes": p.max_output_bytes,
+            });
+            if let Some(tier) = p.host_privacy_tier {
+                value["host_privacy_tier"] = json!(tier);
+            }
+            value
+        }
         None => Value::Null,
     }
 }

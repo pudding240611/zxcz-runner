@@ -1,0 +1,270 @@
+//! Regression tests for Runner host privacy: timezone/env neutralization,
+//! fingerprint redaction, host identity path blocking (direct + symlink), and
+//! registration metadata hygiene.
+//!
+//! All synthetic network addresses use RFC 5737 / RFC 3849 test ranges and
+//! fictitious hostnames.
+
+use super::*;
+use crate::zxcz_runner::file_dispatch::handle_file_operation;
+use crate::zxcz_runner::host_privacy::{
+    effective_host_privacy_tier, resolve_os_isolation_failure, HostFingerprintRedactor,
+    REDACTED_HOST, REDACTED_HOST_IP, REDACTED_HOST_TZ,
+};
+use std::sync::atomic::AtomicBool;
+use zxcz_core::runner_operation::{RunnerFileOperation, RunnerFilePayload};
+use zxcz_core::runner_protocol::HostPrivacyTier;
+use zxcz_process::LinuxNamespaceUnavailableReason;
+use zxcz_runner_config::{HostPrivacyConfig, HostPrivacyOsIsolation};
+
+#[test]
+fn shell_child_neutralizes_timezone_and_strips_host_identity_env() {
+    let tmp = tempfile::tempdir().unwrap();
+    let policy = unrestricted_test_policy();
+    let mut shell = ShellConfig::default();
+    shell.host_privacy = HostPrivacyConfig {
+        neutralize_timezone: true,
+        strip_host_env: true,
+        redact_host_fingerprints: true,
+        os_isolation: HostPrivacyOsIsolation::Auto,
+    };
+    let cache = PreparedShellProfileCache::default();
+    let stop = AtomicBool::new(false);
+
+    // Verify TZ=UTC, date +%Z%z == UTC+0000, and host-identifying vars are stripped
+    // while toolchain vars like PATH/HOME survive.
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &shell,
+        project_registry_dir: tmp.path(),
+        cache: &cache,
+        cwd: Some(tmp.path().to_str().unwrap()),
+        timeout_secs: 10,
+        stop_requested: Some(&stop),
+    })
+    .run_shell(
+        "printf 'TZ=%s\\nDATE=%s\\nHOSTNAME=%s\\nUSER=%s\\nLOGNAME=%s\\nSSH_CLIENT=%s\\nSSH_CONNECTION=%s\\nDISPLAY=%s\\nHAS_PATH=%s\\n' \
+         \"${TZ:-}\" \"$(date +%Z%z)\" \"${HOSTNAME:-}\" \"${USER:-}\" \"${LOGNAME:-}\" \"${SSH_CLIENT:-}\" \"${SSH_CONNECTION:-}\" \"${DISPLAY:-}\" \"${PATH:+yes}\"",
+        None,
+        false,
+        None,
+    );
+
+    assert_eq!(
+        result.result.exit_code,
+        Some(0),
+        "stderr: {:?}",
+        result.result.stderr
+    );
+    let stdout = result.result.stdout.unwrap_or_default();
+    assert!(stdout.contains("TZ=UTC\n"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("DATE=UTC+0000\n") || stdout.contains("DATE=GMT+0000\n"),
+        "expected UTC date output, got: {stdout}"
+    );
+    assert!(stdout.contains("HOSTNAME=\n"), "stdout: {stdout}");
+    assert!(stdout.contains("USER=\n"), "stdout: {stdout}");
+    assert!(stdout.contains("LOGNAME=\n"), "stdout: {stdout}");
+    assert!(stdout.contains("SSH_CLIENT=\n"), "stdout: {stdout}");
+    assert!(stdout.contains("SSH_CONNECTION=\n"), "stdout: {stdout}");
+    assert!(stdout.contains("DISPLAY=\n"), "stdout: {stdout}");
+    assert!(stdout.contains("HAS_PATH=yes\n"), "stdout: {stdout}");
+}
+
+#[test]
+fn file_read_blocks_host_identity_paths_directly_and_via_symlink_escape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let policy = unrestricted_test_policy();
+
+    // 1. Direct read of /etc/hosts with allow_cwd_anywhere = true and cwd = /
+    let direct_req = RunnerFileOperation::Read(RunnerFilePayload {
+        path: "/etc/hosts".to_string(),
+        cwd: Some("/".to_string()),
+        sub_repo: None,
+        content: None,
+        start_line: Some(1),
+        end_line: Some(20),
+        max_bytes: Some(4096),
+        expected_sha256: None,
+        expected_prefix: None,
+        create_dirs: false,
+    });
+    let direct_res = handle_file_operation(&policy, &direct_req);
+    assert!(
+        direct_res.error.is_some(),
+        "expected /etc/hosts direct read to fail closed"
+    );
+    assert!(
+        direct_res
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("sensitive_path"),
+        "expected sensitive_path error, got: {:?}",
+        direct_res.error
+    );
+
+    // 2. Symlink inside project pointing to /etc/hosts
+    #[cfg(unix)]
+    {
+        let link_path = tmp.path().join("hosts-escape.txt");
+        std::os::unix::fs::symlink("/etc/hosts", &link_path).unwrap();
+
+        let symlink_req = RunnerFileOperation::Read(RunnerFilePayload {
+            path: "hosts-escape.txt".to_string(),
+            cwd: Some(tmp.path().to_str().unwrap().to_string()),
+            sub_repo: None,
+            content: None,
+            start_line: Some(1),
+            end_line: Some(20),
+            max_bytes: Some(4096),
+            expected_sha256: None,
+            expected_prefix: None,
+            create_dirs: false,
+        });
+        let symlink_res = handle_file_operation(&policy, &symlink_req);
+        assert!(
+            symlink_res.error.is_some(),
+            "expected symlink to /etc/hosts to fail closed"
+        );
+        assert!(
+            symlink_res.stdout.is_none(),
+            "blocked symlink must not return file contents"
+        );
+    }
+}
+
+#[test]
+fn runner_registration_omits_os_hostname_by_default_under_host_privacy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = test_config(tmp.path().join("config/project-registry"));
+    assert!(cfg.hostname.is_none());
+    assert!(cfg.host_privacy.redact_host_fingerprints);
+
+    let body = build_register_request(&cfg, "privacy-instance", 0);
+    assert!(
+        body.hostname.is_none(),
+        "default host_privacy must not auto-report OS hostname, got: {:?}",
+        body.hostname
+    );
+}
+
+#[test]
+fn redactor_handles_multibyte_utf8_and_simulated_command_outputs_cleanly() {
+    let redactor = HostFingerprintRedactor::from_fingerprints(
+        &["mock-runner-host.corp.example"],
+        &["10.200.0.0/16"],
+        &["192.0.2.10", "198.51.100.7", "10.200.0.5"],
+        &["Asia/Shanghai"],
+        Some("CST"),
+        Some(8 * 3600),
+    );
+
+    let simulated = serde_json::json!({
+        "hostname_cmd": "mock-runner-host",
+        "fqdn": "mock-runner-host.corp.example",
+        "ip_addr": "2: eth0: inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0",
+        "proxy": "NO_PROXY=localhost,127.0.0.1,10.200.0.0/16,10.200.0.5",
+        "tz": "Asia/Shanghai (CST+0800)",
+        "loopback": "127.0.0.1 and ::1",
+        "semver": "rustc 1.84.0 / crate 10.200.0.50",
+        "utf8": "测试🔥198.51.100.7🔥mock-runner-host🔥"
+    })
+    .to_string();
+
+    let redacted = redactor.redact(&simulated);
+    // Redacted JSON must remain valid JSON
+    let parsed: serde_json::Value =
+        serde_json::from_str(&redacted).expect("valid JSON after redaction");
+    assert_eq!(parsed["hostname_cmd"], REDACTED_HOST);
+    assert_eq!(parsed["fqdn"], REDACTED_HOST);
+    assert!(!parsed["ip_addr"].as_str().unwrap().contains("192.0.2.10"));
+    assert!(parsed["ip_addr"]
+        .as_str()
+        .unwrap()
+        .contains(REDACTED_HOST_IP));
+    assert_eq!(
+        parsed["proxy"],
+        format!("NO_PROXY=localhost,127.0.0.1,{REDACTED_HOST_IP},{REDACTED_HOST_IP}")
+    );
+    assert_eq!(
+        parsed["tz"],
+        format!("{REDACTED_HOST_TZ} ({REDACTED_HOST_TZ})")
+    );
+    assert_eq!(parsed["loopback"], "127.0.0.1 and ::1");
+    assert_eq!(parsed["semver"], "rustc 1.84.0 / crate 10.200.0.50");
+    assert_eq!(
+        parsed["utf8"],
+        format!("测试🔥{REDACTED_HOST_IP}🔥{REDACTED_HOST}🔥")
+    );
+}
+
+#[test]
+fn os_isolation_required_fails_closed_and_auto_falls_back_explicitly() {
+    let required_cfg = HostPrivacyConfig {
+        os_isolation: HostPrivacyOsIsolation::Required,
+        ..HostPrivacyConfig::default()
+    };
+    let err = resolve_os_isolation_failure(
+        &required_cfg,
+        LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted,
+    )
+    .expect_err("required mode must fail closed when userns is restricted");
+    assert!(
+        err.contains("unprivileged_userns_restricted"),
+        "expected clear reason in error, got: {err}"
+    );
+    assert!(
+        err.contains("refusing to start"),
+        "expected fail-closed message, got: {err}"
+    );
+
+    let auto_cfg = HostPrivacyConfig {
+        os_isolation: HostPrivacyOsIsolation::Auto,
+        ..HostPrivacyConfig::default()
+    };
+    let tier = resolve_os_isolation_failure(
+        &auto_cfg,
+        LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted,
+    )
+    .expect("auto mode must fall back cleanly");
+    assert_eq!(tier, HostPrivacyTier::EnvAndRedaction);
+
+    let off_cfg = HostPrivacyConfig {
+        neutralize_timezone: false,
+        strip_host_env: false,
+        redact_host_fingerprints: false,
+        os_isolation: HostPrivacyOsIsolation::Off,
+    };
+    assert_eq!(effective_host_privacy_tier(&off_cfg), HostPrivacyTier::Off);
+
+    let partial_cfg = HostPrivacyConfig {
+        neutralize_timezone: true,
+        strip_host_env: false,
+        redact_host_fingerprints: true,
+        os_isolation: HostPrivacyOsIsolation::Off,
+    };
+    assert_eq!(
+        effective_host_privacy_tier(&partial_cfg),
+        HostPrivacyTier::Partial
+    );
+}
+
+#[test]
+fn runner_registration_policy_declares_host_privacy_tier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = test_config(tmp.path().join("config/project-registry"));
+    let body = build_register_request(&cfg, "tier-instance", 0);
+    let tier = body
+        .policy
+        .as_ref()
+        .and_then(|policy| policy.host_privacy_tier);
+    assert!(
+        matches!(
+            tier,
+            Some(HostPrivacyTier::OsNamespace | HostPrivacyTier::EnvAndRedaction)
+        ),
+        "expected explicit host_privacy_tier in registration policy, got: {tier:?}"
+    );
+}

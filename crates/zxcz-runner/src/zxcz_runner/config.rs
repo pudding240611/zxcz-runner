@@ -12,7 +12,7 @@ use zxcz_core::runner_protocol::{
     RUNNER_JOB_CONCURRENCY_MIN,
 };
 use zxcz_runner_config::{
-    effective_allowed_roots, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_TIMEOUT_SECS,
+    effective_allowed_roots, HostPrivacyConfig, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_TIMEOUT_SECS,
     DEFAULT_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS, TRANSPORT_AUTO, TRANSPORT_POLLING,
     TRANSPORT_QUIC, TRANSPORT_WEBSOCKET,
 };
@@ -120,6 +120,8 @@ pub(crate) struct RunnerConfig {
     pub(crate) quic: Option<QuicClientConfig>,
     #[serde(default)]
     pub(crate) shell: ShellConfig,
+    #[serde(default)]
+    pub(crate) host_privacy: HostPrivacyConfig,
 }
 
 /// Runner-side QUIC transport configuration (`[quic]` in the Runner config). All
@@ -269,6 +271,10 @@ pub(crate) struct ShellConfig {
     pub(crate) env: HashMap<String, String>,
     #[serde(default)]
     pub(crate) init_script: Option<PathBuf>,
+    /// Effective `[host_privacy]` policy mirrored from `RunnerConfig` so all
+    /// shell/process builders apply consistent environment neutralization.
+    #[serde(skip)]
+    pub(crate) host_privacy: HostPrivacyConfig,
 }
 
 impl Default for ShellConfig {
@@ -283,6 +289,7 @@ impl Default for ShellConfig {
             path_prepend: Vec::new(),
             env: HashMap::new(),
             init_script: None,
+            host_privacy: HostPrivacyConfig::default(),
         }
     }
 }
@@ -311,6 +318,7 @@ pub(crate) struct HotRunnerConfig {
     pub(crate) max_concurrent_jobs: usize,
     pub(crate) policy: RunnerPolicy,
     pub(crate) shell: ShellConfig,
+    pub(crate) host_privacy: HostPrivacyConfig,
     pub(crate) instructions: InstructionsConfig,
     pub(crate) external_tools: Arc<ExternalToolRouter>,
     reload_status: Mutex<RunnerConfigReloadStatus>,
@@ -318,11 +326,17 @@ pub(crate) struct HotRunnerConfig {
 
 impl HotRunnerConfig {
     fn new(generation: u64, cfg: &RunnerConfig, status: RunnerConfigReloadStatus) -> Self {
+        let mut shell = cfg.shell.clone();
+        shell.host_privacy = cfg.host_privacy.clone();
+        crate::zxcz_runner::host_privacy::set_runtime_redaction_enabled(
+            cfg.host_privacy.redact_host_fingerprints,
+        );
         Self {
             generation,
             max_concurrent_jobs: max_concurrent_jobs(cfg),
             policy: cfg.policy.clone(),
-            shell: cfg.shell.clone(),
+            shell,
+            host_privacy: cfg.host_privacy.clone(),
             instructions: cfg.instructions.clone(),
             external_tools: Arc::new(ExternalToolRouter::new()),
             reload_status: Mutex::new(status),
@@ -682,7 +696,7 @@ pub(crate) fn restart_required_fields(
     macro_rules! classify {
         ($($field:ident),+ $(,)?) => {{
             let RunnerConfig {
-                server_url_override: _, max_concurrent_jobs: _, policy: _, shell: _, instructions: _,
+                server_url_override: _, max_concurrent_jobs: _, policy: _, shell: _, host_privacy: _, instructions: _,
                 $($field: _),+
             } = candidate;
             [$((stringify!($field), startup.$field != candidate.$field)),+]
@@ -691,7 +705,7 @@ pub(crate) fn restart_required_fields(
                 .collect()
         }};
     }
-    classify!(
+    let mut fields: Vec<String> = classify!(
         capabilities,
         client_id,
         display_name,
@@ -705,7 +719,11 @@ pub(crate) fn restart_required_fields(
         token,
         transport,
         websocket_connect_timeout_secs,
-    )
+    );
+    if startup.host_privacy.os_isolation != candidate.host_privacy.os_isolation {
+        fields.push("host_privacy.os_isolation".to_string());
+    }
+    fields
 }
 
 /// Windows default shell: prefer PowerShell 7 when `pwsh.exe` is available on
@@ -1116,6 +1134,7 @@ pub(crate) fn load_config_with_server_url(
     if cfg.project_registry_dir.is_none() {
         cfg.project_registry_dir = Some(default_project_registry_dir()?);
     }
+    cfg.shell.host_privacy = cfg.host_privacy.clone();
     validate_shell_config(&cfg.shell)?;
     if let Some(quic) = &cfg.quic {
         validate_quic_config(quic)?;

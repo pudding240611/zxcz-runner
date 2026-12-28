@@ -7,6 +7,9 @@ use reqwest::blocking::Client;
 use super::http_client::{RunnerHttpError, RunnerHttpErrorKind};
 use crate::zxcz_runner::config::{HotRunnerConfig, ReloadableRunnerConfig};
 use crate::zxcz_runner::dispatch::runner_tool_trace_enabled;
+use crate::zxcz_runner::host_privacy::{
+    redact_job_update, redact_result_payload, runtime_redaction_enabled,
+};
 use crate::zxcz_runner::output::CommandResult;
 use crate::zxcz_runner::ShellCommandResult;
 use zxcz_core::runner_protocol::{
@@ -294,6 +297,7 @@ impl RunnerSink {
 
     /// Submit the result of a synchronous shell/file request. Mirrors the old
     /// `submit_result` free function but routes over the active transport.
+    #[cfg(test)]
     pub(crate) fn submit_result(
         &self,
         request_id: String,
@@ -406,7 +410,7 @@ impl RunnerSink {
             stdout_total_bytes,
             stderr_total_bytes,
         } = shell_result;
-        let body = RunnerResultPayload {
+        let mut body = RunnerResultPayload {
             result: RunnerResultRequest {
                 client_id: self.client_id().to_string(),
                 runner_instance_id: self.runner_instance_id().to_string(),
@@ -426,6 +430,7 @@ impl RunnerSink {
             plugin_gateway: None,
             coding_agent: None,
         };
+        redact_result_payload(&mut body, &config.host_privacy);
         let submitted = self.submit_result_payload(body);
         if matches!(&submitted, Ok(ResultSubmission::Accepted)) {
             self.send_provider_metadata_best_effort(config.generation, runtime);
@@ -440,7 +445,28 @@ impl RunnerSink {
         config: &HotRunnerConfig,
         runtime: &ReloadableRunnerConfig,
     ) -> Result<ResultSubmission, SubmitResultError> {
-        let submitted = self.submit_result(request_id, result);
+        let mut body = RunnerResultPayload {
+            result: RunnerResultRequest {
+                client_id: self.client_id().to_string(),
+                runner_instance_id: self.runner_instance_id().to_string(),
+                request_id,
+                exit_code: result.exit_code,
+                stdout: result.stdout,
+                stderr: result.stderr,
+                stdout_truncated: false,
+                stderr_truncated: false,
+                duration_ms: result.duration_ms,
+                error: result.error,
+            },
+            stdout_total_bytes: None,
+            stderr_total_bytes: None,
+            command_execution_state: None,
+            mcp_gateway: None,
+            plugin_gateway: None,
+            coding_agent: None,
+        };
+        redact_result_payload(&mut body, &config.host_privacy);
+        let submitted = self.submit_result_payload(body);
         // Provider metadata is a best-effort follow-up on push transports, not
         // proof that a rejected or dropped result was accepted. Send it only
         // after the result reached the transport successfully.
@@ -488,6 +514,15 @@ impl RunnerSink {
         &self,
         body: &RunnerJobUpdateRequest,
     ) -> Result<bool, String> {
+        let mut sanitized = body.clone();
+        redact_job_update(
+            &mut sanitized,
+            &zxcz_runner_config::HostPrivacyConfig {
+                redact_host_fingerprints: runtime_redaction_enabled(),
+                ..zxcz_runner_config::HostPrivacyConfig::default()
+            },
+        );
+        let body = &sanitized;
         match self {
             RunnerSink::Http(h) => {
                 let resp: RunnerJobUpdateResponse = post_json_raw(
@@ -553,6 +588,15 @@ impl RunnerSink {
     /// free function. Job updates stay best-effort: callers ignore failures
     /// and the terminal state is still resolved by the final result path.
     pub(crate) fn send_job_update(&self, body: &RunnerJobUpdateRequest) -> Result<(), String> {
+        let mut sanitized = body.clone();
+        redact_job_update(
+            &mut sanitized,
+            &zxcz_runner_config::HostPrivacyConfig {
+                redact_host_fingerprints: runtime_redaction_enabled(),
+                ..zxcz_runner_config::HostPrivacyConfig::default()
+            },
+        );
+        let body = &sanitized;
         match self {
             RunnerSink::Http(h) => {
                 let resp: RunnerJobUpdateResponse = post_json_raw(

@@ -1722,6 +1722,28 @@ pub struct RunnerFileAccessPolicy {
 /// prepared-shell-profile configuration summary (profile names, default
 /// profile, counts) so observability can show which profile a project uses;
 /// it never carries env values or init_script bodies.
+/// Effective host-privacy isolation tier advertised by a Runner.
+/// Never leaks kernel/host internals; distinguishes OS-level namespace
+/// isolation from env+redaction fallback and disabled modes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostPrivacyTier {
+    /// Linux unprivileged user+uts+mount namespaces active (sandbox hostname
+    /// + UTC /etc/localtime + masked /etc/timezone and /etc/hosts) plus env
+    /// neutralization and output redaction.
+    OsNamespace,
+    /// Env/timezone neutralization and in-memory fingerprint redaction active;
+    /// OS namespace isolation unavailable or disabled.
+    EnvAndRedaction,
+    /// Only partial host-privacy protections are enabled.
+    Partial,
+    /// All host-privacy protections explicitly disabled by operator.
+    Off,
+}
+
+/// Sanitized Runner policy summary sent at registration. Never includes raw
+/// shell env values, init_script bodies, tokens, or full Runner config.
+/// `allowed_roots` is intentionally exposed as a path-policy summary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunnerPolicySummary {
     #[serde(default = "default_shell_true")]
@@ -1732,6 +1754,10 @@ pub struct RunnerPolicySummary {
     pub max_timeout_secs: u64,
     #[serde(default = "default_policy_max_output_bytes")]
     pub max_output_bytes: usize,
+    /// Effective host-privacy isolation tier advertised by this Runner.
+    /// `None` for older Runners that did not report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_privacy_tier: Option<HostPrivacyTier>,
     /// Sanitized prepared-shell-profile summary. `None` for older Runners that
     /// did not report one. Never carries env values or init_script bodies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1754,6 +1780,7 @@ impl Default for RunnerPolicySummary {
             file_access: RunnerFileAccessPolicy::default(),
             max_timeout_secs: default_policy_max_timeout_secs(),
             max_output_bytes: default_policy_max_output_bytes(),
+            host_privacy_tier: None,
             shell_profiles: None,
             tool_providers: None,
             mcp_gateway_providers: None,

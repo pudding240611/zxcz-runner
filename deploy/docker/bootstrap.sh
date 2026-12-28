@@ -322,7 +322,7 @@ load_receipt() {
     ENV_DIGEST=$(receipt_field env_sha256)
 
     case "$PHASE" in
-        AssetsPrepared|SecretCommitted|ContainerStarted|ServerHealthy) ;;
+        AssetsPrepared|SecretCommitted|ContainerStarted|ServerHealthy|PairingReady) ;;
         *) fail "invalid installation receipt phase: $PHASE" ;;
     esac
     case "$MODE" in
@@ -648,6 +648,10 @@ resume_install() {
 
     if [ "$PHASE" = ContainerStarted ]; then
         wait_for_server_health
+    fi
+
+    if [ "$PHASE" = PairingReady ]; then
+        PHASE=ServerHealthy
     fi
 
     [ "$PHASE" = ServerHealthy ] || fail "bootstrap stopped at unexpected phase: $PHASE"

@@ -200,7 +200,7 @@ class BootstrapTests(unittest.TestCase):
         path = root / "docker.log"
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
-    def test_clone_free_bootstrap_commits_secret_waits_for_health_and_creates_pairing(self) -> None:
+    def test_clone_free_bootstrap_commits_secret_and_waits_for_health(self) -> None:
         root, env, script = self._generated_workspace()
         result = self._run(root, env, script)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -216,19 +216,16 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn(f"WEBCODEX_SERVER_IMAGE={PINNED_IMAGE}\n", text)
 
         receipt = self._receipt(root)
-        self.assertEqual(receipt["phase"], "PairingReady")
+        self.assertEqual(receipt["phase"], "ServerHealthy")
         self.assertEqual(receipt["public_url"], PUBLIC_URL)
         self.assertEqual(receipt["compose_file"], assets.MATERIALIZED_COMPOSE)
         self.assertNotEqual(receipt["env_sha256"], "-")
         self.assertEqual(stat.S_IMODE((root / RECEIPT).stat().st_mode), 0o600)
 
-        self.assertIn("wc_pair_test_123", result.stdout)
-        self.assertIn("WebCodex server is healthy", result.stdout)
+        self.assertIn("zxcz server is healthy", result.stdout)
         self.assertNotIn("server container started", result.stdout.lower())
-        self.assertIn("webcodex login", result.stdout)
-        self.assertIn("webcodex runner install --scope user", result.stdout)
-        self.assertIn("Do not copy", result.stdout)
-        self.assertIn("webcodex connect", result.stdout)
+        self.assertIn("Bootstrap phase:         ServerHealthy", result.stdout)
+        self.assertIn("Create scoped user/runner tokens", result.stdout)
 
         calls = self._docker_log(root)
         self.assertIn(f"compose -f {assets.MATERIALIZED_COMPOSE} config --images", calls)
@@ -238,7 +235,7 @@ class BootstrapTests(unittest.TestCase):
         )
         self.assertIn("inspect --format", calls)
         self.assertIn("/healthz", calls)
-        self.assertIn("pairing create", calls)
+        self.assertNotIn("pairing create", calls)
 
         second = self._run(root, env, script)
         self.assertNotEqual(second.returncode, 0)
@@ -274,7 +271,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = self._receipt(root)
         self.assertEqual(receipt["mode"], "source")
-        self.assertEqual(receipt["phase"], "PairingReady")
+        self.assertEqual(receipt["phase"], "ServerHealthy")
         self.assertNotEqual(receipt["overlay_sha256"], "-")
         self.assertNotIn("WEBCODEX_SERVER_IMAGE=", (root / ".env").read_text(encoding="utf-8"))
         self.assertIn("-f compose.build.yaml up -d --build", self._docker_log(root))
@@ -290,7 +287,7 @@ class BootstrapTests(unittest.TestCase):
         env["FAKE_UP_EXIT"] = "0"
         resumed = self._run(root, env, script, "resume")
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertEqual(self._receipt(root)["phase"], "PairingReady")
+        self.assertEqual(self._receipt(root)["phase"], "ServerHealthy")
         self.assertEqual((root / ".env").read_bytes(), env_bytes)
         self.assertGreaterEqual(self._docker_log(root).count(" up -d "), 2)
 
@@ -309,7 +306,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual((root / ".env").read_bytes(), env_bytes)
         self.assertEqual(self._docker_log(root).count(" up -d "), up_count)
 
-    def test_health_failure_stops_before_pairing_and_resume_finishes(self) -> None:
+    def test_health_failure_stops_before_ready_and_resume_finishes(self) -> None:
         root, env, script = self._generated_workspace()
         env["FAKE_HEALTH_STATUS"] = "unhealthy"
         first = self._run(root, env, script)
@@ -321,23 +318,34 @@ class BootstrapTests(unittest.TestCase):
         env["FAKE_HEALTH_STATUS"] = "healthy"
         resumed = self._run(root, env, script, "resume")
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertEqual(self._receipt(root)["phase"], "PairingReady")
-        self.assertEqual((root / ".env").read_bytes(), env_bytes)
-        self.assertIn("pairing create", self._docker_log(root))
-
-    def test_pairing_failure_is_retryable_from_server_healthy(self) -> None:
-        root, env, script = self._generated_workspace()
-        env["FAKE_PAIRING_EXIT"] = "47"
-        first = self._run(root, env, script)
-        self.assertNotEqual(first.returncode, 0)
         self.assertEqual(self._receipt(root)["phase"], "ServerHealthy")
+        self.assertEqual((root / ".env").read_bytes(), env_bytes)
+        self.assertNotIn("pairing create", self._docker_log(root))
+
+    def test_legacy_pairing_ready_receipt_is_accepted_for_status_resume_and_rollback(self) -> None:
+        root, env, script = self._generated_workspace()
+        first = self._run(root, env, script)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        receipt_path = root / RECEIPT
+        receipt_text = receipt_path.read_text(encoding="utf-8")
+        receipt_path.write_text(
+            receipt_text.replace("phase=ServerHealthy\n", "phase=PairingReady\n", 1),
+            encoding="utf-8",
+        )
         up_count = self._docker_log(root).count(" up -d ")
 
-        env["FAKE_PAIRING_EXIT"] = "0"
+        status = self._run(root, env, script, "status")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("phase:       PairingReady", status.stdout)
+
         resumed = self._run(root, env, script, "resume")
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertEqual(self._receipt(root)["phase"], "PairingReady")
+        self.assertIn("zxcz server is healthy", resumed.stdout)
         self.assertEqual(self._docker_log(root).count(" up -d "), up_count)
+
+        rolled = self._run(root, env, script, "rollback")
+        self.assertEqual(rolled.returncode, 0, rolled.stderr)
+        self.assertEqual(self._receipt(root)["phase"], "SecretCommitted")
 
     def test_atomic_env_sync_failure_leaves_no_partial_env_and_resume_recovers(self) -> None:
         root, env, script = self._generated_workspace()
@@ -351,7 +359,7 @@ class BootstrapTests(unittest.TestCase):
         env.pop("FAKE_SYNC_FAIL_FOR")
         resumed = self._run(root, env, script, "resume")
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertEqual(self._receipt(root)["phase"], "PairingReady")
+        self.assertEqual(self._receipt(root)["phase"], "ServerHealthy")
 
     def test_atomic_receipt_sync_failure_never_creates_secret(self) -> None:
         root, env, script = self._generated_workspace()
@@ -380,7 +388,7 @@ class BootstrapTests(unittest.TestCase):
         env.pop("FAKE_SYNC_FAIL_FOR")
         resumed = self._run(root, env, script, "resume")
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertEqual(self._receipt(root)["phase"], "PairingReady")
+        self.assertEqual(self._receipt(root)["phase"], "ServerHealthy")
         self.assertEqual((root / ".env").read_bytes(), env_bytes)
         self.assertEqual((root / "token.count").read_text(encoding="utf-8"), "1\n")
 
@@ -412,7 +420,7 @@ class BootstrapTests(unittest.TestCase):
         env["FAKE_HEALTH_STATUS"] = "healthy"
         resumed = self._run(root, env, script, "resume")
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertEqual(self._receipt(root)["phase"], "PairingReady")
+        self.assertEqual(self._receipt(root)["phase"], "ServerHealthy")
 
     def test_env_fingerprint_drift_blocks_resume_before_docker_effect(self) -> None:
         root, env, script = self._generated_workspace()
@@ -476,7 +484,7 @@ class BootstrapTests(unittest.TestCase):
                 root, env, script = self._generated_workspace()
                 result = self._run(root, env, script, value)
                 self.assertEqual(result.returncode, 0, (value, result.stdout, result.stderr))
-                self.assertEqual(self._receipt(root)["phase"], "PairingReady")
+                self.assertEqual(self._receipt(root)["phase"], "ServerHealthy")
 
     def test_existing_different_generated_compose_fails_before_docker_or_secret(self) -> None:
         root, env, script = self._generated_workspace()

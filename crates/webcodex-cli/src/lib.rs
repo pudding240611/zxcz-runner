@@ -272,7 +272,7 @@ where
             stderr: String::new(),
         },
         "setup" if args.get(1).map(String::as_str) == Some("single-user") => cli_parse_error(
-            "`webcodex setup single-user` was removed; use `webcodex pairing create` followed by `webcodex login`"
+            "`webcodex setup single-user` was removed; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
                 .to_string(),
         ),
         "project" => parse_project_subcommand(&args[1..]),

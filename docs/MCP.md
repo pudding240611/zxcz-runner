@@ -350,12 +350,14 @@ assume a new model turn will start. `wait_for_job_terminal` is optional durable
 attention for an explicitly established continuation workflow, not a blocking
 wait or a prerequisite for ordinary MCP.
 
-### Direct connections from Claude Code and Codex
+### Direct connections (`zxcz-v1` surface)
 
-For a CLI client connecting directly to a local or hosted Server, add
-`X-WebCodex-MCP-Surface: cli` to **every request**, including discovery. Omission
-(or `adaptive`) keeps the existing ChatGPT surface. This is independent of the
-`direct` / `host_code_mode` waiting strategy and does not enable permissions,
+For a client connecting directly to a local or hosted Server, add
+`X-Zxcz-MCP-Surface: zxcz-v1` to **every request**, including discovery (omission
+also defaults to `zxcz-v1`; retired `cli` / `adaptive` values and legacy
+`X-WebCodex-MCP-*` headers are rejected). This is independent of the
+`direct` / `host_code_mode` waiting strategy (`X-Zxcz-MCP-Profile` /
+`X-Zxcz-MCP-Budget-Secs`) and does not enable permissions,
 change authentication, or remember a Project/Session between calls. Reconnect or
 refresh tools after changing connection headers. Empty, unknown or repeated
 preference headers fail before dispatch without echoing their values.
@@ -503,13 +505,13 @@ can explicitly choose `adaptive`, whose workflow behavior is preserved. Shared c
 apply to both surfaces. No persisted
 Session, message, credential or Job is migrated or removed.
 
-Optionally set `X-WebCodex-MCP-Project` to a server-issued `project_ref` (for
+Optionally set `X-Zxcz-MCP-Project` to a server-issued `project_ref` (for
 example `~p17`) or full `agent:<runner>:<project>` ID. A reference retains its
 principal/root binding and fails closed if stale; a full ID has the same resolver
 semantics as that explicit tool argument. Short names are rejected. This supplies
 an omitted required `project`, including inside the gateway. Explicit project
 values win; registration retains its own explicit source rules. Optional filters such as `list_jobs.project` are not filled.
-The header requires the CLI surface, is bounded to 512 bytes, and is never
+The header applies to `zxcz-v1`, is bounded to 512 bytes, and is never
 persisted as connection authority. Select the target deliberately; the default
 is not an authorization grant.
 

@@ -373,10 +373,7 @@ fn existing_removed_lifecycle_stubs_stay_fail_closed() {
 #[test]
 fn removed_legacy_onboarding_paths_fail_closed_with_migration_guidance() {
     for (args, replacement) in [
-        (
-            vec!["setup", "single-user", "--help"],
-            "webcodex pairing create",
-        ),
+        (vec!["setup", "single-user", "--help"], "runner init"),
         (vec!["client", "enroll", "--help"], "runner init"),
     ] {
         match cli_action(args) {

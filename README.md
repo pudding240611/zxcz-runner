@@ -21,7 +21,7 @@ Web / macOS / iOS clients
    - Sessions, Multi-Agent, Providers (Codex / Claude / Antigravity)
    - Thin integration: RemoteBinding / RemotePolicy / RemoteGit / RemoteJobBridge
            │
-           │ Loopback MCP (HTTP + scoped PAT, X-WebCodex-MCP-Surface: zxcz-v1)
+           │ Loopback MCP (HTTP + scoped PAT, X-Zxcz-MCP-Surface: zxcz-v1)
            ▼
    zxcz-runner Gateway (Server)     <-- THIS REPO (webcodex-server)
            │

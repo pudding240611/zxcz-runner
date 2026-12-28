@@ -249,28 +249,6 @@ These commands are evidence for the boundary they exercise, not a routine pre-co
 check. Prefer one exact ignored test while iterating, then the relevant group when the
 change is ready for review.
 
-## No-build guidance preflight
-
-Before compiling Rust after changing bundled guidance, run
-`python3 scripts/check_builtin_guidance_contract.py` (Windows: `python`).
-It groups contributors by their declared target and checks nonempty content,
-duplicate items and Rust-owned item/character targets. It does not parse Rust
-tests or freeze ordinary wording. Rust composition, schema and behavior tests
-remain the semantic authority.
-
-The Linux Server CI Rust shard runs this cheap size/shape preflight before
-compilation. It neither replaces the Rust suite nor proves aggregate startup or
-context payload bounds. A change to the supported Rust literal representation
-may require updating the small source reader; prose edits do not.
-
-Run `python3 -m unittest scripts.tests.test_check_builtin_guidance_contract`
-for no-build negative cases. They cover empty/malformed contributors, combined
-target budgets, oversized items and invalid limits, and prove that rewording
-guidance needs no parallel phrase updates. The Rust tests cover task chapter
-selection, strategy isolation, closed schemas and critical authority/recovery
-semantics. Review meaningful prose changes in the diff; do not add broad golden
-snapshots or arrays of required editorial phrases.
-
 ## CI Mapping
 
 The lanes above define test semantics; workflows decide when to run them.
@@ -360,10 +338,6 @@ not convert cancellation into success, and does not waive branch protection.
 The unchanged aggregate scripts independently require successful required lanes;
 a child result of failure, cancelled, unexpected skipped, or missing is rejected.
 Only a classifier-disabled lane may be skipped.
-[`test_ci_aggregate_cancellation.py`](../scripts/tests/test_ci_aggregate_cancellation.py)
-pins those four scheduler guards and runs the actual checked-in Bash bodies over
-these cases. It is local contract evidence, not a hosted scheduler/concurrency
-simulation; final native CI and actual cancellation observations remain separate.
 
 ## Default Test Principles
 

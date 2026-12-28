@@ -328,9 +328,7 @@ impl HotRunnerConfig {
     fn new(generation: u64, cfg: &RunnerConfig, status: RunnerConfigReloadStatus) -> Self {
         let mut shell = cfg.shell.clone();
         shell.host_privacy = cfg.host_privacy.clone();
-        crate::zxcz_runner::host_privacy::set_runtime_redaction_enabled(
-            cfg.host_privacy.redact_host_fingerprints,
-        );
+        crate::zxcz_runner::host_privacy::sync_active_host_privacy(&cfg.host_privacy, &shell);
         Self {
             generation,
             max_concurrent_jobs: max_concurrent_jobs(cfg),

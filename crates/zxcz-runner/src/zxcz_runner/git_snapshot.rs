@@ -185,7 +185,7 @@ fn run_git_bounded_impl(
     zxcz_core::server_environment::scrub_sensitive_child_command_env(&mut cmd);
     crate::zxcz_runner::host_privacy::apply_host_privacy_env_to_command(
         &mut cmd,
-        &zxcz_runner_config::HostPrivacyConfig::default(),
+        &crate::zxcz_runner::host_privacy::active_host_privacy_config(),
     );
     for var in SCRUBBED_GIT_ENV_VARS {
         cmd.env_remove(var);

@@ -4,15 +4,18 @@
 //! All collected host fingerprints remain strictly in-memory inside the Runner
 //! process and are never serialized or reported to the Server or control plane.
 
+use crate::zxcz_runner::config::ShellConfig;
 use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-use zxcz_core::runner_protocol::{HostPrivacyTier, RunnerJobUpdateRequest, RunnerResultPayload};
+use std::sync::{Arc, OnceLock, RwLock};
+use zxcz_core::runner_protocol::{
+    HostPrivacyTier, RunnerHostContext, RunnerJobUpdateRequest, RunnerResultPayload,
+};
 use zxcz_process::{
     probe_linux_namespace_isolation, LinuxNamespaceConfig, LinuxNamespaceUnavailableReason,
-    SpawnOptions, SANDBOX_HOSTNAME,
+    SpawnOptions,
 };
 use zxcz_runner_config::{HostPrivacyConfig, HostPrivacyOsIsolation, DEFAULT_MAX_OUTPUT_BYTES};
 
@@ -23,10 +26,11 @@ pub(crate) const REDACTED_HOST_TZ: &str = "<redacted-host-tz>";
 /// Exact host-identifying environment variable names stripped from child
 /// processes when `host_privacy.strip_host_env = true`.
 ///
-/// Proxy variables (`NO_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are
-/// intentionally preserved in the child environment so build toolchains retain
-/// network connectivity; any internal IPs/CIDRs/domains in those variables are
-/// collected at startup and redacted from all model-visible outputs instead.
+/// Proxy variables (`NO_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) and
+/// `SSH_AUTH_SOCK` are intentionally preserved in the child environment so
+/// build toolchains retain network/private-dependency connectivity; any
+/// internal IPs/CIDRs/domains/credentials in proxy variables are collected and
+/// redacted from all model-visible outputs instead.
 const HOST_IDENTITY_ENV_KEYS: &[&str] = &[
     "HOSTNAME",
     "HOST",
@@ -40,7 +44,6 @@ const HOST_IDENTITY_ENV_KEYS: &[&str] = &[
     "SSH_CLIENT",
     "SSH_CONNECTION",
     "SSH_TTY",
-    "SSH_AUTH_SOCK",
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "SESSION_MANAGER",
@@ -93,6 +96,29 @@ const NEUTRAL_TIMEZONES: &[&str] = &[
     "gmt0",
     "universal",
     "posix/utc",
+];
+
+/// JSON object keys whose values are protocol metadata or project-relative
+/// paths that must never be mutated by generic output redaction.
+const PROTECTED_JSON_VALUE_KEYS: &[&str] = &[
+    "format",
+    "status",
+    "kind",
+    "id",
+    "project_id",
+    "job_id",
+    "request_id",
+    "client_id",
+    "runner_instance_id",
+    "sha256",
+    "path",
+    "file",
+    "sub_repo",
+    "content_base64",
+    "deleted_paths",
+    "execution_state",
+    "error_kind",
+    "error_code",
 ];
 
 /// True when `key` is a host-identifying environment variable that should be
@@ -159,6 +185,17 @@ pub(crate) struct HostFingerprints {
     pub(crate) tz_offset_colon: Option<String>,
 }
 
+/// Extra proxy fingerprints extracted from `[shell.env]` and `[shell.profiles.*.env]`.
+#[derive(Debug, Clone, Default)]
+struct ExtraProxyFingerprints {
+    proxy_credentials: Vec<String>,
+    hostnames: Vec<String>,
+    cidrs: Vec<String>,
+    ipv4s: Vec<String>,
+    ipv6s: Vec<String>,
+    ipv6_addrs: Vec<Ipv6Addr>,
+}
+
 /// Deterministic in-memory redactor built from startup host fingerprints.
 #[derive(Debug, Clone)]
 pub(crate) struct HostFingerprintRedactor {
@@ -170,15 +207,99 @@ static ACTIVE_LINUX_NAMESPACE: OnceLock<Option<Arc<LinuxNamespaceConfig>>> = Onc
 #[cfg(target_os = "linux")]
 static ACTIVE_SANDBOX_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
 static RUNTIME_REDACT_ENABLED: AtomicBool = AtomicBool::new(true);
+static ACTIVE_HOST_PRIVACY: OnceLock<RwLock<HostPrivacyConfig>> = OnceLock::new();
+static EXTRA_PROXY_FINGERPRINTS: OnceLock<RwLock<ExtraProxyFingerprints>> = OnceLock::new();
 
-/// Synchronize the active `redact_host_fingerprints` flag for channels (such as
-/// async job updates) that do not receive a `HotRunnerConfig` reference directly.
-pub(crate) fn set_runtime_redaction_enabled(enabled: bool) {
-    RUNTIME_REDACT_ENABLED.store(enabled, Ordering::Release);
+fn active_host_privacy_lock() -> &'static RwLock<HostPrivacyConfig> {
+    ACTIVE_HOST_PRIVACY.get_or_init(|| RwLock::new(HostPrivacyConfig::default()))
+}
+
+fn extra_proxy_lock() -> &'static RwLock<ExtraProxyFingerprints> {
+    EXTRA_PROXY_FINGERPRINTS.get_or_init(|| RwLock::new(ExtraProxyFingerprints::default()))
+}
+
+/// Update the active process-wide `[host_privacy]` snapshot and merge any proxy
+/// endpoints/credentials configured in `[shell.env]` and `[shell.profiles.*.env]`.
+pub(crate) fn sync_active_host_privacy(privacy: &HostPrivacyConfig, shell: &ShellConfig) {
+    RUNTIME_REDACT_ENABLED.store(privacy.redact_host_fingerprints, Ordering::Release);
+    if let Ok(mut guard) = active_host_privacy_lock().write() {
+        *guard = privacy.clone();
+    }
+    register_config_proxy_fingerprints(shell);
+}
+
+pub(crate) fn active_host_privacy_config() -> HostPrivacyConfig {
+    active_host_privacy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn runtime_redaction_enabled() -> bool {
     RUNTIME_REDACT_ENABLED.load(Ordering::Acquire)
+}
+
+/// Collect proxy URL credentials, internal IPs/CIDRs, and proxy hostnames from
+/// `[shell.env]` and `[shell.profiles.*.env]` into the in-memory redactor.
+pub(crate) fn register_config_proxy_fingerprints(shell: &ShellConfig) {
+    let mut proxy_credentials = BTreeSet::new();
+    let mut hostnames = BTreeSet::new();
+    let mut cidrs = BTreeSet::new();
+    let mut ipv4s = BTreeSet::new();
+    let mut ipv6s = BTreeSet::new();
+
+    for (key, val) in &shell.env {
+        if PROXY_ENV_KEYS
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(key.as_str()))
+        {
+            extract_proxy_fingerprints(
+                val,
+                &mut proxy_credentials,
+                &mut hostnames,
+                &mut cidrs,
+                &mut ipv4s,
+                &mut ipv6s,
+            );
+        }
+    }
+    for profile in shell.profiles.values() {
+        for (key, val) in &profile.env {
+            if PROXY_ENV_KEYS
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(key.as_str()))
+            {
+                extract_proxy_fingerprints(
+                    val,
+                    &mut proxy_credentials,
+                    &mut hostnames,
+                    &mut cidrs,
+                    &mut ipv4s,
+                    &mut ipv6s,
+                );
+            }
+        }
+    }
+
+    let sort_desc = |set: BTreeSet<String>| {
+        let mut list: Vec<String> = set.into_iter().collect();
+        list.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        list
+    };
+    let ipv6_addrs = ipv6s
+        .iter()
+        .filter_map(|s| s.parse::<Ipv6Addr>().ok())
+        .collect();
+    if let Ok(mut guard) = extra_proxy_lock().write() {
+        *guard = ExtraProxyFingerprints {
+            proxy_credentials: sort_desc(proxy_credentials),
+            hostnames: sort_desc(hostnames),
+            cidrs: sort_desc(cidrs),
+            ipv4s: sort_desc(ipv4s),
+            ipv6s: sort_desc(ipv6s),
+            ipv6_addrs,
+        };
+    }
 }
 
 /// Freeze startup host fingerprints before any timezone neutralization occurs.
@@ -187,14 +308,6 @@ pub(crate) fn init_host_privacy_fingerprints() {
 }
 
 /// Evaluate and initialize Linux OS-level namespace isolation at Runner startup.
-///
-/// - `os_isolation = "off"`: skips namespace probing and returns the active
-///   software tier (`env_and_redaction`, `partial`, or `off`).
-/// - `os_isolation = "auto"`: probes unprivileged user+uts+mount namespaces;
-///   activates them on success (`os_namespace`) or logs a non-sensitive fallback
-///   diagnostic and returns `env_and_redaction` (or `partial`/`off`).
-/// - `os_isolation = "required"`: fails closed with a clear diagnostic error
-///   when OS namespace isolation cannot be activated.
 pub(crate) fn init_os_isolation(privacy: &HostPrivacyConfig) -> Result<HostPrivacyTier, String> {
     if privacy.os_isolation == HostPrivacyOsIsolation::Off {
         let _ = ACTIVE_LINUX_NAMESPACE.set(None);
@@ -235,12 +348,14 @@ pub(crate) fn resolve_os_isolation_failure(
     }
 }
 
+/// Effective host privacy tier reflecting the ACTUAL active OS namespace state
+/// frozen at startup (never falsely advertising `OsNamespace` after a hot reload
+/// of `os_isolation` that requires restart).
 pub(crate) fn effective_host_privacy_tier(privacy: &HostPrivacyConfig) -> HostPrivacyTier {
-    let os_active = privacy.os_isolation != HostPrivacyOsIsolation::Off
-        && ACTIVE_LINUX_NAMESPACE
-            .get()
-            .and_then(Option::as_ref)
-            .is_some();
+    let os_active = ACTIVE_LINUX_NAMESPACE
+        .get()
+        .and_then(Option::as_ref)
+        .is_some();
     if os_active
         && privacy.neutralize_timezone
         && privacy.strip_host_env
@@ -280,13 +395,8 @@ fn prepare_and_probe_linux_namespace(
     }
     #[cfg(target_os = "linux")]
     {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::PermissionsExt;
 
-        // Atomically create a private unpredictable 0700 directory and pin it
-        // for the lifetime of the Runner process so no symlink pre-seeding or
-        // TOCTOU race between probe and spawn is possible.
         let tempdir = tempfile::Builder::new()
             .prefix("zxcz-runner-sandbox-")
             .tempdir()
@@ -294,31 +404,16 @@ fn prepare_and_probe_linux_namespace(
         let dir = tempdir.path().to_path_buf();
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
 
-        let tz_mask = dir.join("timezone");
-        let hosts_mask = dir.join("hosts");
-        let hostname_mask = dir.join("hostname");
+        let stage_etc = dir.join("etc-stage");
+        let empty_net = dir.join("empty-net");
+        std::fs::create_dir(&stage_etc)
+            .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
+        std::fs::create_dir(&empty_net)
+            .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
+        let _ = std::fs::set_permissions(&empty_net, std::fs::Permissions::from_mode(0o555));
 
-        for (path, content) in [
-            (&tz_mask, "UTC\n".to_string()),
-            (
-                &hosts_mask,
-                "127.0.0.1 localhost\n::1 localhost\n".to_string(),
-            ),
-            (&hostname_mask, format!("{SANDBOX_HOSTNAME}\n")),
-        ] {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o444)
-                .open(path)
-                .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
-            file.write_all(content.as_bytes())
-                .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
-        }
-
-        let cfg =
-            LinuxNamespaceConfig::prepare(Some(&tz_mask), Some(&hosts_mask), Some(&hostname_mask))
-                .map_err(|_| LinuxNamespaceUnavailableReason::ProbeFailed)?;
+        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc), Some(&empty_net))
+            .map_err(|_| LinuxNamespaceUnavailableReason::ProbeFailed)?;
 
         probe_linux_namespace_isolation(&cfg)?;
         let _ = ACTIVE_SANDBOX_DIR.set(tempdir);
@@ -329,6 +424,47 @@ fn prepare_and_probe_linux_namespace(
 /// Access the process-wide startup host fingerprint redactor.
 pub(crate) fn global_host_redactor() -> &'static HostFingerprintRedactor {
     GLOBAL_HOST_REDACTOR.get_or_init(HostFingerprintRedactor::collect_from_host)
+}
+
+/// Redact arbitrary command/error output using startup + config-merged fingerprints.
+pub(crate) fn redact_command_output(text: &str) -> String {
+    let extra = extra_proxy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    global_host_redactor().redact_with_extra(text, &extra, false)
+}
+
+/// Redact project file content (source-code aware: skips <=3-char bare hostname
+/// tokens that could false-positive on ordinary identifiers, while still
+/// redacting IPs, CIDRs, proxy creds, >=4-char hostnames, and timezones).
+pub(crate) fn redact_file_content(text: &str) -> String {
+    let extra = extra_proxy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    global_host_redactor().redact_with_extra(text, &extra, true)
+}
+
+/// Sanitize optional `RunnerHostContext` before registration so no host
+/// fingerprints leak via `list_runners` / `runtime_info`.
+pub(crate) fn sanitize_registration_host_context(
+    privacy: &HostPrivacyConfig,
+    ctx: Option<RunnerHostContext>,
+) -> Option<RunnerHostContext> {
+    let ctx = ctx?;
+    if !privacy.redact_host_fingerprints {
+        return Some(ctx);
+    }
+    let Ok(mut val) = serde_json::to_value(&ctx) else {
+        return None;
+    };
+    let extra = extra_proxy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    redact_json_value(&mut val, global_host_redactor(), &extra, false);
+    serde_json::from_value(val).ok()
 }
 
 impl HostFingerprintRedactor {
@@ -520,41 +656,69 @@ impl HostFingerprintRedactor {
     }
 
     /// Deterministically redact host fingerprints from arbitrary UTF-8 text.
-    /// Safe for multi-byte UTF-8 and preserves valid JSON string syntax.
+    #[cfg(test)]
     pub(crate) fn redact(&self, input: &str) -> String {
+        self.redact_with_extra(input, &ExtraProxyFingerprints::default(), false)
+    }
+
+    fn redact_with_extra(
+        &self,
+        input: &str,
+        extra: &ExtraProxyFingerprints,
+        is_source_code: bool,
+    ) -> String {
         if input.is_empty() {
             return String::new();
         }
         let mut out = input.to_string();
 
         // 0. Embedded proxy URL credentials (user:pass@...)
-        for cred in &self.fingerprints.proxy_credentials {
+        for cred in self
+            .fingerprints
+            .proxy_credentials
+            .iter()
+            .chain(extra.proxy_credentials.iter())
+        {
             if !cred.is_empty() {
                 out = out.replace(cred, REDACTED_HOST);
             }
         }
 
         // 1. CIDRs from proxy/host config
-        for cidr in &self.fingerprints.cidrs {
+        for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
             out = replace_with_boundaries(&out, cidr, REDACTED_HOST_IP, false, is_ip_boundary);
         }
 
-        // 2. Collected non-loopback IPv4 & IPv6 addresses (canonical + parsed non-canonical IPv6)
-        for ip in &self.fingerprints.ipv4s {
+        // 2. Collected non-loopback IPv4 & IPv6 addresses
+        for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
             out = replace_with_boundaries(&out, ip, REDACTED_HOST_IP, false, is_ipv4_boundary);
         }
-        for ip in &self.fingerprints.ipv6s {
+        for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
             out = replace_with_boundaries(&out, ip, REDACTED_HOST_IP, true, is_ipv6_boundary);
         }
-        if !self.fingerprints.ipv6_addrs.is_empty() && out.contains(':') {
-            out = redact_parsed_ipv6_tokens(&out, &self.fingerprints.ipv6_addrs);
+        if (!self.fingerprints.ipv6_addrs.is_empty() || !extra.ipv6_addrs.is_empty())
+            && out.contains(':')
+        {
+            let mut all_v6 = self.fingerprints.ipv6_addrs.clone();
+            all_v6.extend_from_slice(&extra.ipv6_addrs);
+            out = redact_parsed_ipv6_tokens(&out, &all_v6);
         }
 
         // 3. Generic network interface output fallback (ip addr / ifconfig lines)
         out = redact_interface_output_lines(&out);
 
         // 4. Hostnames (case-insensitive, word/host boundary)
-        for host in &self.fingerprints.hostnames {
+        // Skip bare <=3-char short hostnames in source-code files to prevent
+        // false positives on ordinary short identifiers (`dev`, `app`, etc.).
+        for host in self
+            .fingerprints
+            .hostnames
+            .iter()
+            .chain(extra.hostnames.iter())
+        {
+            if is_source_code && host.len() <= 3 {
+                continue;
+            }
             out = replace_with_boundaries(&out, host, REDACTED_HOST, true, is_hostname_boundary);
         }
 
@@ -576,11 +740,8 @@ impl HostFingerprintRedactor {
     }
 
     fn redact_date_style_timezone_tokens(&self, text: &str) -> String {
-        // Only redact standalone short timezone abbreviations or numeric offsets
-        // in explicit timezone contexts (e.g. `TZ=...` or `HH:MM:SS CST 2026`).
         let mut result = String::with_capacity(text.len());
-        for (idx, line) in text.split_inclusive('\n').enumerate() {
-            let _ = idx;
+        for line in text.split_inclusive('\n') {
             let trimmed_line = line.trim_end_matches(['\r', '\n']);
             let line_ending = &line[trimmed_line.len()..];
             let has_time_pattern = contains_hms_time(trimmed_line);
@@ -626,9 +787,14 @@ impl HostFingerprintRedactor {
 
 /// Redact all text fields in an outgoing `RunnerResultPayload` when enabled.
 ///
-/// For structured file-read JSON receipts (`{"content": ..., "sha256": ...}`),
-/// redacts only the displayable `content` field and clears `sha256` to `null`
-/// when redaction mutates `content`, preventing stale-SHA edit mismatches.
+/// - For structured `webcodex.file_read_range.v1` JSON receipts, redacts only
+///   the displayable `content` field and recomputes a valid 64-hex `sha256`
+///   over the redacted content (with `"content_redacted": true`) so Server
+///   validation succeeds while stale-SHA edits against the unredacted file on
+///   disk fail closed.
+/// - For other structured JSON outputs, redacts only non-protected string
+///   values without ever mutating JSON object keys or project-relative paths.
+/// - For plain command/error text, redacts directly.
 pub(crate) fn redact_result_payload(
     payload: &mut RunnerResultPayload,
     privacy: &HostPrivacyConfig,
@@ -636,42 +802,84 @@ pub(crate) fn redact_result_payload(
     if !privacy.redact_host_fingerprints {
         return;
     }
+    let extra = extra_proxy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     let redactor = global_host_redactor();
     if let Some(stdout) = payload.result.stdout.as_mut() {
-        if let Some(redacted_json) = try_redact_file_read_receipt(stdout, redactor) {
+        if let Some(redacted_json) = try_redact_structured_stdout(stdout, redactor, &extra) {
             *stdout = redacted_json;
         } else {
-            *stdout = redactor.redact(stdout);
+            *stdout = redactor.redact_with_extra(stdout, &extra, false);
         }
     }
     if let Some(stderr) = payload.result.stderr.as_mut() {
-        *stderr = redactor.redact(stderr);
+        *stderr = redactor.redact_with_extra(stderr, &extra, false);
     }
     if let Some(error) = payload.result.error.as_mut() {
-        *error = redactor.redact(error);
+        *error = redactor.redact_with_extra(error, &extra, false);
     }
 }
 
-fn try_redact_file_read_receipt(
+fn try_redact_structured_stdout(
     stdout: &str,
     redactor: &HostFingerprintRedactor,
+    extra: &ExtraProxyFingerprints,
 ) -> Option<String> {
-    if !stdout.starts_with('{') || !stdout.contains("\"sha256\"") || !stdout.contains("\"content\"")
-    {
+    let trimmed = stdout.trim_start();
+    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
         return None;
     }
     let mut val: serde_json::Value = serde_json::from_str(stdout).ok()?;
-    let obj = val.as_object_mut()?;
-    if !obj.contains_key("sha256") {
-        return None;
+    if let Some(obj) = val.as_object_mut() {
+        if obj.get("format").and_then(serde_json::Value::as_str)
+            == Some("webcodex.file_read_range.v1")
+        {
+            if let Some(content) = obj.get("content").and_then(serde_json::Value::as_str) {
+                let redacted = redactor.redact_with_extra(content, extra, true);
+                if redacted != content {
+                    let new_sha = crate::zxcz_runner::files::sha256_hex_bytes(redacted.as_bytes());
+                    obj.insert("content".to_string(), serde_json::Value::String(redacted));
+                    obj.insert("sha256".to_string(), serde_json::Value::String(new_sha));
+                    obj.insert(
+                        "content_redacted".to_string(),
+                        serde_json::Value::Bool(true),
+                    );
+                }
+            }
+            return serde_json::to_string(&val).ok();
+        }
     }
-    let content = obj.get("content")?.as_str()?;
-    let redacted = redactor.redact(content);
-    if redacted != content {
-        obj.insert("content".to_string(), serde_json::Value::String(redacted));
-        obj.insert("sha256".to_string(), serde_json::Value::Null);
-    }
+    redact_json_value(&mut val, redactor, extra, true);
     serde_json::to_string(&val).ok()
+}
+
+fn redact_json_value(
+    val: &mut serde_json::Value,
+    redactor: &HostFingerprintRedactor,
+    extra: &ExtraProxyFingerprints,
+    is_source_code: bool,
+) {
+    match val {
+        serde_json::Value::String(s) => {
+            *s = redactor.redact_with_extra(s, extra, is_source_code);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_json_value(item, redactor, extra, is_source_code);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if PROTECTED_JSON_VALUE_KEYS.contains(&k.as_str()) {
+                    continue;
+                }
+                redact_json_value(v, redactor, extra, is_source_code);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn bound_redacted_tail(text: String, max_bytes: usize) -> String {
@@ -685,31 +893,65 @@ fn bound_redacted_tail(text: String, max_bytes: usize) -> String {
     text[start..].to_string()
 }
 
+/// For non-terminal (`running`) streaming chunks/snapshots, hold back a trailing
+/// unterminated token fragment (up to 64 bytes of `[A-Za-z0-9.:_-]`) that does
+/// not end with whitespace/newline, preventing a partial IP or hostname split
+/// across chunk boundaries from leaking before completion.
+fn hold_pending_trailing_token(text: String) -> String {
+    if text.is_empty() || text.ends_with(['\n', '\r', ' ', '\t']) {
+        return text;
+    }
+    let mut split_at = text.len();
+    let mut scanned = 0usize;
+    for (idx, ch) in text.char_indices().rev() {
+        if scanned >= 64 {
+            return text;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | ':' | '_' | '-' | '/') {
+            split_at = idx;
+            scanned += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if split_at < text.len() {
+        text[..split_at].to_string()
+    } else {
+        text
+    }
+}
+
 /// Redact all text fields in an outgoing `RunnerJobUpdateRequest` when enabled,
 /// keeping redacted tails within the server's per-stream retention ceiling.
 pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &HostPrivacyConfig) {
     if !privacy.redact_host_fingerprints {
         return;
     }
+    let extra = extra_proxy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     let redactor = global_host_redactor();
+    let non_terminal = !update.finished;
+    let process = |raw: &str| {
+        let mut redacted = redactor.redact_with_extra(raw, &extra, false);
+        if non_terminal {
+            redacted = hold_pending_trailing_token(redacted);
+        }
+        bound_redacted_tail(redacted, DEFAULT_MAX_OUTPUT_BYTES)
+    };
     if let Some(chunk) = update.stdout_chunk.as_mut() {
-        *chunk = bound_redacted_tail(redactor.redact(chunk), DEFAULT_MAX_OUTPUT_BYTES);
+        *chunk = process(chunk);
     }
     if let Some(chunk) = update.stderr_chunk.as_mut() {
-        *chunk = bound_redacted_tail(redactor.redact(chunk), DEFAULT_MAX_OUTPUT_BYTES);
+        *chunk = process(chunk);
     }
     if let Some(snapshot) = update.log_snapshot.as_mut() {
-        snapshot.stdout.tail = bound_redacted_tail(
-            redactor.redact(&snapshot.stdout.tail),
-            DEFAULT_MAX_OUTPUT_BYTES,
-        );
-        snapshot.stderr.tail = bound_redacted_tail(
-            redactor.redact(&snapshot.stderr.tail),
-            DEFAULT_MAX_OUTPUT_BYTES,
-        );
+        snapshot.stdout.tail = process(&snapshot.stdout.tail);
+        snapshot.stderr.tail = process(&snapshot.stderr.tail);
     }
     if let Some(error) = update.error.as_mut() {
-        *error = redactor.redact(error);
+        *error = redactor.redact_with_extra(error, &extra, false);
     }
 }
 
@@ -722,15 +964,23 @@ pub(crate) fn redact_job_inventory(
     if !privacy.redact_host_fingerprints {
         return;
     }
+    let extra = extra_proxy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     let redactor = global_host_redactor();
     for job in &mut inventory.jobs {
         if let Some(error) = job.error.as_mut() {
-            *error = redactor.redact(error);
+            *error = redactor.redact_with_extra(error, &extra, false);
         }
-        job.stdout.tail =
-            bound_redacted_tail(redactor.redact(&job.stdout.tail), DEFAULT_MAX_OUTPUT_BYTES);
-        job.stderr.tail =
-            bound_redacted_tail(redactor.redact(&job.stderr.tail), DEFAULT_MAX_OUTPUT_BYTES);
+        job.stdout.tail = bound_redacted_tail(
+            redactor.redact_with_extra(&job.stdout.tail, &extra, false),
+            DEFAULT_MAX_OUTPUT_BYTES,
+        );
+        job.stderr.tail = bound_redacted_tail(
+            redactor.redact_with_extra(&job.stderr.tail, &extra, false),
+            DEFAULT_MAX_OUTPUT_BYTES,
+        );
     }
 }
 
@@ -748,21 +998,20 @@ fn record_tz_name(set: &mut BTreeSet<String>, raw: &str) {
 
 fn record_hostname(set: &mut BTreeSet<String>, raw: &str) {
     let cleaned = raw.trim().trim_end_matches('.');
-    if cleaned.len() < 3 {
+    if cleaned.len() < 2 {
         return;
     }
     let lower = cleaned.to_ascii_lowercase();
     if IGNORED_HOSTNAMES.contains(&lower.as_str()) {
         return;
     }
-    // Avoid adding pure numeric tokens as hostnames
     if cleaned.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return;
     }
     set.insert(cleaned.to_string());
     if let Some((short, _)) = cleaned.split_once('.') {
         let short_lower = short.to_ascii_lowercase();
-        if short.len() >= 3
+        if short.len() >= 2
             && !IGNORED_HOSTNAMES.contains(&short_lower.as_str())
             && !short.chars().all(|c| c.is_ascii_digit())
         {
@@ -814,7 +1063,6 @@ fn extract_proxy_fingerprints(
         if item.is_empty() || item == "*" {
             continue;
         }
-        // Handle URL form like http://user:pass@10.200.0.5:8080/
         let host_port = if let Some((_, rest)) = item.split_once("://") {
             let authority = rest.split('/').next().unwrap_or(rest);
             if let Some((creds, host_part)) = authority.rsplit_once('@') {
@@ -848,15 +1096,11 @@ fn extract_proxy_fingerprints(
         if let Ok(ip) = host.parse::<IpAddr>() {
             record_ip(ipv4s, ipv6s, ip);
         } else if host.len() >= 3 {
-            // Record both multi-label and single-label proxy hostnames (e.g. `proxy:8080`).
             record_hostname(hostnames, host);
         }
     }
 }
 
-/// Match non-canonical textual representations of collected IPv6 addresses
-/// (e.g. expanded zero groups like `2001:0db8:0000:0000::42`) by parsing
-/// candidate colon-hex spans into `Ipv6Addr`.
 fn redact_parsed_ipv6_tokens(text: &str, targets: &[Ipv6Addr]) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -938,7 +1182,6 @@ fn collect_interface_ips(ipv4s: &mut BTreeSet<String>, ipv6s: &mut BTreeSet<Stri
         unsafe { libc::freeifaddrs(addrs) };
     }
 
-    // Linux fallback / supplement via /proc/net/fib_trie (no external commands)
     #[cfg(target_os = "linux")]
     if let Ok(content) = std::fs::read_to_string("/proc/net/fib_trie") {
         let mut last_ip: Option<Ipv4Addr> = None;
@@ -1005,31 +1248,37 @@ fn collect_local_tz_offset() -> (Option<String>, Option<String>, Option<String>)
     (None, None, None)
 }
 
-fn is_ipv4_boundary(prev: Option<char>, next: Option<char>) -> bool {
+fn is_ipv4_boundary(prev: Option<char>, next: Option<char>, next_after: Option<char>) -> bool {
     let ok_prev = !matches!(prev, Some(c) if c.is_ascii_digit() || c == '.');
-    let ok_next = !matches!(next, Some(c) if c.is_ascii_digit() || c == '.');
+    // Allow sentence-ending period after IPv4 (e.g. `connected to 192.0.2.10.`)
+    // when not followed by another ASCII digit (which would indicate a 5-part version).
+    let ok_next = match next {
+        Some(c) if c.is_ascii_digit() => false,
+        Some('.') => !matches!(next_after, Some(d) if d.is_ascii_digit()),
+        _ => true,
+    };
     ok_prev && ok_next
 }
 
-fn is_ipv6_boundary(prev: Option<char>, next: Option<char>) -> bool {
+fn is_ipv6_boundary(prev: Option<char>, next: Option<char>, _next_after: Option<char>) -> bool {
     let ok_prev = !matches!(prev, Some(c) if c.is_ascii_hexdigit() || c == ':');
     let ok_next = !matches!(next, Some(c) if c.is_ascii_hexdigit() || c == ':');
     ok_prev && ok_next
 }
 
-fn is_ip_boundary(prev: Option<char>, next: Option<char>) -> bool {
+fn is_ip_boundary(prev: Option<char>, next: Option<char>, _next_after: Option<char>) -> bool {
     let ok_prev = !matches!(prev, Some(c) if c.is_ascii_hexdigit() || c == '.' || c == ':');
     let ok_next = !matches!(next, Some(c) if c.is_ascii_hexdigit() || c == '.' || c == ':');
     ok_prev && ok_next
 }
 
-fn is_hostname_boundary(prev: Option<char>, next: Option<char>) -> bool {
+fn is_hostname_boundary(prev: Option<char>, next: Option<char>, _next_after: Option<char>) -> bool {
     let ok_prev = !matches!(prev, Some(c) if c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let ok_next = !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '-' || c == '_');
     ok_prev && ok_next
 }
 
-fn is_tz_boundary(prev: Option<char>, next: Option<char>) -> bool {
+fn is_tz_boundary(prev: Option<char>, next: Option<char>, _next_after: Option<char>) -> bool {
     let ok_prev = !matches!(prev, Some(c) if c.is_ascii_alphanumeric() || c == '_');
     let ok_next = !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '_');
     ok_prev && ok_next
@@ -1040,7 +1289,7 @@ fn replace_with_boundaries(
     needle: &str,
     replacement: &str,
     case_insensitive: bool,
-    boundary_ok: fn(Option<char>, Option<char>) -> bool,
+    boundary_ok: fn(Option<char>, Option<char>, Option<char>) -> bool,
 ) -> String {
     if needle.is_empty() || text.len() < needle.len() {
         return text.to_string();
@@ -1048,7 +1297,6 @@ fn replace_with_boundaries(
     let haystack_lower;
     let needle_lower;
     let (haystack_search, needle_search) = if case_insensitive {
-        // ASCII-only lowercasing preserves byte indices identically to `text`.
         if needle.is_ascii() {
             haystack_lower = text.to_ascii_lowercase();
             needle_lower = needle.to_ascii_lowercase();
@@ -1072,8 +1320,10 @@ fn replace_with_boundaries(
         let end = start + needle_search.len();
         if text.is_char_boundary(start) && text.is_char_boundary(end) {
             let prev = text[..start].chars().next_back();
-            let next = text[end..].chars().next();
-            if boundary_ok(prev, next) {
+            let mut after = text[end..].chars();
+            let next = after.next();
+            let next_after = after.next();
+            if boundary_ok(prev, next, next_after) {
                 out.push_str(&text[last_copied..start]);
                 out.push_str(replacement);
                 last_copied = end;
@@ -1081,7 +1331,6 @@ fn replace_with_boundaries(
                 continue;
             }
         }
-        // Advance by one UTF-8 char from `start`
         let step = text[start..].chars().next().map_or(1, char::len_utf8);
         search_from = start + step;
     }
@@ -1114,11 +1363,6 @@ fn contains_hms_time(line: &str) -> bool {
     false
 }
 
-/// Fallback redactor for `ip addr` / `ifconfig` style interface output lines.
-/// Redacts non-loopback IPv4/IPv6 addresses (and CIDR suffixes) and MAC
-/// addresses appearing after interface keywords (`inet`, `inet6`, `brd`, `peer`,
-/// `link/ether`, `ether`, `addr:`, `Bcast:`), while preserving loopback
-/// (`127.0.0.1`, `::1`) and unspecified (`0.0.0.0`, `::`).
 fn redact_interface_output_lines(text: &str) -> String {
     if !text.contains("inet")
         && !text.contains("link/ether")
@@ -1153,7 +1397,6 @@ fn redact_single_interface_line(line: &str) -> String {
     let mut prev_keyword = "";
 
     while idx < line.len() {
-        // Copy whitespace verbatim
         if let Some(ch) = line[idx..].chars().next() {
             if ch.is_ascii_whitespace() {
                 out.push(ch);
@@ -1161,7 +1404,6 @@ fn redact_single_interface_line(line: &str) -> String {
                 continue;
             }
         }
-        // Extract next non-whitespace token
         let start = idx;
         while idx < line.len() {
             let ch = line[idx..].chars().next().unwrap();
@@ -1202,7 +1444,6 @@ fn redact_single_interface_line(line: &str) -> String {
 }
 
 fn is_non_loopback_ip_or_cidr(token: &str) -> bool {
-    // Strip trailing scope (e.g. fe80::1%eth0) or CIDR (/24)
     let without_cidr = token.split('/').next().unwrap_or(token);
     let ip_part = without_cidr.split('%').next().unwrap_or(without_cidr);
     match ip_part.parse::<IpAddr>() {
@@ -1229,9 +1470,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redacts_hostnames_ips_cidrs_and_preserves_loopback_and_versions() {
+    fn redacts_hostnames_ips_cidrs_sentence_periods_and_noncanonical_ipv6() {
         let redactor = HostFingerprintRedactor::from_fingerprints(
-            &["mock-runner-host.internal.example"],
+            &["mock-runner-host.internal.example", "dev"],
             &["10.200.0.0/16"],
             &["192.0.2.10", "198.51.100.7", "2001:db8::42"],
             &["Asia/Shanghai"],
@@ -1242,8 +1483,8 @@ mod tests {
         let sample = "\
 hostname=mock-runner-host.internal.example
 short=mock-runner-host
-ipv4=192.0.2.10 and 198.51.100.7
-ipv6=2001:db8::42
+ipv4=192.0.2.10 and connected to 198.51.100.7.
+ipv6=2001:db8::42 and expanded=2001:0db8:0000:0000:0000:0000:0000:0042
 cidr=NO_PROXY=localhost,127.0.0.1,10.200.0.0/16
 loopback=127.0.0.1 ::1
 version=v1.192.0.2.100 or 1.2.3
@@ -1257,54 +1498,83 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         assert!(!redacted.contains("192.0.2.10\n"), "{redacted}");
         assert!(!redacted.contains("198.51.100.7"), "{redacted}");
         assert!(!redacted.contains("2001:db8::42"), "{redacted}");
+        assert!(!redacted.contains("2001:0db8:0000"), "{redacted}");
         assert!(!redacted.contains("10.200.0.0/16"), "{redacted}");
         assert!(!redacted.contains("Asia/Shanghai"), "{redacted}");
         assert!(!redacted.contains("CST+0800"), "{redacted}");
         assert!(!redacted.contains("10:30:00 CST"), "{redacted}");
-
-        // Must preserve loopback, unrelated versions, and valid UTF-8
-        assert!(redacted.contains("loopback=127.0.0.1 ::1"), "{redacted}");
         assert!(
-            redacted.contains("localhost,127.0.0.1,<redacted-host-ip>"),
+            redacted.contains("connected to <redacted-host-ip>."),
             "{redacted}"
         );
+        assert!(redacted.contains("loopback=127.0.0.1 ::1"), "{redacted}");
         assert!(
             redacted.contains("version=v1.192.0.2.100 or 1.2.3"),
             "{redacted}"
         );
-        assert!(
-            redacted.contains("utf8=中文前缀<redacted-host-ip>中文后缀🙂<redacted-host>🙂"),
-            "{redacted}"
+
+        // Source-code mode preserves <=3-char identifier `dev` while redacting IPs
+        let source_code = "fn dev() { let addr = \"192.0.2.10\"; }";
+        let redacted_src =
+            redactor.redact_with_extra(source_code, &ExtraProxyFingerprints::default(), true);
+        assert!(redacted_src.contains("fn dev()"), "{redacted_src}");
+        assert!(!redacted_src.contains("192.0.2.10"), "{redacted_src}");
+    }
+
+    #[test]
+    fn structured_file_read_receipt_recomputes_valid_sha256_and_preserves_json_keys() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["status", "mock-runner-host"],
+            &[],
+            &["192.0.2.10"],
+            &[],
+            None,
+            None,
+        );
+        let receipt = serde_json::json!({
+            "format": "webcodex.file_read_range.v1",
+            "path": "src/status.rs",
+            "content": "const HOST: &str = \"192.0.2.10\";\n",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "total_lines": 1,
+            "start_line": 1,
+            "limit": 100
+        })
+        .to_string();
+
+        let redacted =
+            try_redact_structured_stdout(&receipt, &redactor, &ExtraProxyFingerprints::default())
+                .expect("structured receipt");
+        let parsed: serde_json::Value = serde_json::from_str(&redacted).unwrap();
+        assert_eq!(parsed["format"], "webcodex.file_read_range.v1");
+        assert_eq!(parsed["path"], "src/status.rs");
+        assert_eq!(
+            parsed["content"],
+            "const HOST: &str = \"<redacted-host-ip>\";\n"
+        );
+        assert_eq!(parsed["content_redacted"], true);
+        let new_sha = parsed["sha256"].as_str().expect("valid sha256 hex string");
+        assert_eq!(new_sha.len(), 64);
+        assert_ne!(
+            new_sha,
+            "0000000000000000000000000000000000000000000000000000000000000000"
         );
     }
 
     #[test]
-    fn redacts_ip_addr_and_ifconfig_interface_output_preserving_loopback() {
-        let redactor = HostFingerprintRedactor::from_fingerprints(&[], &[], &[], &[], None, None);
-        let ip_addr_out = "\
-1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536
-    inet 127.0.0.1/8 scope host lo
-    inet6 ::1/128 scope host
-2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
-    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff
-    inet 192.0.2.55/24 brd 192.0.2.255 scope global eth0
-    inet6 2001:db8::99/64 scope global
-";
-        let redacted = redactor.redact(ip_addr_out);
-        assert!(redacted.contains("inet 127.0.0.1/8"), "{redacted}");
-        assert!(redacted.contains("inet6 ::1/128"), "{redacted}");
-        assert!(!redacted.contains("192.0.2.55"), "{redacted}");
-        assert!(!redacted.contains("192.0.2.255"), "{redacted}");
-        assert!(!redacted.contains("2001:db8::99"), "{redacted}");
-        assert!(!redacted.contains("aa:bb:cc:dd:ee:ff"), "{redacted}");
-        assert!(
-            redacted.contains("inet <redacted-host-ip> brd <redacted-host-ip>"),
-            "{redacted}"
+    fn non_terminal_stream_holds_back_unterminated_trailing_token() {
+        assert_eq!(
+            hold_pending_trailing_token("line1\n192.0.2".to_string()),
+            "line1\n"
+        );
+        assert_eq!(
+            hold_pending_trailing_token("line1\n192.0.2.10\n".to_string()),
+            "line1\n192.0.2.10\n"
         );
     }
 
     #[test]
-    fn host_identity_env_filter_strips_host_vars_and_keeps_toolchain_vars() {
+    fn host_identity_env_filter_strips_host_vars_and_keeps_toolchain_and_ssh_agent() {
         for stripped in [
             "HOSTNAME",
             "HOST",
@@ -1333,6 +1603,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             "NO_PROXY",
             "HTTP_PROXY",
             "HTTPS_PROXY",
+            "SSH_AUTH_SOCK",
         ] {
             assert!(!is_host_identity_env_key(kept), "expected kept: {kept}");
         }

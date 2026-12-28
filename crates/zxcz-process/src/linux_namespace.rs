@@ -3,12 +3,16 @@
 //!
 //! When supported by the host kernel, every spawned child enters:
 //! - A private UTS namespace with hostname set to `zxcz-sandbox`
-//! - A private mount namespace with `/usr/share/zoneinfo/UTC` bind-mounted over
-//!   `/etc/localtime`, and read-only neutral masks bind-mounted over
-//!   `/etc/timezone`, `/etc/hosts`, and `/etc/hostname` (when present)
+//! - A private mount namespace where:
+//!   - `/etc` is reconstructed on a read-only `tmpfs` so `/etc/localtime` is a
+//!     regular UTC file (never a symlink exposing the host's IANA zone path),
+//!     and `/etc/timezone`, `/etc/hostname`, `/etc/hosts` are regular read-only
+//!     neutral files, while all other non-sensitive `/etc` entries are preserved
+//!   - `/sys/class/net` (when present) is masked by a read-only empty directory
 //!
-//! All paths and UID/GID map strings are pre-allocated before `fork()` so the
-//! `pre_exec` hook performs only async-signal-safe syscalls.
+//! All paths, symlink targets, UTC zoneinfo bytes, and UID/GID maps are
+//! pre-allocated before `fork()` so the `pre_exec` hook performs only
+//! async-signal-safe syscalls with zero heap allocations.
 
 use std::ffi::CString;
 use std::path::Path;
@@ -25,6 +29,7 @@ pub enum LinuxNamespaceUnavailableReason {
     HostnameIsolationUnavailable,
     MountNamespaceUnavailable,
     UtcZoneinfoUnavailable,
+    ProbeVerificationFailed,
     ProbeFailed,
 }
 
@@ -37,9 +42,24 @@ impl LinuxNamespaceUnavailableReason {
             Self::HostnameIsolationUnavailable => "uts_hostname_isolation_unavailable",
             Self::MountNamespaceUnavailable => "mount_namespace_unavailable",
             Self::UtcZoneinfoUnavailable => "utc_zoneinfo_unavailable",
+            Self::ProbeVerificationFailed => "namespace_probe_verification_failed",
             Self::ProbeFailed => "namespace_probe_failed",
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum EtcEntryKind {
+    Dir,
+    File,
+    Symlink(CString),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EtcEntry {
+    pub(crate) src_in_stage: CString,
+    pub(crate) dst_in_etc: CString,
+    pub(crate) kind: EtcEntryKind,
 }
 
 /// Pre-allocated configuration applied inside a child process between `fork()`
@@ -49,20 +69,21 @@ pub struct LinuxNamespaceConfig {
     pub(crate) sandbox_hostname: CString,
     pub(crate) uid_map: Vec<u8>,
     pub(crate) gid_map: Vec<u8>,
-    pub(crate) utc_zoneinfo: Option<CString>,
-    pub(crate) mount_localtime: bool,
-    pub(crate) etc_timezone_mask: Option<CString>,
-    pub(crate) etc_hosts_mask: Option<CString>,
-    pub(crate) etc_hostname_mask: Option<CString>,
+    pub(crate) utc_zoneinfo_bytes: Option<Vec<u8>>,
+    pub(crate) stage_etc_dir: Option<CString>,
+    pub(crate) empty_net_dir: Option<CString>,
+    pub(crate) mask_sys_class_net: bool,
+    pub(crate) etc_entries: Vec<EtcEntry>,
 }
 
+const MASKED_ETC_NAMES: &[&str] = &["localtime", "timezone", "hostname", "hosts"];
+
 impl LinuxNamespaceConfig {
-    /// Prepare a Linux namespace configuration using pre-created read-only mask
-    /// files owned by the Runner process.
+    /// Prepare a Linux namespace configuration using pre-created private
+    /// staging/empty directories owned by the Runner process.
     pub fn prepare(
-        etc_timezone_mask: Option<&Path>,
-        etc_hosts_mask: Option<&Path>,
-        etc_hostname_mask: Option<&Path>,
+        stage_etc_dir: Option<&Path>,
+        empty_net_dir: Option<&Path>,
     ) -> Result<Self, String> {
         let sandbox_hostname =
             CString::new(SANDBOX_HOSTNAME).map_err(|_| "invalid sandbox hostname".to_string())?;
@@ -72,32 +93,73 @@ impl LinuxNamespaceConfig {
         let gid_map = format!("{gid} {gid} 1\n").into_bytes();
 
         let utc_path = Path::new("/usr/share/zoneinfo/UTC");
-        let utc_zoneinfo = if utc_path.is_file() {
-            path_to_cstring(utc_path)
+        let utc_zoneinfo_bytes = if utc_path.is_file() {
+            std::fs::read(utc_path).ok()
         } else {
             None
         };
-        let mount_localtime = utc_zoneinfo.is_some() && Path::new("/etc/localtime").exists();
 
-        let etc_timezone_mask = etc_timezone_mask
-            .filter(|_| Path::new("/etc/timezone").exists())
-            .and_then(path_to_cstring);
-        let etc_hosts_mask = etc_hosts_mask
-            .filter(|_| Path::new("/etc/hosts").exists())
-            .and_then(path_to_cstring);
-        let etc_hostname_mask = etc_hostname_mask
-            .filter(|_| Path::new("/etc/hostname").exists())
-            .and_then(path_to_cstring);
+        let stage_etc_c = stage_etc_dir.and_then(path_to_cstring);
+        let empty_net_c = empty_net_dir.and_then(path_to_cstring);
+        let mask_sys_class_net = empty_net_c.is_some() && Path::new("/sys/class/net").is_dir();
+
+        let mut etc_entries = Vec::new();
+        if let Some(stage_dir) = stage_etc_dir {
+            if let Ok(read_dir) = std::fs::read_dir("/etc") {
+                for entry in read_dir.flatten() {
+                    let name = entry.file_name();
+                    if let Some(name_str) = name.to_str() {
+                        if MASKED_ETC_NAMES.contains(&name_str) {
+                            continue;
+                        }
+                    }
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    let Ok(sym_meta) = std::fs::symlink_metadata(entry.path()) else {
+                        continue;
+                    };
+                    let src_path = stage_dir.join(&name);
+                    let dst_path = Path::new("/etc").join(&name);
+                    let (Some(src_in_stage), Some(dst_in_etc)) =
+                        (path_to_cstring(&src_path), path_to_cstring(&dst_path))
+                    else {
+                        continue;
+                    };
+                    let kind = if sym_meta.file_type().is_symlink() {
+                        match std::fs::read_link(entry.path())
+                            .ok()
+                            .as_deref()
+                            .and_then(path_to_cstring)
+                        {
+                            Some(target) => EtcEntryKind::Symlink(target),
+                            None => continue,
+                        }
+                    } else if meta.is_dir() {
+                        EtcEntryKind::Dir
+                    } else if meta.is_file() {
+                        EtcEntryKind::File
+                    } else {
+                        continue;
+                    };
+                    etc_entries.push(EtcEntry {
+                        src_in_stage,
+                        dst_in_etc,
+                        kind,
+                    });
+                }
+            }
+        }
 
         Ok(Self {
             sandbox_hostname,
             uid_map,
             gid_map,
-            utc_zoneinfo,
-            mount_localtime,
-            etc_timezone_mask,
-            etc_hosts_mask,
-            etc_hostname_mask,
+            utc_zoneinfo_bytes,
+            stage_etc_dir: stage_etc_c,
+            empty_net_dir: empty_net_c,
+            mask_sys_class_net,
+            etc_entries,
         })
     }
 }
@@ -116,9 +178,49 @@ const ERR_HOSTNAME: i32 = 12;
 #[cfg(target_os = "linux")]
 const ERR_MOUNT_PRIVATE: i32 = 13;
 #[cfg(target_os = "linux")]
-const ERR_MOUNT_LOCALTIME: i32 = 14;
+const ERR_MOUNT_ETC: i32 = 14;
 #[cfg(target_os = "linux")]
-const ERR_MOUNT_MASKS: i32 = 15;
+const ERR_MOUNT_NET: i32 = 15;
+#[cfg(target_os = "linux")]
+const ERR_VERIFY: i32 = 16;
+
+#[cfg(target_os = "linux")]
+unsafe fn write_new_readonly_file(path: *const libc::c_char, data: &[u8]) -> Result<(), ()> {
+    let fd = libc::open(
+        path,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+        0o444,
+    );
+    if fd < 0 {
+        return Err(());
+    }
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let written = libc::write(fd, data[offset..].as_ptr().cast(), data.len() - offset);
+        if written <= 0 {
+            libc::close(fd);
+            return Err(());
+        }
+        offset += written as usize;
+    }
+    libc::close(fd);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> Result<(), ()> {
+    let fd = libc::open(path, libc::O_WRONLY | libc::O_CLOEXEC);
+    if fd < 0 {
+        return Err(());
+    }
+    let written = libc::write(fd, data.as_ptr().cast(), data.len());
+    libc::close(fd);
+    if written == data.len() as isize {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
 
 /// Apply user + UTS + mount namespace isolation inside a freshly forked child
 /// process. Uses only async-signal-safe syscalls and zero heap allocations.
@@ -164,82 +266,204 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
         return Err(ERR_MOUNT_PRIVATE);
     }
 
-    if cfg.mount_localtime {
-        if let Some(utc_src) = cfg.utc_zoneinfo.as_ref() {
-            let dst = b"/etc/localtime\0".as_ptr().cast::<libc::c_char>();
-            if libc::mount(
-                utc_src.as_ptr(),
-                dst,
-                std::ptr::null(),
-                libc::MS_BIND,
-                std::ptr::null(),
-            ) != 0
-            {
-                return Err(ERR_MOUNT_LOCALTIME);
+    // Reconstruct /etc on a private tmpfs so /etc/localtime is a regular UTC
+    // file (eliminating symlink readlink leakage) and /etc/{timezone,hostname,hosts}
+    // are read-only regular files. Lock the entire /etc tmpfs mount MS_RDONLY.
+    let (Some(stage_etc), Some(utc_bytes)) =
+        (cfg.stage_etc_dir.as_ref(), cfg.utc_zoneinfo_bytes.as_ref())
+    else {
+        return Err(ERR_MOUNT_ETC);
+    };
+    let etc_path = b"/etc\0".as_ptr().cast::<libc::c_char>();
+    let tmpfs = b"tmpfs\0".as_ptr().cast::<libc::c_char>();
+    let tmpfs_opts = b"mode=0755,size=16m\0".as_ptr().cast::<libc::c_char>();
+
+    // Bind original /etc to private staging dir before mounting tmpfs over /etc.
+    if libc::mount(
+        etc_path,
+        stage_etc.as_ptr(),
+        std::ptr::null(),
+        libc::MS_BIND | libc::MS_REC,
+        std::ptr::null(),
+    ) != 0
+    {
+        return Err(ERR_MOUNT_ETC);
+    }
+    if libc::mount(
+        tmpfs,
+        etc_path,
+        tmpfs,
+        libc::MS_NOSUID | libc::MS_NODEV,
+        tmpfs_opts.cast(),
+    ) != 0
+    {
+        return Err(ERR_MOUNT_ETC);
+    }
+
+    // Re-expose all non-masked top-level /etc entries from stage_etc.
+    for entry in &cfg.etc_entries {
+        match &entry.kind {
+            EtcEntryKind::Dir => {
+                if libc::mkdir(entry.dst_in_etc.as_ptr(), 0o755) == 0 {
+                    let _ = libc::mount(
+                        entry.src_in_stage.as_ptr(),
+                        entry.dst_in_etc.as_ptr(),
+                        std::ptr::null(),
+                        libc::MS_BIND | libc::MS_REC,
+                        std::ptr::null(),
+                    );
+                }
+            }
+            EtcEntryKind::File => {
+                let fd = libc::open(
+                    entry.dst_in_etc.as_ptr(),
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+                    0o644,
+                );
+                if fd >= 0 {
+                    libc::close(fd);
+                    let _ = libc::mount(
+                        entry.src_in_stage.as_ptr(),
+                        entry.dst_in_etc.as_ptr(),
+                        std::ptr::null(),
+                        libc::MS_BIND,
+                        std::ptr::null(),
+                    );
+                }
+            }
+            EtcEntryKind::Symlink(target) => {
+                let _ = libc::symlink(target.as_ptr(), entry.dst_in_etc.as_ptr());
             }
         }
     }
 
-    if let Some(tz_mask) = cfg.etc_timezone_mask.as_ref() {
-        let dst = b"/etc/timezone\0".as_ptr().cast::<libc::c_char>();
-        if libc::mount(
-            tz_mask.as_ptr(),
-            dst,
-            std::ptr::null(),
-            libc::MS_BIND,
-            std::ptr::null(),
-        ) != 0
-        {
-            return Err(ERR_MOUNT_MASKS);
-        }
+    // Detach stage_etc so the original unmasked /etc is no longer reachable.
+    let _ = libc::umount2(stage_etc.as_ptr(), libc::MNT_DETACH);
+
+    // Create regular read-only masked files directly inside the tmpfs /etc.
+    if write_new_readonly_file(b"/etc/localtime\0".as_ptr().cast(), utc_bytes).is_err() {
+        return Err(ERR_MOUNT_ETC);
     }
-    if let Some(hosts_mask) = cfg.etc_hosts_mask.as_ref() {
-        let dst = b"/etc/hosts\0".as_ptr().cast::<libc::c_char>();
-        if libc::mount(
-            hosts_mask.as_ptr(),
-            dst,
-            std::ptr::null(),
-            libc::MS_BIND,
-            std::ptr::null(),
-        ) != 0
-        {
-            return Err(ERR_MOUNT_MASKS);
-        }
+    if write_new_readonly_file(b"/etc/timezone\0".as_ptr().cast(), b"UTC\n").is_err() {
+        return Err(ERR_MOUNT_ETC);
     }
-    if let Some(hostname_mask) = cfg.etc_hostname_mask.as_ref() {
-        let dst = b"/etc/hostname\0".as_ptr().cast::<libc::c_char>();
+    if write_new_readonly_file(
+        b"/etc/hosts\0".as_ptr().cast(),
+        b"127.0.0.1 localhost\n::1 localhost\n",
+    )
+    .is_err()
+    {
+        return Err(ERR_MOUNT_ETC);
+    }
+    if write_new_readonly_file(b"/etc/hostname\0".as_ptr().cast(), b"zxcz-sandbox\n").is_err() {
+        return Err(ERR_MOUNT_ETC);
+    }
+
+    // Lock the /etc tmpfs mount read-only so child processes cannot chmod or
+    // modify /etc/{localtime,timezone,hosts,hostname}.
+    if libc::mount(
+        std::ptr::null(),
+        etc_path,
+        std::ptr::null(),
+        libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+        std::ptr::null(),
+    ) != 0
+    {
+        return Err(ERR_MOUNT_ETC);
+    }
+
+    // Mask /sys/class/net with a read-only empty directory when present.
+    if cfg.mask_sys_class_net {
+        let Some(empty_net) = cfg.empty_net_dir.as_ref() else {
+            return Err(ERR_MOUNT_NET);
+        };
+        let sys_net = b"/sys/class/net\0".as_ptr().cast::<libc::c_char>();
         if libc::mount(
-            hostname_mask.as_ptr(),
-            dst,
+            empty_net.as_ptr(),
+            sys_net,
             std::ptr::null(),
             libc::MS_BIND,
             std::ptr::null(),
         ) != 0
         {
-            return Err(ERR_MOUNT_MASKS);
+            return Err(ERR_MOUNT_NET);
+        }
+        if libc::mount(
+            std::ptr::null(),
+            sys_net,
+            std::ptr::null(),
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(ERR_MOUNT_NET);
         }
     }
 
     Ok(())
 }
 
+/// Verify inside the probe child that all promised isolation invariants hold:
+/// 1. UTS hostname == `zxcz-sandbox`
+/// 2. `/etc/localtime` is a regular non-symlink file
+/// 3. `/etc/hosts` cannot be opened for writing (`EROFS`/`EACCES`)
+/// 4. `/sys/class/net` (when masked) contains no interface entries
 #[cfg(target_os = "linux")]
-unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> Result<(), ()> {
-    let fd = libc::open(path, libc::O_WRONLY | libc::O_CLOEXEC);
-    if fd < 0 {
-        return Err(());
+unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<(), i32> {
+    let mut name_buf = [0u8; 64];
+    if libc::gethostname(name_buf.as_mut_ptr().cast(), name_buf.len()) != 0 {
+        return Err(ERR_VERIFY);
     }
-    let written = libc::write(fd, data.as_ptr().cast(), data.len());
-    libc::close(fd);
-    if written == data.len() as isize {
-        Ok(())
-    } else {
-        Err(())
+    let expected = cfg.sandbox_hostname.as_bytes();
+    if &name_buf[..expected.len()] != expected || name_buf[expected.len()] != 0 {
+        return Err(ERR_VERIFY);
     }
+
+    let mut st: libc::stat = std::mem::zeroed();
+    if libc::lstat(b"/etc/localtime\0".as_ptr().cast(), &mut st) != 0 {
+        return Err(ERR_VERIFY);
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(ERR_VERIFY);
+    }
+
+    let wr_fd = libc::open(
+        b"/etc/hosts\0".as_ptr().cast(),
+        libc::O_WRONLY | libc::O_CLOEXEC,
+    );
+    if wr_fd >= 0 {
+        libc::close(wr_fd);
+        return Err(ERR_VERIFY);
+    }
+
+    if cfg.mask_sys_class_net {
+        let dir = libc::opendir(b"/sys/class/net\0".as_ptr().cast());
+        if dir.is_null() {
+            return Err(ERR_VERIFY);
+        }
+        let mut has_entries = false;
+        loop {
+            let ent = libc::readdir(dir);
+            if ent.is_null() {
+                break;
+            }
+            let d_name = std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes();
+            if d_name != b"." && d_name != b".." {
+                has_entries = true;
+                break;
+            }
+        }
+        libc::closedir(dir);
+        if has_entries {
+            return Err(ERR_VERIFY);
+        }
+    }
+
+    Ok(())
 }
 
 /// Probe whether this host kernel permits unprivileged user+UTS+mount
-/// namespace isolation with UTC `/etc/localtime` bind-mounting.
+/// namespace isolation and verify every promised isolation invariant.
 pub fn probe_linux_namespace_isolation(
     cfg: &LinuxNamespaceConfig,
 ) -> Result<(), LinuxNamespaceUnavailableReason> {
@@ -250,7 +474,7 @@ pub fn probe_linux_namespace_isolation(
     }
     #[cfg(target_os = "linux")]
     {
-        if cfg.utc_zoneinfo.is_none() {
+        if cfg.utc_zoneinfo_bytes.is_none() {
             return Err(LinuxNamespaceUnavailableReason::UtcZoneinfoUnavailable);
         }
         let pid = unsafe { libc::fork() };
@@ -259,7 +483,10 @@ pub fn probe_linux_namespace_isolation(
         }
         if pid == 0 {
             let code = match unsafe { apply_linux_namespace_in_child(cfg) } {
-                Ok(()) => 0,
+                Ok(()) => match unsafe { verify_isolation_in_probe_child(cfg) } {
+                    Ok(()) => 0,
+                    Err(code) => code,
+                },
                 Err(code) => code,
             };
             unsafe { libc::_exit(code) };
@@ -284,9 +511,10 @@ pub fn probe_linux_namespace_isolation(
             ERR_UNSHARE => Err(LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted),
             ERR_ID_MAP => Err(LinuxNamespaceUnavailableReason::IdMapUnavailable),
             ERR_HOSTNAME => Err(LinuxNamespaceUnavailableReason::HostnameIsolationUnavailable),
-            ERR_MOUNT_PRIVATE | ERR_MOUNT_LOCALTIME | ERR_MOUNT_MASKS => {
+            ERR_MOUNT_PRIVATE | ERR_MOUNT_ETC | ERR_MOUNT_NET => {
                 Err(LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)
             }
+            ERR_VERIFY => Err(LinuxNamespaceUnavailableReason::ProbeVerificationFailed),
             _ => Err(LinuxNamespaceUnavailableReason::ProbeFailed),
         }
     }
@@ -301,22 +529,18 @@ mod tests {
     #[test]
     fn probe_reports_clear_status_and_isolates_when_supported() {
         let tmp = tempfile::tempdir().unwrap();
-        let tz_mask = tmp.path().join("timezone");
-        let hosts_mask = tmp.path().join("hosts");
-        let hostname_mask = tmp.path().join("hostname");
-        std::fs::write(&tz_mask, "UTC\n").unwrap();
-        std::fs::write(&hosts_mask, "127.0.0.1 localhost\n::1 localhost\n").unwrap();
-        std::fs::write(&hostname_mask, "zxcz-sandbox\n").unwrap();
+        let stage_etc = tmp.path().join("etc-stage");
+        let empty_net = tmp.path().join("empty-net");
+        std::fs::create_dir(&stage_etc).unwrap();
+        std::fs::create_dir(&empty_net).unwrap();
 
-        let cfg =
-            LinuxNamespaceConfig::prepare(Some(&tz_mask), Some(&hosts_mask), Some(&hostname_mask))
-                .unwrap();
+        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc), Some(&empty_net)).unwrap();
 
         match probe_linux_namespace_isolation(&cfg) {
             Ok(()) => {
                 let mut cmd = Command::new("sh");
                 cmd.arg("-c")
-                    .arg("unset TZ; printf '%s|%s' \"$(uname -n)\" \"$(date +%Z%z)\"")
+                    .arg("unset TZ; printf '%s|%s|%s' \"$(uname -n)\" \"$(date +%Z%z)\" \"$(readlink /etc/localtime 2>/dev/null || echo not-symlink)\"")
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
@@ -334,7 +558,8 @@ mod tests {
                 let status = child.wait().unwrap();
                 assert!(status.success());
                 assert!(
-                    stdout == "zxcz-sandbox|UTC+0000" || stdout == "zxcz-sandbox|GMT+0000",
+                    stdout == "zxcz-sandbox|UTC+0000|not-symlink"
+                        || stdout == "zxcz-sandbox|GMT+0000|not-symlink",
                     "unexpected isolated output: {stdout}"
                 );
             }

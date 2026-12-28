@@ -1087,6 +1087,20 @@ pub(crate) fn handle_untracked_preview_request_with_hook(
         if buf.len() > cap {
             return untracked_preview_skip("too_large", Some(buf.len() as u64), start);
         }
+        if crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
+            let Ok(text) = std::str::from_utf8(&buf) else {
+                return untracked_preview_skip("binary", Some(buf.len() as u64), start);
+            };
+            let mut redacted = crate::zxcz_runner::host_privacy::redact_file_content(text);
+            if redacted.len() > cap {
+                let mut end = cap;
+                while end > 0 && !redacted.is_char_boundary(end) {
+                    end -= 1;
+                }
+                redacted.truncate(end);
+            }
+            buf = redacted.into_bytes();
+        }
         untracked_preview_json(
             serde_json::json!({"status": "ok", "bytes": buf.len(), "content_base64": base64::engine::general_purpose::STANDARD.encode(&buf)}),
             start,

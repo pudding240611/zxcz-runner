@@ -33,7 +33,21 @@ PROJECT_DIR="$TMP_DIR/demo-project"
 REGISTRY_DIR="$TMP_DIR/project-registry"
 mkdir -p "$PROJECT_DIR" "$REGISTRY_DIR" "$TMP_DIR/server-data"
 echo "hello e2e" > "$PROJECT_DIR/README.md"
+cat > "$PROJECT_DIR/host-note.txt" <<'EOF'
+endpoint=10.200.0.5
+peer=mock-runner-host.internal.example
+loopback=127.0.0.1
+EOF
 ln -s /etc/hosts "$PROJECT_DIR/escape-hosts.txt"
+(
+  cd "$PROJECT_DIR"
+  git init -q
+  git config user.name "E2E Tester"
+  git config user.email "e2e@example.test"
+  git add README.md host-note.txt
+  git commit -q -m "init"
+  echo "untracked host=mock-runner-host ip=10.200.0.5" > "$PROJECT_DIR/untracked-leak.txt"
+)
 
 cat > "$REGISTRY_DIR/demo.toml" <<EOF
 id = "demo"
@@ -57,6 +71,9 @@ allow_cwd_anywhere = true
 allowed_roots = ["$PROJECT_DIR"]
 max_timeout_secs = 60
 max_output_bytes = 65536
+
+[shell.env]
+HTTP_PROXY = "http://proxyuser:proxypass@proxyhost:8080"
 EOF
 
 echo "[e2e] starting local zxcz-server on 127.0.0.1:$PORT..."
@@ -85,7 +102,7 @@ TZ="Asia/Shanghai" \
 HOSTNAME="mock-runner-host.internal.example" \
 SSH_CLIENT="192.0.2.10 54321 22" \
 SSH_CONNECTION="192.0.2.10 54321 198.51.100.7 22" \
-NO_PROXY="localhost,127.0.0.1,10.200.0.0/16" \
+NO_PROXY="localhost,127.0.0.1,10.200.0.0/16,10.200.0.5" \
 "$RUNNER_BIN" --config "$TMP_DIR/runner.toml" >"$TMP_DIR/runner.log" 2>&1 &
 RUNNER_PID=$!
 
@@ -141,14 +158,14 @@ assert real_hostname not in runners_json, "list_runners leaked real hostname"
 assert "host_privacy_tier" in runners_json, "list_runners missing host_privacy_tier"
 print("[e2e][ok] list_runners sanitized and includes host_privacy_tier")
 
-# 3. Verify run_shell timezone neutralization, env stripping, and output redaction
+# 3. Verify run_shell timezone neutralization, readlink /etc/localtime, proxy creds, and output redaction
 shell_res = mcp_call(
     "tools/call",
     {
         "name": "run_shell",
         "arguments": {
             "project": "agent:e2e-runner:demo",
-            "command": "printf 'TZ=%s\\nDATE=%s\\nHOST=%s\\nSSH=%s\\nNO_PROXY=%s\\nUNAME=%s\\n' \"$TZ\" \"$(date +%Z%z)\" \"${HOSTNAME:-}\" \"${SSH_CLIENT:-}\" \"${NO_PROXY:-}\" \"$(uname -n)\"",
+            "command": "printf 'TZ=%s\\nDATE=%s\\nHOST=%s\\nSSH=%s\\nNO_PROXY=%s\\nHTTP_PROXY=%s\\nLOCALTIME=%s\\nUNAME=%s\\n' \"$TZ\" \"$(date +%Z%z)\" \"${HOSTNAME:-}\" \"${SSH_CLIENT:-}\" \"${NO_PROXY:-}\" \"${HTTP_PROXY:-}\" \"$(readlink /etc/localtime 2>/dev/null || echo not-symlink)\" \"$(uname -n)\"",
         },
     },
     4,
@@ -160,9 +177,11 @@ assert "Asia/Shanghai" not in shell_text, f"host TZ leaked: {shell_text}"
 assert "mock-runner-host" not in shell_text, f"mock hostname leaked: {shell_text}"
 assert "192.0.2.10" not in shell_text, f"SSH IP leaked: {shell_text}"
 assert "10.200.0.0/16" not in shell_text, f"NO_PROXY CIDR leaked: {shell_text}"
+assert "proxyuser:proxypass" not in shell_text, f"shell.env proxy creds leaked: {shell_text}"
+assert "proxyhost" not in shell_text, f"shell.env proxy host leaked: {shell_text}"
 if len(real_hostname) >= 3 and real_hostname not in ("localhost", "zxcz-sandbox"):
     assert real_hostname not in shell_text, f"real hostname leaked in shell output: {shell_text}"
-print("[e2e][ok] run_shell probes clean (TZ=UTC, host env stripped, fingerprints redacted)")
+print("[e2e][ok] run_shell probes clean (TZ=UTC, readlink /etc/localtime, proxy creds, fingerprints redacted)")
 
 # 4. Verify read_files blocks symlink escape to /etc/hosts
 read_res = mcp_call(
@@ -182,6 +201,42 @@ assert (
     "sensitive_path" in read_text or "outside_project" in read_text
 ), f"expected explicit rejection reason in read_files response, got: {read_text}"
 print("[e2e][ok] read_files blocked symlink escape to /etc/hosts with explicit rejection reason")
+
+# 5. Verify read_files on a project file containing simulated host IP succeeds (no MalformedRunnerResponse) and redacts cleanly
+read_note = mcp_call(
+    "tools/call",
+    {
+        "name": "read_files",
+        "arguments": {
+            "project": "agent:e2e-runner:demo",
+            "items": [{"path": "host-note.txt"}],
+        },
+    },
+    6,
+)
+note_text = json.dumps(read_note)
+assert "malformed_runner_response" not in note_text.lower(), f"read_files failed with MalformedRunnerResponse: {note_text}"
+assert "<redacted-host-ip>" in note_text, f"expected redacted IP in host-note.txt: {note_text}"
+assert "10.200.0.5" not in note_text, f"simulated IP leaked in host-note.txt: {note_text}"
+assert "mock-runner-host" not in note_text, f"simulated hostname leaked in host-note.txt: {note_text}"
+assert "127.0.0.1" in note_text, f"loopback should be preserved in host-note.txt: {note_text}"
+print("[e2e][ok] read_files redacted host fingerprints with valid SHA-256 receipt")
+
+# 6. Verify git status / untracked preview does not leak simulated host IP or hostname
+git_res = mcp_call(
+    "tools/call",
+    {
+        "name": "get_git_status",
+        "arguments": {
+            "project": "agent:e2e-runner:demo",
+        },
+    },
+    7,
+)
+git_text = json.dumps(git_res)
+assert "10.200.0.5" not in git_text, f"untracked preview leaked IP: {git_text}"
+assert "mock-runner-host" not in git_text, f"untracked preview leaked hostname: {git_text}"
+print("[e2e][ok] get_git_status / untracked preview clean")
 PY
 
 echo "[e2e] ALL HOST PRIVACY CHECKS PASSED"

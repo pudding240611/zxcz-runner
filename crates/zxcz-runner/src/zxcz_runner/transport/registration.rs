@@ -278,11 +278,14 @@ pub(crate) fn build_register_request_with_provider_status(
             display_name: cfg.display_name.clone(),
             owner: cfg.owner.clone(),
             hostname: if hot.host_privacy.redact_host_fingerprints {
-                cfg.hostname.clone()
+                None
             } else {
                 cfg.hostname.clone().or_else(hostname)
             },
-            host_context: cfg.host_context.clone(),
+            host_context: crate::zxcz_runner::host_privacy::sanitize_registration_host_context(
+                &hot.host_privacy,
+                cfg.host_context.clone(),
+            ),
             capabilities,
             computer_session_availability: None,
             computer_control_epoch: None,

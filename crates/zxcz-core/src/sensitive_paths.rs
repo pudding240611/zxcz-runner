@@ -92,6 +92,7 @@ pub const HOST_IDENTITY_EXACT_PATHS: &[&str] = &[
 pub const HOST_IDENTITY_DIR_PREFIXES: &[&str] = &[
     "/proc/net",
     "/proc/self/net",
+    "/proc/thread-self",
     "/sys/class/net",
     "/run/systemd/resolve",
     "/run/resolvconf",
@@ -136,15 +137,37 @@ pub fn is_host_identity_path(path: &str) -> bool {
     }) {
         return true;
     }
-    // Also block `/proc/<pid>/net` and `/proc/<pid>/net/*`
+    if normalized == "/proc/self/environ" {
+        return true;
+    }
+    // Block `/proc/<pid>/net/**`, `/proc/<pid>/environ`,
+    // `/proc/<pid>/task/<tid>/net/**`, and `/proc/<pid>/task/<tid>/environ`
     if let Some(rest) = normalized.strip_prefix("/proc/") {
         if let Some((pid_part, tail)) = rest.split_once('/') {
-            if !pid_part.is_empty()
-                && pid_part.bytes().all(|b| b.is_ascii_digit())
-                && (tail == "net" || tail.starts_with("net/"))
-            {
-                return true;
+            if !pid_part.is_empty() && pid_part.bytes().all(|b| b.is_ascii_digit()) {
+                if tail == "net" || tail.starts_with("net/") || tail == "environ" {
+                    return true;
+                }
+                if let Some(task_rest) = tail.strip_prefix("task/") {
+                    if let Some((tid_part, task_tail)) = task_rest.split_once('/') {
+                        if !tid_part.is_empty()
+                            && tid_part.bytes().all(|b| b.is_ascii_digit())
+                            && (task_tail == "net"
+                                || task_tail.starts_with("net/")
+                                || task_tail == "environ")
+                        {
+                            return true;
+                        }
+                    }
+                }
             }
+        }
+    }
+    // Block `/sys/**/net` and `/sys/**/net/**` (e.g. canonicalized
+    // `/sys/devices/pci.../net/eth0/address` behind `/sys/class/net/*`)
+    if let Some(sys_rest) = normalized.strip_prefix("/sys/") {
+        if sys_rest.split('/').any(|segment| segment == "net") {
+            return true;
         }
     }
     false
@@ -403,10 +426,18 @@ mod tests {
             "/proc/net/tcp",
             "/proc/self/net/route",
             "/proc/1234/net/dev",
+            "/proc/1234/task/5678/net/fib_trie",
+            "/proc/1234/task/5678/environ",
+            "/proc/self/environ",
+            "/proc/1234/environ",
+            "/proc/thread-self/net/dev",
             "/proc/sys/kernel/hostname",
             "/proc/sys/kernel/domainname",
             "/sys/class/net",
             "/sys/class/net/eth0/address",
+            "/sys/devices/pci0000:00/0000:00:03.0/virtio0/net/eth0/address",
+            "/run/systemd/resolve/stub-resolv.conf",
+            "/usr/share/zoneinfo/Asia/Shanghai",
             "/etc//./hosts",
             "/tmp/../etc/hosts",
             "/ETC/HOSTNAME",

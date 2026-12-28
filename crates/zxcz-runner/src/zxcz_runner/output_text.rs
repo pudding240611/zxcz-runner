@@ -65,9 +65,12 @@ pub(crate) fn normalize_captured_output_text_with_truncation(
     source: OutputTextSource,
     _encoding: CapturedOutputEncoding,
 ) -> (String, bool) {
-    let decoded = match source.policy() {
+    let mut decoded = match source.policy() {
         DecodePolicy::Utf8Lossy => String::from_utf8_lossy(bytes).into_owned(),
     };
+    if crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
+        decoded = crate::zxcz_runner::host_privacy::redact_command_output(&decoded);
+    }
     let presentation_truncated = decoded.len() > max_output_bytes;
     (
         bound_presented_text(&decoded, max_output_bytes, raw_truncated),
@@ -81,9 +84,12 @@ fn normalize_output_text_with_policy(
     max_output_bytes: usize,
     policy: DecodePolicy,
 ) -> String {
-    let decoded = match policy {
+    let mut decoded = match policy {
         DecodePolicy::Utf8Lossy => String::from_utf8_lossy(bytes).into_owned(),
     };
+    if crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
+        decoded = crate::zxcz_runner::host_privacy::redact_command_output(&decoded);
+    }
     bound_presented_text(&decoded, max_output_bytes, raw_truncated)
 }
 

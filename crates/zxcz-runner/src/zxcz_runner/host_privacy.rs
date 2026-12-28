@@ -2761,13 +2761,22 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
             }
             let has_iface_keyword = tokens.iter().any(|&(s, e)| {
                 let tok = &trimmed[s..e];
-                matches!(tok, "inet" | "inet6" | "ether" | "link/ether" | "addr:")
-                    || tok
-                        .strip_prefix("addr:")
-                        .or_else(|| tok.strip_prefix("Bcast:"))
-                        .or_else(|| tok.strip_prefix("Mask:"))
-                        .or_else(|| tok.strip_prefix("P-t-P:"))
-                        .is_some_and(is_non_loopback_ip_or_cidr)
+                matches!(
+                    tok,
+                    "inet"
+                        | "inet6"
+                        | "ether"
+                        | "link/ether"
+                        | "addr:"
+                        | "Bcast:"
+                        | "Mask:"
+                        | "P-t-P:"
+                ) || tok
+                    .strip_prefix("addr:")
+                    .or_else(|| tok.strip_prefix("Bcast:"))
+                    .or_else(|| tok.strip_prefix("Mask:"))
+                    .or_else(|| tok.strip_prefix("P-t-P:"))
+                    .is_some_and(is_any_ip_or_cidr)
             });
             let mut prev_keyword = "";
             for &(start, end) in &tokens {
@@ -2789,7 +2798,10 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
                     }
                 } else if (matches!(prev_keyword, "inet" | "inet6")
                     || (has_iface_keyword
-                        && matches!(prev_keyword, "brd" | "peer" | "broadcast" | "addr:")))
+                        && matches!(
+                            prev_keyword,
+                            "brd" | "peer" | "broadcast" | "addr:" | "Bcast:" | "Mask:" | "P-t-P:"
+                        )))
                     && is_non_loopback_ip_or_cidr(token)
                 {
                     spans.push(RedactSpan {
@@ -2831,6 +2843,15 @@ fn redact_interface_output_lines(text: &str) -> String {
     }
     out.push_str(&text[cursor..]);
     out
+}
+
+fn is_any_ip_or_cidr(token: &str) -> bool {
+    if token == REDACTED_HOST_IP {
+        return true;
+    }
+    let without_cidr = token.split('/').next().unwrap_or(token);
+    let ip_part = without_cidr.split('%').next().unwrap_or(without_cidr);
+    ip_part.parse::<IpAddr>().is_ok()
 }
 
 fn is_non_loopback_ip_or_cidr(token: &str) -> bool {
@@ -3683,6 +3704,18 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             ),
             format!(
                 "addr:{REDACTED_HOST_IP} peer {REDACTED_HOST_IP}\naddr:{REDACTED_HOST_IP} P-t-P:{REDACTED_HOST_IP} Mask:{REDACTED_HOST_IP}"
+            )
+        );
+        // Loopback/unspecified `addr:` / `Mask:` still establishes interface-line
+        // context so peer addresses on the same line are redacted while loopback stays intact.
+        assert_eq!(
+            empty_redactor.redact_with_extra(
+                "addr:127.0.0.1 peer 192.0.2.11\naddr:::1 peer 2001:db8::2\nMask:0.0.0.0 peer 192.0.2.12",
+                &ExtraProxyFingerprints::default(),
+                false,
+            ),
+            format!(
+                "addr:127.0.0.1 peer {REDACTED_HOST_IP}\naddr:::1 peer {REDACTED_HOST_IP}\nMask:0.0.0.0 peer {REDACTED_HOST_IP}"
             )
         );
 

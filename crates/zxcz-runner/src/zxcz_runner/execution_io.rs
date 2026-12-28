@@ -150,15 +150,6 @@ fn drain_output_chunks_pass(
     (more, stats)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn drain_output_chunks(
-    rx: &mpsc::Receiver<OutputChunk>,
-    stdout: &mut String,
-    stderr: &mut String,
-) -> DrainedOutputStats {
-    drain_output_chunks_pass(rx, stdout, stderr).1
-}
-
 /// Drain the bounded output channel while joining reader threads until
 /// `deadline`. Draining and joining must progress together: a reader can be
 /// blocked in `SyncSender::send` after the child exits, so waiting for the

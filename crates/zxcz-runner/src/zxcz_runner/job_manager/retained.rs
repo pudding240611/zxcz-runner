@@ -214,15 +214,8 @@ impl JobManager {
                 trim_runner_stream_to(&mut job.snapshot.stdout, max_bytes);
                 trim_runner_stream_to(&mut job.snapshot.stderr, max_bytes);
             }
-            if delta.output_right_detached
-                && crate::zxcz_runner::host_privacy::runtime_redaction_enabled()
-            {
-                crate::zxcz_runner::host_privacy::drop_incomplete_trailing_line_for_detached_stream(
-                    &mut job.snapshot.stdout,
-                );
-                crate::zxcz_runner::host_privacy::drop_incomplete_trailing_line_for_detached_stream(
-                    &mut job.snapshot.stderr,
-                );
+            if delta.output_right_detached {
+                crate::zxcz_runner::host_privacy::mark_job_output_right_detached(job_id);
             }
             job.snapshot.update_seq = job.snapshot.update_seq.saturating_add(1);
             if !delta.status.trim().is_empty() {

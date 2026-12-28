@@ -452,8 +452,12 @@ mod utf8_truncation_tests {
         );
         assert_eq!(term_stdout.next_line, 1 + 2 + total_lines);
 
-        // Also verify `output_right_detached = true` drops an incomplete trailing line.
-        let detached_job_id = "job-right-detached";
+        // Also verify real reader-thread timeout detach (`detached > 0`) plus
+        // hot-reload `redact_host_fingerprints: false -> true` across running
+        // update, terminal update, and reconnect inventory:
+        // 1. No incomplete credential prefix leaks after enabling redaction.
+        // 2. Absolute `next_line` cursor never regresses across the hot reload.
+        let detached_job_id = "job-right-detached-hot-reload";
         {
             let mut jobs = lock_unpoison(&manager.jobs);
             jobs.insert(
@@ -468,25 +472,117 @@ mod utf8_truncation_tests {
                 },
             );
         }
-        let (detached_update, _) = manager
+
+        // Phase 1: Running update published while redaction is OFF includes a
+        // partial trailing line (lines 1..=2 => next_line = 3).
+        let (mut prev_running_update, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("complete-line\npartial-before-reload".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("running update recorded");
+        let privacy_off = zxcz_runner_config::HostPrivacyConfig {
+            redact_host_fingerprints: false,
+            ..Default::default()
+        };
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut prev_running_update, &privacy_off);
+        let prev_published_next = prev_running_update
+            .log_snapshot
+            .as_ref()
+            .unwrap()
+            .stdout
+            .next_line;
+        assert_eq!(prev_published_next, 3);
+
+        // Phase 2: Slow/unclosed pipe triggers real short-timeout detach (`detached == 1`).
+        let (tx_slow, rx_slow) = mpsc::sync_channel::<OutputChunk>(8);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let slow_reader = std::thread::spawn(move || {
+            let _ = tx_slow.send(OutputChunk::Stdout(
+                ":http://user:half_secret_token".to_string(),
+            ));
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        let mut slow_out = String::new();
+        let mut slow_err = String::new();
+        let (slow_detached, slow_stats) = drain_and_join_reader_threads_until(
+            vec![slow_reader],
+            &rx_slow,
+            &mut slow_out,
+            &mut slow_err,
+            Instant::now() + Duration::from_millis(60),
+        );
+        let _ = release_tx.send(());
+        assert_eq!(slow_detached, 1, "slow reader must detach on timeout");
+
+        let (mut detached_update, _) = manager
             .record_update(
                 detached_job_id,
                 RunnerJobDelta {
                     status: "timeout".to_string(),
-                    stdout_chunk: Some("complete-line\nhttp://user:half_secret".to_string()),
-                    output_right_detached: true,
+                    stdout_chunk: (!slow_out.is_empty()).then_some(slow_out),
+                    stdout_pre_truncated: slow_stats.stdout.pre_truncated,
+                    stdout_pre_dropped_lines: slow_stats.stdout.dropped_newlines,
+                    stdout_pre_dropped_bytes: slow_stats.stdout.dropped_bytes,
+                    output_right_detached: slow_detached > 0,
                     exit_code: Some(-1),
                     finished: true,
                     ..Default::default()
                 },
             )
             .expect("detached terminal update recorded");
+
+        // Phase 3: Hot-reload enables redaction (`true`) before sending terminal update
+        // and reconnect inventory.
+        let privacy_on = zxcz_runner_config::HostPrivacyConfig {
+            redact_host_fingerprints: true,
+            ..Default::default()
+        };
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut detached_update, &privacy_on);
         let detached_stdout = &detached_update.log_snapshot.unwrap().stdout;
-        assert_eq!(detached_stdout.tail, "complete-line\n");
+        assert!(
+            !detached_stdout.tail.contains("half_secret_token"),
+            "detached right-edge secret leaked in terminal update: {}",
+            detached_stdout.tail
+        );
+        assert!(detached_stdout
+            .tail
+            .contains(crate::zxcz_runner::host_privacy::REDACTED_HOST_CREDENTIAL));
         assert!(detached_stdout.truncated);
+        assert!(
+            detached_stdout.next_line >= prev_published_next,
+            "terminal next_line {} regressed below previous published {}",
+            detached_stdout.next_line,
+            prev_published_next
+        );
         assert_eq!(
             detached_stdout.next_line,
             detached_stdout.first_retained_line + detached_stdout.tail.lines().count()
+        );
+
+        // Reconnect inventory built from retained snapshot must also redact the
+        // detached trailing line and preserve monotonic cursors.
+        let mut inventory = manager.inventory();
+        crate::zxcz_runner::host_privacy::redact_job_inventory(&mut inventory, &privacy_on);
+        let inv_job = inventory
+            .jobs
+            .iter()
+            .find(|j| j.job_id == detached_job_id)
+            .expect("detached job present in inventory");
+        assert!(
+            !inv_job.stdout.tail.contains("half_secret_token"),
+            "detached right-edge secret leaked in reconnect inventory: {}",
+            inv_job.stdout.tail
+        );
+        assert!(inv_job.stdout.truncated);
+        assert!(inv_job.stdout.next_line >= prev_published_next);
+        assert_eq!(
+            inv_job.stdout.next_line,
+            inv_job.stdout.first_retained_line + inv_job.stdout.tail.lines().count()
         );
     }
 }

@@ -2126,10 +2126,19 @@ fn scan_parsed_ipv6_matches(
     scan_parsed_ipv6_matches_with_cuts(text, targets, max_start, &[], &[])
 }
 
+/// Longest valid Rust `Ipv6Addr` literal (`ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255`)
+/// is 45 bytes; allow 1 extra byte for a trailing sentence period `.`.
+const MIN_IPV6_LITERAL_LEN: usize = 2;
+const MAX_IPV6_CANDIDATE_LEN: usize = 46;
+
 /// Like `scan_parsed_ipv6_matches`, additionally trying sub-slices bounded by
 /// sorted `cut_starts` / `cut_ends` from already-matched credentials/edges when
 /// a greedy `[0-9a-fA-F:.]` span fails to parse as a single IPv6 address (e.g.
 /// `user:abc2001:0db8::42` or `2001:0db8::42abc:pass`).
+///
+/// Runs in strict $O(N)$ time even under dense cut points by bounding every
+/// candidate slice to `<= MAX_IPV6_CANDIDATE_LEN` (46 bytes) and checking
+/// colon counts via an $O(1)$ prefix sum.
 fn scan_parsed_ipv6_matches_with_cuts(
     text: &str,
     targets: &[Ipv6Addr],
@@ -2144,11 +2153,15 @@ fn scan_parsed_ipv6_matches_with_cuts(
                      allow_cut_end: bool,
                      matches: &mut Vec<(usize, usize)>|
      -> bool {
-        if raw_end.saturating_sub(start) < 4 {
+        let len = raw_end.saturating_sub(start);
+        if !(MIN_IPV6_LITERAL_LEN..=MAX_IPV6_CANDIDATE_LEN).contains(&len) {
             return false;
         }
         let mut candidate_end = raw_end;
         loop {
+            if candidate_end - start < MIN_IPV6_LITERAL_LEN {
+                return false;
+            }
             let token = &text[start..candidate_end];
             if token.bytes().filter(|&b| b == b':').count() >= 2 {
                 if let Ok(parsed) = token.parse::<Ipv6Addr>() {
@@ -2193,7 +2206,7 @@ fn scan_parsed_ipv6_matches_with_cuts(
                 i += 1;
             }
             let raw_end = i;
-            if colon_count >= 2 && raw_end - start >= 4 {
+            if colon_count >= 2 && raw_end - start >= MIN_IPV6_LITERAL_LEN {
                 if !try_range(start, raw_end, false, &mut matches)
                     && (!cut_starts.is_empty() || !cut_ends.is_empty())
                 {
@@ -2207,7 +2220,7 @@ fn scan_parsed_ipv6_matches_with_cuts(
                             cand_starts.push(c);
                         }
                     }
-                    let mut cand_ends = vec![(raw_end, false)];
+                    let mut cand_ends: Vec<(usize, bool)> = Vec::new();
                     let s_lo = cut_starts.partition_point(|&c| c <= start);
                     for &c in &cut_starts[s_lo..] {
                         if c >= raw_end {
@@ -2217,12 +2230,30 @@ fn scan_parsed_ipv6_matches_with_cuts(
                             cand_ends.push((c, true));
                         }
                     }
+                    cand_ends.push((raw_end, false));
+
                     if cand_starts.len() > 1 || cand_ends.len() > 1 {
+                        let tok_len = raw_end - start;
+                        let mut colon_prefix = Vec::with_capacity(tok_len + 1);
+                        colon_prefix.push(0usize);
+                        let mut acc = 0usize;
+                        for &b in &bytes[start..raw_end] {
+                            if b == b':' {
+                                acc += 1;
+                            }
+                            colon_prefix.push(acc);
+                        }
                         for &cs in &cand_starts {
-                            for &(ce, is_cut_end) in &cand_ends {
-                                if ce > cs {
-                                    try_range(cs, ce, is_cut_end, &mut matches);
+                            let e_idx = cand_ends
+                                .partition_point(|&(ce, _)| ce < cs + MIN_IPV6_LITERAL_LEN);
+                            for &(ce, is_cut_end) in &cand_ends[e_idx..] {
+                                if ce - cs > MAX_IPV6_CANDIDATE_LEN {
+                                    break;
                                 }
+                                if colon_prefix[ce - start] - colon_prefix[cs - start] < 2 {
+                                    continue;
+                                }
+                                try_range(cs, ce, is_cut_end, &mut matches);
                             }
                         }
                     }
@@ -2651,24 +2682,22 @@ fn contains_hms_time(line: &str) -> bool {
     false
 }
 
+fn has_interface_output_marker(text: &str) -> bool {
+    text.contains("inet")
+        || text.contains("ether")
+        || text.contains("addr:")
+        || text.contains("Bcast:")
+        || text.contains("Mask:")
+}
+
 fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<RedactSpan>) {
-    if !text.contains("inet")
-        && !text.contains("link/ether")
-        && !text.contains("ether ")
-        && !text.contains("Bcast:")
-    {
+    if !has_interface_output_marker(text) {
         return;
     }
     let mut line_offset = 0usize;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        let is_iface_line = trimmed.contains("inet ")
-            || trimmed.contains("inet6 ")
-            || trimmed.contains("link/ether ")
-            || trimmed.contains("ether ")
-            || trimmed.contains("addr:")
-            || trimmed.contains("Bcast:");
-        if is_iface_line {
+        if has_interface_output_marker(trimmed) {
             let mut idx = 0usize;
             let mut prev_keyword = "";
             while idx < trimmed.len() {
@@ -2690,6 +2719,7 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
                 if let Some(rest) = token
                     .strip_prefix("addr:")
                     .or_else(|| token.strip_prefix("Bcast:"))
+                    .or_else(|| token.strip_prefix("Mask:"))
                 {
                     let prefix_len = token.len() - rest.len();
                     if is_non_loopback_ip_or_cidr(rest) {
@@ -2725,24 +2755,14 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
 }
 
 fn redact_interface_output_lines(text: &str) -> String {
-    if !text.contains("inet")
-        && !text.contains("link/ether")
-        && !text.contains("ether ")
-        && !text.contains("Bcast:")
-    {
+    if !has_interface_output_marker(text) {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
         let ending = &line[trimmed.len()..];
-        let is_iface_line = trimmed.contains("inet ")
-            || trimmed.contains("inet6 ")
-            || trimmed.contains("link/ether ")
-            || trimmed.contains("ether ")
-            || trimmed.contains("addr:")
-            || trimmed.contains("Bcast:");
-        if !is_iface_line {
+        if !has_interface_output_marker(trimmed) {
             out.push_str(line);
             continue;
         }
@@ -2779,6 +2799,7 @@ fn redact_single_interface_line(line: &str) -> String {
         if let Some(rest) = token
             .strip_prefix("addr:")
             .or_else(|| token.strip_prefix("Bcast:"))
+            .or_else(|| token.strip_prefix("Mask:"))
         {
             let prefix = &token[..token.len() - rest.len()];
             if is_non_loopback_ip_or_cidr(rest) {
@@ -3528,6 +3549,65 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         assert_eq!(
             adj_redactor.redact_with_extra("user:abc::ffff:192.0.2.10", &adj_extra, false),
             format!("{REDACTED_HOST}{REDACTED_HOST_IP}")
+        );
+
+        // Tab-delimited interface output and standalone `addr:` / `Bcast:` lines.
+        let tab_iface_out = iface_redactor.redact_with_extra(
+            "inet\t192.0.2.10/24\nether\taa:bb:cc:dd:ee:ff\naddr:192.0.2.10 Bcast:192.0.2.255",
+            &ExtraProxyFingerprints::default(),
+            false,
+        );
+        assert_eq!(
+            tab_iface_out,
+            format!(
+                "{REDACTED_HOST}\t{REDACTED_HOST_IP}\n{REDACTED_HOST}\t{REDACTED_HOST_IP}\naddr:{REDACTED_HOST_IP} Bcast:{REDACTED_HOST_IP}"
+            )
+        );
+
+        // Short 2-3 char compressed IPv6 (`::a`, `a::`) adjacent to credentials.
+        let short_v6_redactor = HostFingerprintRedactor::from_fingerprints(
+            &[],
+            &[],
+            &["::a", "a::", "2001:db8::42"],
+            &[],
+            None,
+            None,
+        );
+        assert_eq!(
+            short_v6_redactor.redact_with_extra("user:abc::A", &adj_extra, false),
+            format!("{REDACTED_HOST}{REDACTED_HOST_IP}")
+        );
+        assert_eq!(
+            short_v6_redactor.redact_with_extra("::Adef:pass", &adj_extra, false),
+            format!("{REDACTED_HOST_IP}{REDACTED_HOST}")
+        );
+        assert_eq!(
+            short_v6_redactor.redact_with_extra("user:abca::def:pass", &adj_extra, false),
+            format!("{REDACTED_HOST}{REDACTED_HOST_IP}{REDACTED_HOST}")
+        );
+
+        // Linear-time stress test: 32 KiB dense hex/colon string with thousands
+        // of adjacent cut points plus embedded `::A` and `2001:0db8::42`.
+        let dense_extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["a:b".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+        let dense_prefix = "a:b".repeat(5_400); // ~16.2 KiB
+        let dense_input = format!("{dense_prefix}::A{dense_prefix}2001:0db8::42");
+        let started = std::time::Instant::now();
+        let dense_out = short_v6_redactor.redact_with_extra(&dense_input, &dense_extra, false);
+        let elapsed = started.elapsed();
+        assert!(
+            !dense_out.contains("::A") && !dense_out.contains("2001:0db8::42"),
+            "dense cut IPv6 leaked"
+        );
+        assert!(
+            dense_out.contains(REDACTED_HOST_IP),
+            "expected IPv6 placeholder in dense output"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "dense cut IPv6 scan took too long: {elapsed:?}"
         );
     }
 

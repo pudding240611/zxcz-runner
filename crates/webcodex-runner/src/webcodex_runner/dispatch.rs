@@ -291,8 +291,7 @@ pub(crate) fn dispatch_request_with_outcome(
     let shell = &config.shell;
 
     let dispatch_result = match invocation.operation {
-        RunnerOperation::CodingAgent(_)
-        | RunnerOperation::McpGateway(_)
+        RunnerOperation::McpGateway(_)
         | RunnerOperation::SshResource(_)
         | RunnerOperation::Computer(_)
         | RunnerOperation::Browser(_)

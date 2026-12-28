@@ -7,7 +7,6 @@ pub mod artifact_policy;
 pub mod audit_preview;
 pub mod authority;
 pub mod build_info;
-pub mod coding_agent;
 pub mod compact;
 pub mod desktop_runtime_contract;
 pub mod git_snapshot;

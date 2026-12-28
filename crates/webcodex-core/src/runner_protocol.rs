@@ -1824,14 +1824,14 @@ pub struct RunnerRegisterRequest {
     /// absent for older runners.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_inventory: Option<ShellJobInventory>,
-    /// Bounded non-secret startup-owned ACP provider inventory. Executable,
-    /// argv, environment, credentials, PID, and private ACP session ids are
-    /// never projected to the Server.
+    /// Retired legacy ACP provider inventory retained only for rolling wire
+    /// deserialization tolerance during mixed-version registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coding_agent_providers: Option<Vec<crate::coding_agent::CodingAgentProvider>>,
-    /// Complete active plus bounded recent-terminal CodingAgentRun inventory.
+    pub coding_agent_providers: Option<serde_json::Value>,
+    /// Retired legacy CodingAgentRun inventory retained only for rolling wire
+    /// deserialization tolerance during mixed-version registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coding_agent_inventory: Option<crate::coding_agent::CodingAgentRunInventory>,
+    pub coding_agent_inventory: Option<serde_json::Value>,
 }
 
 /// Non-secret runner build identity for mixed-version diagnostics.
@@ -1980,11 +1980,10 @@ pub struct RunnerView {
     pub capabilities: RunnerCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_session_availability: Option<bool>,
-    /// Bounded sanitized startup-owned ACP provider inventory. Logical ids are
-    /// model-visible planning metadata; executable/argv/env/PID/private ACP ids
-    /// never enter this view.
+    /// Retired legacy ACP provider inventory field retained only for wire
+    /// compatibility; always `None` on current servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coding_agent_providers: Option<Vec<crate::coding_agent::CodingAgentProvider>>,
+    pub coding_agent_providers: Option<serde_json::Value>,
     pub pending_requests: usize,
     #[serde(default)]
     pub projects: Vec<RunnerProjectSummary>,
@@ -2493,10 +2492,11 @@ pub struct RunnerRequest {
     /// stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_gateway: Option<serde_json::Value>,
-    /// Closed typed ACP CodingAgentRun operation. Raw ACP JSON-RPC stays local
-    /// to the Runner and is never accepted through this transport.
+    /// Retired legacy ACP CodingAgentRun payload retained only for rolling wire
+    /// deserialization tolerance so older envelopes decode cleanly and fail
+    /// closed at `RunnerOperation::decode_operation` without aborting the stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coding_agent: Option<crate::coding_agent::CodingAgentRequest>,
+    pub coding_agent: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2570,10 +2570,11 @@ pub struct RunnerResultPayload {
     /// cleanly and fail closed at result ingestion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_gateway: Option<serde_json::Value>,
-    /// Typed CodingAgentRun result. Present only for a request whose
-    /// `coding_agent` field was present.
+    /// Retired legacy CodingAgentRun result retained only for rolling wire
+    /// deserialization tolerance so unexpected gateway payloads decode cleanly
+    /// and fail closed at result ingestion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coding_agent: Option<crate::coding_agent::CodingAgentResponse>,
+    pub coding_agent: Option<serde_json::Value>,
 }
 
 impl From<RunnerResultRequest> for RunnerResultPayload {

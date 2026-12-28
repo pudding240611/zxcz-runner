@@ -5,7 +5,6 @@
 //! `kind + optional payload bag` is decoded and validated once at the boundary,
 //! then operation identity and its required payload travel together.
 
-use crate::coding_agent::{validate_request as validate_coding_agent_request, CodingAgentRequest};
 use crate::mcp_gateway::{validate_request as validate_mcp_gateway_request, McpGatewayRequest};
 use crate::runner_instruction::{
     RunnerInstructionRequest, RUNNER_INSTRUCTION_REQUEST_KIND, RUNNER_INSTRUCTION_REQUEST_MAX_BYTES,
@@ -777,7 +776,6 @@ pub enum RunnerOperation {
     },
     PersistentShell(RunnerPersistentShellOperation),
     McpGateway(McpGatewayRequest),
-    CodingAgent(CodingAgentRequest),
     SshResource(SshResourceRequest),
     RunnerConfig(RunnerConfigOperationRequest),
     RunnerInstruction(RunnerInstructionRequest),
@@ -812,7 +810,6 @@ impl RunnerOperation {
             Self::Validation { .. } => crate::validation_bridge::AGENT_VALIDATION_REQUEST_KIND,
             Self::PersistentShell(_) => "persistent_shell",
             Self::McpGateway(_) => "mcp_gateway",
-            Self::CodingAgent(_) => "coding_agent",
             Self::SshResource(_) => "ssh_resource",
             Self::RunnerConfig(_) => RUNNER_CONFIG_REQUEST_KIND,
             Self::RunnerInstruction(_) => RUNNER_INSTRUCTION_REQUEST_KIND,
@@ -1041,12 +1038,6 @@ fn encode_operation(
                 .map_err(|error| format!("invalid MCP gateway request: {error}"))?;
             wire.timeout_secs = 120;
             wire.mcp_gateway = Some(operation);
-        }
-        RunnerOperation::CodingAgent(operation) => {
-            validate_coding_agent_request(&operation)
-                .map_err(|error| format!("invalid CodingAgent request: {error}"))?;
-            wire.timeout_secs = 120;
-            wire.coding_agent = Some(operation);
         }
         RunnerOperation::SshResource(operation) => {
             operation
@@ -1558,17 +1549,7 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
             Ok(RunnerOperation::McpGateway(operation))
         }
         "plugin_gateway" => Err("unsupported runner operation kind: plugin_gateway".to_string()),
-        "coding_agent" => {
-            ensure_only_coding_agent_payload(wire)?;
-            ensure_empty_generic_execution_fields(wire, false)?;
-            let operation = wire
-                .coding_agent
-                .clone()
-                .ok_or_else(|| "coding_agent requires coding_agent payload".to_string())?;
-            validate_coding_agent_request(&operation)
-                .map_err(|error| format!("invalid CodingAgent request: {error}"))?;
-            Ok(RunnerOperation::CodingAgent(operation))
-        }
+        "coding_agent" => Err("unsupported runner operation kind: coding_agent".to_string()),
         "ssh_resource" => {
             ensure_special_payloads_absent(wire)?;
             ensure_empty_generic_execution_fields(wire, true)?;
@@ -2211,7 +2192,6 @@ macro_rules! ensure_only_payload {
 ensure_only_payload!(ensure_only_validation_payload, validation);
 ensure_only_payload!(ensure_only_persistent_shell_payload, persistent_shell);
 ensure_only_payload!(ensure_only_mcp_payload, mcp_gateway);
-ensure_only_payload!(ensure_only_coding_agent_payload, coding_agent);
 
 fn ensure_empty_generic_execution_fields(
     wire: &RunnerRequest,
@@ -2790,6 +2770,90 @@ mod tests {
     }
 
     #[test]
+    fn legacy_coding_agent_wire_deserializes_and_fails_closed_without_dispatch() {
+        // Rolling compatibility: a legacy `"coding_agent"` request frame with
+        // a payload still deserializes into `RunnerRequest` without corrupting
+        // the transport stream, then fails closed when decoded into
+        // `RunnerOperation`.
+        let mut raw = serde_json::to_value(shell_wire()).unwrap();
+        let obj = raw.as_object_mut().unwrap();
+        obj.insert("kind".to_string(), serde_json::json!("coding_agent"));
+        obj.insert("command".to_string(), serde_json::json!(""));
+        obj.remove("cwd");
+        obj.insert(
+            "coding_agent".to_string(),
+            serde_json::json!({
+                "op": "start",
+                "run_id": "wc_agent_run_0123456789abcdef",
+                "provider_id": "codex"
+            }),
+        );
+        let wire: RunnerRequest =
+            serde_json::from_value(raw).expect("legacy coding_agent wire must parse");
+        assert_eq!(wire.kind, "coding_agent");
+        assert!(wire.coding_agent.is_some());
+        let err = wire
+            .decode_invocation()
+            .expect_err("retired coding_agent operation must fail closed");
+        assert!(
+            err.contains("unsupported runner operation kind: coding_agent"),
+            "unexpected error: {err}"
+        );
+
+        // Cross-family guard: attaching a legacy `coding_agent` payload to an
+        // active operation must also fail closed instead of being ignored.
+        let mut shell_with_coding_agent = shell_wire();
+        shell_with_coding_agent.coding_agent = Some(serde_json::json!({ "op": "start" }));
+        assert!(shell_with_coding_agent
+            .decode_operation()
+            .expect_err("active operation with legacy coding_agent payload must fail closed")
+            .contains("incompatible"));
+
+        let mut mcp_with_coding_agent = RunnerRequest::from_operation(
+            metadata(),
+            RunnerOperation::McpGateway(McpGatewayRequest::ToolsList {
+                provider_id: "provider".to_string(),
+                provider_instance_id: "instance".to_string(),
+            }),
+        )
+        .unwrap();
+        mcp_with_coding_agent.coding_agent = Some(serde_json::json!({ "op": "start" }));
+        assert!(mcp_with_coding_agent
+            .decode_operation()
+            .unwrap_err()
+            .contains("conflicting"));
+
+        // Result rolling compatibility: a legacy `RunnerResultPayload` carrying
+        // a `coding_agent` field still deserializes cleanly with `Some(...)`
+        // so server result ingestion can reject it fail-closed.
+        let result_wire: crate::runner_protocol::RunnerResultPayload =
+            serde_json::from_value(serde_json::json!({
+                "client_id": "runner-1",
+                "agent_instance_id": "inst-1",
+                "request_id": "req-1",
+                "exit_code": 0,
+                "coding_agent": { "ok": true, "payload": { "kind": "started" } }
+            }))
+            .expect("legacy coding_agent result payload must deserialize");
+        assert!(result_wire.coding_agent.is_some());
+
+        // Registration rolling compatibility: an older Runner reporting legacy
+        // `coding_agent_providers` / `coding_agent_inventory` still parses cleanly.
+        let register_wire: crate::runner_protocol::RunnerRegisterRequest =
+            serde_json::from_value(serde_json::json!({
+                "client_id": "runner-1",
+                "agent_instance_id": "inst-1",
+                "agent_protocol_generation": 2,
+                "capabilities": { "shell": true },
+                "coding_agent_providers": [{ "provider_id": "codex", "name": "Codex" }],
+                "coding_agent_inventory": { "runs": [] }
+            }))
+            .expect("legacy runner registration with coding_agent fields must deserialize");
+        assert!(register_wire.coding_agent_providers.is_some());
+        assert!(register_wire.coding_agent_inventory.is_some());
+    }
+
+    #[test]
     fn canonical_file_and_project_operations_round_trip() {
         let file = RunnerFileOperation::Read(RunnerFilePayload {
             cwd: Some("/repo".to_string()),
@@ -3139,20 +3203,6 @@ mod tests {
                 provider_id: "provider".to_string(),
                 provider_instance_id: "instance".to_string(),
             }),
-            RunnerOperation::CodingAgent(crate::coding_agent::CodingAgentRequest::Start(
-                crate::coding_agent::CodingAgentStartRequest {
-                    run_id: "wc_agent_run_0123456789abcdef".to_string(),
-                    intent_fingerprint: "cafebabe".to_string(),
-                    authority_fingerprint: "auth_0123456789abcdef".to_string(),
-                    runtime_project_id: "agent:runner-1:demo".to_string(),
-                    project_root: "/repo".to_string(),
-                    provider_id: "codex".to_string(),
-                    provider_instance_id: "provider_123".to_string(),
-                    instruction: "inspect repository".to_string(),
-                    config: std::collections::BTreeMap::new(),
-                    timeout_secs: 60,
-                },
-            )),
             RunnerOperation::SshResource(crate::ssh_resource::SshResourceRequest::List),
             RunnerOperation::RunnerConfig(RunnerConfigOperationRequest {
                 action: crate::runner_protocol::RunnerConfigAction::Check,
@@ -3297,7 +3347,6 @@ mod tests {
             crate::validation_bridge::AGENT_VALIDATION_REQUEST_KIND,
             "persistent_shell",
             "mcp_gateway",
-            "coding_agent",
             "ssh_resource",
             RUNNER_CONFIG_REQUEST_KIND,
         ]);
@@ -3458,24 +3507,6 @@ mod tests {
             "mcp_gateway",
         );
         assert_field(
-            RunnerOperation::CodingAgent(crate::coding_agent::CodingAgentRequest::Start(
-                crate::coding_agent::CodingAgentStartRequest {
-                    run_id: "wc_agent_run_0123456789abcdef".to_string(),
-                    intent_fingerprint: "cafebabe".to_string(),
-                    authority_fingerprint: "auth_0123456789abcdef".to_string(),
-                    runtime_project_id: "agent:runner-1:demo".to_string(),
-                    project_root: "/repo".to_string(),
-                    provider_id: "codex".to_string(),
-                    provider_instance_id: "provider_123".to_string(),
-                    instruction: "inspect repository".to_string(),
-                    config: std::collections::BTreeMap::new(),
-                    timeout_secs: 60,
-                },
-            )),
-            "coding_agent",
-            "coding_agent",
-        );
-        assert_field(
             RunnerOperation::File(RunnerFileOperation::Write(file_payload(Some("body")))),
             "file_write",
             "path",
@@ -3502,7 +3533,10 @@ mod tests {
                 "plugin_gateway",
                 "unsupported runner operation kind: plugin_gateway",
             ),
-            ("coding_agent", "coding_agent payload"),
+            (
+                "coding_agent",
+                "unsupported runner operation kind: coding_agent",
+            ),
         ] {
             let mut wire = shell_wire();
             wire.kind = kind.to_string();

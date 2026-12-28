@@ -298,6 +298,207 @@ fn git_log_suggested_call(
 
 impl ToolRuntime {
     #[allow(clippy::too_many_arguments)]
+    async fn try_git_log_native(
+        &self,
+        project: &str,
+        target: &super::shared::ValidatedGitTarget,
+        head_commit: Option<&str>,
+        limit: usize,
+        skip: usize,
+        first_parent: bool,
+        session_id: Option<&str>,
+    ) -> Option<ToolResult> {
+        let supports_native = self
+            .runner_registry
+            .get_runner_feature_set(&target.config.client_id)
+            .await
+            .is_ok_and(|features| {
+                features.supports(crate::runner_http::RunnerFeature::GitReadNativeV1)
+            });
+        if !supports_native {
+            return None;
+        }
+        let req = webcodex_core::git_read_native::GitLogRequest {
+            project_path: target
+                .parent_project_path
+                .clone()
+                .unwrap_or_else(|| target.config.path.clone()),
+            sub_repo: target.sub_repo.clone(),
+            head_commit: head_commit.map(str::to_string),
+            limit,
+            skip,
+            first_parent,
+        };
+        let payload = match serde_json::to_string(&req) {
+            Ok(p) => p,
+            Err(_) => return Some(ToolResult::err("failed to serialize git_log request")),
+        };
+        let (request_id, rx) = match self
+            .runner_registry
+            .enqueue_project_git_log(
+                target.config.client_id.clone(),
+                payload,
+                "tool_runtime".to_string(),
+            )
+            .await
+        {
+            Ok(pair) => pair,
+            Err(error) => return Some(ToolResult::err(error)),
+        };
+        let resp = match tokio::time::timeout(std::time::Duration::from_secs(32), rx).await {
+            Ok(Ok(resp)) => resp,
+            _ => {
+                self.runner_registry.cancel_request(&request_id).await;
+                return Some(ToolResult::err_with_output(
+                    "git log native request timed out or disconnected",
+                    json!({
+                        "project": project,
+                        "error_kind": "source_incomplete",
+                        "state_changed": false,
+                    }),
+                ));
+            }
+        };
+        if resp.stdout_truncated || resp.exit_code != Some(0) || resp.error.is_some() {
+            return Some(ToolResult::err_with_output(
+                "git log native response was incomplete or unavailable",
+                json!({
+                    "project": project,
+                    "error_kind": "source_incomplete",
+                    "state_changed": false,
+                }),
+            ));
+        }
+        let parsed: webcodex_core::git_read_native::GitLogResponse =
+            match serde_json::from_str(resp.stdout.as_deref().unwrap_or_default()) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    return Some(ToolResult::err_with_output(
+                        "git log native response could not be parsed",
+                        json!({
+                            "project": project,
+                            "error_kind": "source_incomplete",
+                            "state_changed": false,
+                        }),
+                    ))
+                }
+            };
+        match parsed.status.as_str() {
+            "ok" => {}
+            "invalid_sub_repo" => {
+                return Some(ToolResult::err_with_output(
+                    "read_git_log failed: invalid_sub_repo",
+                    json!({
+                        "project": project,
+                        "sub_repo": target.sub_repo,
+                        "error_kind": "invalid_sub_repo",
+                        "state_changed": false,
+                    }),
+                ));
+            }
+            "not_a_git_repository" => {
+                if let Some(sub) = target.sub_repo.as_deref() {
+                    return Some(ToolResult::err_with_output(
+                        "read_git_log failed: not_a_git_repository",
+                        json!({
+                            "project": project,
+                            "sub_repo": sub,
+                            "error_kind": "not_a_git_repository",
+                            "state_changed": false,
+                        }),
+                    ));
+                }
+                return Some(ToolResult::err_with_output(
+                    "git log snapshot is unavailable",
+                    json!({
+                        "project": project,
+                        "head_commit": head_commit,
+                        "error_kind": "snapshot_unavailable",
+                        "state_changed": false,
+                    }),
+                ));
+            }
+            "snapshot_unavailable" => {
+                return Some(ToolResult::err_with_output(
+                    "git log snapshot is unavailable",
+                    json!({
+                        "project": project,
+                        "head_commit": head_commit,
+                        "error_kind": "snapshot_unavailable",
+                        "state_changed": false,
+                    }),
+                ));
+            }
+            "source_incomplete" => {
+                return Some(ToolResult::err_with_output(
+                    "git log source is incomplete or malformed; retry with a smaller limit",
+                    json!({
+                        "project": project,
+                        "error_kind": "source_incomplete",
+                        "state_changed": false,
+                    }),
+                ));
+            }
+            _ => {
+                return Some(ToolResult {
+                    success: false,
+                    output: json!({
+                        "project": project,
+                        "head_commit": head_commit,
+                        "limit": limit,
+                        "skip": skip,
+                        "exit_code": parsed.exit_code,
+                        "stderr": parsed.stderr.unwrap_or_default(),
+                    }),
+                    error: Some("git log failed".to_string()),
+                });
+            }
+        }
+        let commits: Vec<Value> = parsed
+            .commits
+            .into_iter()
+            .map(|c| {
+                json!({
+                    "hash": c.hash,
+                    "short_hash": c.short_hash,
+                    "parents": c.parents,
+                    "subject": c.subject,
+                    "author_name": c.author_name,
+                    "author_email": c.author_email,
+                    "author_date": c.author_date,
+                    "refs": c.refs,
+                })
+            })
+            .collect();
+        let next_skip = git_log_next_skip(skip, commits.len(), parsed.truncated);
+        let mut out = json!({
+            "project": project,
+            "head_commit": parsed.head_commit,
+            "limit": limit,
+            "skip": skip,
+            "count": commits.len(),
+            "truncated": parsed.truncated,
+            "next_skip": next_skip,
+            "commits": commits,
+        });
+        if let Some(sub) = target.sub_repo.as_deref() {
+            out["sub_repo"] = json!(sub);
+        }
+        if let (Some(next_skip), Some(resolved_head)) = (next_skip, parsed.head_commit.as_deref()) {
+            out["suggested_call"] = git_log_suggested_call(
+                &target.resolved_project,
+                target.sub_repo.as_deref(),
+                resolved_head,
+                limit,
+                next_skip,
+                first_parent,
+                session_id,
+            );
+        }
+        Some(ToolResult::ok(out))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn git_log(
         &self,
         project: String,
@@ -363,6 +564,20 @@ impl ToolRuntime {
                     "state_changed": false,
                 }),
             );
+        }
+        if let Some(native_result) = self
+            .try_git_log_native(
+                &project,
+                &target,
+                head_commit.as_deref(),
+                limit,
+                skip,
+                first_parent,
+                session_id.as_deref(),
+            )
+            .await
+        {
+            return native_result;
         }
         let command = head_commit.as_deref().map_or_else(
             || git_log_command_with_options(limit, skip, first_parent),

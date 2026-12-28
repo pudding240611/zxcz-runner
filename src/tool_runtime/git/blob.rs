@@ -400,6 +400,141 @@ fn read_git_blob_failure(project: &str, commit: &str, path: &str, error_kind: &s
 
 impl ToolRuntime {
     #[allow(clippy::too_many_arguments)]
+    async fn try_read_git_blob_native(
+        &self,
+        project: &str,
+        target: &super::shared::ValidatedGitTarget,
+        commit: &str,
+        path: &str,
+        start_line: Option<usize>,
+        end_line: Option<usize>,
+        max_bytes: usize,
+    ) -> Option<ToolResult> {
+        let supports_native = self
+            .runner_registry
+            .get_runner_feature_set(&target.config.client_id)
+            .await
+            .is_ok_and(|features| {
+                features.supports(crate::runner_http::RunnerFeature::GitReadNativeV1)
+            });
+        if !supports_native {
+            return None;
+        }
+        let req = webcodex_core::git_read_native::GitBlobRequest {
+            project_path: target
+                .parent_project_path
+                .clone()
+                .unwrap_or_else(|| target.config.path.clone()),
+            sub_repo: target.sub_repo.clone(),
+            commit: commit.to_string(),
+            path: path.to_string(),
+            start_line,
+            end_line,
+            max_result_bytes: Some(max_bytes),
+        };
+        let payload = match serde_json::to_string(&req) {
+            Ok(p) => p,
+            Err(_) => {
+                return Some(read_git_blob_failure(
+                    project,
+                    commit,
+                    path,
+                    "blob_unavailable",
+                ))
+            }
+        };
+        let (request_id, rx) = match self
+            .runner_registry
+            .enqueue_project_git_blob(
+                target.config.client_id.clone(),
+                payload,
+                "tool_runtime".to_string(),
+            )
+            .await
+        {
+            Ok(pair) => pair,
+            Err(error) => return Some(ToolResult::err(error)),
+        };
+        let resp = match tokio::time::timeout(std::time::Duration::from_secs(32), rx).await {
+            Ok(Ok(resp)) => resp,
+            _ => {
+                self.runner_registry.cancel_request(&request_id).await;
+                return Some(read_git_blob_failure(
+                    project,
+                    commit,
+                    path,
+                    "blob_unavailable",
+                ));
+            }
+        };
+        if resp.stdout_truncated {
+            return Some(read_git_blob_failure(
+                project,
+                commit,
+                path,
+                "blob_output_truncated",
+            ));
+        }
+        if resp.exit_code != Some(0) || resp.error.is_some() {
+            return Some(read_git_blob_failure(
+                project,
+                commit,
+                path,
+                "blob_unavailable",
+            ));
+        }
+        let parsed: webcodex_core::git_read_native::GitBlobResponse =
+            match serde_json::from_str(resp.stdout.as_deref().unwrap_or_default()) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    return Some(read_git_blob_failure(
+                        project,
+                        commit,
+                        path,
+                        "blob_unavailable",
+                    ))
+                }
+            };
+        if parsed.status != "ok" {
+            return Some(read_git_blob_failure(project, commit, path, &parsed.status));
+        }
+        let Some(resolved_commit) = parsed
+            .commit
+            .filter(|c| webcodex_core::git_read_native::is_git_object_hex(c))
+        else {
+            return Some(read_git_blob_failure(
+                project,
+                commit,
+                path,
+                "blob_unavailable",
+            ));
+        };
+        let Some(text) = parsed.text else {
+            return Some(read_git_blob_failure(
+                project,
+                commit,
+                path,
+                "blob_unavailable",
+            ));
+        };
+        let mut out = json!({
+            "project": project,
+            "commit": resolved_commit,
+            "path": path,
+            "text": text,
+            "start_line": parsed.start_line,
+            "end_line": parsed.end_line,
+            "total_lines": parsed.total_lines,
+            "byte_length": parsed.byte_length,
+            "truncated": parsed.truncated,
+        });
+        if let Some(sub) = target.sub_repo.as_deref() {
+            out["sub_repo"] = json!(sub);
+        }
+        Some(ToolResult::ok(out))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn read_git_blob(
         &self,
         project: String,
@@ -447,6 +582,20 @@ impl ToolRuntime {
                     "sensitive_path",
                 );
             }
+        }
+        if let Some(native_result) = self
+            .try_read_git_blob_native(
+                &project,
+                &target,
+                &normalized_commit,
+                &normalized_path,
+                start_line,
+                end_line,
+                max_bytes,
+            )
+            .await
+        {
+            return native_result;
         }
         let command = target.wrap_git_command(
             git_blob_read_command(

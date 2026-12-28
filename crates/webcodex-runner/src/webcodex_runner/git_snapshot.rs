@@ -1153,23 +1153,36 @@ fn run_frozen_git_bounded(
     stdout_retain_limit: usize,
     deadline: Instant,
 ) -> Result<GitExecOutput, String> {
+    run_frozen_git_bounded_with_env(ctx, &[], args, stdout_retain_limit, deadline)
+}
+
+#[cfg(unix)]
+fn run_frozen_git_bounded_with_env(
+    ctx: &FrozenGitContext,
+    extra_env: &[(&str, &std::ffi::OsStr)],
+    args: &[String],
+    stdout_retain_limit: usize,
+    deadline: Instant,
+) -> Result<GitExecOutput, String> {
     use std::os::unix::io::AsRawFd;
     verify_frozen_context_unchanged(ctx)?;
     let null_path = std::ffi::OsStr::new("/dev/null");
+    let mut env_pairs: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("GIT_DIR", ctx.frozen_git_dir.as_os_str()),
+        ("GIT_WORK_TREE", std::ffi::OsStr::new(".")),
+        ("GIT_OBJECT_DIRECTORY", ctx.objects_dir.as_os_str()),
+        ("GIT_INDEX_FILE", ctx.index_file.as_os_str()),
+        ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+        ("GIT_CONFIG_GLOBAL", null_path),
+        ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
+    ];
+    env_pairs.extend_from_slice(extra_env);
     let out = run_git_bounded_impl(
         None,
         Some(ctx.work_tree_fd.as_raw_fd()),
         None,
         &ctx.config_pairs,
-        &[
-            ("GIT_DIR", ctx.frozen_git_dir.as_os_str()),
-            ("GIT_WORK_TREE", std::ffi::OsStr::new(".")),
-            ("GIT_OBJECT_DIRECTORY", ctx.objects_dir.as_os_str()),
-            ("GIT_INDEX_FILE", ctx.index_file.as_os_str()),
-            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
-            ("GIT_CONFIG_GLOBAL", null_path),
-            ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
-        ],
+        &env_pairs,
         args,
         stdout_retain_limit,
         deadline,
@@ -2144,6 +2157,9 @@ pub(crate) fn handle_git_snapshot_operation(
         Err(_) => project_error_cmd(start, "git_snapshot_serialize_failed"),
     }
 }
+
+mod native_read;
+pub(crate) use native_read::{handle_git_blob_operation, handle_git_log_operation};
 
 #[cfg(test)]
 mod tests {

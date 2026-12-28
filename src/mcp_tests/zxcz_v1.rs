@@ -354,6 +354,28 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     assert_eq!(legacy_zxcz["multi_repo"], false);
     assert_eq!(legacy_zxcz["sub_repo_git_tools"], json!([]));
     assert_eq!(legacy_zxcz["sub_repo_file_tools"], json!([]));
+
+    // Pure capability-intersection check for non-POSIX Runners with git_read_native_v1.
+    let all_git_tools: Vec<String> = [
+        "get_git_status",
+        "read_workspace_changes",
+        "review_changes",
+        "read_git_log",
+        "read_git_blob",
+        "read_git_refs",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(
+        crate::mcp::zxcz_v1_sub_repo_git_tools(true, false, true, &all_git_tools),
+        vec!["get_git_status", "read_git_log", "read_git_blob"]
+    );
+    assert_eq!(
+        crate::mcp::zxcz_v1_sub_repo_git_tools(true, false, false, &all_git_tools),
+        vec!["get_git_status"]
+    );
+    assert!(crate::mcp::zxcz_v1_sub_repo_git_tools(false, false, true, &all_git_tools).is_empty());
     assert!(
         !alice_zxcz["supported_tools"]
             .as_array()

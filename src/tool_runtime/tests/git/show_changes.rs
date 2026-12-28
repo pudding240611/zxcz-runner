@@ -1787,7 +1787,9 @@ async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
     )
     .await;
 
-    let task = tokio::spawn({
+    // 1. Direct sub_repo ShowChanges runs in 1 RTT via containment-checked internal POSIX script
+    //    without an extra project_git_snapshot preflight round-trip (#22).
+    let sub_task = tokio::spawn({
         let runtime = runtime.clone();
         async move {
             let bootstrap = auth_context(None, true);
@@ -1808,25 +1810,85 @@ async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
         }
     });
     let request = wait_for_runner_request_for_client(&runtime, client_id).await;
+    assert_eq!(request.kind, "run_internal_posix_script");
+    assert_eq!(request.cwd.as_deref(), Some("/srv/demo/frontend"));
+    runtime
+        .runner_registry
+        .complete(RunnerResultRequest {
+            exit_code: Some(0),
+            stdout: Some(framed_clean_show_changes_test_stdout("head", false)),
+            ..runner_result_request(client_id.into(), format!("inst-{client_id}"), request.request_id)
+        })
+        .await
+        .unwrap();
+    let sub_result = sub_task.await.unwrap();
+    assert!(sub_result.success, "{sub_result:?}");
+    assert_eq!(sub_result.output["sub_repo"], "frontend");
+    assert_eq!(sub_result.output["truncated"], false);
+
+    // 2. Umbrella non-git ShowChanges still bounds its sub_repos discovery snapshot stdout (#17).
+    let umbrella_task = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let bootstrap = auth_context(None, true);
+            runtime
+                .dispatch_with_auth(
+                    ToolCall::ShowChanges {
+                        project: format!("agent:{client_id}:demo"),
+                        sub_repo: None,
+                        session_id: None,
+                        include_diff: Some(false),
+                        max_hunks: None,
+                        max_hunk_lines: None,
+                        session_event_limit: None,
+                    },
+                    Some(&bootstrap),
+                )
+                .await
+        }
+    });
+    let request = wait_for_runner_request_for_client(&runtime, client_id).await;
+    assert_eq!(request.kind, "run_internal_posix_script");
+    runtime
+        .runner_registry
+        .complete(RunnerResultRequest {
+            exit_code: Some(0),
+            stdout: Some(format!(
+                "{}{}{}{}",
+                framed_show_changes_test_block(
+                    'S',
+                    "",
+                    "status_exit=128\nrepository_probe=outside_worktree\nrepository_probe_exit=128\n",
+                ),
+                framed_show_changes_test_block('H', "", "head_exit=128\nhead_truncated=0\nhead_bytes=0\n"),
+                framed_show_changes_test_block('T', "", "diff_stat_exit=128\ndiff_stat_truncated=0\ndiff_stat_bytes=0\n"),
+                framed_show_changes_test_block('N', "", "numstat_exit=128\nnumstat_truncated=0\nnumstat_bytes=0\n"),
+            )),
+            ..runner_result_request(client_id.into(), format!("inst-{client_id}"), request.request_id)
+        })
+        .await
+        .unwrap();
+
+    let request = wait_for_runner_request_for_client(&runtime, client_id).await;
     assert_eq!(request.kind, "project_git_snapshot");
     let snapshot: GitSnapshotRequest =
         serde_json::from_str(request.stdin.as_deref().unwrap()).unwrap();
     assert_eq!(snapshot.project_path, "/srv/demo");
-    assert_eq!(snapshot.sub_repo.as_deref(), Some("frontend"));
+    assert_eq!(snapshot.sub_repo, None);
     assert_eq!(snapshot.max_output_bytes, Some(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES));
 
     let snapshot_response = GitSnapshotResponse {
-        is_git_repo: true,
-        sub_repo: snapshot.sub_repo,
-        exit_code: Some(0),
+        is_git_repo: false,
+        sub_repo: None,
+        exit_code: Some(128),
         stdout: "?".repeat(MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES),
         stderr: String::new(),
-        branch: Some("main".to_string()),
+        branch: None,
         head: None,
         upstream: None,
         ahead: 0,
         behind: 0,
-        clean: false,
+        clean: true,
         counts: Default::default(),
         truncated: true,
         total_bytes: 8000,
@@ -1844,23 +1906,10 @@ async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
         .await
         .unwrap();
 
-    let request = wait_for_runner_request_for_client(&runtime, client_id).await;
-    assert_eq!(request.kind, "run_internal_posix_script");
-    assert_eq!(request.cwd.as_deref(), Some("/srv/demo/frontend"));
-    runtime
-        .runner_registry
-        .complete(RunnerResultRequest {
-            exit_code: Some(0),
-            stdout: Some(framed_clean_show_changes_test_stdout("head", false)),
-            ..runner_result_request(client_id.into(), format!("inst-{client_id}"), request.request_id)
-        })
-        .await
-        .unwrap();
-
-    let result = task.await.unwrap();
+    let result = umbrella_task.await.unwrap();
     assert!(result.success, "{result:?}");
-    assert_eq!(result.output["sub_repo"], "frontend");
-    assert_eq!(result.output["truncated"], false);
+    assert_eq!(result.output["non_git_project"], true);
+    assert_eq!(result.output["sub_repos"], json!([]));
 }
 
 #[tokio::test]

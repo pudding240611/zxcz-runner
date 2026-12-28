@@ -221,6 +221,7 @@ fn slice_covered_read_range(
         end_line,
         has_more,
         next_start_line,
+        content_redacted: parent.content_redacted,
     })
 }
 
@@ -249,6 +250,9 @@ fn project_read_file_success(
     let mut output = zxcz_workspace::file_read_normalize::success_output(result, with_line_numbers);
     if let Some(path) = path {
         output["path"] = json!(path);
+    }
+    if result.content_redacted {
+        output["content_redacted"] = json!(true);
     }
     // Re-check the hard serialized limit after numbering and JSON escaping.
     // The content budget already bounds the raw range, but a heavily escaped or
@@ -435,6 +439,11 @@ fn parse_runner_file_read_range(
         None
     };
 
+    let content_redacted = value
+        .get("content_redacted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
     Ok(FileReadRange {
         content,
         sha256,
@@ -445,6 +454,7 @@ fn parse_runner_file_read_range(
         end_line,
         has_more,
         next_start_line,
+        content_redacted,
     })
 }
 
@@ -1793,6 +1803,7 @@ mod tests {
                 end_line: Some(1),
                 has_more: false,
                 next_start_line: None,
+                content_redacted: false,
             };
             build_read_file_success(&range, false, Some("src/lib.rs"))
         }

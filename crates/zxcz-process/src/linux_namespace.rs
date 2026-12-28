@@ -18,6 +18,7 @@ use std::ffi::CString;
 use std::path::Path;
 
 pub const SANDBOX_HOSTNAME: &str = "zxcz-sandbox";
+pub const SANDBOX_MACHINE_ID: &[u8] = b"00000000000000000000000000000000\n";
 
 /// Bounded, non-sensitive diagnostic reason why Linux namespace isolation is
 /// unavailable on this host.
@@ -64,6 +65,9 @@ pub(crate) struct EtcEntry {
 
 /// Pre-allocated configuration applied inside a child process between `fork()`
 /// and `exec()` on Linux.
+///
+/// Isolation scope: `user + UTS + mount namespace (filesystem & UTS fingerprint
+/// masking; host network & PID namespaces shared for outbound tool/build traffic)`.
 #[derive(Debug, Clone)]
 pub struct LinuxNamespaceConfig {
     pub(crate) sandbox_hostname: CString,
@@ -71,20 +75,26 @@ pub struct LinuxNamespaceConfig {
     pub(crate) gid_map: Vec<u8>,
     pub(crate) utc_zoneinfo_bytes: Option<Vec<u8>>,
     pub(crate) stage_etc_dir: Option<CString>,
-    pub(crate) empty_net_dir: Option<CString>,
+    pub(crate) mask_dbus_machine_id: bool,
     pub(crate) mask_sys_class_net: bool,
+    pub(crate) mask_sys_virtual_net: bool,
     pub(crate) etc_entries: Vec<EtcEntry>,
+    pub(crate) host_machine_id_bytes: Option<Vec<u8>>,
 }
 
-const MASKED_ETC_NAMES: &[&str] = &["localtime", "timezone", "hostname", "hosts"];
+const MASKED_ETC_NAMES: &[&str] = &[
+    "localtime",
+    "timezone",
+    "hostname",
+    "hosts",
+    "machine-id",
+    "machine-info",
+];
 
 impl LinuxNamespaceConfig {
-    /// Prepare a Linux namespace configuration using pre-created private
-    /// staging/empty directories owned by the Runner process.
-    pub fn prepare(
-        stage_etc_dir: Option<&Path>,
-        empty_net_dir: Option<&Path>,
-    ) -> Result<Self, String> {
+    /// Prepare a Linux namespace configuration using a pre-created private
+    /// staging directory owned by the Runner process.
+    pub fn prepare(stage_etc_dir: Option<&Path>) -> Result<Self, String> {
         let sandbox_hostname =
             CString::new(SANDBOX_HOSTNAME).map_err(|_| "invalid sandbox hostname".to_string())?;
         let uid = unsafe { libc::geteuid() };
@@ -100,8 +110,10 @@ impl LinuxNamespaceConfig {
         };
 
         let stage_etc_c = stage_etc_dir.and_then(path_to_cstring);
-        let empty_net_c = empty_net_dir.and_then(path_to_cstring);
-        let mask_sys_class_net = empty_net_c.is_some() && Path::new("/sys/class/net").is_dir();
+        let mask_dbus_machine_id = Path::new("/var/lib/dbus/machine-id").exists();
+        let mask_sys_class_net = Path::new("/sys/class/net").is_dir();
+        let mask_sys_virtual_net = Path::new("/sys/devices/virtual/net").is_dir();
+        let host_machine_id_bytes = std::fs::read("/etc/machine-id").ok();
 
         let mut etc_entries = Vec::new();
         if let Some(stage_dir) = stage_etc_dir {
@@ -157,9 +169,11 @@ impl LinuxNamespaceConfig {
             gid_map,
             utc_zoneinfo_bytes,
             stage_etc_dir: stage_etc_c,
-            empty_net_dir: empty_net_c,
+            mask_dbus_machine_id,
             mask_sys_class_net,
+            mask_sys_virtual_net,
             etc_entries,
+            host_machine_id_bytes,
         })
     }
 }
@@ -358,9 +372,12 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
     if write_new_readonly_file(b"/etc/hostname\0".as_ptr().cast(), b"zxcz-sandbox\n").is_err() {
         return Err(ERR_MOUNT_ETC);
     }
+    if write_new_readonly_file(b"/etc/machine-id\0".as_ptr().cast(), SANDBOX_MACHINE_ID).is_err() {
+        return Err(ERR_MOUNT_ETC);
+    }
 
     // Lock the /etc tmpfs mount read-only so child processes cannot chmod or
-    // modify /etc/{localtime,timezone,hosts,hostname}.
+    // modify /etc/{localtime,timezone,hosts,hostname,machine-id}.
     if libc::mount(
         std::ptr::null(),
         etc_path,
@@ -372,18 +389,43 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
         return Err(ERR_MOUNT_ETC);
     }
 
-    // Mask /sys/class/net with a read-only empty directory when present.
-    if cfg.mask_sys_class_net {
-        let Some(empty_net) = cfg.empty_net_dir.as_ref() else {
-            return Err(ERR_MOUNT_NET);
-        };
-        let sys_net = b"/sys/class/net\0".as_ptr().cast::<libc::c_char>();
+    // Also mask /var/lib/dbus/machine-id with the read-only synthetic /etc/machine-id
+    // when present.
+    if cfg.mask_dbus_machine_id {
+        let src_mid = b"/etc/machine-id\0".as_ptr().cast::<libc::c_char>();
+        let dst_mid = b"/var/lib/dbus/machine-id\0"
+            .as_ptr()
+            .cast::<libc::c_char>();
         if libc::mount(
-            empty_net.as_ptr(),
-            sys_net,
+            src_mid,
+            dst_mid,
             std::ptr::null(),
             libc::MS_BIND,
             std::ptr::null(),
+        ) != 0
+        {
+            return Err(ERR_MOUNT_ETC);
+        }
+        let _ = libc::mount(
+            std::ptr::null(),
+            dst_mid,
+            std::ptr::null(),
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+            std::ptr::null(),
+        );
+    }
+
+    // Mask /sys/class/net and /sys/devices/virtual/net with independent
+    // read-only empty tmpfs mounts so no writable host backing directory exists.
+    let empty_tmpfs_opts = b"mode=0555,size=4k\0".as_ptr().cast::<libc::c_char>();
+    if cfg.mask_sys_class_net {
+        let sys_net = b"/sys/class/net\0".as_ptr().cast::<libc::c_char>();
+        if libc::mount(
+            tmpfs,
+            sys_net,
+            tmpfs,
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            empty_tmpfs_opts.cast(),
         ) != 0
         {
             return Err(ERR_MOUNT_NET);
@@ -392,7 +434,32 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
             std::ptr::null(),
             sys_net,
             std::ptr::null(),
-            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+            libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(ERR_MOUNT_NET);
+        }
+    }
+    if cfg.mask_sys_virtual_net {
+        let virt_net = b"/sys/devices/virtual/net\0"
+            .as_ptr()
+            .cast::<libc::c_char>();
+        if libc::mount(
+            tmpfs,
+            virt_net,
+            tmpfs,
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            empty_tmpfs_opts.cast(),
+        ) != 0
+        {
+            return Err(ERR_MOUNT_NET);
+        }
+        if libc::mount(
+            std::ptr::null(),
+            virt_net,
+            std::ptr::null(),
+            libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
             std::ptr::null(),
         ) != 0
         {
@@ -436,6 +503,28 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
         return Err(ERR_VERIFY);
     }
 
+    // Verify /etc/machine-id is the synthetic anonymous ID and differs from host.
+    let mid_fd = libc::open(
+        b"/etc/machine-id\0".as_ptr().cast(),
+        libc::O_RDONLY | libc::O_CLOEXEC,
+    );
+    if mid_fd < 0 {
+        return Err(ERR_VERIFY);
+    }
+    let mut mid_buf = [0u8; 64];
+    let n = libc::read(mid_fd, mid_buf.as_mut_ptr().cast(), mid_buf.len());
+    libc::close(mid_fd);
+    if n != SANDBOX_MACHINE_ID.len() as isize || &mid_buf[..n as usize] != SANDBOX_MACHINE_ID {
+        return Err(ERR_VERIFY);
+    }
+    if let Some(host_mid) = cfg.host_machine_id_bytes.as_deref() {
+        if host_mid == SANDBOX_MACHINE_ID {
+            // Host itself had all-zeros; synthetic ID is still safe.
+        } else if &mid_buf[..n as usize] == host_mid {
+            return Err(ERR_VERIFY);
+        }
+    }
+
     if cfg.mask_sys_class_net {
         let dir = libc::opendir(b"/sys/class/net\0".as_ptr().cast());
         if dir.is_null() {
@@ -455,6 +544,16 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
         }
         libc::closedir(dir);
         if has_entries {
+            return Err(ERR_VERIFY);
+        }
+        // Confirm /sys/class/net is read-only.
+        let probe_wr = libc::open(
+            b"/sys/class/net/.probe\0".as_ptr().cast(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC,
+            0o600,
+        );
+        if probe_wr >= 0 {
+            libc::close(probe_wr);
             return Err(ERR_VERIFY);
         }
     }
@@ -530,11 +629,9 @@ mod tests {
     fn probe_reports_clear_status_and_isolates_when_supported() {
         let tmp = tempfile::tempdir().unwrap();
         let stage_etc = tmp.path().join("etc-stage");
-        let empty_net = tmp.path().join("empty-net");
         std::fs::create_dir(&stage_etc).unwrap();
-        std::fs::create_dir(&empty_net).unwrap();
 
-        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc), Some(&empty_net)).unwrap();
+        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc)).unwrap();
 
         match probe_linux_namespace_isolation(&cfg) {
             Ok(()) => {

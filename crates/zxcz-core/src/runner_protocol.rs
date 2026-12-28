@@ -1728,9 +1728,11 @@ pub struct RunnerFileAccessPolicy {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HostPrivacyTier {
-    /// Linux unprivileged user+uts+mount namespaces active (sandbox hostname
-    /// + UTC /etc/localtime + masked /etc/timezone and /etc/hosts) plus env
-    /// neutralization and output redaction.
+    /// Linux unprivileged user + UTS + mount namespace isolation active
+    /// (filesystem & UTS fingerprint masking: sandbox hostname, regular UTC
+    /// /etc/localtime, synthetic /etc/machine-id, read-only /etc and empty
+    /// read-only /sys/class/net; host network & PID namespaces remain shared
+    /// for outbound tool/build traffic) plus env neutralization and redaction.
     OsNamespace,
     /// Env/timezone neutralization and in-memory fingerprint redaction active;
     /// OS namespace isolation unavailable or disabled.
@@ -4431,6 +4433,7 @@ mod envelope_tests {
     fn runtime_metadata_and_legacy_poll_payloads_round_trip() {
         let env = RunnerEnvelope::RuntimeMetadata {
             file_access: None,
+            host_privacy_tier: None,
             job_capacity: None,
             tool_providers: sample_tool_providers(),
             computer_session_availability: None,
@@ -4469,6 +4472,7 @@ mod envelope_tests {
                 allow_cwd_anywhere: false,
                 allowed_roots: vec!["/reloaded".into()],
             }),
+            host_privacy_tier: None,
             job_capacity: Some(RunnerJobCapacity {
                 generation: 7,
                 limit: 32,

@@ -590,6 +590,26 @@ impl RunnerRegistry {
         file_access: Option<RunnerFileAccessPolicy>,
         tool_providers: Option<zxcz_core::runner_protocol::ToolProvidersStatus>,
     ) -> Result<(), String> {
+        self.update_runtime_metadata_with_privacy(
+            client_id,
+            runner_instance_id,
+            expected_connection_id,
+            file_access,
+            None,
+            tool_providers,
+        )
+        .await
+    }
+
+    pub async fn update_runtime_metadata_with_privacy(
+        &self,
+        client_id: &str,
+        runner_instance_id: &str,
+        expected_connection_id: Option<&str>,
+        file_access: Option<RunnerFileAccessPolicy>,
+        host_privacy_tier: Option<zxcz_core::runner_protocol::HostPrivacyTier>,
+        tool_providers: Option<zxcz_core::runner_protocol::ToolProvidersStatus>,
+    ) -> Result<(), String> {
         let tool_providers = normalize_tool_providers(tool_providers);
         if file_access.is_some() && tool_providers.is_none() {
             return Err("Runner file access update requires a config generation".into());
@@ -631,6 +651,9 @@ impl RunnerRegistry {
             }
             if let Some(access) = file_access {
                 policy.file_access = access;
+            }
+            if let Some(tier) = host_privacy_tier {
+                policy.host_privacy_tier = Some(tier);
             }
             policy.tool_providers = Some(status);
         }

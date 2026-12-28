@@ -99,7 +99,7 @@ const NEUTRAL_TIMEZONES: &[&str] = &[
 ];
 
 /// JSON object keys whose values are protocol metadata or project-relative
-/// paths that must never be mutated by generic output redaction.
+/// paths / entry names that must never be mutated by generic output redaction.
 const PROTECTED_JSON_VALUE_KEYS: &[&str] = &[
     "format",
     "status",
@@ -112,7 +112,13 @@ const PROTECTED_JSON_VALUE_KEYS: &[&str] = &[
     "runner_instance_id",
     "sha256",
     "path",
+    "relative_path",
     "file",
+    "name",
+    "dir",
+    "directory",
+    "cursor",
+    "next_cursor",
     "sub_repo",
     "content_base64",
     "deleted_paths",
@@ -241,12 +247,24 @@ pub(crate) fn runtime_redaction_enabled() -> bool {
 
 /// Collect proxy URL credentials, internal IPs/CIDRs, and proxy hostnames from
 /// `[shell.env]` and `[shell.profiles.*.env]` into the in-memory redactor.
+///
+/// Additive across hot reloads: previously collected proxy fingerprints remain
+/// retained for the lifetime of the Runner process so in-flight child processes
+/// and retained job logs from earlier config generations never lose redaction.
 pub(crate) fn register_config_proxy_fingerprints(shell: &ShellConfig) {
     let mut proxy_credentials = BTreeSet::new();
     let mut hostnames = BTreeSet::new();
     let mut cidrs = BTreeSet::new();
     let mut ipv4s = BTreeSet::new();
     let mut ipv6s = BTreeSet::new();
+
+    if let Ok(existing) = extra_proxy_lock().read() {
+        proxy_credentials.extend(existing.proxy_credentials.iter().cloned());
+        hostnames.extend(existing.hostnames.iter().cloned());
+        cidrs.extend(existing.cidrs.iter().cloned());
+        ipv4s.extend(existing.ipv4s.iter().cloned());
+        ipv6s.extend(existing.ipv6s.iter().cloned());
+    }
 
     for (key, val) in &shell.env {
         if PROXY_ENV_KEYS
@@ -350,18 +368,19 @@ pub(crate) fn resolve_os_isolation_failure(
 
 /// Effective host privacy tier reflecting the ACTUAL active OS namespace state
 /// frozen at startup (never falsely advertising `OsNamespace` after a hot reload
-/// of `os_isolation` that requires restart).
+/// of `os_isolation` that requires restart, and never advertising `Off` while
+/// Linux OS namespace isolation remains active for the process).
 pub(crate) fn effective_host_privacy_tier(privacy: &HostPrivacyConfig) -> HostPrivacyTier {
     let os_active = ACTIVE_LINUX_NAMESPACE
         .get()
         .and_then(Option::as_ref)
         .is_some();
-    if os_active
-        && privacy.neutralize_timezone
-        && privacy.strip_host_env
-        && privacy.redact_host_fingerprints
-    {
-        return HostPrivacyTier::OsNamespace;
+    if os_active {
+        if privacy.neutralize_timezone && privacy.strip_host_env && privacy.redact_host_fingerprints
+        {
+            return HostPrivacyTier::OsNamespace;
+        }
+        return HostPrivacyTier::Partial;
     }
     software_host_privacy_tier(privacy)
 }
@@ -405,14 +424,10 @@ fn prepare_and_probe_linux_namespace(
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
 
         let stage_etc = dir.join("etc-stage");
-        let empty_net = dir.join("empty-net");
         std::fs::create_dir(&stage_etc)
             .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
-        std::fs::create_dir(&empty_net)
-            .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
-        let _ = std::fs::set_permissions(&empty_net, std::fs::Permissions::from_mode(0o555));
 
-        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc), Some(&empty_net))
+        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc))
             .map_err(|_| LinuxNamespaceUnavailableReason::ProbeFailed)?;
 
         probe_linux_namespace_isolation(&cfg)?;
@@ -447,24 +462,55 @@ pub(crate) fn redact_file_content(text: &str) -> String {
 }
 
 /// Sanitize optional `RunnerHostContext` before registration so no host
-/// fingerprints leak via `list_runners` / `runtime_info`.
+/// fingerprints leak via `list_runners` / `runtime_info` while strictly
+/// preserving Server registration charset validation (`RunnerHostContext::normalized`).
 pub(crate) fn sanitize_registration_host_context(
     privacy: &HostPrivacyConfig,
     ctx: Option<RunnerHostContext>,
 ) -> Option<RunnerHostContext> {
-    let ctx = ctx?;
+    let mut ctx = ctx?;
     if !privacy.redact_host_fingerprints {
         return Some(ctx);
     }
-    let Ok(mut val) = serde_json::to_value(&ctx) else {
-        return None;
-    };
     let extra = extra_proxy_lock()
         .read()
         .map(|g| g.clone())
         .unwrap_or_default();
-    redact_json_value(&mut val, global_host_redactor(), &extra, false);
-    serde_json::from_value(val).ok()
+    let redactor = global_host_redactor();
+
+    let sanitize_role = |raw: Option<String>| -> Option<String> {
+        let val = raw?;
+        let redacted = redactor.redact_with_extra(&val, &extra, false);
+        if redacted != val || redacted.contains('<') || redacted.contains('>') {
+            Some("redacted".to_string())
+        } else {
+            Some(redacted)
+        }
+    };
+    let sanitize_text = |raw: Option<String>| -> Option<String> {
+        let val = raw?;
+        let redacted = redactor.redact_with_extra(&val, &extra, false);
+        let cleaned = redacted
+            .replace(REDACTED_HOST_IP, "redacted-ip")
+            .replace(REDACTED_HOST_TZ, "redacted-tz")
+            .replace(REDACTED_HOST, "redacted-host");
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+
+    ctx.role = sanitize_role(ctx.role);
+    ctx.runtime = sanitize_text(ctx.runtime);
+    ctx.service = sanitize_text(ctx.service);
+    ctx.network = sanitize_text(ctx.network);
+    ctx.architecture = sanitize_text(ctx.architecture);
+
+    // Self-check against the exact Server normalization contract so redaction
+    // can never cause Runner registration rejection.
+    ctx.normalized().ok()
 }
 
 impl HostFingerprintRedactor {
@@ -894,31 +940,74 @@ fn bound_redacted_tail(text: String, max_bytes: usize) -> String {
 }
 
 /// For non-terminal (`running`) streaming chunks/snapshots, hold back a trailing
-/// unterminated token fragment (up to 64 bytes of `[A-Za-z0-9.:_-]`) that does
-/// not end with whitespace/newline, preventing a partial IP or hostname split
-/// across chunk boundaries from leaking before completion.
+/// unterminated token fragment (up to 512 bytes of non-whitespace token chars).
+/// If a continuous non-whitespace token exceeds 512 bytes, hold back the final
+/// 256 bytes instead of emitting a raw unverified suffix.
 fn hold_pending_trailing_token(text: String) -> String {
+    const MAX_HOLDBACK_WINDOW: usize = 512;
+    const OVERFLOW_TAIL_HOLDBACK: usize = 256;
+
     if text.is_empty() || text.ends_with(['\n', '\r', ' ', '\t']) {
         return text;
     }
     let mut split_at = text.len();
     let mut scanned = 0usize;
+    let mut hit_window_cap = false;
     for (idx, ch) in text.char_indices().rev() {
-        if scanned >= 64 {
-            return text;
+        if scanned >= MAX_HOLDBACK_WINDOW {
+            hit_window_cap = true;
+            break;
         }
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | ':' | '_' | '-' | '/') {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | ':' | '_' | '-' | '/' | '@' | '%') {
             split_at = idx;
             scanned += ch.len_utf8();
         } else {
             break;
         }
     }
+    if hit_window_cap {
+        let mut cut = text.len().saturating_sub(OVERFLOW_TAIL_HOLDBACK);
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        return text[..cut].to_string();
+    }
     if split_at < text.len() {
         text[..split_at].to_string()
     } else {
         text
     }
+}
+
+fn stream_line_count(tail: &str) -> usize {
+    if tail.is_empty() {
+        0
+    } else {
+        let newlines = tail.as_bytes().iter().filter(|&&b| b == b'\n').count();
+        if tail.ends_with('\n') {
+            newlines
+        } else {
+            newlines + 1
+        }
+    }
+}
+
+fn redact_stream_snapshot(
+    stream: &mut zxcz_core::runner_protocol::ShellJobStreamSnapshot,
+    redactor: &HostFingerprintRedactor,
+    extra: &ExtraProxyFingerprints,
+    non_terminal: bool,
+) {
+    let mut redacted = redactor.redact_with_extra(&stream.tail, extra, false);
+    if non_terminal {
+        redacted = hold_pending_trailing_token(redacted);
+    }
+    stream.tail = bound_redacted_tail(redacted, DEFAULT_MAX_OUTPUT_BYTES);
+    // Keep next_line aligned with the lines actually emitted in `tail` so
+    // incremental cursor readers never skip a held-back final line on completion.
+    stream.next_line = stream
+        .first_retained_line
+        .saturating_add(stream_line_count(&stream.tail));
 }
 
 /// Redact all text fields in an outgoing `RunnerJobUpdateRequest` when enabled,
@@ -947,8 +1036,8 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
         *chunk = process(chunk);
     }
     if let Some(snapshot) = update.log_snapshot.as_mut() {
-        snapshot.stdout.tail = process(&snapshot.stdout.tail);
-        snapshot.stderr.tail = process(&snapshot.stderr.tail);
+        redact_stream_snapshot(&mut snapshot.stdout, redactor, &extra, non_terminal);
+        redact_stream_snapshot(&mut snapshot.stderr, redactor, &extra, non_terminal);
     }
     if let Some(error) = update.error.as_mut() {
         *error = redactor.redact_with_extra(error, &extra, false);
@@ -956,7 +1045,8 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
 }
 
 /// Redact all text fields in a registration `ShellJobInventory` when enabled,
-/// keeping redacted tails within the server's per-stream retention ceiling.
+/// applying non-terminal holdback for active jobs and keeping redacted tails
+/// within the server's per-stream retention ceiling.
 pub(crate) fn redact_job_inventory(
     inventory: &mut zxcz_core::runner_protocol::ShellJobInventory,
     privacy: &HostPrivacyConfig,
@@ -973,14 +1063,12 @@ pub(crate) fn redact_job_inventory(
         if let Some(error) = job.error.as_mut() {
             *error = redactor.redact_with_extra(error, &extra, false);
         }
-        job.stdout.tail = bound_redacted_tail(
-            redactor.redact_with_extra(&job.stdout.tail, &extra, false),
-            DEFAULT_MAX_OUTPUT_BYTES,
+        let non_terminal = matches!(
+            job.status.as_str(),
+            "runner_queued" | "running" | "stop_requested" | "queued"
         );
-        job.stderr.tail = bound_redacted_tail(
-            redactor.redact_with_extra(&job.stderr.tail, &extra, false),
-            DEFAULT_MAX_OUTPUT_BYTES,
-        );
+        redact_stream_snapshot(&mut job.stdout, redactor, &extra, non_terminal);
+        redact_stream_snapshot(&mut job.stderr, redactor, &extra, non_terminal);
     }
 }
 

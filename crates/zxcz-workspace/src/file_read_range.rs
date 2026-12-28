@@ -197,6 +197,9 @@ pub struct FileReadRange {
     pub has_more: bool,
     /// `end_line + 1` when `has_more`, else null.
     pub next_start_line: Option<usize>,
+    /// True when Runner host-privacy redaction mutated `content` (meaning
+    /// `sha256` reflects the redacted view rather than raw bytes on disk).
+    pub content_redacted: bool,
 }
 
 impl FileReadRange {
@@ -228,6 +231,7 @@ impl FileReadRange {
             end_line,
             has_more,
             next_start_line,
+            content_redacted: false,
         }
     }
 }

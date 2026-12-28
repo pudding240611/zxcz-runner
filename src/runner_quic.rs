@@ -1022,6 +1022,7 @@ mod tests {
                     &mut send,
                     &RunnerEnvelope::RuntimeMetadata {
                         file_access: None,
+                        host_privacy_tier: None,
                         job_capacity: Some(RunnerJobCapacity {
                             generation: update_generation,
                             limit: update_limit,

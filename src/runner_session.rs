@@ -613,6 +613,7 @@ async fn dispatch_inbound(
         }
         RunnerEnvelope::RuntimeMetadata {
             file_access,
+            host_privacy_tier,
             job_capacity,
             tool_providers,
             ..
@@ -626,11 +627,12 @@ async fn dispatch_inbound(
                 )
                 .await;
             if let Err(error) = registry
-                .update_runtime_metadata(
+                .update_runtime_metadata_with_privacy(
                     client_id,
                     runner_instance_id,
                     Some(connection_id),
                     file_access,
+                    host_privacy_tier,
                     Some(tool_providers),
                 )
                 .await

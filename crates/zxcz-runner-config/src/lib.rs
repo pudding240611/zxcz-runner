@@ -49,6 +49,10 @@ fn default_host_privacy_true() -> bool {
 }
 
 /// OS-level Linux namespace isolation policy under `[host_privacy]`.
+///
+/// Scope when active: `user + UTS + mount namespace (filesystem & UTS
+/// fingerprint masking; host network & PID namespaces shared for outbound
+/// tool/build traffic)`.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HostPrivacyOsIsolation {

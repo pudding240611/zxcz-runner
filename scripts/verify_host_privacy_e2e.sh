@@ -171,16 +171,16 @@ shell_res = mcp_call(
     4,
 )
 shell_text = json.dumps(shell_res)
-assert "TZ=UTC" in shell_text, f"TZ not neutralized: {shell_text}"
-assert "UTC+0000" in shell_text or "GMT+0000" in shell_text, f"date not UTC: {shell_text}"
-assert "Asia/Shanghai" not in shell_text, f"host TZ leaked: {shell_text}"
-assert "mock-runner-host" not in shell_text, f"mock hostname leaked: {shell_text}"
-assert "192.0.2.10" not in shell_text, f"SSH IP leaked: {shell_text}"
-assert "10.200.0.0/16" not in shell_text, f"NO_PROXY CIDR leaked: {shell_text}"
-assert "proxyuser:proxypass" not in shell_text, f"shell.env proxy creds leaked: {shell_text}"
-assert "proxyhost" not in shell_text, f"shell.env proxy host leaked: {shell_text}"
+assert "TZ=UTC" in shell_text, "assertion failed: TZ not neutralized to UTC"
+assert "UTC+0000" in shell_text or "GMT+0000" in shell_text, "assertion failed: date +%Z%z not UTC"
+assert "Asia/Shanghai" not in shell_text, "assertion failed: host TZ leaked in run_shell"
+assert "mock-runner-host" not in shell_text, "assertion failed: mock hostname leaked in run_shell"
+assert "192.0.2.10" not in shell_text, "assertion failed: SSH IP leaked in run_shell"
+assert "10.200.0.0/16" not in shell_text, "assertion failed: NO_PROXY CIDR leaked in run_shell"
+assert "proxyuser:proxypass" not in shell_text, "assertion failed: shell.env proxy creds leaked"
+assert "proxyhost" not in shell_text, "assertion failed: shell.env proxy host leaked"
 if len(real_hostname) >= 3 and real_hostname not in ("localhost", "zxcz-sandbox"):
-    assert real_hostname not in shell_text, f"real hostname leaked in shell output: {shell_text}"
+    assert real_hostname not in shell_text, "assertion failed: real hostname leaked in run_shell"
 print("[e2e][ok] run_shell probes clean (TZ=UTC, readlink /etc/localtime, proxy creds, fingerprints redacted)")
 
 # 4. Verify read_files blocks symlink escape to /etc/hosts
@@ -196,10 +196,10 @@ read_res = mcp_call(
     5,
 )
 read_text = json.dumps(read_res)
-assert "127.0.0.1" not in read_text, f"symlink /etc/hosts leaked: {read_text}"
+assert "127.0.0.1" not in read_text, "assertion failed: symlink /etc/hosts content leaked"
 assert (
     "sensitive_path" in read_text or "outside_project" in read_text
-), f"expected explicit rejection reason in read_files response, got: {read_text}"
+), "assertion failed: missing explicit rejection reason in read_files response"
 print("[e2e][ok] read_files blocked symlink escape to /etc/hosts with explicit rejection reason")
 
 # 5. Verify read_files on a project file containing simulated host IP succeeds (no MalformedRunnerResponse) and redacts cleanly
@@ -215,28 +215,32 @@ read_note = mcp_call(
     6,
 )
 note_text = json.dumps(read_note)
-assert "malformed_runner_response" not in note_text.lower(), f"read_files failed with MalformedRunnerResponse: {note_text}"
-assert "<redacted-host-ip>" in note_text, f"expected redacted IP in host-note.txt: {note_text}"
-assert "10.200.0.5" not in note_text, f"simulated IP leaked in host-note.txt: {note_text}"
-assert "mock-runner-host" not in note_text, f"simulated hostname leaked in host-note.txt: {note_text}"
-assert "127.0.0.1" in note_text, f"loopback should be preserved in host-note.txt: {note_text}"
-print("[e2e][ok] read_files redacted host fingerprints with valid SHA-256 receipt")
+assert "malformed_runner_response" not in note_text.lower(), "assertion failed: read_files returned MalformedRunnerResponse"
+assert "<redacted-host-ip>" in note_text, "assertion failed: expected redacted IP in host-note.txt"
+assert "content_redacted" in note_text, "assertion failed: expected content_redacted metadata in host-note.txt"
+assert "10.200.0.5" not in note_text, "assertion failed: simulated IP leaked in host-note.txt"
+assert "mock-runner-host" not in note_text, "assertion failed: simulated hostname leaked in host-note.txt"
+assert "127.0.0.1" in note_text, "assertion failed: loopback should be preserved in host-note.txt"
+print("[e2e][ok] read_files redacted host fingerprints with valid SHA-256 receipt and content_redacted=true")
 
-# 6. Verify git status / untracked preview does not leak simulated host IP or hostname
+# 6. Verify read_workspace_changes untracked file preview returns redacted preview body without leaking host IP/hostname
 git_res = mcp_call(
     "tools/call",
     {
-        "name": "get_git_status",
+        "name": "read_workspace_changes",
         "arguments": {
             "project": "agent:e2e-runner:demo",
+            "include_diff": True,
         },
     },
     7,
 )
 git_text = json.dumps(git_res)
-assert "10.200.0.5" not in git_text, f"untracked preview leaked IP: {git_text}"
-assert "mock-runner-host" not in git_text, f"untracked preview leaked hostname: {git_text}"
-print("[e2e][ok] get_git_status / untracked preview clean")
+assert "untracked-leak.txt" in git_text, "assertion failed: expected untracked-leak.txt in show_git_changes"
+assert "<redacted-host-ip>" in git_text, "assertion failed: expected redacted IP in untracked preview body"
+assert "10.200.0.5" not in git_text, "assertion failed: untracked preview leaked simulated IP"
+assert "mock-runner-host" not in git_text, "assertion failed: untracked preview leaked simulated hostname"
+print("[e2e][ok] show_git_changes untracked preview body verified redacted with zero leakage")
 PY
 
 echo "[e2e] ALL HOST PRIVACY CHECKS PASSED"

@@ -82,6 +82,8 @@ pub enum RunnerEnvelope {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file_access: Option<super::RunnerFileAccessPolicy>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_privacy_tier: Option<super::HostPrivacyTier>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         job_capacity: Option<super::RunnerJobCapacity>,
         tool_providers: ToolProvidersStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]

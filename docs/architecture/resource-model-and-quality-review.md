@@ -252,7 +252,7 @@ Job 的 running/recovering、Memory 的 CAS changed、Plugin 的 stale binding�
 
 ### 5.2 把“是否执行过”与“是否成功”分开
 
-Plugin 已有 `NotStarted / OutcomeUnknown / Completed`，见 [plugin.rs](../../crates/webcodex-core/src/plugin.rs)，83–89。结构化执行也区分排队、运行和 unknown，见 [structured_execution.rs](../../src/tool_runtime/structured_execution.rs)，162–182。
+Plugin 已有 `NotStarted / OutcomeUnknown / Completed`，原见 `crates/webcodex-core/src/plugin.rs`（#23 Stage 2 已移除），83–89。结构化执行也区分排队、运行和 unknown，见 [structured_execution.rs](../../src/tool_runtime/structured_execution.rs)，162–182。
 
 建议建立跨工具一致的恢复语义：未执行可调整输入；明确业务失败按失败处理；结果未知先观察原执行。共享的是这套知识模型，不是把所有操作转成 Job，也不是引入通用自动 retry。执行能力与可安全重试性不能从 readOnly/idempotent hint 推导。
 

@@ -7,7 +7,6 @@
 
 use crate::coding_agent::{validate_request as validate_coding_agent_request, CodingAgentRequest};
 use crate::mcp_gateway::{validate_request as validate_mcp_gateway_request, McpGatewayRequest};
-use crate::plugin::{validate_request as validate_plugin_gateway_request, PluginGatewayRequest};
 use crate::runner_instruction::{
     RunnerInstructionRequest, RUNNER_INSTRUCTION_REQUEST_KIND, RUNNER_INSTRUCTION_REQUEST_MAX_BYTES,
 };
@@ -778,7 +777,6 @@ pub enum RunnerOperation {
     },
     PersistentShell(RunnerPersistentShellOperation),
     McpGateway(McpGatewayRequest),
-    PluginGateway(PluginGatewayRequest),
     CodingAgent(CodingAgentRequest),
     SshResource(SshResourceRequest),
     RunnerConfig(RunnerConfigOperationRequest),
@@ -814,7 +812,6 @@ impl RunnerOperation {
             Self::Validation { .. } => crate::validation_bridge::AGENT_VALIDATION_REQUEST_KIND,
             Self::PersistentShell(_) => "persistent_shell",
             Self::McpGateway(_) => "mcp_gateway",
-            Self::PluginGateway(_) => "plugin_gateway",
             Self::CodingAgent(_) => "coding_agent",
             Self::SshResource(_) => "ssh_resource",
             Self::RunnerConfig(_) => RUNNER_CONFIG_REQUEST_KIND,
@@ -1044,12 +1041,6 @@ fn encode_operation(
                 .map_err(|error| format!("invalid MCP gateway request: {error}"))?;
             wire.timeout_secs = 120;
             wire.mcp_gateway = Some(operation);
-        }
-        RunnerOperation::PluginGateway(operation) => {
-            validate_plugin_gateway_request(&operation)
-                .map_err(|error| format!("invalid Plugin gateway request: {error}"))?;
-            wire.timeout_secs = 120;
-            wire.plugin_gateway = Some(operation);
         }
         RunnerOperation::CodingAgent(operation) => {
             validate_coding_agent_request(&operation)
@@ -1566,17 +1557,7 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
                 .map_err(|error| format!("invalid MCP gateway request: {error}"))?;
             Ok(RunnerOperation::McpGateway(operation))
         }
-        "plugin_gateway" => {
-            ensure_only_plugin_payload(wire)?;
-            ensure_empty_generic_execution_fields(wire, false)?;
-            let operation = wire
-                .plugin_gateway
-                .clone()
-                .ok_or_else(|| "plugin_gateway requires plugin_gateway payload".to_string())?;
-            validate_plugin_gateway_request(&operation)
-                .map_err(|error| format!("invalid Plugin gateway request: {error}"))?;
-            Ok(RunnerOperation::PluginGateway(operation))
-        }
+        "plugin_gateway" => Err("unsupported runner operation kind: plugin_gateway".to_string()),
         "coding_agent" => {
             ensure_only_coding_agent_payload(wire)?;
             ensure_empty_generic_execution_fields(wire, false)?;
@@ -2230,7 +2211,6 @@ macro_rules! ensure_only_payload {
 ensure_only_payload!(ensure_only_validation_payload, validation);
 ensure_only_payload!(ensure_only_persistent_shell_payload, persistent_shell);
 ensure_only_payload!(ensure_only_mcp_payload, mcp_gateway);
-ensure_only_payload!(ensure_only_plugin_payload, plugin_gateway);
 ensure_only_payload!(ensure_only_coding_agent_payload, coding_agent);
 
 fn ensure_empty_generic_execution_fields(
@@ -2734,6 +2714,82 @@ mod tests {
     }
 
     #[test]
+    fn legacy_plugin_gateway_wire_deserializes_and_fails_closed_without_dispatch() {
+        // Rolling compatibility: a legacy `"plugin_gateway"` request frame with
+        // a payload still deserializes into `RunnerRequest` without corrupting
+        // the transport stream, then fails closed when decoded into
+        // `RunnerOperation`.
+        for payload in [
+            serde_json::json!({ "op": "reload" }),
+            serde_json::json!({
+                "op": "tools_call",
+                "provider_id": "demo",
+                "provider_instance_id": "inst-1",
+                "tool": "echo",
+                "arguments": {}
+            }),
+        ] {
+            let mut raw = serde_json::to_value(shell_wire()).unwrap();
+            let obj = raw.as_object_mut().unwrap();
+            obj.insert("kind".to_string(), serde_json::json!("plugin_gateway"));
+            obj.insert("command".to_string(), serde_json::json!(""));
+            obj.remove("cwd");
+            obj.insert("plugin_gateway".to_string(), payload);
+            let wire: RunnerRequest =
+                serde_json::from_value(raw).expect("legacy plugin_gateway wire must parse");
+            assert_eq!(wire.kind, "plugin_gateway");
+            assert!(wire.plugin_gateway.is_some());
+            let err = wire
+                .decode_invocation()
+                .expect_err("retired plugin_gateway operation must fail closed");
+            assert!(
+                err.contains("unsupported runner operation kind: plugin_gateway"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // Cross-family guard: attaching a legacy `plugin_gateway` payload to an
+        // active operation must also fail closed instead of being ignored.
+        let mut shell_with_plugin = shell_wire();
+        shell_with_plugin.plugin_gateway = Some(serde_json::json!({ "op": "reload" }));
+        let cross_err = shell_with_plugin
+            .decode_operation()
+            .expect_err("active operation with legacy plugin_gateway payload must fail closed");
+        assert!(
+            cross_err.contains("incompatible"),
+            "unexpected error: {cross_err}"
+        );
+
+        let mut mcp_with_plugin = RunnerRequest::from_operation(
+            metadata(),
+            RunnerOperation::McpGateway(McpGatewayRequest::ToolsList {
+                provider_id: "provider".to_string(),
+                provider_instance_id: "instance".to_string(),
+            }),
+        )
+        .unwrap();
+        mcp_with_plugin.plugin_gateway = Some(serde_json::json!({ "op": "reload" }));
+        assert!(mcp_with_plugin
+            .decode_operation()
+            .unwrap_err()
+            .contains("conflicting"));
+
+        // Result rolling compatibility: a legacy `RunnerResultPayload` carrying
+        // a `plugin_gateway` field still deserializes cleanly with `Some(...)`
+        // so server result ingestion can reject it fail-closed.
+        let result_wire: crate::runner_protocol::RunnerResultPayload =
+            serde_json::from_value(serde_json::json!({
+                "client_id": "runner-1",
+                "agent_instance_id": "inst-1",
+                "request_id": "req-1",
+                "exit_code": 0,
+                "plugin_gateway": { "ok": true, "payload": { "kind": "reloaded" } }
+            }))
+            .expect("legacy plugin_gateway result payload must deserialize");
+        assert!(result_wire.plugin_gateway.is_some());
+    }
+
+    #[test]
     fn canonical_file_and_project_operations_round_trip() {
         let file = RunnerFileOperation::Read(RunnerFilePayload {
             cwd: Some("/repo".to_string()),
@@ -3083,7 +3139,6 @@ mod tests {
                 provider_id: "provider".to_string(),
                 provider_instance_id: "instance".to_string(),
             }),
-            RunnerOperation::PluginGateway(PluginGatewayRequest::Reload),
             RunnerOperation::CodingAgent(crate::coding_agent::CodingAgentRequest::Start(
                 crate::coding_agent::CodingAgentStartRequest {
                     run_id: "wc_agent_run_0123456789abcdef".to_string(),
@@ -3242,7 +3297,6 @@ mod tests {
             crate::validation_bridge::AGENT_VALIDATION_REQUEST_KIND,
             "persistent_shell",
             "mcp_gateway",
-            "plugin_gateway",
             "coding_agent",
             "ssh_resource",
             RUNNER_CONFIG_REQUEST_KIND,
@@ -3310,15 +3364,6 @@ mod tests {
         assert!(script_value.get("script").is_some());
         assert!(script_value.get("process").is_none());
         assert_eq!(script_value["command"], "");
-
-        let plugin = serde_json::to_value(round_trip_kind(RunnerOperation::PluginGateway(
-            PluginGatewayRequest::Reload,
-        )))
-        .unwrap();
-        assert_eq!(plugin["kind"], "plugin_gateway");
-        assert!(plugin.get("plugin_gateway").is_some());
-        assert!(plugin.get("mcp_gateway").is_none());
-        assert!(plugin.get("coding_agent").is_none());
     }
 
     #[test]
@@ -3413,11 +3458,6 @@ mod tests {
             "mcp_gateway",
         );
         assert_field(
-            RunnerOperation::PluginGateway(PluginGatewayRequest::Reload),
-            "plugin_gateway",
-            "plugin_gateway",
-        );
-        assert_field(
             RunnerOperation::CodingAgent(crate::coding_agent::CodingAgentRequest::Start(
                 crate::coding_agent::CodingAgentStartRequest {
                     run_id: "wc_agent_run_0123456789abcdef".to_string(),
@@ -3458,7 +3498,10 @@ mod tests {
             ("lsp", "unsupported runner operation kind: lsp"),
             ("persistent_shell", "persistent_shell payload"),
             ("mcp_gateway", "mcp_gateway payload"),
-            ("plugin_gateway", "plugin_gateway payload"),
+            (
+                "plugin_gateway",
+                "unsupported runner operation kind: plugin_gateway",
+            ),
             ("coding_agent", "coding_agent payload"),
         ] {
             let mut wire = shell_wire();
@@ -3478,19 +3521,5 @@ mod tests {
             .decode_operation()
             .unwrap_err()
             .contains("incompatible"));
-
-        let mut plugin_with_mcp = RunnerRequest::from_operation(
-            metadata(),
-            RunnerOperation::PluginGateway(PluginGatewayRequest::Reload),
-        )
-        .unwrap();
-        plugin_with_mcp.mcp_gateway = Some(McpGatewayRequest::ToolsList {
-            provider_id: "provider".to_string(),
-            provider_instance_id: "instance".to_string(),
-        });
-        assert!(plugin_with_mcp
-            .decode_operation()
-            .unwrap_err()
-            .contains("conflicting"));
     }
 }

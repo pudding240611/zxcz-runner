@@ -15,7 +15,6 @@ pub mod job_input;
 pub mod job_observation;
 pub mod mcp_gateway;
 pub mod model_reference;
-pub mod plugin;
 pub mod project_build;
 pub mod project_context_contract;
 pub mod project_format;

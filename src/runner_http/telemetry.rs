@@ -1,10 +1,10 @@
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
-use webcodex_core::runner_operation::RunnerOperation;
-use webcodex_core::runner_protocol::{RunnerJobUpdateRequest, RunnerRequest, RunnerResultPayload};
-use webcodex_core::ssh_resource::SshResourceRequest;
-use webcodex_runner_registry::{
+use zxcz_core::runner_operation::RunnerOperation;
+use zxcz_core::runner_protocol::{RunnerJobUpdateRequest, RunnerRequest, RunnerResultPayload};
+use zxcz_core::ssh_resource::SshResourceRequest;
+use zxcz_runner_registry::{
     RunnerRegistryTelemetry, RunnerRequestCancellationReason, RunnerTransport,
 };
 
@@ -567,6 +567,6 @@ mod tests {
 }
 
 pub(crate) fn tool_request_trace_telemetry(
-) -> Arc<dyn webcodex_runner_registry::RunnerRegistryTelemetry> {
+) -> Arc<dyn zxcz_runner_registry::RunnerRegistryTelemetry> {
     Arc::new(ToolRequestTraceRunnerRegistryTelemetry)
 }

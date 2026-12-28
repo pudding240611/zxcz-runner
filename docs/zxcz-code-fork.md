@@ -5,20 +5,20 @@ This document is the canonical contract for the slimmed `zxcz-runner` fork servi
 
 ## 1. Workspace & binary overview
 
-The slimmed workspace consists of **14 Cargo packages** (root `webcodex` + 13
+The slimmed workspace consists of **14 Cargo packages** (root `zxcz-server` + 13
 crates under `crates/`) producing **3 binaries**:
 
 | Binary | Owning package | Role |
 | --- | --- | --- |
-| `webcodex` | `crates/webcodex-cli` | Operator CLI (`server`, `runner`, `ops smoke-preflight`, config & token utilities) |
-| `webcodex-server` | `webcodex` (`src/bin/webcodex-server.rs`) | MCP Gateway (`zxcz-v1`, `cli`, `adaptive`), Runtime/Admin HTTP API, Action Audit, Runner registry |
-| `webcodex-runner` | `crates/webcodex-runner` | Account-free remote workspace agent (files, patches, Git, shell/process execution, process-tree ownership) |
+| `zxcz` | `crates/zxcz-cli` | Operator CLI (`server`, `runner`, `ops smoke-preflight`, config & token utilities) |
+| `zxcz-server` | `zxcz-server` (`src/bin/zxcz-server.rs`) | `zxcz-v1` MCP Gateway, Runtime HTTP API, Runner registry |
+| `zxcz-runner` | `crates/zxcz-runner` | Account-free remote workspace agent (files, patches, Git, shell/process execution, process-tree ownership) |
 
-Workspace crates (13): `webcodex-admin`, `webcodex-build-info`, `webcodex-cli`,
-`webcodex-core`, `webcodex-environment`, `webcodex-process`, `webcodex-runner`,
-`webcodex-runner-config`, `webcodex-runner-registry`, `webcodex-store`,
-`webcodex-tool-contracts`, `webcodex-tool-runtime-contracts`,
-`webcodex-workspace`.
+Workspace crates (13): `zxcz-admin`, `zxcz-build-info`, `zxcz-cli`,
+`zxcz-core`, `zxcz-environment`, `zxcz-process`, `zxcz-runner`,
+`zxcz-runner-config`, `zxcz-runner-registry`, `zxcz-store`,
+`zxcz-tool-contracts`, `zxcz-tool-runtime-contracts`,
+`zxcz-workspace`.
 
 All planning, multi-agent orchestration, workflow sessions, goals, memory,
 skills, desktop/computer control, browser automation, LSP, OAuth2 server, and
@@ -39,11 +39,14 @@ retains **34 canonical tools** (`read_files`, `list_project_files`,
 
 ### 2.1 Transport headers and capability handshake
 
-- `X-WebCodex-MCP-Surface: zxcz-v1` selects the structured `zxcz-v1` MCP
-  surface on `/mcp` (accepted values: `adaptive`, `cli`, `zxcz-v1`).
-- `X-WebCodex-MCP-Project: <project-id>` optionally supplies a default project
+- `X-Zxcz-MCP-Surface: zxcz-v1` (omitted defaults to `zxcz-v1`; `adaptive` and
+  `cli` are rejected) selects the sole supported structured `zxcz-v1` MCP
+  surface on `/mcp`. Legacy `X-WebCodex-MCP-*` headers are retired and ignored.
+- `X-Zxcz-MCP-Project: <project-id>` optionally supplies a default project
   target for omitted required `project` arguments (explicit tool arguments
   always win; this header is a target preference, never authorization).
+- `X-Zxcz-MCP-Profile` / `X-Zxcz-MCP-Budget-Secs` configure the `direct` host
+  profile and request budget.
 - `initialize` (and `server/discover`) on `zxcz-v1` returns capability metadata under
   `result.capabilities.experimental.zxcz`:
   ```json
@@ -170,7 +173,7 @@ abbreviated selectors fail closed with `invalid_commit_id`.
 
 ### 3.1 Automatic pre-migration online backup
 
-On `Database::open` (`crates/webcodex-store/src/schema.rs`):
+On `Database::open` (`crates/zxcz-store/src/schema.rs`):
 
 1. Existing retained core tables are validated **before** enabling WAL or
    performing any write; corrupted or incompatible core schemas fail closed
@@ -227,11 +230,14 @@ artifacts by default; set `publish` explicitly to create a release. Set
 pass; keep `run_tests=true` on initial and final acceptance packages. GitHub
 requires the workflow file on the fork's default branch for manual dispatch.
 
-Each `webcodex-<version>-<platform>.tar.gz` contains `webcodex`,
-`webcodex-server`, and `webcodex-runner` at its root. The job extracts and runs
+Each `zxcz-<version>-<platform>.tar.gz` contains `zxcz`,
+`zxcz-server`, and `zxcz-runner` at its root. The job extracts and runs
 `--version` on all three before uploading. The release includes a single
 `SHA256SUMS` for all selected archives. Check the binaries on the destination
 host before replacing an installed copy.
+Configuration uses `ZXCZ_*` environment variables and `~/.zxcz-server` /
+`~/.zxcz-runner` default directories exclusively (no legacy `WEBCODEX_*` or
+`~/.webcodex-server` fallback).
 
 ### Upgrade steps
 

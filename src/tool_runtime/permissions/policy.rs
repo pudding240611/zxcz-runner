@@ -21,7 +21,7 @@ pub(crate) const RESTRICTED_DENY_REASON: &str = "restricted_requires_human_autho
 pub(crate) enum AuthoritySource {
     /// No explicit configuration; product default for self-hosted deployments.
     Default,
-    /// Explicit `WEBCODEX_AUTHORITY_MODE`.
+    /// Explicit `ZXCZ_AUTHORITY_MODE`.
     Env,
     /// A retired operator setting was detected; it cannot select a mode.
     LegacyEnvRejected,
@@ -31,7 +31,7 @@ impl AuthoritySource {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
-            Self::Env => concat!("env:", "WEBCODEX_AUTHORITY_MODE"),
+            Self::Env => concat!("env:", "ZXCZ_AUTHORITY_MODE"),
             Self::LegacyEnvRejected => concat!("rejected_legacy_env:", "WEBCODEX_PERMISSION_MODE"),
         }
     }
@@ -55,7 +55,7 @@ pub(crate) enum EffectiveAuthorityConfig {
 impl EffectiveAuthorityConfig {
     /// Resolve the authority mode from the process environment.
     ///
-    /// Unset or empty `WEBCODEX_AUTHORITY_MODE` → [`AuthorityMode::TrustedAgent`]
+    /// Unset or empty `ZXCZ_AUTHORITY_MODE` → [`AuthorityMode::TrustedAgent`]
     /// with source `default`. Unknown non-empty value → invalid (fail closed).
     /// A set retired variable (even empty) fails closed. Silently ignoring it
     /// could convert an old approval requirement into the trusted default.
@@ -85,7 +85,9 @@ impl EffectiveAuthorityConfig {
     fn from_values(current: Option<&str>, legacy: Option<&str>) -> Self {
         if legacy.is_some() {
             return Self::InvalidMode {
-                value: "retired WEBCODEX_PERMISSION_MODE; unset it and configure WEBCODEX_AUTHORITY_MODE".to_string(),
+                value:
+                    "retired WEBCODEX_PERMISSION_MODE; unset it and configure ZXCZ_AUTHORITY_MODE"
+                        .to_string(),
                 source: AuthoritySource::LegacyEnvRejected,
             };
         }
@@ -317,7 +319,7 @@ mod tests {
             AuthoritySource::Env
         );
         assert_eq!(AuthoritySource::Default.as_str(), "default");
-        assert_eq!(AuthoritySource::Env.as_str(), "env:WEBCODEX_AUTHORITY_MODE");
+        assert_eq!(AuthoritySource::Env.as_str(), "env:ZXCZ_AUTHORITY_MODE");
         assert_eq!(
             AuthoritySource::LegacyEnvRejected.as_str(),
             "rejected_legacy_env:WEBCODEX_PERMISSION_MODE"

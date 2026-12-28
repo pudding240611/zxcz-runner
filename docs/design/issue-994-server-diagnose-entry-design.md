@@ -91,11 +91,11 @@ reach the output.
 
 ## Source and regression evidence
 
-- Canonical definition (`crates/webcodex-tool-contracts/src/tool_definition/coding_agents.rs`, removed in Phase 3)
+- Canonical definition (`crates/zxcz-tool-contracts/src/tool_definition/coding_agents.rs`, removed in Phase 3)
   owns observation metadata and the explicit additional live-probe authority.
 - Runtime (`src/tool_runtime/coding_agent.rs`, removed in Phase 3) owns ordered admission,
   exact-generation dispatch and bounded response verification.
-- [CLI consumer](../../crates/webcodex-cli/src/webcodex_cli/ops.rs) renders the same
+- [CLI consumer](../../crates/zxcz-cli/src/zxcz_cli/ops.rs) renders the same
   authorized tool result through `ops diagnose-provider`.
 - Runtime tests (`src/tool_runtime/tests/coding_agent_diagnose.rs`, removed in Phase 3) cover scope
   denial before resolution, per-Project live-probe permission, full dispatch,

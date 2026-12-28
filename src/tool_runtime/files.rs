@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 use tokio::time::Instant;
-use webcodex_workspace::file_read_range::{self, EffectiveRange, FileReadRange, ReadFileReason};
+use zxcz_workspace::file_read_range::{self, EffectiveRange, FileReadRange, ReadFileReason};
 
 #[cfg(test)]
 use super::file_listing;

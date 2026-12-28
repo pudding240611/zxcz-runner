@@ -1,8 +1,8 @@
-# systemd unit for the WebCodex server.
+# systemd unit for the zxcz server.
 #
-# Copy to /etc/systemd/system/webcodex.service, then:
+# Copy to /etc/systemd/system/zxcz-server.service, then:
 #   sudo systemctl daemon-reload
-#   sudo systemctl enable --now webcodex
+#   sudo systemctl enable --now zxcz-server
 #
 # The server is a zero-project-config relay: it does NOT read a projects.toml
 # for runtime project discovery. Projects are registered by agents as
@@ -10,27 +10,29 @@
 # project source.
 #
 # Keep the server bound to 127.0.0.1 behind a reverse proxy that terminates
-# TLS. WEBCODEX_TOKEN is the application-layer gate; TLS is the transport gate.
+# TLS. ZXCZ_TOKEN is the application-layer gate; TLS is the transport gate.
 
 [Unit]
-Description=WebCodex runtime server (zero-config relay)
+Description=zxcz runtime server (zero-config relay)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=webcodex
-Group=webcodex
+User=zxcz
+Group=zxcz
 
 # Runtime data lives here (SQLite DB and durable runtime state). Persistent.
-StateDirectory=webcodex
-WorkingDirectory=/opt/webcodex
+# Because ProtectHome=true is enabled below, set ZXCZ_DATA=/var/lib/zxcz in
+# /etc/zxcz/zxcz.env (do not rely on ~/.zxcz-server under a hardened system unit).
+StateDirectory=zxcz
+WorkingDirectory=/opt/zxcz
 
-ExecStart=/opt/webcodex/webcodex-server
+ExecStart=/opt/zxcz/zxcz-server
 
 # Load secrets + public URL from the env file (chmod 0600, owner root).
-# See webcodex.env.example for the full set.
-EnvironmentFile=/etc/webcodex/webcodex.env
+# See deploy/webcodex.env.example for the full set (ZXCZ_* variables only).
+EnvironmentFile=/etc/zxcz/zxcz.env
 
 # Sensible defaults; override in the env file if needed.
 Environment=RUST_LOG=info
@@ -43,7 +45,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/webcodex
+ReadWritePaths=/var/lib/zxcz
 
 [Install]
 WantedBy=multi-user.target

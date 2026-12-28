@@ -415,14 +415,14 @@ async fn runner_config_tools_use_normal_kernel_scope_gate_before_runner_dispatch
     assert!(matches!(
         denied_reload.error_status,
         Some(ToolCallErrorStatus::InsufficientScope {
-            required_scope: Some(webcodex_core::authority::SCOPE_RUNNER_MANAGE),
+            required_scope: Some(zxcz_core::authority::SCOPE_RUNNER_MANAGE),
             ..
         })
     ));
 
     let mut manager = crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken);
     manager.api_key_id = Some("runner-config-manager".to_string());
-    manager.scopes = vec![webcodex_core::authority::SCOPE_RUNNER_MANAGE.to_string()];
+    manager.scopes = vec![zxcz_core::authority::SCOPE_RUNNER_MANAGE.to_string()];
     let allowed_reload = runtime
         .call_tool_with_protocol_capabilities(
             ToolCallRequest {
@@ -1900,9 +1900,9 @@ fn runtime_info_snapshots_remote_shared_key_policy() {
 #[tokio::test]
 async fn runtime_status_preserves_allowlisted_effective_config_across_projections() {
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_SHARED_KEY_ENABLED", "true");
-    env.set("WEBCODEX_ALLOW_ANONYMOUS", "true");
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_SHARED_KEY_ENABLED", "true");
+    env.set("ZXCZ_ALLOW_ANONYMOUS", "true");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
 
     let runtime = runtime_with_info(RuntimeInfo {
         auth_enabled: true,
@@ -2020,8 +2020,8 @@ async fn runtime_status_reports_effective_mcp_host_budget_override() {
 async fn runtime_status_reports_deployment_timing_overrides_without_exposing_source_env() {
     let policy = {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
-        env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
+        env.set("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
+        env.set("ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
         crate::mcp_host::McpHostConfig {
             profile: crate::mcp_host::McpHostProfile::Direct,
             host_budget_secs: None,
@@ -2040,7 +2040,7 @@ async fn runtime_status_reports_deployment_timing_overrides_without_exposing_sou
     assert!(result
         .output
         .to_string()
-        .find("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS")
+        .find("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS")
         .is_none());
 }
 
@@ -2051,14 +2051,14 @@ async fn runtime_status_reports_effective_mcp_compact_schema_policy() {
     // async requests below. The reported value is the startup snapshot.
     let runtime_false = {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "false");
-        env.set("WEBCODEX_TOKEN", "test-bootstrap");
+        env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "false");
+        env.set("ZXCZ_TOKEN", "test-bootstrap");
         runtime_with_info(RuntimeInfo::from_env())
     };
     let runtime_true = {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "true");
-        env.set("WEBCODEX_TOKEN", "test-bootstrap");
+        env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "true");
+        env.set("ZXCZ_TOKEN", "test-bootstrap");
         runtime_with_info(RuntimeInfo::from_env())
     };
     // Both guards are dropped now; the snapshots outlive the env mutations.
@@ -2191,7 +2191,7 @@ async fn runtime_status_does_not_expose_tokens_or_secrets() {
     // The summary must never contain secret-like field names.
     for forbidden in [
         "token",
-        "WEBCODEX_TOKEN",
+        "ZXCZ_TOKEN",
         "api_key",
         "apikey",
         "secret",
@@ -2223,8 +2223,8 @@ async fn runtime_status_quic_disabled_is_non_sensitive() {
     assert_eq!(result.output["quic"]["listener_started"], false);
     assert!(result.output["quic"]["last_error"].is_null());
     let serialized = serde_json::to_string(&result.output).unwrap();
-    assert!(!serialized.contains("WEBCODEX_QUIC_CERT"));
-    assert!(!serialized.contains("WEBCODEX_QUIC_KEY"));
+    assert!(!serialized.contains("ZXCZ_QUIC_CERT"));
+    assert!(!serialized.contains("ZXCZ_QUIC_KEY"));
     assert!(!serialized.to_ascii_lowercase().contains("token"));
 }
 
@@ -2241,7 +2241,7 @@ async fn runtime_status_quic_enabled_error_is_sanitized() {
     status
         .lock()
         .unwrap()
-        .mark_error("WEBCODEX_QUIC_KEY path does not exist: /secret/certs/privkey.pem");
+        .mark_error("ZXCZ_QUIC_KEY path does not exist: /secret/certs/privkey.pem");
     let runtime = runtime_with_info(RuntimeInfo {
         auth_enabled: false,
         configured_public_url: None,
@@ -2256,7 +2256,7 @@ async fn runtime_status_quic_enabled_error_is_sanitized() {
     assert_eq!(result.output["quic"]["listener_started"], false);
     assert_eq!(
         result.output["quic"]["last_error"],
-        "WEBCODEX_QUIC_KEY path does not exist"
+        "ZXCZ_QUIC_KEY path does not exist"
     );
     let serialized = serde_json::to_string(&result.output).unwrap();
     assert!(!serialized.contains("/secret/certs"));
@@ -2332,8 +2332,8 @@ async fn runtime_status_auth_enabled_reflects_runtime_info() {
 #[test]
 fn runtime_info_from_env_reads_effective_server_config() {
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOKEN", "token");
-    env.set("WEBCODEX_PUBLIC_URL", "https://new.example.com");
+    env.set("ZXCZ_TOKEN", "token");
+    env.set("ZXCZ_PUBLIC_URL", "https://new.example.com");
     env.set("WEBCODEX_OAUTH2_ENABLED", "true");
     env.set("WEBCODEX_OAUTH2_SHARED_KEY_BRIDGE", "true");
 
@@ -2353,13 +2353,13 @@ fn runtime_info_from_env_reads_effective_server_config() {
 
     // MCP settings follow the same capture-once rule: a RuntimeInfo resolves
     // the effective env exactly once, at construction.
-    env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "false");
+    env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "false");
     let frozen = RuntimeInfo::from_env();
     assert!(!frozen.mcp_compact_schemas);
 
     // Mutating the environment must NOT mutate an already-built snapshot; only
     // a new construction reads the new values.
-    env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "true");
+    env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "true");
     assert!(!frozen.mcp_compact_schemas);
     let refreshed = RuntimeInfo::from_env();
     assert!(refreshed.mcp_compact_schemas);

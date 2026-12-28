@@ -1,9 +1,9 @@
 use serde::Serialize;
-use webcodex_core::runtime_contract::{
+use zxcz_core::runtime_contract::{
     MAX_JOB_OBSERVATION_WAIT_SECS, STRUCTURED_EXECUTION_SYNC_WAIT_MAX_SECS,
 };
 #[cfg(test)]
-use webcodex_tool_contracts::tool_inputs::CodingGuidanceProfile;
+use zxcz_tool_contracts::tool_inputs::CodingGuidanceProfile;
 
 pub(crate) const HOST_RETURN_GUARD_SECS: u64 = 5;
 const DIRECT_DEFAULT_HOST_BUDGET_SECS: u64 = 60;
@@ -35,11 +35,11 @@ impl McpHostTimingOverrides {
         }
         Ok(Self {
             sync_wait_secs: read(
-                "WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS",
+                "ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS",
                 STRUCTURED_EXECUTION_SYNC_WAIT_MAX_SECS,
             )?,
             continuation_wait_secs: read(
-                "WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS",
+                "ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS",
                 MAX_JOB_OBSERVATION_WAIT_SECS,
             )?,
         })
@@ -85,7 +85,7 @@ impl Default for McpHostConfig {
 
 impl McpHostConfig {
     pub(crate) fn from_env() -> Self {
-        let profile = std::env::var("WEBCODEX_MCP_HOST_PROFILE")
+        let profile = std::env::var("ZXCZ_MCP_HOST_PROFILE")
             .ok()
             .map(|value| value.trim().to_ascii_lowercase())
             .and_then(|value| match value.as_str() {
@@ -93,7 +93,7 @@ impl McpHostConfig {
                 _ => None,
             })
             .unwrap_or_default();
-        let host_budget_secs = std::env::var("WEBCODEX_MCP_HOST_BUDGET_SECS")
+        let host_budget_secs = std::env::var("ZXCZ_MCP_HOST_BUDGET_SECS")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|value| *value > 0);
@@ -273,8 +273,8 @@ mod tests {
     #[test]
     fn explicit_deployment_waits_preserve_host_budget_and_protocol_caps() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
-        env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
+        env.set("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
+        env.set("ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
         let overrides = McpHostTimingOverrides::from_env().unwrap();
 
         let direct = McpHostConfig {
@@ -310,26 +310,26 @@ mod tests {
     #[test]
     fn invalid_deployment_waits_fail_explicitly_without_echoing_secret_values() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.remove("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS");
-        env.remove("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS");
+        env.remove("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS");
+        env.remove("ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS");
         assert_eq!(
             McpHostTimingOverrides::from_env().unwrap(),
             McpHostTimingOverrides::default()
         );
 
         for invalid in ["0", "61", "-1", "1.5", "PRIVATE_INVALID_WAIT"] {
-            env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", invalid);
+            env.set("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS", invalid);
             let message = McpHostTimingOverrides::from_env().unwrap_err();
-            assert!(message.contains("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS"));
+            assert!(message.contains("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS"));
             if invalid.starts_with("PRIVATE_") {
                 assert!(!message.contains(invalid));
             }
         }
-        env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "60");
+        env.set("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS", "60");
         for invalid in ["0", "101", "NaN", "PRIVATE_INVALID_WAIT"] {
-            env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", invalid);
+            env.set("ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", invalid);
             let message = McpHostTimingOverrides::from_env().unwrap_err();
-            assert!(message.contains("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS"));
+            assert!(message.contains("ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS"));
             if invalid.starts_with("PRIVATE_") {
                 assert!(!message.contains(invalid));
             }
@@ -339,18 +339,18 @@ mod tests {
     #[test]
     fn from_env_uses_safe_defaults_for_missing_or_invalid_values() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.remove("WEBCODEX_MCP_HOST_PROFILE");
-        env.remove("WEBCODEX_MCP_HOST_BUDGET_SECS");
+        env.remove("ZXCZ_MCP_HOST_PROFILE");
+        env.remove("ZXCZ_MCP_HOST_BUDGET_SECS");
         assert_eq!(McpHostConfig::from_env(), McpHostConfig::default());
 
-        env.set("WEBCODEX_MCP_HOST_BUDGET_SECS", "37");
+        env.set("ZXCZ_MCP_HOST_BUDGET_SECS", "37");
         assert_eq!(
             McpHostConfig::from_env().runtime_policy().host_budget_secs,
             37
         );
 
-        env.set("WEBCODEX_MCP_HOST_PROFILE", "unsupported");
-        env.set("WEBCODEX_MCP_HOST_BUDGET_SECS", "0");
+        env.set("ZXCZ_MCP_HOST_PROFILE", "unsupported");
+        env.set("ZXCZ_MCP_HOST_BUDGET_SECS", "0");
         assert_eq!(
             McpHostConfig::from_env().runtime_policy(),
             McpHostRuntimePolicy::default()

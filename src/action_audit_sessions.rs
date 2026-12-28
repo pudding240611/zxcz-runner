@@ -243,7 +243,7 @@ pub fn secret_like_key(key: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-pub use webcodex_core::sensitive_text::secret_like_value;
+pub use zxcz_core::sensitive_text::secret_like_value;
 
 pub fn summarize_command_text(kind: &str, text: &str) -> Value {
     let mut hasher = Sha256::new();
@@ -615,7 +615,7 @@ pub fn compute_stats(events: &[ActionEventView]) -> ActionSessionStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use webcodex_core::sensitive_text::WEBCODEX_SECRET_PREFIXES;
+    use zxcz_core::sensitive_text::WEBCODEX_SECRET_PREFIXES;
 
     #[test]
     fn audit_sanitize_value_redacts_webcodex_token_prefixes_in_strings() {

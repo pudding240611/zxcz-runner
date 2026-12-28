@@ -18,16 +18,16 @@ fn addr_is_loopback(addr: &str) -> bool {
 /// Read the bootstrap credential without letting an undecodable or blank value
 /// silently disable authentication.
 fn env_token() -> Result<Option<String>, String> {
-    let Some(raw) = std::env::var_os("WEBCODEX_TOKEN") else {
+    let Some(raw) = std::env::var_os("ZXCZ_TOKEN") else {
         return Ok(None);
     };
     let value = raw.into_string().map_err(|_| {
-        "WEBCODEX_TOKEN is not valid UTF-8; refusing to start without a usable bootstrap credential"
+        "ZXCZ_TOKEN is not valid UTF-8; refusing to start without a usable bootstrap credential"
             .to_string()
     })?;
     if value.trim().is_empty() {
         return Err(
-            "WEBCODEX_TOKEN is set but empty; refusing to start without a usable bootstrap credential"
+            "ZXCZ_TOKEN is set but empty; refusing to start without a usable bootstrap credential"
                 .to_string(),
         );
     }
@@ -58,7 +58,7 @@ impl fmt::Debug for Config {
 /// Kept as a standalone struct (not embedded in [`Config`]) so existing
 /// `Config { ... }` test literals and constructors are untouched. The listener
 /// is **off by default**; operators must explicitly set
-/// `WEBCODEX_QUIC_ENABLED=true` and provide a cert/key.
+/// `ZXCZ_QUIC_ENABLED=true` and provide a cert/key.
 ///
 /// This is a custom WebCodex QUIC stream transport, NOT HTTP/3. Nginx is
 /// not involved; the server listens on UDP directly. The cert/key paths are
@@ -87,19 +87,19 @@ pub struct QuicRuntimeStatus {
 }
 
 impl QuicServerConfig {
-    /// Parse from `WEBCODEX_QUIC_*` env vars. Disabled by default.
+    /// Parse from `ZXCZ_QUIC_*` env vars. Disabled by default.
     pub fn from_env() -> Self {
         Self {
-            enabled: env_flag("WEBCODEX_QUIC_ENABLED").unwrap_or(false),
-            listen: std::env::var("WEBCODEX_QUIC_LISTEN")
+            enabled: env_flag("ZXCZ_QUIC_ENABLED").unwrap_or(false),
+            listen: std::env::var("ZXCZ_QUIC_LISTEN")
                 .unwrap_or_else(|_| "0.0.0.0:8443".to_string()),
-            cert: std::env::var("WEBCODEX_QUIC_CERT")
+            cert: std::env::var("ZXCZ_QUIC_CERT")
                 .map(PathBuf::from)
                 .unwrap_or_default(),
-            key: std::env::var("WEBCODEX_QUIC_KEY")
+            key: std::env::var("ZXCZ_QUIC_KEY")
                 .map(PathBuf::from)
                 .unwrap_or_default(),
-            alpn: std::env::var("WEBCODEX_QUIC_ALPN")
+            alpn: std::env::var("ZXCZ_QUIC_ALPN")
                 .unwrap_or_else(|_| crate::runner_protocol::RUNNER_QUIC_ALPN_V1.to_string()),
         }
     }
@@ -112,25 +112,25 @@ impl QuicServerConfig {
             return Ok(());
         }
         if self.cert.as_os_str().is_empty() {
-            return Err("WEBCODEX_QUIC_CERT is not set; QUIC listener requires a cert path".into());
+            return Err("ZXCZ_QUIC_CERT is not set; QUIC listener requires a cert path".into());
         }
         if self.key.as_os_str().is_empty() {
-            return Err("WEBCODEX_QUIC_KEY is not set; QUIC listener requires a key path".into());
+            return Err("ZXCZ_QUIC_KEY is not set; QUIC listener requires a key path".into());
         }
         if !self.cert.exists() {
             return Err(format!(
-                "WEBCODEX_QUIC_CERT path does not exist: {}",
+                "ZXCZ_QUIC_CERT path does not exist: {}",
                 self.cert.display()
             ));
         }
         if !self.key.exists() {
             return Err(format!(
-                "WEBCODEX_QUIC_KEY path does not exist: {}",
+                "ZXCZ_QUIC_KEY path does not exist: {}",
                 self.key.display()
             ));
         }
         if self.alpn.trim().is_empty() {
-            return Err("WEBCODEX_QUIC_ALPN cannot be empty".into());
+            return Err("ZXCZ_QUIC_ALPN cannot be empty".into());
         }
         Ok(())
     }
@@ -167,17 +167,17 @@ pub fn sanitize_quic_runtime_error(error: &str) -> String {
         .to_string();
     let lower = compact.to_ascii_lowercase();
 
-    if lower.contains("webcodex_quic_cert is not set") {
-        return "WEBCODEX_QUIC_CERT is not set; QUIC listener requires a cert path".to_string();
+    if lower.contains("zxcz_quic_cert is not set") {
+        return "ZXCZ_QUIC_CERT is not set; QUIC listener requires a cert path".to_string();
     }
-    if lower.contains("webcodex_quic_key is not set") {
-        return "WEBCODEX_QUIC_KEY is not set; QUIC listener requires a key path".to_string();
+    if lower.contains("zxcz_quic_key is not set") {
+        return "ZXCZ_QUIC_KEY is not set; QUIC listener requires a key path".to_string();
     }
-    if lower.contains("webcodex_quic_cert") && lower.contains("does not exist") {
-        return "WEBCODEX_QUIC_CERT path does not exist".to_string();
+    if lower.contains("zxcz_quic_cert") && lower.contains("does not exist") {
+        return "ZXCZ_QUIC_CERT path does not exist".to_string();
     }
-    if lower.contains("webcodex_quic_key") && lower.contains("does not exist") {
-        return "WEBCODEX_QUIC_KEY path does not exist".to_string();
+    if lower.contains("zxcz_quic_key") && lower.contains("does not exist") {
+        return "ZXCZ_QUIC_KEY path does not exist".to_string();
     }
     if lower.contains("quic cert") {
         if lower.contains("no certificates") {
@@ -223,9 +223,9 @@ pub(crate) struct EnvFileLoad {
     pub(crate) loaded_count: usize,
 }
 
-pub(crate) use webcodex_core::server_environment::parse_env_file_line;
+pub(crate) use zxcz_core::server_environment::parse_env_file_line;
 
-use webcodex_core::server_environment::RETIRED_TUNNEL_ENV_KEYS;
+use zxcz_core::server_environment::RETIRED_TUNNEL_ENV_KEYS;
 
 pub(crate) fn scrub_retired_tunnel_env() {
     for key in RETIRED_TUNNEL_ENV_KEYS {
@@ -277,6 +277,13 @@ pub(crate) fn env_flag(key: &str) -> Option<bool> {
     }
 }
 
+pub(crate) fn default_server_data_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".zxcz-server");
+    }
+    PathBuf::from("./data")
+}
+
 /// Operator-selected tool-request trace detail.
 ///
 /// Compatibility is deliberate: the historical boolean `true` remains the
@@ -304,7 +311,7 @@ pub(crate) fn tool_request_trace_mode() -> ToolRequestTraceMode {
     if !crate::test_support::tool_request_trace_env_visible_for_current_thread() {
         return ToolRequestTraceMode::Off;
     }
-    let Ok(value) = std::env::var("WEBCODEX_TOOL_REQUEST_TRACE") else {
+    let Ok(value) = std::env::var("ZXCZ_TOOL_REQUEST_TRACE") else {
         return ToolRequestTraceMode::Off;
     };
     match value.trim().to_ascii_lowercase().as_str() {
@@ -320,20 +327,20 @@ pub(crate) fn tool_request_trace_enabled() -> bool {
 }
 
 pub(crate) fn tool_request_trace_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("WEBCODEX_TOOL_REQUEST_TRACE_DIR") {
+    if let Ok(path) = std::env::var("ZXCZ_TOOL_REQUEST_TRACE_DIR") {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
-    std::env::var("WEBCODEX_DATA")
+    std::env::var("ZXCZ_DATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("./data"))
+        .unwrap_or_else(|_| default_server_data_dir())
         .join("tool-request-traces")
 }
 
 pub(crate) fn tool_request_trace_retention_hours() -> u64 {
-    std::env::var("WEBCODEX_TOOL_REQUEST_TRACE_RETENTION_HOURS")
+    std::env::var("ZXCZ_TOOL_REQUEST_TRACE_RETENTION_HOURS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -341,7 +348,7 @@ pub(crate) fn tool_request_trace_retention_hours() -> u64 {
 }
 
 pub(crate) fn tool_request_trace_max_total_bytes() -> u64 {
-    std::env::var("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES")
+    std::env::var("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -349,25 +356,23 @@ pub(crate) fn tool_request_trace_max_total_bytes() -> u64 {
 }
 
 /// Optional operator override for MCP `tools/list` compact schema projection.
-///
-/// `true` omits `outputSchema` from MCP discovery while preserving name,
-/// description, inputSchema, annotations, and adapter metadata. `false` restores
-/// the full discovery schema. Unset or invalid values use the Adaptive Runtime
-/// default, which is compact discovery.
 pub(crate) fn mcp_compact_schemas_override() -> Option<bool> {
-    env_flag("WEBCODEX_MCP_COMPACT_SCHEMAS")
+    env_flag("ZXCZ_MCP_COMPACT_SCHEMAS")
 }
 
 pub(crate) fn load_startup_env_files() -> Result<Vec<EnvFileLoad>, String> {
     scrub_retired_tunnel_env();
-    if let Ok(path) = std::env::var("WEBCODEX_ENV_FILE") {
+    if let Ok(path) = std::env::var("ZXCZ_ENV_FILE") {
         return Ok(vec![load_env_file(Path::new(&path))?]);
     }
-    let candidates = [
-        PathBuf::from("./webcodex.env"),
-        PathBuf::from("/opt/webcodex/webcodex.env"),
-        PathBuf::from("/etc/webcodex/webcodex.env"),
-    ];
+    let mut candidates = vec![PathBuf::from("./zxcz.env")];
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(home).join(".zxcz-server/zxcz.env"));
+    }
+    candidates.extend([
+        PathBuf::from("/opt/zxcz/zxcz.env"),
+        PathBuf::from("/etc/zxcz/zxcz.env"),
+    ]);
     let mut loaded = Vec::new();
     for path in candidates {
         if path.exists() {
@@ -382,15 +387,18 @@ impl Config {
     /// expose the Server without authentication.
     pub fn from_env() -> Result<Self, String> {
         let config = Self {
-            addr: std::env::var("WEBCODEX_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_string()),
-            data_dir: std::env::var("WEBCODEX_DATA")
+            addr: std::env::var("ZXCZ_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_string()),
+            data_dir: std::env::var("ZXCZ_DATA")
                 .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("./data")),
+                .unwrap_or_else(|_| default_server_data_dir()),
             token: env_token()?,
             max_text_size: 2 * 1024 * 1024,
         };
         if !config.is_auth_enabled() {
-            return Err("WEBCODEX_TOKEN is unset; configure a bootstrap credential before starting the Server".to_string());
+            return Err(
+                "ZXCZ_TOKEN is unset; configure a bootstrap credential before starting the Server"
+                    .to_string(),
+            );
         }
         Ok(config)
     }
@@ -424,12 +432,12 @@ impl Config {
 
 pub(crate) fn runtime_state_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("XDG_STATE_HOME") {
-        return PathBuf::from(path).join("webcodex");
+        return PathBuf::from(path).join("zxcz");
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".local/state/webcodex");
+        return PathBuf::from(home).join(".local/state/zxcz");
     }
-    std::env::temp_dir().join("webcodex")
+    std::env::temp_dir().join("zxcz")
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -468,7 +476,7 @@ mod tests {
             alpn: "webcodex-runner/1".to_string(),
         };
         let err = cfg.validate().unwrap_err();
-        assert!(err.contains("WEBCODEX_QUIC_CERT"), "err was: {err}");
+        assert!(err.contains("ZXCZ_QUIC_CERT"), "err was: {err}");
 
         // Missing key path.
         let cfg = QuicServerConfig {
@@ -479,7 +487,7 @@ mod tests {
             alpn: "webcodex-runner/1".to_string(),
         };
         let err = cfg.validate().unwrap_err();
-        assert!(err.contains("WEBCODEX_QUIC_KEY"), "err was: {err}");
+        assert!(err.contains("ZXCZ_QUIC_KEY"), "err was: {err}");
     }
 
     #[test]
@@ -501,9 +509,9 @@ mod tests {
     #[test]
     fn quic_runtime_error_sanitizer_removes_cert_and_key_paths() {
         let cert = sanitize_quic_runtime_error(
-            "WEBCODEX_QUIC_CERT path does not exist: /etc/letsencrypt/live/example/fullchain.pem",
+            "ZXCZ_QUIC_CERT path does not exist: /etc/letsencrypt/live/example/fullchain.pem",
         );
-        assert_eq!(cert, "WEBCODEX_QUIC_CERT path does not exist");
+        assert_eq!(cert, "ZXCZ_QUIC_CERT path does not exist");
         assert!(!cert.contains("/etc/letsencrypt"));
 
         let key = sanitize_quic_runtime_error(
@@ -516,11 +524,11 @@ mod tests {
     #[test]
     fn quic_server_config_from_env_disabled_by_default() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.remove("WEBCODEX_QUIC_ENABLED");
-        env.remove("WEBCODEX_QUIC_LISTEN");
-        env.remove("WEBCODEX_QUIC_CERT");
-        env.remove("WEBCODEX_QUIC_KEY");
-        env.remove("WEBCODEX_QUIC_ALPN");
+        env.remove("ZXCZ_QUIC_ENABLED");
+        env.remove("ZXCZ_QUIC_LISTEN");
+        env.remove("ZXCZ_QUIC_CERT");
+        env.remove("ZXCZ_QUIC_KEY");
+        env.remove("ZXCZ_QUIC_ALPN");
         let cfg = QuicServerConfig::from_env();
         assert!(!cfg.enabled);
         assert_eq!(cfg.listen, "0.0.0.0:8443");
@@ -538,31 +546,31 @@ mod tests {
     #[test]
     fn bootstrap_configuration_rejects_invalid_tokens_and_remote_binds() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.remove("WEBCODEX_ADDR");
-        env.remove("WEBCODEX_TOKEN");
+        env.remove("ZXCZ_ADDR");
+        env.remove("ZXCZ_TOKEN");
         assert!(Config::from_env().is_err());
         for addr in ["0.0.0.0:8080", "[::]:8080", "192.0.2.1:8080"] {
-            env.set("WEBCODEX_ADDR", addr);
+            env.set("ZXCZ_ADDR", addr);
             assert!(Config::from_env().is_err(), "{addr}");
         }
         for addr in ["127.0.0.1:8080", "[::1]:8080", "localhost:8080"] {
-            env.set("WEBCODEX_ADDR", addr);
+            env.set("ZXCZ_ADDR", addr);
             assert!(Config::from_env().is_err(), "{addr}");
         }
         for token in ["", " \t\n"] {
-            env.set("WEBCODEX_TOKEN", token);
+            env.set("ZXCZ_TOKEN", token);
             assert!(Config::from_env().is_err());
         }
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            env.set("WEBCODEX_TOKEN", std::ffi::OsStr::from_bytes(b"\xff"));
+            env.set("ZXCZ_TOKEN", std::ffi::OsStr::from_bytes(b"\xff"));
             assert!(Config::from_env().is_err());
         }
-        env.set("WEBCODEX_TOKEN", "  valid token  ");
-        env.set("WEBCODEX_ADDR", "0.0.0.0:8080");
+        env.set("ZXCZ_TOKEN", "  valid token  ");
+        env.set("ZXCZ_ADDR", "0.0.0.0:8080");
         let config = Config::from_env().unwrap();
-        env.remove("WEBCODEX_ADDR");
+        env.remove("ZXCZ_ADDR");
         assert_eq!(Config::from_env().unwrap().addr, "127.0.0.1:8080");
         assert!(config.validate_token("  valid token  "));
         assert!(!config.validate_token("valid token"));
@@ -605,16 +613,16 @@ mod tests {
         let mut env = crate::test_support::TestEnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let new_file = dir.path().join("webcodex.env");
-        std::fs::write(&new_file, "WEBCODEX_TOKEN=new\n").unwrap();
-        env.set("WEBCODEX_ENV_FILE", &new_file);
-        env.remove("WEBCODEX_TOKEN");
+        std::fs::write(&new_file, "ZXCZ_TOKEN=new\n").unwrap();
+        env.set("ZXCZ_ENV_FILE", &new_file);
+        env.remove("ZXCZ_TOKEN");
 
         let loads = load_startup_env_files().unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].path, new_file);
-        assert_eq!(std::env::var("WEBCODEX_TOKEN").unwrap(), "new");
+        assert_eq!(std::env::var("ZXCZ_TOKEN").unwrap(), "new");
 
-        env.remove("WEBCODEX_ENV_FILE");
+        env.remove("ZXCZ_ENV_FILE");
     }
 
     #[test]
@@ -622,10 +630,10 @@ mod tests {
         let mut env = crate::test_support::TestEnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("webcodex.env");
-        std::fs::write(&file, "WEBCODEX_TOKEN=secret\nINVALID KEY=value\n").unwrap();
-        env.remove("WEBCODEX_TOKEN");
+        std::fs::write(&file, "ZXCZ_TOKEN=secret\nINVALID KEY=value\n").unwrap();
+        env.remove("ZXCZ_TOKEN");
         assert!(load_env_file(&file).is_err());
-        assert!(std::env::var_os("WEBCODEX_TOKEN").is_none());
+        assert!(std::env::var_os("ZXCZ_TOKEN").is_none());
     }
 
     #[test]
@@ -655,7 +663,7 @@ mod tests {
         let file = dir.path().join("webcodex.env");
         std::fs::write(&file, "WEBCODEX_PORT=19091\n").unwrap();
 
-        env.set("WEBCODEX_ENV_FILE", &file);
+        env.set("ZXCZ_ENV_FILE", &file);
         env.remove("WEBCODEX_PORT");
         env.set("CONTROL_PLANE_TUNNEL_ID", "inherited_tunnel");
         env.set("CONTROL_PLANE_API_KEY", "inherited_secret");
@@ -664,13 +672,75 @@ mod tests {
         assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
         assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
 
-        env.remove("WEBCODEX_ENV_FILE");
+        env.remove("ZXCZ_ENV_FILE");
+        env.remove("ZXCZ_ENV_FILE");
         env.remove("WEBCODEX_PORT");
+        let empty_home = tempfile::tempdir().unwrap();
+        env.set("HOME", empty_home.path());
         env.set("CONTROL_PLANE_TUNNEL_ID", "inherited_tunnel_no_file");
         env.set("CONTROL_PLANE_API_KEY", "inherited_secret_no_file");
         let _ = load_startup_env_files().unwrap();
         assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
         assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
+    }
+
+    #[test]
+    fn config_from_env_uses_zxcz_vars_and_default_zxcz_server_dir_only() {
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let home = tempfile::tempdir().unwrap();
+        env.set("HOME", home.path());
+        for key in ["ZXCZ_ADDR", "ZXCZ_DATA", "ZXCZ_TOKEN"] {
+            env.remove(key);
+        }
+
+        // Legacy WEBCODEX_* vars are ignored (no fallback).
+        env.set("WEBCODEX_ADDR", "127.0.0.1:9101");
+        env.set("WEBCODEX_TOKEN", "legacy-token");
+        assert!(Config::from_env().is_err());
+
+        // ZXCZ_TOKEN alone resolves default data dir to ~/.zxcz-server.
+        env.set("ZXCZ_TOKEN", "zxcz-token");
+        let default_cfg = Config::from_env().unwrap();
+        assert_eq!(default_cfg.addr, "127.0.0.1:8080");
+        assert_eq!(default_cfg.data_dir, home.path().join(".zxcz-server"));
+        assert!(default_cfg.validate_token("zxcz-token"));
+
+        // Explicit ZXCZ_ADDR and ZXCZ_DATA override defaults.
+        env.set("ZXCZ_ADDR", "127.0.0.1:9202");
+        env.set("ZXCZ_DATA", home.path().join("zxcz-explicit"));
+        let explicit_cfg = Config::from_env().unwrap();
+        assert_eq!(explicit_cfg.addr, "127.0.0.1:9202");
+        assert_eq!(explicit_cfg.data_dir, home.path().join("zxcz-explicit"));
+    }
+
+    #[test]
+    fn load_startup_env_files_reads_zxcz_env_only() {
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let home = tempfile::tempdir().unwrap();
+        env.set("HOME", home.path());
+        env.remove("ZXCZ_ENV_FILE");
+        env.remove("ZXCZ_TOKEN");
+
+        let zxcz_dir = home.path().join(".zxcz-server");
+        std::fs::create_dir_all(&zxcz_dir).unwrap();
+        let zxcz_env = zxcz_dir.join("zxcz.env");
+        std::fs::write(&zxcz_env, "ZXCZ_TOKEN=from-zxcz-home\n").unwrap();
+
+        let loads = load_startup_env_files().unwrap();
+        assert!(loads.iter().any(|l| l.path == zxcz_env));
+        assert_eq!(std::env::var("ZXCZ_TOKEN").unwrap(), "from-zxcz-home");
+
+        env.remove("ZXCZ_TOKEN");
+        let explicit_env = home.path().join("custom-zxcz.env");
+        std::fs::write(&explicit_env, "ZXCZ_TOKEN=from-explicit-env-file\n").unwrap();
+        env.set("ZXCZ_ENV_FILE", &explicit_env);
+        let loads = load_startup_env_files().unwrap();
+        assert_eq!(loads.len(), 1);
+        assert_eq!(loads[0].path, explicit_env);
+        assert_eq!(
+            std::env::var("ZXCZ_TOKEN").unwrap(),
+            "from-explicit-env-file"
+        );
     }
 
     #[test]
@@ -694,45 +764,45 @@ mod tests {
         let mut env = crate::test_support::TestEnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let env_file = dir.path().join("webcodex.env");
-        std::fs::write(&env_file, "WEBCODEX_MCP_COMPACT_SCHEMAS=true\n").unwrap();
-        env.set("WEBCODEX_ENV_FILE", &env_file);
-        env.remove("WEBCODEX_MCP_COMPACT_SCHEMAS");
+        std::fs::write(&env_file, "ZXCZ_MCP_COMPACT_SCHEMAS=true\n").unwrap();
+        env.set("ZXCZ_ENV_FILE", &env_file);
+        env.remove("ZXCZ_MCP_COMPACT_SCHEMAS");
 
         assert_eq!(mcp_compact_schemas_override(), None);
         let from_file = load_startup_env_files().unwrap();
         assert_eq!(from_file[0].loaded_count, 1);
         assert_eq!(mcp_compact_schemas_override(), Some(true));
 
-        env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "false");
+        env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "false");
         let with_process_override = load_startup_env_files().unwrap();
         assert_eq!(with_process_override[0].loaded_count, 0);
         assert_eq!(mcp_compact_schemas_override(), Some(false));
 
-        env.remove("WEBCODEX_ENV_FILE");
-        env.remove("WEBCODEX_MCP_COMPACT_SCHEMAS");
+        env.remove("ZXCZ_ENV_FILE");
+        env.remove("ZXCZ_MCP_COMPACT_SCHEMAS");
     }
     #[test]
     fn mcp_compact_schemas_override_distinguishes_unset_true_and_false() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.remove("WEBCODEX_MCP_COMPACT_SCHEMAS");
+        env.remove("ZXCZ_MCP_COMPACT_SCHEMAS");
         assert_eq!(mcp_compact_schemas_override(), None);
-        env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "true");
+        env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "true");
         assert_eq!(mcp_compact_schemas_override(), Some(true));
-        env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "1");
+        env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "1");
         assert_eq!(mcp_compact_schemas_override(), Some(true));
-        env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "false");
+        env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "false");
         assert_eq!(mcp_compact_schemas_override(), Some(false));
-        env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "maybe");
+        env.set("ZXCZ_MCP_COMPACT_SCHEMAS", "maybe");
         // Invalid values are treated as unset by env_flag and defer to the
         // canonical Adaptive Runtime default.
         assert_eq!(mcp_compact_schemas_override(), None);
-        env.remove("WEBCODEX_MCP_COMPACT_SCHEMAS");
+        env.remove("ZXCZ_MCP_COMPACT_SCHEMAS");
     }
 
     #[test]
     fn tool_request_trace_defaults_off() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.remove("WEBCODEX_TOOL_REQUEST_TRACE");
+        env.remove("ZXCZ_TOOL_REQUEST_TRACE");
         assert_eq!(tool_request_trace_mode(), ToolRequestTraceMode::Off);
         assert!(!tool_request_trace_enabled());
     }
@@ -740,25 +810,25 @@ mod tests {
     #[test]
     fn tool_request_trace_modes_preserve_true_as_metadata() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.set("WEBCODEX_TOOL_REQUEST_TRACE", "true");
+        env.set("ZXCZ_TOOL_REQUEST_TRACE", "true");
         assert_eq!(tool_request_trace_mode(), ToolRequestTraceMode::Metadata);
         assert!(tool_request_trace_enabled());
-        env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
+        env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
         assert_eq!(tool_request_trace_mode(), ToolRequestTraceMode::Metadata);
-        env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+        env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
         assert_eq!(tool_request_trace_mode(), ToolRequestTraceMode::Full);
         assert!(tool_request_trace_enabled());
-        env.set("WEBCODEX_TOOL_REQUEST_TRACE", "false");
+        env.set("ZXCZ_TOOL_REQUEST_TRACE", "false");
         assert_eq!(tool_request_trace_mode(), ToolRequestTraceMode::Off);
-        env.set("WEBCODEX_TOOL_REQUEST_TRACE", "maybe");
+        env.set("ZXCZ_TOOL_REQUEST_TRACE", "maybe");
         assert_eq!(tool_request_trace_mode(), ToolRequestTraceMode::Off);
-        env.remove("WEBCODEX_TOOL_REQUEST_TRACE");
+        env.remove("ZXCZ_TOOL_REQUEST_TRACE");
     }
 
     #[test]
     fn tool_request_trace_test_env_is_visible_only_to_opted_in_threads() {
         let mut env = crate::test_support::TestEnvGuard::new();
-        env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+        env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
         assert_eq!(tool_request_trace_mode(), ToolRequestTraceMode::Full);
 
         let unrelated = std::thread::spawn(tool_request_trace_mode).join().unwrap();

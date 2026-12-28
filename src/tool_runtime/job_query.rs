@@ -5,7 +5,7 @@
 //! reader used by Work Result/attention. Callers still own endpoint scope checks;
 //! Registry visibility is applied before filters, ordering and limits.
 use crate::auth::AuthContext;
-use webcodex_core::runner_protocol::ShellJobInfo;
+use zxcz_core::runner_protocol::ShellJobInfo;
 
 use super::{ToolResult, ToolRuntime};
 
@@ -105,7 +105,7 @@ impl ToolRuntime {
             .await;
         jobs.retain(|job| match status {
             None => true,
-            Some("active") => webcodex_runner_registry::job_status_is_active(&job.status),
+            Some("active") => zxcz_runner_registry::job_status_is_active(&job.status),
             Some(exact) => exact == job.status,
         });
         jobs.sort_by(|a, b| {

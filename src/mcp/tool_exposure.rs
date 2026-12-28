@@ -5,7 +5,7 @@ use crate::model_surface::SuggestedToolCallRoute;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const CONFIG_ENV: &str = "WEBCODEX_MCP_TOOL_EXPOSURE";
+const CONFIG_ENV: &str = "ZXCZ_MCP_TOOL_EXPOSURE";
 const MAX_CONFIG_BYTES: usize = 16 * 1024;
 const MAX_CLIENTS: usize = 64;
 

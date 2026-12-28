@@ -28,7 +28,7 @@ use crate::runner_protocol::{
     ShellProcessArgv, PROCESS_CWD_MAX_BYTES, PROCESS_STDIN_MAX_BYTES,
     STRUCTURED_EXECUTION_DIRECT_SYNC_TIMEOUT_MAX_SECS,
 };
-use webcodex_runner_registry::ExecutionAdmissionError;
+use zxcz_runner_registry::ExecutionAdmissionError;
 
 /// Lightweight per-call expectation metadata for `run_process`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

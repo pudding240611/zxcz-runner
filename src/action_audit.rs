@@ -135,7 +135,7 @@ impl ActionAudit {
             );
             return false;
         };
-        let recorded = webcodex_store::with_connection_trace(
+        let recorded = zxcz_store::with_connection_trace(
             self.server_trace_id.as_deref(),
             crate::tool_request_trace::record_slow_store_connection,
             || {

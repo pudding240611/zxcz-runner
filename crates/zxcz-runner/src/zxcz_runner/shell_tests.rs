@@ -1,0 +1,1938 @@
+use super::*;
+use std::sync::{Arc, OnceLock};
+use zxcz_core::runner_protocol::ShellCommandExecutionState;
+
+struct ProcessArgvHelper {
+    _temp: tempfile::TempDir,
+    path: PathBuf,
+}
+
+static PROCESS_ARGV_HELPER: OnceLock<Arc<ProcessArgvHelper>> = OnceLock::new();
+
+fn process_argv_helper() -> PathBuf {
+    PROCESS_ARGV_HELPER
+        .get_or_init(|| {
+            let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/process_argv_helper.rs");
+            let temp = crate::tests::executable_tempdir();
+            let output = temp.path().join(format!(
+                "process-argv-helper{}",
+                std::env::consts::EXE_SUFFIX
+            ));
+            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+            let result = Command::new(rustc)
+                .arg("--edition=2021")
+                .arg("--crate-name=webcodex_process_argv_helper")
+                .arg(source)
+                .arg("-o")
+                .arg(&output)
+                .output()
+                .expect("run rustc for process argv helper");
+            assert!(
+                result.status.success(),
+                "process argv helper compilation failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            Arc::new(ProcessArgvHelper {
+                _temp: temp,
+                path: output,
+            })
+        })
+        .path
+        .clone()
+}
+
+fn create_fake_native_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+fn run_direct_process(
+    cwd: &Path,
+    executable: &Path,
+    args: &[String],
+    stdin: Option<&str>,
+    timeout_secs: u64,
+) -> ShellCommandResult {
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    (ShellExecutionContext {
+        generation: 1,
+        policy: &unrestricted_policy(),
+        shell: &ShellConfig::default(),
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.to_string_lossy().as_ref()),
+        timeout_secs,
+        stop_requested: None,
+    })
+    .run_process(&executable.to_string_lossy(), args, stdin, &[], None, None)
+}
+
+fn run_direct_script(
+    cwd: &Path,
+    language: ShellScriptLanguage,
+    script: String,
+    args: Vec<String>,
+    stdin: Option<&str>,
+    timeout_secs: u64,
+) -> ShellCommandResult {
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    (ShellExecutionContext {
+        generation: 1,
+        policy: &unrestricted_policy(),
+        shell: &ShellConfig::default(),
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.to_string_lossy().as_ref()),
+        timeout_secs,
+        stop_requested: None,
+    })
+    .run_script(
+        &ShellScriptPayload {
+            language,
+            script,
+            args,
+        },
+        stdin,
+        None,
+    )
+}
+
+fn unrestricted_policy() -> RunnerPolicy {
+    RunnerPolicy {
+        allow_cwd_anywhere: true,
+        ..RunnerPolicy::default()
+    }
+}
+
+#[test]
+fn process_preparation_fence_controls_effects_and_start_notification() {
+    let tmp = tempfile::tempdir().unwrap();
+    let policy = unrestricted_policy();
+    let shell = ShellConfig::default();
+    let cache = PreparedShellProfileCache::default();
+    let context = ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &shell,
+        project_registry_dir: tmp.path(),
+        cache: &cache,
+        cwd: tmp.path().to_str(),
+        timeout_secs: 5,
+        stop_requested: None,
+    };
+    for admitted in [false, true] {
+        let marker = tmp.path().join(format!("effects-{admitted}"));
+        let events = Mutex::new(Vec::new());
+        let on_prepared = || {
+            assert!(!marker.exists(), "payload ran before the preparation fence");
+            events.lock().unwrap().push("prepared");
+            if admitted {
+                Ok(())
+            } else {
+                Err("fixture_stale_build".into())
+            }
+        };
+        let on_started = || events.lock().unwrap().push("started");
+        let result = context.run_process(
+            process_argv_helper().to_str().unwrap(),
+            &["fixture-argument".into()],
+            None,
+            &[
+                (
+                    "WEBCODEX_TEST_CAPTURE_GO_MODULE_ENV",
+                    marker.to_str().unwrap(),
+                ),
+                ("GOWORK", "off"),
+                ("GO111MODULE", "on"),
+            ],
+            Some(&on_started),
+            Some(&on_prepared),
+        );
+        if admitted {
+            assert_eq!(
+                result.execution_state,
+                ShellCommandExecutionState::Completed
+            );
+            assert_eq!(result.result.exit_code, Some(0));
+            assert!(result.result.error.is_none(), "{result:?}");
+            assert_eq!(*events.lock().unwrap(), ["prepared", "started"]);
+            assert_eq!(
+                std::fs::read_to_string(&marker).unwrap(),
+                "GOWORK=off\nGO111MODULE=on\nARGV=fixture-argument\n"
+            );
+        } else {
+            assert_eq!(
+                result.execution_state,
+                ShellCommandExecutionState::NotStarted
+            );
+            assert_eq!(result.result.error.as_deref(), Some("fixture_stale_build"));
+            assert_eq!(*events.lock().unwrap(), ["prepared"]);
+            assert!(!marker.exists());
+        }
+    }
+}
+
+#[test]
+fn bounded_search_fast_poll_only_applies_during_initial_window() {
+    use super::execution::child_poll_interval;
+
+    for bounded in [false, true] {
+        for (elapsed_ms, expected_ms) in [
+            (0, 1),
+            (14, 1),
+            (15, 3),
+            (74, 3),
+            (75, 10),
+            (249, 10),
+            (250, 25),
+            (999, 25),
+            (1000, 50),
+            (5000, 50),
+        ] {
+            assert_eq!(
+                child_poll_interval(bounded, Duration::from_millis(elapsed_ms)),
+                Duration::from_millis(expected_ms),
+                "bounded={bounded} elapsed_ms={elapsed_ms}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_search_prefix_bounds_lines_bytes_and_utf8() {
+    use super::drains::{read_bounded_search_prefix, StdoutPrefixLimit};
+    for (input, lines, bytes, expected) in [
+        (
+            b"one\ntwo\nthree\n".as_slice(),
+            2,
+            100,
+            b"one\ntwo\n".as_slice(),
+        ),
+        (b"abcdefghijk".as_slice(), 5, 4, b"abcd".as_slice()),
+        (b"short".as_slice(), 5, 100, b"short".as_slice()),
+    ] {
+        let reached = AtomicBool::new(false);
+        let captured = read_bounded_search_prefix(
+            std::io::Cursor::new(input),
+            StdoutPrefixLimit { lines, bytes },
+            &reached,
+        )
+        .unwrap();
+        assert_eq!(captured.bytes, expected);
+        assert_eq!(
+            reached.load(Ordering::SeqCst),
+            expected.len() != input.len()
+        );
+        assert!(!captured.raw_truncated);
+    }
+    let reached = AtomicBool::new(false);
+    let captured = read_bounded_search_prefix(
+        std::io::Cursor::new("中文".as_bytes()),
+        StdoutPrefixLimit { lines: 2, bytes: 4 },
+        &reached,
+    )
+    .unwrap();
+    assert_eq!(captured.normalize_with_truncation(100).0, "中�");
+    assert!(reached.load(Ordering::SeqCst));
+    let input = format!("{}\nsecond\nthird", "x".repeat(8192));
+    let captured = read_bounded_search_prefix(
+        std::io::Cursor::new(input.as_bytes()),
+        StdoutPrefixLimit {
+            lines: 2,
+            bytes: 20_000,
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        captured.bytes,
+        format!("{}\nsecond\n", "x".repeat(8192)).as_bytes()
+    );
+}
+
+#[test]
+fn structured_process_expired_deadline_never_spawns() {
+    let cwd = tempfile::tempdir().unwrap();
+    let started = AtomicBool::new(false);
+    let now = Instant::now();
+    let result = super::execution::execute_configured_command_with_output(
+        &unrestricted_policy(),
+        Command::new(cwd.path().join("must-not-be-spawned")),
+        cwd.path(),
+        None,
+        60,
+        None,
+        now,
+        "spawn attempted",
+        Some(&|| started.store(true, Ordering::SeqCst)),
+        false,
+        Some(now - Duration::from_millis(1)),
+    );
+    assert_eq!(result.execution_state, ShellCommandExecutionState::TimedOut);
+    assert_eq!(result.result.exit_code, None);
+    assert!(!started.load(Ordering::SeqCst));
+}
+
+#[test]
+fn exact_utf8_nonzero_child_exit_after_closed_stdin_is_known_failure() {
+    let cwd = tempfile::tempdir().unwrap();
+    let mut command = Command::new(process_argv_helper());
+    command.args(["exit", "2"]);
+    // More than an OS pipe buffer: the child exits without consuming stdin.
+    let input = "x".repeat(256 * 1024);
+    let result = super::execution::execute_configured_command_with_output(
+        &unrestricted_policy(),
+        command,
+        cwd.path(),
+        Some(&input),
+        10,
+        None,
+        Instant::now(),
+        "failed to spawn format fixture",
+        None,
+        true,
+        None,
+    );
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed,
+        "a confirmed nonzero child exit must remain a known process failure: {:?}",
+        result.result.error
+    );
+    assert_eq!(result.result.exit_code, Some(2));
+}
+
+#[test]
+fn exact_utf8_early_zero_exit_without_complete_stdin_fails_closed() {
+    let cwd = tempfile::tempdir().unwrap();
+    let mut command = Command::new(process_argv_helper());
+    command.args(["exit", "0"]);
+    let input = "x".repeat(256 * 1024);
+    let result = super::execution::execute_configured_command_with_output(
+        &unrestricted_policy(),
+        command,
+        cwd.path(),
+        Some(&input),
+        10,
+        None,
+        Instant::now(),
+        "failed to spawn format fixture",
+        None,
+        true,
+        None,
+    );
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::OutcomeUnknown,
+        "a child that did not accept complete formatter stdin cannot claim success"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn internal_posix_runtime_ignores_configured_shell_on_posix_hosts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cwd = crate::tests::executable_tempdir();
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    let marker = cwd.path().join("configured-shell-ran");
+    let configured_shell = cwd.path().join("configured-shell");
+    std::fs::write(
+        &configured_shell,
+        format!("#!/bin/sh\nprintf ran > '{}'\nexit 99\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&configured_shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let shell = ShellConfig {
+        program: configured_shell.to_string_lossy().into_owned(),
+        dialect: Some(ShellDialect::PowerShell),
+        ..Default::default()
+    };
+    let script = "printf 'internal-posix-ok\\n'\n";
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &unrestricted_policy(),
+        shell: &shell,
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.path().to_string_lossy().as_ref()),
+        timeout_secs: 10,
+        stop_requested: None,
+    })
+    .run_internal_posix_script(script);
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    assert_eq!(result.result.stdout.as_deref(), Some("internal-posix-ok\n"));
+    assert!(result.result.error.is_none());
+    assert!(
+        !marker.exists(),
+        "generated internal script must not execute the configured shell"
+    );
+}
+
+#[test]
+fn phase_f_powershell_utf8_preamble_precedes_requested_shell_command() {
+    let requested = "Write-Output '中文 🙂'";
+    let command = powershell_command_text(requested);
+    assert!(command.starts_with(POWERSHELL_UTF8_PREAMBLE));
+    let preamble_end = command.find('\n').expect("preamble line ending");
+    let requested_start = command.find(requested).expect("requested command");
+    assert!(preamble_end < requested_start);
+    assert!(command.contains("$LASTEXITCODE = 0"));
+    assert!(command.ends_with("exit 0"));
+
+    let init = Path::new(r"C:\runner profile\init.ps1");
+    let initialized = powershell_init_command_text(init, requested);
+    assert!(initialized.starts_with(POWERSHELL_UTF8_PREAMBLE));
+    assert!(
+        initialized
+            .find(". 'C:\\runner profile\\init.ps1'")
+            .unwrap()
+            < initialized.find(requested).unwrap()
+    );
+
+    let prepared = powershell_profile_prepare_script("Write-Output init", "MARKER");
+    assert!(prepared.starts_with(POWERSHELL_UTF8_PREAMBLE));
+}
+
+#[test]
+fn phase_f_bounded_raw_tail_aligns_complete_utf8_before_windows_decode() {
+    assert_eq!(RAW_TAIL_CAPTURE_ALLOWANCE, 4);
+    let text = "中🙂".repeat(64);
+    let bytes = text.as_bytes();
+    let max = 64;
+    let raw_tail_offset = bytes.len() - (max + RAW_TAIL_CAPTURE_ALLOWANCE);
+    assert_eq!(raw_tail_offset, 380);
+    assert!(
+        !text.is_char_boundary(raw_tail_offset),
+        "test tail must begin inside a UTF-8 scalar"
+    );
+    let aligned_offset = (raw_tail_offset..bytes.len())
+        .find(|offset| text.is_char_boundary(*offset))
+        .unwrap();
+    assert_eq!(aligned_offset, 381);
+
+    let captured = read_bounded_pipe_tail(std::io::Cursor::new(bytes), max, "stdout").unwrap();
+    assert!(captured.raw_truncated);
+    assert_eq!(
+        captured.encoding.full_stream_utf8,
+        FullStreamUtf8Validity::Valid
+    );
+    assert_eq!(captured.encoding.leading_bom, LeadingBom::None);
+    assert_eq!(captured.bytes, &bytes[aligned_offset..]);
+    assert!(captured.bytes.len() <= max + RAW_TAIL_CAPTURE_ALLOWANCE);
+
+    let (normalized, truncated) = captured.normalize_with_truncation(max);
+    assert!(truncated);
+    assert!(normalized.len() <= max);
+    assert!(std::str::from_utf8(normalized.as_bytes()).is_ok());
+    assert!(normalized.starts_with("[output truncated]\n"));
+    assert!(!normalized.contains('\u{fffd}'));
+    let retained = normalized.strip_prefix("[output truncated]\n").unwrap();
+    assert!(!retained.is_empty());
+    assert!(text.ends_with(retained), "{retained:?}");
+    assert!(retained.contains('中'));
+    assert!(retained.contains('🙂'));
+}
+
+#[test]
+fn synchronous_shell_capture_preserves_typed_truncation_evidence() {
+    let max = 32;
+    for stream in ["stdout", "stderr"] {
+        let captured =
+            read_bounded_pipe_tail(std::io::Cursor::new(vec![b'x'; max * 8]), max, stream).unwrap();
+        let (text, truncated) = captured.normalize_with_truncation(max);
+        assert!(captured.raw_truncated, "{stream}");
+        assert!(truncated, "{stream}");
+        assert!(text.len() <= max, "{stream}: {}", text.len());
+    }
+
+    let small = read_bounded_pipe_tail(std::io::Cursor::new(b"small"), max, "stdout").unwrap();
+    let (text, truncated) = small.normalize_with_truncation(max);
+    assert_eq!(text, "small");
+    assert!(!small.raw_truncated);
+    assert!(!truncated);
+
+    let captured_without_raw_loss =
+        read_bounded_pipe_tail(std::io::Cursor::new(vec![b'y'; max * 2]), max * 4, "stdout")
+            .unwrap();
+    assert!(!captured_without_raw_loss.raw_truncated);
+    let (_, truncated) = captured_without_raw_loss.normalize_with_truncation(max);
+    assert!(
+        truncated,
+        "presentation normalization truncation is also typed evidence"
+    );
+}
+
+#[test]
+fn phase_f_bounded_raw_tail_restores_utf8_bom_after_scalar_alignment() {
+    let text = "中🙂".repeat(64);
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(text.as_bytes());
+    let max = 64;
+    let raw_tail_offset = bytes.len() - (max + RAW_TAIL_CAPTURE_ALLOWANCE);
+    let content_offset = raw_tail_offset - 3;
+    assert_eq!(raw_tail_offset, 383);
+    assert_eq!(content_offset, 380);
+    assert!(
+        !text.is_char_boundary(content_offset),
+        "test tail must begin inside a UTF-8 scalar"
+    );
+    let capacity_offset = content_offset + 3;
+    assert!(!text.is_char_boundary(capacity_offset));
+    let aligned_content_offset = (capacity_offset..text.len())
+        .find(|offset| text.is_char_boundary(*offset))
+        .unwrap();
+    assert_eq!(aligned_content_offset, 385);
+
+    let captured = read_bounded_pipe_tail(std::io::Cursor::new(&bytes), max, "stdout").unwrap();
+    assert!(captured.raw_truncated);
+    assert_eq!(
+        captured.encoding,
+        CapturedOutputEncoding {
+            full_stream_utf8: FullStreamUtf8Validity::Valid,
+            leading_bom: LeadingBom::Utf8,
+        }
+    );
+    let mut expected = vec![0xEF, 0xBB, 0xBF];
+    expected.extend_from_slice(&bytes[3 + aligned_content_offset..]);
+    assert_eq!(captured.bytes, expected);
+    assert!(captured.bytes.len() <= max + RAW_TAIL_CAPTURE_ALLOWANCE);
+
+    let (normalized, truncated) = captured.normalize_with_truncation(max);
+    assert!(truncated);
+    assert!(normalized.len() <= max);
+    assert!(normalized.starts_with("[output truncated]\n"));
+    assert!(!normalized.contains('\u{fffd}'));
+    let retained = normalized.strip_prefix("[output truncated]\n").unwrap();
+    assert!(!retained.is_empty());
+    assert!(text.ends_with(retained), "{retained:?}");
+    assert!(retained.contains('中'));
+    assert!(retained.contains('🙂'));
+}
+
+#[test]
+fn phase_f_utf8_validator_handles_split_scalars_and_latches_invalidity() {
+    let scalar = "🙂".as_bytes();
+    let mut validator = IncrementalUtf8Validator::new();
+    validator.push(&scalar[..1]);
+    assert!(validator.valid_so_far);
+    assert_eq!(validator.pending.len(), 1);
+    validator.push(&scalar[1..3]);
+    assert!(validator.valid_so_far);
+    assert_eq!(validator.pending.len(), 3);
+    validator.push(&scalar[3..]);
+    assert!(validator.valid_so_far);
+    assert!(validator.pending.is_empty());
+    assert_eq!(validator.finish(), FullStreamUtf8Validity::Valid);
+
+    let mut across_capture_reads = vec![b'x'; 8191];
+    across_capture_reads.extend_from_slice(scalar);
+    let captured = read_bounded_pipe_tail(
+        std::io::Cursor::new(&across_capture_reads),
+        across_capture_reads.len(),
+        "stdout",
+    )
+    .unwrap();
+    assert!(!captured.raw_truncated);
+    assert_eq!(
+        captured.encoding.full_stream_utf8,
+        FullStreamUtf8Validity::Valid
+    );
+
+    let mut invalid = IncrementalUtf8Validator::new();
+    invalid.push(&[0xE2]);
+    assert!(invalid.valid_so_far);
+    assert_eq!(invalid.pending.len(), 1);
+    invalid.push(b"A");
+    assert!(!invalid.valid_so_far);
+    assert!(invalid.pending.is_empty());
+    invalid.push("valid later 🙂".as_bytes());
+    assert!(!invalid.valid_so_far);
+    assert!(invalid.pending.len() <= 3);
+    assert_eq!(invalid.finish(), FullStreamUtf8Validity::Invalid);
+
+    let mut incomplete_at_eof = IncrementalUtf8Validator::new();
+    incomplete_at_eof.push(&scalar[..3]);
+    assert_eq!(incomplete_at_eof.pending.len(), 3);
+    assert_eq!(incomplete_at_eof.finish(), FullStreamUtf8Validity::Invalid);
+}
+
+#[test]
+fn phase_f_bounded_raw_tail_preserves_utf16_bom_and_unit_alignment() {
+    let max = 32;
+
+    let mut utf16 = vec![0xFF, 0xFE];
+    for unit in "中".repeat(1000).encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    let captured = read_bounded_pipe_tail(std::io::Cursor::new(utf16), max, "stderr").unwrap();
+    assert!(captured.raw_truncated);
+    assert!(captured.bytes.len() <= max + RAW_TAIL_CAPTURE_ALLOWANCE);
+    assert!(captured.bytes.starts_with(&[0xFF, 0xFE]));
+    assert_eq!((captured.bytes.len() - 2) % 2, 0);
+
+    let mut surrogate_utf16 = vec![0xFF, 0xFE];
+    for unit in "🙂".repeat(1000).encode_utf16() {
+        surrogate_utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    let captured =
+        read_bounded_pipe_tail(std::io::Cursor::new(surrogate_utf16), max, "stderr").unwrap();
+    let first_retained_unit = u16::from_le_bytes([captured.bytes[2], captured.bytes[3]]);
+    assert!((0xD800..=0xDBFF).contains(&first_retained_unit));
+}
+
+#[test]
+fn pre_spawn_rejection_is_not_started() {
+    let mut policy = unrestricted_policy();
+    policy.allow_raw_shell = false;
+    let result = run_shell_impl(
+        &policy,
+        &ShellConfig::default(),
+        None,
+        None,
+        "exit 0",
+        None,
+        false,
+        None,
+        10,
+        None,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::NotStarted
+    );
+    assert!(result.result.exit_code.is_none());
+}
+
+#[test]
+fn terminal_process_result_is_completed() {
+    let result = run_shell_impl(
+        &unrestricted_policy(),
+        &ShellConfig::default(),
+        None,
+        None,
+        "exit 7",
+        None,
+        false,
+        None,
+        10,
+        None,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(result.result.exit_code, Some(7));
+}
+
+#[cfg(unix)]
+#[test]
+fn known_process_timeout_is_timed_out() {
+    let result = run_shell_impl(
+        &unrestricted_policy(),
+        &ShellConfig::default(),
+        None,
+        None,
+        "sleep 2",
+        None,
+        false,
+        None,
+        1,
+        None,
+    );
+
+    assert_eq!(result.execution_state, ShellCommandExecutionState::TimedOut);
+    assert_eq!(result.result.exit_code, Some(-1));
+}
+
+#[test]
+fn post_spawn_missing_output_pipe_is_outcome_unknown() {
+    let mut command = configured_shell_command(&ShellConfig::default(), "exit 0").unwrap();
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = ManagedChild::spawn(&mut command).unwrap();
+    drop(child.child_mut().stdout.take());
+
+    let error = terminate_and_read_pipes(child, 1024).unwrap_err();
+    assert!(error.contains("stdout pipe missing"), "{error}");
+    let result = spawned_output_failure(Instant::now(), error);
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::OutcomeUnknown
+    );
+}
+
+#[test]
+fn explicit_bash_uses_resolved_interpreter_instead_of_configured_powershell() {
+    let temp = crate::tests::executable_tempdir();
+    let fake_bash = temp
+        .path()
+        .join(format!("bash{}", std::env::consts::EXE_SUFFIX));
+    create_fake_native_executable(&fake_bash);
+    let shell = ShellConfig {
+        program: "powershell".to_string(),
+        args: vec!["-NoProfile".to_string(), "-Command".to_string()],
+        dialect: Some(ShellDialect::PowerShell),
+        path_prepend: vec![temp.path().to_path_buf()],
+        ..Default::default()
+    };
+    let body = "printf '%s\\n' explicit-shell-ok";
+
+    let command =
+        configured_explicit_shell_command(&shell, None, ExecutionShell::Bash, false, body).unwrap();
+
+    assert_eq!(Path::new(command.get_program()), fake_bash.as_path());
+    let args = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(args, vec!["-c".to_string(), body.to_string()]);
+    assert!(args.iter().all(|arg| !arg.starts_with("exec bash -c ")));
+}
+
+#[test]
+fn structured_process_preserves_literal_argv_and_empty_boundaries() {
+    let cwd = tempfile::tempdir().unwrap();
+    let helper = process_argv_helper();
+    let values = vec![
+        String::new(),
+        "two words".to_string(),
+        "\"double\" and 'single'".to_string(),
+        "; semicolon".to_string(),
+        "$(not a command)".to_string(),
+        "a&b|c".to_string(),
+        r"C:\path with spaces\trailing\\".to_string(),
+        "雪だるま☃".to_string(),
+    ];
+    let mut args = vec!["argv".to_string()];
+    args.extend(values.clone());
+
+    let result = run_direct_process(cwd.path(), &helper, &args, None, 10);
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    let expected = values
+        .iter()
+        .map(|value| format!("{}:{value}\n", value.len()))
+        .collect::<String>();
+    assert_eq!(result.result.stdout.as_deref(), Some(expected.as_str()));
+}
+
+#[test]
+fn structured_process_does_not_interpret_shell_injection_arguments() {
+    let cwd = tempfile::tempdir().unwrap();
+    let helper = process_argv_helper();
+    let marker = cwd.path().join("marker");
+    let values = vec!["$(touch marker)".to_string(), "; touch marker".to_string()];
+    let mut args = vec!["argv".to_string()];
+    args.extend(values.clone());
+
+    let result = run_direct_process(cwd.path(), &helper, &args, None, 10);
+
+    assert_eq!(result.result.exit_code, Some(0));
+    assert!(!marker.exists());
+    let stdout = result.result.stdout.unwrap();
+    for value in values {
+        assert!(stdout.contains(&format!("{}:{value}", value.len())));
+    }
+}
+
+#[test]
+fn structured_process_supports_empty_args_and_bounded_stdin() {
+    let cwd = tempfile::tempdir().unwrap();
+    let helper = process_argv_helper();
+    let empty = run_direct_process(cwd.path(), &helper, &[], None, 10);
+    assert_eq!(empty.result.exit_code, Some(0));
+    assert_eq!(empty.result.stdout.as_deref(), Some(""));
+
+    let stdin = "line one\nUnicode 雪\n";
+    let with_stdin =
+        run_direct_process(cwd.path(), &helper, &["stdin".to_string()], Some(stdin), 10);
+    assert_eq!(with_stdin.result.exit_code, Some(0));
+    assert_eq!(with_stdin.result.stdout.as_deref(), Some(stdin));
+}
+
+#[test]
+fn structured_process_preserves_large_literal_argv_without_shell_parsing() {
+    let cwd = tempfile::tempdir().unwrap();
+    let helper = process_argv_helper();
+    let args = vec!["argv".to_string(), "a".repeat(4_500), "b".repeat(4_500)];
+    assert!(args.iter().map(String::len).sum::<usize>() > 8_000);
+    assert!(
+        args.iter().map(String::len).sum::<usize>()
+            < zxcz_core::runner_protocol::PROCESS_ARGV_MAX_BYTES
+    );
+
+    let result = run_direct_process(cwd.path(), &helper, &args, None, 10);
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    let stdout = result.result.stdout.unwrap();
+    assert!(stdout.starts_with("4500:"));
+    assert!(stdout.contains("\n4500:"));
+}
+
+#[test]
+fn structured_process_continuously_drains_large_stdout_and_stderr() {
+    let cwd = tempfile::tempdir().unwrap();
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    let mut policy = unrestricted_policy();
+    policy.max_output_bytes = 16 * 1024;
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &ShellConfig::default(),
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.path().to_string_lossy().as_ref()),
+        timeout_secs: 10,
+        stop_requested: None,
+    })
+    .run_process(
+        &process_argv_helper().to_string_lossy(),
+        &["chatty".to_string(), "512".to_string()],
+        None,
+        &[],
+        None,
+        None,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed,
+        "{:?}",
+        result.result
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    for (name, output, tail_byte) in [
+        ("stdout", result.result.stdout.as_deref().unwrap(), b'x'),
+        ("stderr", result.result.stderr.as_deref().unwrap(), b'y'),
+    ] {
+        assert!(
+            output.len() <= policy.max_output_bytes,
+            "{name} was unbounded"
+        );
+        assert!(
+            output.starts_with("[output truncated]\n"),
+            "{name}: {output:?}"
+        );
+        assert_eq!(output.as_bytes().last().copied(), Some(b'\n'));
+        assert!(
+            output.as_bytes().contains(&tail_byte),
+            "{name} lost its retained tail"
+        );
+        assert!(std::str::from_utf8(output.as_bytes()).is_ok());
+    }
+}
+
+#[test]
+fn structured_script_continuously_drains_large_stdout_and_stderr() {
+    let cwd = tempfile::tempdir().unwrap();
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    let mut policy = unrestricted_policy();
+    policy.max_output_bytes = 16 * 1024;
+    let stdout_payload = "x".repeat(4096);
+    let stderr_payload = "y".repeat(4096);
+    let (language, script) = (
+        ShellScriptLanguage::Sh,
+        format!(
+            "out='{stdout_payload}'\nerr='{stderr_payload}'\ni=0\nwhile [ \"$i\" -lt 512 ]; do\n  printf '%s' \"$out\"\n  printf '%s' \"$err\" >&2\n  i=$((i + 1))\ndone\n"
+        ),
+    );
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &ShellConfig::default(),
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.path().to_string_lossy().as_ref()),
+        timeout_secs: 30,
+        stop_requested: None,
+    })
+    .run_script(
+        &ShellScriptPayload {
+            language,
+            script,
+            args: Vec::new(),
+        },
+        None,
+        None,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed,
+        "{:?}",
+        result.result
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    for (name, output, tail_byte) in [
+        ("stdout", result.result.stdout.as_deref().unwrap(), b'x'),
+        ("stderr", result.result.stderr.as_deref().unwrap(), b'y'),
+    ] {
+        assert!(
+            output.len() <= policy.max_output_bytes,
+            "{name} was unbounded"
+        );
+        assert!(
+            output.starts_with("[output truncated]\n"),
+            "{name}: {output:?}"
+        );
+        assert!(
+            output.as_bytes().contains(&tail_byte),
+            "{name} lost its retained tail"
+        );
+        assert!(std::str::from_utf8(output.as_bytes()).is_ok());
+    }
+}
+
+#[test]
+fn structured_process_parent_exit_closes_descendant_held_pipes_via_tree_cleanup() {
+    let cwd = tempfile::tempdir().unwrap();
+    let marker = cwd.path().join("pipe-descendant-started");
+    let result = run_direct_process(
+        cwd.path(),
+        &process_argv_helper(),
+        &[
+            "spawn-pipe-descendant".to_string(),
+            marker.to_string_lossy().into_owned(),
+            "60000".to_string(),
+        ],
+        None,
+        10,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed,
+        "{:?}",
+        result.result
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    assert!(
+        result
+            .result
+            .stdout
+            .as_deref()
+            .unwrap_or_default()
+            .contains("DESCENDANT_PID="),
+        "the parent did not prove that a pipe-inheriting descendant was spawned"
+    );
+    // The descendant inherits the parent's stdout/stderr handles and sleeps for
+    // 60 seconds. Returning terminal here proves direct-child exit still drives
+    // whole-tree cleanup before the continuously draining readers wait for EOF.
+    assert!(result.result.duration_ms.unwrap_or_default() < 10_000);
+}
+
+#[test]
+fn structured_process_reports_prestart_completion_and_nonzero_truthfully() {
+    let cwd = tempfile::tempdir().unwrap();
+    let missing = cwd.path().join("definitely-missing-process");
+    let not_started = run_direct_process(cwd.path(), &missing, &[], None, 10);
+    assert_eq!(
+        not_started.execution_state,
+        ShellCommandExecutionState::NotStarted
+    );
+    assert_eq!(not_started.result.exit_code, None);
+
+    let helper = process_argv_helper();
+    let completed = run_direct_process(
+        cwd.path(),
+        &helper,
+        &["exit".to_string(), "0".to_string()],
+        None,
+        10,
+    );
+    assert_eq!(
+        completed.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(completed.result.exit_code, Some(0));
+
+    let nonzero = run_direct_process(
+        cwd.path(),
+        &helper,
+        &["exit".to_string(), "23".to_string()],
+        None,
+        10,
+    );
+    assert_eq!(
+        nonzero.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(nonzero.result.exit_code, Some(23));
+}
+
+#[test]
+fn structured_process_known_timeout_is_timed_out() {
+    let cwd = tempfile::tempdir().unwrap();
+    let result = run_direct_process(
+        cwd.path(),
+        &process_argv_helper(),
+        &["sleep".to_string(), "2000".to_string()],
+        None,
+        1,
+    );
+
+    assert_eq!(result.execution_state, ShellCommandExecutionState::TimedOut);
+    assert_eq!(result.result.exit_code, Some(-1));
+}
+
+#[cfg(unix)]
+#[test]
+fn structured_sh_script_exceeds_legacy_limit_uses_temp_file_and_cleans_it() {
+    let cwd = tempfile::tempdir().unwrap();
+    let observed_path = cwd.path().join("observed-script-path");
+    let mut script = "# payload padding\n".repeat(2_400);
+    script.push_str(&format!(
+        "printf '%s' \"$0\" > '{}'\nprintf 'path=%s\\nhello\\n' \"$0\"\n",
+        observed_path.display()
+    ));
+    assert!(script.len() > 32 * 1024);
+
+    let result = run_direct_script(
+        cwd.path(),
+        ShellScriptLanguage::Sh,
+        script,
+        Vec::new(),
+        None,
+        10,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    let temporary_path =
+        PathBuf::from(std::fs::read_to_string(&observed_path).expect("script path evidence"));
+    assert_eq!(
+        temporary_path.extension().and_then(|value| value.to_str()),
+        Some("sh")
+    );
+    assert!(!temporary_path.starts_with(cwd.path()));
+    assert!(
+        !temporary_path.exists(),
+        "temporary script must be removed after terminal execution"
+    );
+    let stdout = result.result.stdout.unwrap();
+    assert!(stdout.contains("path=<temporary-script>"), "{stdout}");
+    assert!(stdout.ends_with("hello\n"), "{stdout}");
+    assert!(
+        !stdout.contains(&temporary_path.to_string_lossy().to_string()),
+        "absolute temporary path must be redacted"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn structured_bash_script_preserves_content_and_literal_argument_boundaries() {
+    let cwd = tempfile::tempdir().unwrap();
+    let marker = cwd.path().join("marker");
+    let observed_path = cwd.path().join("bash-script-path");
+    let args = vec![
+        String::new(),
+        "two words".to_string(),
+        "$(touch marker)".to_string(),
+        "; touch marker".to_string(),
+        r"C:\path with spaces\trailing\\".to_string(),
+        "雪だるま☃".to_string(),
+    ];
+    let script = format!(
+        r#"printf '%s' "$0" > '{}'
+literal=$(cat <<'WEBCODEX_LITERAL'
+quotes: "'" $()
+semicolons: ;;; pipes: |||
+backslashes: C:\one\two\\
+Unicode: 雪だるま☃
+WEBCODEX_LITERAL
+)
+printf '%s\n' "$literal"
+for value in "$@"; do
+  printf '%s:%s\n' "${{#value}}" "$value"
+done
+"#,
+        observed_path.display()
+    );
+
+    let result = run_direct_script(
+        cwd.path(),
+        ShellScriptLanguage::Bash,
+        script,
+        args.clone(),
+        None,
+        10,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(result.result.exit_code, Some(0));
+    assert!(!marker.exists(), "shell-looking args must remain data");
+    let stdout = result.result.stdout.unwrap();
+    assert!(stdout.contains(r#"quotes: "'" $()"#), "{stdout}");
+    assert!(stdout.contains("semicolons: ;;; pipes: |||"), "{stdout}");
+    assert!(stdout.contains(r"backslashes: C:\one\two\\"), "{stdout}");
+    assert!(stdout.contains("Unicode: 雪だるま☃"), "{stdout}");
+    for value in &args {
+        assert!(
+            stdout.contains(&format!("{}:{value}", value.chars().count())),
+            "missing literal arg {value:?} in {stdout:?}"
+        );
+    }
+    let temporary_path = PathBuf::from(std::fs::read_to_string(observed_path).unwrap());
+    assert_eq!(
+        temporary_path.extension().and_then(|value| value.to_str()),
+        Some("sh")
+    );
+    assert!(!temporary_path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn structured_script_stdin_nonzero_and_timeout_preserve_lifecycle() {
+    let cwd = tempfile::tempdir().unwrap();
+    let input = "line one\nUnicode 雪\n";
+    let stdin_result = run_direct_script(
+        cwd.path(),
+        ShellScriptLanguage::Sh,
+        "cat".to_string(),
+        Vec::new(),
+        Some(input),
+        10,
+    );
+    assert_eq!(stdin_result.result.exit_code, Some(0));
+    assert_eq!(stdin_result.result.stdout.as_deref(), Some(input));
+
+    let language_semantics = run_direct_script(
+        cwd.path(),
+        ShellScriptLanguage::Sh,
+        "false\nprintf 'continued\\n'".to_string(),
+        Vec::new(),
+        None,
+        10,
+    );
+    assert_eq!(language_semantics.result.exit_code, Some(0));
+    assert_eq!(
+        language_semantics.result.stdout.as_deref(),
+        Some("continued\n"),
+        "Runner must not inject set -e"
+    );
+
+    let nonzero = run_direct_script(
+        cwd.path(),
+        ShellScriptLanguage::Sh,
+        "exit 23".to_string(),
+        Vec::new(),
+        None,
+        10,
+    );
+    assert_eq!(
+        nonzero.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(nonzero.result.exit_code, Some(23));
+
+    let timed_out = run_direct_script(
+        cwd.path(),
+        ShellScriptLanguage::Sh,
+        "sleep 2".to_string(),
+        Vec::new(),
+        None,
+        1,
+    );
+    assert_eq!(
+        timed_out.execution_state,
+        ShellCommandExecutionState::TimedOut
+    );
+    assert_eq!(timed_out.result.exit_code, Some(-1));
+}
+
+#[test]
+fn missing_script_interpreter_is_prestart_and_does_not_run_script() {
+    let cwd = tempfile::tempdir().unwrap();
+    let marker = cwd.path().join("marker");
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    let mut shell = ShellConfig {
+        program: "custom-shell".to_string(),
+        ..Default::default()
+    };
+    shell.env.insert("PATH".to_string(), String::new());
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &unrestricted_policy(),
+        shell: &shell,
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.path().to_string_lossy().as_ref()),
+        timeout_secs: 10,
+        stop_requested: None,
+    })
+    .run_script(
+        &ShellScriptPayload {
+            language: ShellScriptLanguage::Bash,
+            script: "touch marker".to_string(),
+            args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::NotStarted
+    );
+    assert!(result.result.exit_code.is_none());
+    assert!(result
+        .result
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("interpreter_unavailable"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn missing_javascript_interpreter_is_prestart_and_does_not_run_script() {
+    let cwd = tempfile::tempdir().unwrap();
+    let marker = cwd.path().join("marker");
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    let mut shell = ShellConfig {
+        program: "custom-shell".to_string(),
+        ..Default::default()
+    };
+    shell.env.insert("PATH".to_string(), String::new());
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &unrestricted_policy(),
+        shell: &shell,
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.path().to_string_lossy().as_ref()),
+        timeout_secs: 10,
+        stop_requested: None,
+    })
+    .run_script(
+        &ShellScriptPayload {
+            language: ShellScriptLanguage::Javascript,
+            script: "import { writeFileSync } from 'node:fs'; writeFileSync('marker', 'ran');"
+                .to_string(),
+            args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::NotStarted
+    );
+    assert!(result.result.exit_code.is_none());
+    let error = result.result.error.as_deref().unwrap_or_default();
+    assert!(error.contains("interpreter_unavailable"), "{error}");
+    assert!(error.contains("JavaScript/Node"), "{error}");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn missing_typescript_interpreter_is_prestart_and_does_not_run_script() {
+    let cwd = tempfile::tempdir().unwrap();
+    let marker = cwd.path().join("marker");
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    let mut shell = ShellConfig {
+        program: "custom-shell".to_string(),
+        ..Default::default()
+    };
+    shell.env.insert("PATH".to_string(), String::new());
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &unrestricted_policy(),
+        shell: &shell,
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.path().to_string_lossy().as_ref()),
+        timeout_secs: 10,
+        stop_requested: None,
+    })
+    .run_script(
+        &ShellScriptPayload {
+            language: ShellScriptLanguage::Typescript,
+            script: "const marker: string = 'ran';\nvoid marker;".to_string(),
+            args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::NotStarted
+    );
+    assert!(result.result.exit_code.is_none());
+    let error = result.result.error.as_deref().unwrap_or_default();
+    assert!(error.contains("interpreter_unavailable"), "{error}");
+    assert!(error.contains("TypeScript/Node"), "{error}");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn javascript_interpreter_resolves_node_from_prepared_profile_path() {
+    let temp = crate::tests::executable_tempdir();
+    let node = temp
+        .path()
+        .join(format!("node{}", std::env::consts::EXE_SUFFIX));
+    create_fake_native_executable(&node);
+    let profile = PreparedShellProfile {
+        profile_name: "js-test".to_string(),
+        program: "bash".to_string(),
+        args: Vec::new(),
+        dialect: ShellDialect::Posix,
+        env_snapshot: std::collections::HashMap::from([(
+            "PATH".to_string(),
+            temp.path().to_string_lossy().into_owned(),
+        )]),
+    };
+
+    let resolved = configured_script_interpreter(
+        &ShellConfig::default(),
+        Some(&profile),
+        ShellScriptLanguage::Javascript,
+    )
+    .unwrap();
+    assert_eq!(PathBuf::from(resolved), node);
+}
+
+#[test]
+fn typescript_interpreter_resolves_the_same_node_candidate() {
+    let temp = crate::tests::executable_tempdir();
+    let node = temp
+        .path()
+        .join(format!("node{}", std::env::consts::EXE_SUFFIX));
+    create_fake_native_executable(&node);
+    let profile = PreparedShellProfile {
+        profile_name: "ts-test".to_string(),
+        program: "bash".to_string(),
+        args: Vec::new(),
+        dialect: ShellDialect::Posix,
+        env_snapshot: std::collections::HashMap::from([(
+            "PATH".to_string(),
+            temp.path().to_string_lossy().into_owned(),
+        )]),
+    };
+    let resolved = configured_script_interpreter(
+        &ShellConfig::default(),
+        Some(&profile),
+        ShellScriptLanguage::Typescript,
+    )
+    .unwrap();
+    assert_eq!(PathBuf::from(resolved), node);
+}
+
+#[test]
+fn javascript_interpreter_accepts_configured_node_executable() {
+    let temp = crate::tests::executable_tempdir();
+    let node = temp
+        .path()
+        .join(format!("node{}", std::env::consts::EXE_SUFFIX));
+    create_fake_native_executable(&node);
+    let mut shell = ShellConfig {
+        program: node.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    shell.env.insert("PATH".to_string(), String::new());
+
+    let resolved =
+        configured_script_interpreter(&shell, None, ShellScriptLanguage::Javascript).unwrap();
+    assert_eq!(PathBuf::from(resolved), node);
+}
+
+#[test]
+fn node_script_languages_do_not_fallback_to_alternate_runtimes() {
+    let temp = crate::tests::executable_tempdir();
+    for runtime in ["bun", "deno", "tsx", "npx", "npm"] {
+        create_fake_native_executable(
+            &temp
+                .path()
+                .join(format!("{runtime}{}", std::env::consts::EXE_SUFFIX)),
+        );
+    }
+    let mut shell = ShellConfig {
+        program: "custom-shell".to_string(),
+        ..Default::default()
+    };
+    shell.env.insert(
+        "PATH".to_string(),
+        temp.path().to_string_lossy().into_owned(),
+    );
+
+    for (language, runtime_name) in [
+        (ShellScriptLanguage::Javascript, "JavaScript/Node"),
+        (ShellScriptLanguage::Typescript, "TypeScript/Node"),
+    ] {
+        let error = configured_script_interpreter(&shell, None, language).unwrap_err();
+        assert!(error.contains("interpreter_unavailable"), "{error}");
+        assert!(error.contains(runtime_name), "{error}");
+        assert!(!error.contains(temp.path().to_string_lossy().as_ref()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn arbitrary_configured_shell_is_not_treated_as_a_script_language() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cwd = crate::tests::executable_tempdir();
+    let marker = cwd.path().join("custom-shell-ran");
+    let custom_shell = cwd.path().join("custom-shell");
+    std::fs::write(
+        &custom_shell,
+        format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&custom_shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    let mut shell = ShellConfig {
+        program: custom_shell.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    shell.env.insert("PATH".to_string(), String::new());
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &unrestricted_policy(),
+        shell: &shell,
+        project_registry_dir: project_registry_dir.path(),
+        cache: &PreparedShellProfileCache::default(),
+        cwd: Some(cwd.path().to_string_lossy().as_ref()),
+        timeout_secs: 10,
+        stop_requested: None,
+    })
+    .run_script(
+        &ShellScriptPayload {
+            language: ShellScriptLanguage::Bash,
+            script: "true".to_string(),
+            args: Vec::new(),
+        },
+        None,
+        None,
+    );
+
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::NotStarted
+    );
+    assert!(result
+        .result
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("interpreter_unavailable"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn sh_and_bash_plans_pass_a_script_file_without_command_text_mode() {
+    use std::ffi::OsStr;
+
+    let script_path = Path::new("/runner/scratch/payload.sh");
+    let script_args = vec!["two words".to_string(), "$(literal)".to_string()];
+    for (language, interpreter) in [
+        (ShellScriptLanguage::Sh, "sh"),
+        (ShellScriptLanguage::Bash, "bash"),
+    ] {
+        let plan = ScriptRuntimePlan {
+            program: OsString::from(interpreter),
+            prefix_args: fixed_script_prefix_args(language),
+        };
+        let command = build_script_command(&plan, script_path, &script_args);
+        assert_eq!(command.get_program(), OsStr::new(interpreter));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                script_path.as_os_str(),
+                OsStr::new("two words"),
+                OsStr::new("$(literal)")
+            ]
+        );
+        assert!(!command
+            .get_args()
+            .any(|argument| argument == OsStr::new("-c")));
+    }
+}
+
+#[test]
+fn javascript_plan_uses_mjs_file_and_native_literal_argv() {
+    use std::ffi::OsStr;
+
+    let script_path = Path::new("/runner/scratch/payload.mjs");
+    let args = vec![
+        "two words".to_string(),
+        "$(literal)".to_string(),
+        "; literal".to_string(),
+    ];
+    let plan = ScriptRuntimePlan {
+        program: OsString::from("node"),
+        prefix_args: fixed_script_prefix_args(ShellScriptLanguage::Javascript),
+    };
+    let command = build_script_command(&plan, script_path, &args);
+    assert_eq!(command.get_program(), OsStr::new("node"));
+    let actual = command.get_args().collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            script_path.as_os_str(),
+            OsStr::new("two words"),
+            OsStr::new("$(literal)"),
+            OsStr::new("; literal")
+        ]
+    );
+    for forbidden in ["-e", "-p", "-c", "-Command"] {
+        assert!(!actual.iter().any(|arg| *arg == OsStr::new(forbidden)));
+    }
+}
+
+#[test]
+fn typescript_node_versions_select_only_runner_owned_strip_flag_when_required() {
+    assert!(parse_node_version(b"v22.12.0\n").is_some());
+    assert_eq!(
+        typescript_node_probe_error("profile prepare stopped during runner shutdown".to_string()),
+        "TypeScript runtime probe stopped during runner shutdown; command was not started"
+    );
+    assert!(
+        typescript_node_probe_error("profile prepare timed out after 2 seconds".to_string())
+            .starts_with("interpreter_unavailable:"),
+        "a bounded capability-probe failure must remain a pre-start runtime availability failure"
+    );
+    for version in [
+        NodeVersion {
+            major: 22,
+            minor: 6,
+            patch: 0,
+        },
+        NodeVersion {
+            major: 22,
+            minor: 12,
+            patch: 0,
+        },
+        NodeVersion {
+            major: 22,
+            minor: 17,
+            patch: 9,
+        },
+        NodeVersion {
+            major: 23,
+            minor: 5,
+            patch: 0,
+        },
+    ] {
+        assert_eq!(
+            typescript_node_prefix_args(version).unwrap(),
+            vec![OsString::from("--experimental-strip-types")]
+        );
+    }
+    for version in [
+        NodeVersion {
+            major: 22,
+            minor: 18,
+            patch: 0,
+        },
+        NodeVersion {
+            major: 23,
+            minor: 6,
+            patch: 0,
+        },
+        NodeVersion {
+            major: 24,
+            minor: 0,
+            patch: 0,
+        },
+        NodeVersion {
+            major: 26,
+            minor: 0,
+            patch: 0,
+        },
+    ] {
+        assert!(typescript_node_prefix_args(version).unwrap().is_empty());
+    }
+    let error = typescript_node_prefix_args(NodeVersion {
+        major: 22,
+        minor: 5,
+        patch: 9,
+    })
+    .unwrap_err();
+    assert!(error.contains("Node.js 22.6.0 or newer"), "{error}");
+    assert!(error.contains("command was not started"), "{error}");
+    assert!(parse_node_version(b"not-node").is_none());
+}
+
+#[test]
+fn typescript_plan_uses_mts_native_argv_and_runner_owned_prefix() {
+    use std::ffi::OsStr;
+
+    let script_path = Path::new("/runner/scratch/payload.mts");
+    let user_args = vec![
+        "two words".to_string(),
+        "--experimental-transform-types".to_string(),
+    ];
+    let plan = ScriptRuntimePlan {
+        program: OsString::from("node"),
+        prefix_args: vec![OsString::from("--experimental-strip-types")],
+    };
+    let command = build_script_command(&plan, script_path, &user_args);
+    assert_eq!(command.get_program(), OsStr::new("node"));
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [
+            OsStr::new("--experimental-strip-types"),
+            script_path.as_os_str(),
+            OsStr::new("two words"),
+            OsStr::new("--experimental-transform-types")
+        ]
+    );
+    assert!(!command.get_args().any(|arg| arg == OsStr::new("-e")));
+}
+
+#[test]
+fn powershell_plan_uses_ps1_file_and_never_command_text_mode() {
+    use std::ffi::OsStr;
+
+    let script_path = Path::new("/runner/scratch/payload.ps1");
+    let args = vec![
+        String::new(),
+        "two words".to_string(),
+        "$(literal)".to_string(),
+        "; literal".to_string(),
+    ];
+    let plan = ScriptRuntimePlan {
+        program: OsString::from("pwsh"),
+        prefix_args: fixed_script_prefix_args(ShellScriptLanguage::Powershell),
+    };
+    let command = build_script_command(&plan, script_path, &args);
+    assert_eq!(command.get_program(), OsStr::new("pwsh"));
+    let actual = command.get_args().collect::<Vec<_>>();
+    let expected = vec![
+        OsStr::new("-NoProfile"),
+        OsStr::new("-NonInteractive"),
+        OsStr::new("-File"),
+        script_path.as_os_str(),
+        OsStr::new(""),
+        OsStr::new("two words"),
+        OsStr::new("$(literal)"),
+        OsStr::new("; literal"),
+    ];
+    assert_eq!(actual, expected);
+    assert!(!actual.iter().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg.eq_ignore_ascii_case("-Command") || arg.eq_ignore_ascii_case("-c")
+    }));
+}
+
+#[test]
+fn javascript_temp_file_uses_mjs_and_exact_script_bytes() {
+    let payload = ShellScriptPayload {
+        language: ShellScriptLanguage::Javascript,
+        script: "import { readFile } from 'node:fs/promises';\nawait Promise.resolve(readFile);"
+            .to_string(),
+        args: Vec::new(),
+    };
+    let (temporary_path, _original, absolute) = create_temporary_script(&payload).unwrap();
+    assert_eq!(
+        absolute.extension().and_then(|ext| ext.to_str()),
+        Some("mjs")
+    );
+    assert_eq!(std::fs::read(&absolute).unwrap(), payload.script.as_bytes());
+    temporary_path.close().unwrap();
+}
+
+#[test]
+fn python_script_uses_runner_resolved_interpreter_and_py_file() {
+    use std::ffi::OsStr;
+    let temp = crate::tests::executable_tempdir();
+    let candidate = "python3";
+    let interpreter = temp
+        .path()
+        .join(format!("{candidate}{}", std::env::consts::EXE_SUFFIX));
+    create_fake_native_executable(&interpreter);
+    let mut shell = ShellConfig::default();
+    shell.program = "unrelated-shell".to_string();
+    shell.env.insert(
+        "PATH".to_string(),
+        temp.path().to_string_lossy().into_owned(),
+    );
+    let plan = configured_script_runtime_plan(
+        &shell,
+        None,
+        ShellScriptLanguage::Python,
+        temp.path(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(PathBuf::from(&plan.program), interpreter);
+    assert!(plan.prefix_args.is_empty());
+    let payload = ShellScriptPayload {
+        language: ShellScriptLanguage::Python,
+        script: "print('雪')\n".to_string(),
+        args: vec!["two words".to_string(), "$(literal)".to_string()],
+    };
+    let (temporary_path, _original, absolute) = create_temporary_script(&payload).unwrap();
+    assert_eq!(
+        absolute.extension().and_then(|value| value.to_str()),
+        Some("py")
+    );
+    assert_eq!(std::fs::read(&absolute).unwrap(), payload.script.as_bytes());
+    let command = build_script_command(&plan, &absolute, &payload.args);
+    let argv = command.get_args().collect::<Vec<_>>();
+    assert_eq!(
+        argv,
+        vec![
+            absolute.as_os_str(),
+            OsStr::new("two words"),
+            OsStr::new("$(literal)")
+        ]
+    );
+    temporary_path.close().unwrap();
+}
+
+#[test]
+fn python_script_rejects_missing_interpreter_before_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut shell = ShellConfig::default();
+    shell.program = "unrelated-shell".to_string();
+    shell.env.insert(
+        "PATH".to_string(),
+        temp.path().to_string_lossy().into_owned(),
+    );
+    let error = configured_script_runtime_plan(
+        &shell,
+        None,
+        ShellScriptLanguage::Python,
+        temp.path(),
+        None,
+    )
+    .unwrap_err();
+    assert!(error.contains("interpreter_unavailable: python"));
+    assert!(error.contains("command was not started"));
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_bash_login_reads_isolated_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join(".bash_profile"),
+        "export WEBCODEX_LOGIN_FIXTURE=loaded\n",
+    )
+    .unwrap();
+    let mut shell = ShellConfig::default();
+    shell.env.insert(
+        "HOME".to_string(),
+        temp.path().to_string_lossy().into_owned(),
+    );
+    for (login, expected) in [(false, "absent"), (true, "loaded")] {
+        let mut command = configured_explicit_shell_command(
+            &shell,
+            None,
+            ExecutionShell::Bash,
+            login,
+            "printf '%s' \"${WEBCODEX_LOGIN_FIXTURE:-absent}\"; shopt -q login_shell",
+        )
+        .unwrap();
+        let output = command
+            .current_dir(temp.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), login);
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    }
+    assert!(
+        configured_explicit_shell_command(&shell, None, ExecutionShell::Sh, true, "true").is_err()
+    );
+}
+
+#[test]
+fn typescript_temp_file_uses_mts_and_exact_script_bytes() {
+    let payload = ShellScriptPayload {
+        language: ShellScriptLanguage::Typescript,
+        script: "interface Item { value: string }\nconst item: Item = { value: 'ok' };\nconsole.log(item.value);\n".to_string(),
+        args: Vec::new(),
+    };
+    let (temporary_path, _original, absolute) = create_temporary_script(&payload).unwrap();
+    assert_eq!(
+        absolute.extension().and_then(|ext| ext.to_str()),
+        Some("mts")
+    );
+    assert_eq!(std::fs::read(&absolute).unwrap(), payload.script.as_bytes());
+    temporary_path.close().unwrap();
+}
+
+#[test]
+fn phase_f_powershell_temp_file_uses_utf8_bom_without_script_preamble() {
+    let payload = ShellScriptPayload {
+        language: ShellScriptLanguage::Powershell,
+        script: "param([string]$Value)\nWrite-Output $Value".to_string(),
+        args: Vec::new(),
+    };
+    let (temporary_path, _original, absolute) = create_temporary_script(&payload).unwrap();
+    let bytes = std::fs::read(&absolute).unwrap();
+    assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+    assert_eq!(&bytes[3..], payload.script.as_bytes());
+    temporary_path.close().unwrap();
+}
+#[test]
+fn powershell_runtime_executes_from_file_when_available() {
+    let cwd = tempfile::tempdir().unwrap();
+    let project_registry_dir = tempfile::tempdir().unwrap();
+    if configured_script_interpreter(
+        &ShellConfig::default(),
+        None,
+        ShellScriptLanguage::Powershell,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let result = (ShellExecutionContext {
+generation: 1,
+policy: &unrestricted_policy(),
+shell: &ShellConfig::default(),
+project_registry_dir: project_registry_dir.path(),
+cache: &PreparedShellProfileCache::default(),
+cwd: Some(cwd.path().to_string_lossy().as_ref()),
+timeout_secs: // This smoke validates external PowerShell file execution, not timeout
+        // behavior. Allow cold pwsh startup under a loaded CI runner.
+        30,
+stop_requested: None,
+})
+    .run_script(
+        &ShellScriptPayload {
+            language: ShellScriptLanguage::Powershell,
+            script: "param([string]$Value)\nWrite-Output $Value".to_string(),
+            args: vec!["two words".to_string()],
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        result.execution_state,
+        ShellCommandExecutionState::Completed
+    );
+    assert_eq!(result.result.exit_code, Some(0), "{:?}", result.result);
+    assert!(result
+        .result
+        .stdout
+        .as_deref()
+        .unwrap_or_default()
+        .contains("two words"));
+}
+
+#[test]
+fn execution_environment_inherits_path_filters_credentials_and_honors_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("runner-toolchain");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(marker.clone()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    crate::tests::IsolatedEnv::new()
+        .set("PATH", path)
+        .set("ZXCZ_TOKEN", "test-secret")
+        .set("WEBCODEX_TEST_PATH_MARKER", &marker)
+        .run("inherited", || {
+            let marker = PathBuf::from(std::env::var_os("WEBCODEX_TEST_PATH_MARKER").unwrap());
+            let shell = ShellConfig::default();
+            let env = base_shell_env(&shell, &ShellProfileConfig::default()).unwrap();
+            assert_eq!(
+                env_lookup(&env, "PATH").cloned(),
+                std::env::var("PATH").ok()
+            );
+            assert!(
+                std::env::split_paths(env_lookup(&env, "PATH").unwrap()).any(|path| path == marker)
+            );
+            assert!(!env.contains_key("ZXCZ_TOKEN"));
+            let shell = ShellConfig {
+                environment_mode: ShellEnvironmentMode::Isolated,
+                env: HashMap::from([
+                    ("PATH".into(), "shell-path".into()),
+                    ("ZXCZ_TOKEN".into(), "test-secret".into()),
+                ]),
+                ..ShellConfig::default()
+            };
+            let profile = ShellProfileConfig {
+                env: std::collections::BTreeMap::from([("PATH".into(), "profile-path".into())]),
+                ..ShellProfileConfig::default()
+            };
+            let env = base_shell_env(&shell, &profile).unwrap();
+            assert_eq!(
+                env_lookup(&env, "PATH").map(String::as_str),
+                Some("profile-path")
+            );
+            assert!(!env.contains_key("ZXCZ_TOKEN"));
+            assert!(!env.contains_key("HOME"));
+            let provider = PreparedExecutionEnvironment::prepare(
+                1,
+                &shell,
+                None,
+                Path::new("."),
+                &PreparedShellProfileCache::default(),
+                None,
+            )
+            .unwrap();
+            assert!(!provider.env_snapshot.contains_key("ZXCZ_TOKEN"));
+        });
+}
+#[test]
+fn isolated_environment_is_explicit_and_does_not_inherit_user_path() {
+    let shell: ShellConfig = toml::from_str("environment_mode = 'isolated'").unwrap();
+    assert_eq!(shell.environment_mode, ShellEnvironmentMode::Isolated);
+    let env = base_shell_env(&shell, &ShellProfileConfig::default()).unwrap();
+    assert!(!env.contains_key("HOME"));
+    assert!(!env.contains_key("USERPROFILE"));
+    assert_eq!(
+        env_lookup(&env, "PATH").map(String::as_str),
+        Some("/usr/bin:/bin")
+    );
+    assert!(toml::from_str::<ShellConfig>("environment_mode = 'unknown'").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn default_shell_preserves_non_unicode_environment_without_panicking() {
+    use std::os::unix::ffi::OsStringExt;
+    crate::tests::IsolatedEnv::new().set(
+        "WEBCODEX_OPAQUE_TOOLCHAIN_ENV",
+        OsString::from_vec(vec![0xff]),
+    ).run("inherited", || {
+    let shell = ShellConfig::default();
+    configured_process_command(&shell, None, "true", &[], None).unwrap();
+    let snapshot = base_shell_env(&shell, &ShellProfileConfig::default()).unwrap();
+    assert!(
+        !snapshot.contains_key("WEBCODEX_OPAQUE_TOOLCHAIN_ENV"),
+        "String-backed prepared environments must ignore inherited values they cannot represent instead of panicking"
+    );
+    PreparedExecutionEnvironment::prepare(
+        1,
+        &shell,
+        None,
+        Path::new("."),
+        &PreparedShellProfileCache::default(),
+        None,
+    )
+    .unwrap();
+    });
+}

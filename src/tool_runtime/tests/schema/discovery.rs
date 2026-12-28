@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn discovery_materializes_only_the_requested_contract_shape() {
     use crate::tool_runtime::kernel::ToolProtocolCapabilities;
-    use webcodex_tool_contracts::take_tool_materialization_counts_for_test as take_counts;
+    use zxcz_tool_contracts::take_tool_materialization_counts_for_test as take_counts;
     let runtime = test_runtime();
     take_counts();
     let exact = runtime
@@ -28,7 +28,7 @@ async fn discovery_materializes_only_the_requested_contract_shape() {
     );
     assert_eq!(
         exact.output["contract"]["input_schema"],
-        webcodex_tool_contracts::input_schema_for_tool("run_process")
+        zxcz_tool_contracts::input_schema_for_tool("run_process")
     );
     let category = runtime
         .tool_manifest(
@@ -122,7 +122,7 @@ async fn stop_job_manifest_remains_one_gateway_canonical_mutation() {
     assert_eq!(result.output["idempotency"], "desired_state");
     assert_eq!(
         result.output["input_schema"],
-        webcodex_tool_contracts::input_schema_for_tool("stop_job")
+        zxcz_tool_contracts::input_schema_for_tool("stop_job")
     );
 }
 
@@ -1086,7 +1086,7 @@ async fn audit_and_exploration_intents_exclude_shell_and_jobs() {
                     "audit intent must include {required}: {names:?}"
                 );
             }
-            for demoted in webcodex_tool_contracts::ORDINARY_DISCOVERY_DEMOTED_REVIEW_TOOL_NAMES {
+            for demoted in zxcz_tool_contracts::ORDINARY_DISCOVERY_DEMOTED_REVIEW_TOOL_NAMES {
                 assert!(
                     !names.contains(demoted),
                     "audit intent should keep {demoted} out of ordinary review selection: {names:?}"
@@ -1955,7 +1955,7 @@ async fn workspace_checkpoints_disabled_manifest_and_parser() {
 #[tokio::test]
 async fn keyword_discovery_is_bounded_schema_free_and_new_maintenance_tools_stay_gateway() {
     use crate::tool_runtime::kernel::ToolProtocolCapabilities;
-    use webcodex_tool_contracts::take_tool_materialization_counts_for_test as take_counts;
+    use zxcz_tool_contracts::take_tool_materialization_counts_for_test as take_counts;
     let runtime = test_runtime();
     take_counts();
     let found = runtime
@@ -2090,7 +2090,7 @@ async fn exact_manifest_ignores_irrelevant_presentation_limit() {
 #[tokio::test]
 async fn natural_language_discovery_preserves_filters_bounds_and_exact_contracts() {
     use crate::tool_runtime::kernel::ToolProtocolCapabilities;
-    use webcodex_tool_contracts::take_tool_materialization_counts_for_test as take_counts;
+    use zxcz_tool_contracts::take_tool_materialization_counts_for_test as take_counts;
     let runtime = test_runtime();
     for (query, category, expected) in [(
         "执行程序，使用参数而无需 shell 解释",
@@ -2226,7 +2226,7 @@ async fn natural_language_discovery_preserves_filters_bounds_and_exact_contracts
 
 #[test]
 fn natural_language_discovery_weights_fields_and_breaks_ties_stably() {
-    use webcodex_tool_contracts::registry::ToolDescriptor;
+    use zxcz_tool_contracts::registry::ToolDescriptor;
     let descriptor = |name: &str, description: &str, discovery_keywords| ToolDescriptor {
         name: name.into(),
         description: description.into(),

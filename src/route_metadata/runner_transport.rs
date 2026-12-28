@@ -1,6 +1,6 @@
 use super::RouteAuth::AuthMiddleware;
 use super::{route, AuditClass::*, RouteId::*, RouteMethod::*, RouteSpec, RouteSurface::*};
-use webcodex_core::authority::OAuthRouteScopePolicy::*;
+use zxcz_core::authority::OAuthRouteScopePolicy::*;
 
 pub(super) const ROUTES: &[RouteSpec] = &[
     route(

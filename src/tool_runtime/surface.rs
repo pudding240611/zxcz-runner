@@ -23,7 +23,7 @@ use super::tool_inputs::ListToolsOptions;
 use super::tool_result::ToolResult;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use webcodex_tool_contracts::registry::ToolDescriptor;
+use zxcz_tool_contracts::registry::ToolDescriptor;
 
 pub(super) mod discovery;
 
@@ -56,8 +56,8 @@ const TOOL_MANIFEST_CANONICAL_KEYS: &[&str] = &[
 
 pub(crate) fn registered_tool_categories() -> Value {
     // Category inventory needs static names, not every tool's full schemas.
-    json!(webcodex_tool_contracts::group_tool_names_by_category(
-        webcodex_tool_contracts::model_visible_tool_definitions().map(|definition| definition.name)
+    json!(zxcz_tool_contracts::group_tool_names_by_category(
+        zxcz_tool_contracts::model_visible_tool_definitions().map(|definition| definition.name)
     ))
 }
 
@@ -966,7 +966,7 @@ fn list_tool_matches_feature(name: &str, feature: &str) -> bool {
 
 /// Build a sorted taxonomy from the exact admitted ToolDescriptor selection.
 pub(super) fn build_manifest_categories(specs: &[ToolDescriptor]) -> Value {
-    json!(webcodex_tool_contracts::group_tool_names_by_category(
+    json!(zxcz_tool_contracts::group_tool_names_by_category(
         specs.iter().map(|spec| spec.name.as_str())
     ))
 }

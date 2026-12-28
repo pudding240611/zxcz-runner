@@ -2,7 +2,7 @@ use super::*;
 use crate::runner_http::{RunnerTransport, TRANSPORT_WEBSOCKET};
 use crate::runner_protocol::RunnerCapabilities;
 use tokio::time::Instant;
-use webcodex_runner_registry::JobStartRequest;
+use zxcz_runner_registry::JobStartRequest;
 
 const SESSION_TEST_TIMEOUT: Duration = Duration::from_millis(250);
 

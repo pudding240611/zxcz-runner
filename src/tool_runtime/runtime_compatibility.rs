@@ -5,7 +5,7 @@
 //! business semantics.
 
 use crate::runner_protocol::RunnerView;
-use webcodex_core::desktop_runtime_contract::{
+use zxcz_core::desktop_runtime_contract::{
     build_alignment, runner_protocol_compatibility, BuildAlignment, ProtocolCompatibility,
 };
 

@@ -104,15 +104,15 @@ class RunnerEntryBoundaryTests(unittest.TestCase):
     def check_source(self, source: str, name: str = "transport.rs") -> list[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            path = root / "crates/webcodex-runner/src/webcodex_runner" / name
+            path = root / "crates/zxcz-runner/src/zxcz_runner" / name
             path.parent.mkdir(parents=True)
             path.write_text(source, encoding="utf-8")
             return boundary.check_runner_entry_dependencies(root)
 
     def test_implementation_and_external_imports_are_allowed(self) -> None:
         self.assertEqual(self.check_source(
-            "use crate::webcodex_runner::execution_io::spawn_reader;\n"
-            "use webcodex_core::runner_protocol::RunnerRequest;\n"
+            "use crate::zxcz_runner::execution_io::spawn_reader;\n"
+            "use zxcz_core::runner_protocol::RunnerRequest;\n"
             "#[cfg(test)] use crate::tests::test_env_lock;\n"
             "// Never depend on crate::spawn_reader again.\n"
         ), [])

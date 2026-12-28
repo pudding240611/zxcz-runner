@@ -17,7 +17,7 @@ use crate::tool_runtime::{registered_tool_specs, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 #[cfg(test)]
-use webcodex_tool_contracts::registry::{registered_tool_descriptors, ToolDescriptor};
+use zxcz_tool_contracts::registry::{registered_tool_descriptors, ToolDescriptor};
 
 pub(crate) const ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME: &str = "call_runtime_tool";
 pub(crate) const TOOL_SURFACE_AVAILABILITY_DIRECT: &str = "direct";
@@ -60,7 +60,7 @@ pub(crate) fn adaptive_runtime_tool_invocation_route_with_operator_extension(
     operator_extension_admitted: bool,
 ) -> (&'static str, Option<&'static str>) {
     if operator_extension_admitted
-        || webcodex_tool_contracts::EXACT_MANIFEST_SPECIALIST_TOOL_NAMES.contains(&tool_name)
+        || zxcz_tool_contracts::EXACT_MANIFEST_SPECIALIST_TOOL_NAMES.contains(&tool_name)
     {
         return (
             TOOL_SURFACE_AVAILABILITY_GATEWAY,
@@ -169,7 +169,7 @@ where
     F: Fn(&str) -> SuggestedToolCallRoute,
 {
     if let Some(target) =
-        webcodex_tool_contracts::suggested_tool_call_schema_target(schema).map(str::to_string)
+        zxcz_tool_contracts::suggested_tool_call_schema_target(schema).map(str::to_string)
     {
         return match route_for(&target) {
             SuggestedToolCallRoute::Direct => false,
@@ -310,7 +310,7 @@ fn project_suggested_tool_calls_in_value_node<F>(
 where
     F: Fn(&str) -> SuggestedToolCallRoute,
 {
-    if let Some(target) = webcodex_tool_contracts::suggested_tool_call_schema_target(schema) {
+    if let Some(target) = zxcz_tool_contracts::suggested_tool_call_schema_target(schema) {
         if !visited.insert(path.to_string()) {
             return false;
         }
@@ -469,7 +469,7 @@ pub(crate) fn project_tool_result_suggested_calls<F>(
     if let Some(error) = result.error.as_ref() {
         envelope["error"] = Value::String(error.clone());
     }
-    let schema = webcodex_tool_contracts::shared_output_schema_for_tool(tool_name);
+    let schema = zxcz_tool_contracts::shared_output_schema_for_tool(tool_name);
     project_suggested_tool_calls_in_value(&mut envelope, &schema, route_for);
     result.output = envelope
         .as_object_mut()
@@ -520,7 +520,7 @@ mod tests {
         schema: &Value,
         targets: &mut std::collections::BTreeSet<String>,
     ) {
-        if let Some(target) = webcodex_tool_contracts::suggested_tool_call_schema_target(schema) {
+        if let Some(target) = zxcz_tool_contracts::suggested_tool_call_schema_target(schema) {
             targets.insert(target.to_string());
             return;
         }
@@ -665,14 +665,14 @@ mod tests {
             ),
             "representative edge {source_tool}->{target_tool} should remain Adaptive gateway-routed"
         );
-        let canonical_schema = webcodex_tool_contracts::output_schema_for_tool(source_tool);
+        let canonical_schema = zxcz_tool_contracts::output_schema_for_tool(source_tool);
         let follow_up_kind = "mechanically_followable";
         let canonical_call = json!({
             "follow_up_kind": follow_up_kind,
             "tool": target_tool,
             "arguments": arguments
         });
-        webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(
+        zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(
             &canonical_call,
         )
         .unwrap_or_else(|error| {
@@ -740,10 +740,10 @@ mod tests {
             "additionalProperties": false,
             "properties": {
                 "type": {"type": "string"},
-                "next": webcodex_tool_contracts::suggested_tool_call_schema(
-                    webcodex_core::runtime_contract::GeneratedFollowUpKind::FallbackRecovery,
+                "next": zxcz_tool_contracts::suggested_tool_call_schema(
+                    zxcz_core::runtime_contract::GeneratedFollowUpKind::FallbackRecovery,
                     "list_runners",
-                    webcodex_tool_contracts::input_schema_for_tool("list_runners"),
+                    zxcz_tool_contracts::input_schema_for_tool("list_runners"),
                     "recovery-only edge"
                 )
             },
@@ -774,8 +774,8 @@ mod tests {
             "additionalProperties": false,
             "properties": {
                 "type": {"type": "string"},
-                "next": webcodex_tool_contracts::suggested_tool_call_schema(
-                    webcodex_core::runtime_contract::GeneratedFollowUpKind::MechanicallyFollowable,
+                "next": zxcz_tool_contracts::suggested_tool_call_schema(
+                    zxcz_core::runtime_contract::GeneratedFollowUpKind::MechanicallyFollowable,
                     "not_available_here",
                     json!({
                         "type": "object",

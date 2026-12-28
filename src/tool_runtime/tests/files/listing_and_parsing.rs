@@ -85,7 +85,7 @@ fn parse_file_list_entries_is_sorted_and_unicode_safe() {
 
 #[test]
 fn list_project_files_model_budget_preserves_cursor_across_deep_paths() {
-    use webcodex_core::directory_page::DirectoryPageRequest;
+    use zxcz_core::directory_page::DirectoryPageRequest;
 
     const BUDGET: usize = 64 * 1024;
     let segment = ["目录".repeat(40), "界".repeat(75), "子".repeat(75)].join("/");
@@ -257,7 +257,7 @@ async fn list_project_files_native_page_is_not_sliced_twice_and_next_call_is_exa
     assert_eq!(next["arguments"]["offset"], 202);
     assert_eq!(next["arguments"]["path"], "src");
     assert_eq!(next["arguments"]["limit"], 2);
-    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(next).unwrap();
+    zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(next).unwrap();
 }
 
 #[tokio::test]

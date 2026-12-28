@@ -179,10 +179,10 @@ does not define a second schema or lifecycle.
 | Owner | Responsibility and boundary | Source entry |
 | --- | --- | --- |
 | Protocol adapters | Authenticate the caller, establish only supported Host/transport context, and enter the shared runtime. Desktop and Console remain adapters. | [MCP](../src/mcp.rs), [HTTP](../src/runtime_http.rs), [route metadata](../src/route_metadata.rs) |
-| Tool contracts | Declare visibility, capabilities, scopes, audit/evidence policy and typed request schemas. Discovery never creates authority. | [ToolDefinition](../crates/webcodex-tool-contracts/src/tool_definition.rs), [request schemas](../crates/webcodex-tool-contracts/src/request_schema.rs) |
+| Tool contracts | Declare visibility, capabilities, scopes, audit/evidence policy and typed request schemas. Discovery never creates authority. | [ToolDefinition](../crates/zxcz-tool-contracts/src/tool_definition.rs), [request schemas](../crates/zxcz-tool-contracts/src/request_schema.rs) |
 | Runtime kernel and domains | Preserve caller/recorder identity, admit requests, resolve authorized targets and route to domain owners. | [Kernel](../src/tool_runtime/kernel.rs), [governance](../src/tool_runtime/dispatch/governance.rs), [domain convergence](architecture/tool-runtime-domains.md) |
-| Runner and Registry | Execute on the selected device; fence replacement instances, own process trees, reconcile the same Job. | [Runner source](../crates/webcodex-runner/src/webcodex_runner), [Registry reconciliation](../crates/webcodex-runner-registry/src/reconciliation.rs) |
-| Store | Persist bounded execution admissions, job receipts, credentials, and Action Audit; presentation does not create execution truth. | [Store](../crates/webcodex-store/src) |
+| Runner and Registry | Execute on the selected device; fence replacement instances, own process trees, reconcile the same Job. | [Runner source](../crates/zxcz-runner/src/zxcz_runner), [Registry reconciliation](../crates/zxcz-runner-registry/src/reconciliation.rs) |
+| Store | Persist bounded execution admissions, job receipts, credentials, and Action Audit; presentation does not create execution truth. | [Store](../crates/zxcz-store/src) |
 | Result adapters | Capture canonical evidence first, then project bounded model/UI results with independent privacy and retention rules. | [Post-record response](../src/tool_runtime/kernel/postprocess.rs), [result projection](../src/tool_runtime/result_projection.rs) |
 
 For an ordinary project tool such as `read_files` or `run_process`, the request
@@ -264,7 +264,7 @@ Typed `ToolCall` request projection is the sanitizer; unknown/unprojectable requ
 fall back to an empty audit object, never raw business arguments. Result fields,
 persisted context and execution excerpts are bounded by the same declared policy.
 Session's final persistence fence preserves that policy without making a duplicate
-field registry. The [definition regression](../crates/webcodex-tool-contracts/src/tests/definitions.rs)
+field registry. The [definition regression](../crates/zxcz-tool-contracts/src/tests/definitions.rs)
 `every_runtime_tool_has_an_explicit_fail_closed_audit_contract` checks admission
 of those declarations.
 

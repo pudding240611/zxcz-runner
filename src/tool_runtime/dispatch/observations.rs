@@ -73,7 +73,7 @@ impl ToolRuntime {
                 });
         }
         if result.success
-            && webcodex_tool_contracts::runtime_tool_activity_interaction(tool_name).is_meaningful()
+            && zxcz_tool_contracts::runtime_tool_activity_interaction(tool_name).is_meaningful()
         {
             if let Ok((principal_kind, principal_id)) =
                 crate::tool_runtime::runtime_observation_principal(auth)

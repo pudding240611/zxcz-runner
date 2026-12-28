@@ -8,7 +8,7 @@ use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use webcodex_tool_contracts::ToolTraceQuery;
+use zxcz_tool_contracts::ToolTraceQuery;
 
 impl ToolRuntime {
     pub(crate) async fn read_tool_trace_diagnostic(
@@ -53,7 +53,7 @@ impl ToolRuntime {
             let limit = limit.unwrap_or(20).clamp(1, 64);
             if offset > 10_000 { return Err(error("invalid_trace_request", "query offset exceeds 10000")); }
             let database = database.ok_or_else(|| error("trace_index_unavailable", "ActionAudit database unavailable"))?;
-            let mut calls = database.query_tool_trace_calls(&webcodex_store::ToolTraceQueryFilter {
+            let mut calls = database.query_tool_trace_calls(&zxcz_store::ToolTraceQueryFilter {
                 window_key: query.window_key.as_deref(), project:query.project.as_deref(), tool_name:query.tool_name.as_deref(),
                 since_ms:query.since_ms.expect("normalized"), until_ms:query.until_ms.expect("normalized"),
                 include_nonmeaningful:query.include_nonmeaningful, offset, limit:limit + 1,

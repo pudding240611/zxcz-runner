@@ -46,7 +46,7 @@ async fn bounded_project_discovery_default_page_sizes() {
             "inventory size {count}"
         );
         assert_eq!(result.output["truncated"], count > 30);
-        webcodex_tool_contracts::test_support::validate_schema_instance(
+        zxcz_tool_contracts::test_support::validate_schema_instance(
             &serde_json::to_value(&result).unwrap(),
             &schema,
         )

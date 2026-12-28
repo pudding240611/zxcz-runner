@@ -26,7 +26,7 @@ use std::time::Duration;
 #[cfg(test)]
 use tokio::sync::Mutex;
 #[cfg(test)]
-use webcodex_core::runtime_contract::validate_project_op_path;
+use zxcz_core::runtime_contract::validate_project_op_path;
 
 const WAIT_SECS: u64 = 30;
 #[cfg(test)]
@@ -1099,7 +1099,7 @@ fn map_agent_error(error: &str) -> ServiceResponse {
 mod tests {
     use super::*;
     use crate::auth::AuthKind;
-    use webcodex_runner_registry::{JobStartContext, JobStartRequest};
+    use zxcz_runner_registry::{JobStartContext, JobStartRequest};
 
     use crate::runner_protocol::{RunnerCapabilities, RunnerRegisterRequest};
 

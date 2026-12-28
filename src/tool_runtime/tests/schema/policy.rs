@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn runtime_policy_facades_match_all_tool_definitions() {
     use crate::tool_runtime::metadata::lookup_tool_metadata;
-    use webcodex_tool_contracts::{runtime_tool_runner_capability, tool_definitions};
+    use zxcz_tool_contracts::{runtime_tool_runner_capability, tool_definitions};
 
     for definition in tool_definitions() {
         let name = definition.name;

@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
-use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
-use webcodex_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES;
+use zxcz_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
+use zxcz_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES;
 
 use super::git::shared::ValidatedGitTarget;
 use super::git_committed::{

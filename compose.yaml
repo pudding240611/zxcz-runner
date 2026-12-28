@@ -1,21 +1,21 @@
-name: webcodex
+name: zxcz
 
 services:
-  webcodex:
-    image: ${WEBCODEX_SERVER_IMAGE:-ghcr.io/yyjeqhc/webcodex-server:latest}
+  zxcz:
+    image: ${ZXCZ_SERVER_IMAGE:-ghcr.io/pudding240611/zxcz-server:latest}
     pull_policy: always
     restart: unless-stopped
     environment:
-      WEBCODEX_TOKEN: ${WEBCODEX_TOKEN:?set WEBCODEX_TOKEN in .env}
-      WEBCODEX_ADDR: 0.0.0.0:8080
-      WEBCODEX_DATA: /var/lib/webcodex
-      WEBCODEX_PUBLIC_URL: ${WEBCODEX_PUBLIC_URL:?set WEBCODEX_PUBLIC_URL in .env}
+      ZXCZ_TOKEN: ${ZXCZ_TOKEN:?set ZXCZ_TOKEN in .env}
+      ZXCZ_ADDR: 0.0.0.0:8080
+      ZXCZ_DATA: /var/lib/zxcz
+      ZXCZ_PUBLIC_URL: ${ZXCZ_PUBLIC_URL:?set ZXCZ_PUBLIC_URL in .env}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
-      # Only the existing reverse proxy on this host should reach WebCodex.
-      - "${WEBCODEX_HOST_IP:-127.0.0.1}:${WEBCODEX_HOST_PORT:-8080}:8080"
+      # Only the existing reverse proxy on this host should reach zxcz-server.
+      - "${ZXCZ_HOST_IP:-127.0.0.1}:${ZXCZ_HOST_PORT:-8080}:8080"
     volumes:
-      - webcodex_data:/var/lib/webcodex
+      - zxcz_data:/var/lib/zxcz
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
@@ -31,4 +31,4 @@ services:
       retries: 5
 
 volumes:
-  webcodex_data:
+  zxcz_data:

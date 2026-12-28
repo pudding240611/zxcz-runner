@@ -12,7 +12,7 @@ pub(crate) fn validate_schema_instance_for_test(
     instance: &serde_json::Value,
     schema: &serde_json::Value,
 ) -> Result<(), String> {
-    webcodex_tool_contracts::test_support::validate_schema_instance(instance, schema)
+    zxcz_tool_contracts::test_support::validate_schema_instance(instance, schema)
 }
 
 /// Create a test temp directory on the Cargo build filesystem.
@@ -40,7 +40,7 @@ thread_local! {
 ///
 /// libtest executes tests in parallel within one process. Trace tests still use
 /// [`TestEnvGuard`] to serialize env mutation, but unrelated test threads must
-/// not observe a temporary `WEBCODEX_TOOL_REQUEST_TRACE=full` and start feeding
+/// not observe a temporary `ZXCZ_TOOL_REQUEST_TRACE=full` and start feeding
 /// the same bounded global trace writer. Child threads intentionally exercising
 /// trace behavior can opt in explicitly with this guard while the parent keeps
 /// the canonical env lock held.
@@ -90,7 +90,7 @@ impl TestEnvGuard {
     }
 
     fn remember(&mut self, name: &str) {
-        if name == "WEBCODEX_TOOL_REQUEST_TRACE" && self.tool_request_trace_env_reader.is_none() {
+        if name == "ZXCZ_TOOL_REQUEST_TRACE" && self.tool_request_trace_env_reader.is_none() {
             self.tool_request_trace_env_reader = Some(TestToolRequestTraceEnvReaderGuard::new());
         }
         if !self.previous.contains_key(name) {
@@ -140,9 +140,7 @@ pub(crate) fn test_db() -> (tempfile::TempDir, Arc<crate::Database>) {
     (tmp, Arc::new(db))
 }
 
-pub(crate) fn runner_access(
-    auth: &crate::auth::AuthContext,
-) -> webcodex_runner_registry::RunnerAccess {
+pub(crate) fn runner_access(auth: &crate::auth::AuthContext) -> zxcz_runner_registry::RunnerAccess {
     crate::runner_http::runner_access_from_auth(Some(auth))
         .expect("authenticated root test context must project to RunnerAccess")
 }

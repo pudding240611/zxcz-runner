@@ -85,7 +85,7 @@ The following code is retained for concrete consumers:
 
 | Surface | Published/current consumer and reason to retain |
 |---|---|
-| `crates/webcodex-environment/src/types/setup_wire.rs` | v0.4.6 writes `create/join/user_create/user_join` and may omit `service_scope` or `runner`. Scope/mode conflict checks prevent a user service from being interpreted as a system service. |
+| `crates/zxcz-environment/src/types/setup_wire.rs` | v0.4.6 writes `create/join/user_create/user_join` and may omit `service_scope` or `runner`. Scope/mode conflict checks prevent a user service from being interpreted as a system service. |
 | Environment storage, migration journals, upgrade receipts and rollback | Preserve the original target, owner, credentials, data format, and uncertain-effect recovery across an upgrade. A missing optional new field is not a reason to reset an installation. |
 | `upgrade/windows_package.rs` | The current Windows installer owns `Fresh`, `Legacy`, `Unconfigured`, and `Environment` classification. Official v0.4.3 `Legacy` and `Unconfigured` share sealed package receipts, backups and rollback; classification grants no service or data-migration authority. |
 | Desktop schema-1 state, backup recovery and saved Runner identity recovery | These readers preserve v0.4.3 Desktop state as well as v0.4.6; losing them can discard saved projects or associate an old local Runtime with a different Runner. |
@@ -98,9 +98,9 @@ The following code is retained for concrete consumers:
 | `ActionAudit`, `ActionSession`, `ActionEvent` | Current tool audit and history infrastructure. The removed GPT Actions HTTP adapter does not make this domain obsolete. |
 
 The scope decoder and default-value coverage are in
-[`types/setup_wire.rs`](../crates/webcodex-environment/src/types/setup_wire.rs).
+[`types/setup_wire.rs`](../crates/zxcz-environment/src/types/setup_wire.rs).
 The Windows classifications and package transaction were in
-`crates/webcodex-environment/src/upgrade/windows_package.rs` (removed in Phase 4).
+`crates/zxcz-environment/src/upgrade/windows_package.rs` (removed in Phase 4).
 
 ## Native Tunnel replacement
 

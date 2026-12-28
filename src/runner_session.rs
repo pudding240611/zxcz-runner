@@ -42,7 +42,7 @@ pub(crate) const SERVER_STREAM_LIVENESS_TIMEOUT: Duration = Duration::from_secs(
 
 const _: () = assert!(
     SERVER_STREAM_LIVENESS_TIMEOUT.as_secs()
-        < webcodex_runner_registry::RUNNER_ONLINE_WINDOW_SECS as u64
+        < zxcz_runner_registry::RUNNER_ONLINE_WINDOW_SECS as u64
 );
 
 /// Transport writer completion without retaining an unsent envelope or error body.

@@ -161,7 +161,7 @@ async fn safe_recovery_stale_second_file_rereads_then_reconstructs_guarded_batch
     );
     crate::test_support::validate_schema_instance_for_test(
         &recovery["arguments"],
-        &webcodex_tool_contracts::input_schema_for_tool("read_files"),
+        &zxcz_tool_contracts::input_schema_for_tool("read_files"),
     )
     .expect("generated reread must validate unchanged against its registered schema");
     let fresh = finish_read(

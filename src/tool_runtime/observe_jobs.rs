@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 use tokio::time::Instant;
-use webcodex_core::runtime_contract::{
+use zxcz_core::runtime_contract::{
     MAX_JOB_OBSERVATION_WAIT_SECS, MODEL_INSPECTION_MAX_RESULT_BYTES,
 };
-use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
+use zxcz_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
 
 pub(crate) const MAX_OBSERVE_JOBS_ITEMS: usize = 8;
 pub(crate) const MAX_OBSERVE_JOBS_TAIL_LINES: usize = 200;
@@ -1099,7 +1099,7 @@ impl ToolRuntime {
                     }
                     item.after_observation_token = Some(token);
                 } else if observation.wait_outcome
-                    == webcodex_runner_registry::JobLogWaitOutcome::Timeout
+                    == zxcz_runner_registry::JobLogWaitOutcome::Timeout
                 {
                     return Ok(WakeReason::Timeout);
                 } else {
@@ -1510,7 +1510,7 @@ mod tests {
             suggested,
             &json!({"follow_up_kind": "fallback_recovery", "tool": "list_jobs", "arguments": {}})
         );
-        webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(suggested)
+        zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(suggested)
             .expect("unknown Job recovery must pass list_jobs registered inputSchema");
         let parsed = crate::tool_runtime::ToolCall::from_tool_name(
             suggested["tool"].as_str().unwrap(),
@@ -1773,11 +1773,11 @@ mod tests {
         assert_eq!(MAX_OBSERVE_JOBS_AGGREGATE_RESULT_BYTES, 512 * 1024);
         assert_eq!(MAX_OBSERVE_JOBS_TAIL_LINES, 200);
         assert_eq!(
-            webcodex_core::runtime_contract::DEFAULT_OBSERVE_JOBS_TAIL_LINES,
+            zxcz_core::runtime_contract::DEFAULT_OBSERVE_JOBS_TAIL_LINES,
             40
         );
         assert_eq!(
-            webcodex_core::runner_protocol::JOB_SNAPSHOT_STREAM_MAX_BYTES,
+            zxcz_core::runner_protocol::JOB_SNAPSHOT_STREAM_MAX_BYTES,
             64 * 1024
         );
     }

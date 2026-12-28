@@ -260,7 +260,7 @@ fn run_runner_file_list_request_locally(req: &RunnerRequest) -> (i32, String, St
 }
 
 fn run_runner_file_read_request_locally(req: &RunnerRequest) -> (i32, String, String) {
-    use webcodex_workspace::file_read_range::{self, EffectiveRange};
+    use zxcz_workspace::file_read_range::{self, EffectiveRange};
 
     let Some(cwd) = req.cwd.as_deref() else {
         return (-1, String::new(), "file_read missing cwd".to_string());
@@ -354,7 +354,7 @@ fn run_runner_skill_list_packages_locally(req: &RunnerRequest) -> (i32, String, 
 }
 
 fn run_runner_skill_read_file_locally(req: &RunnerRequest) -> (i32, String, String) {
-    use webcodex_workspace::file_read_range::{self, EffectiveRange};
+    use zxcz_workspace::file_read_range::{self, EffectiveRange};
     let Some(cwd) = req.cwd.as_deref() else {
         return (-1, String::new(), "skill_path_invalid".to_string());
     };
@@ -414,7 +414,7 @@ fn run_runner_skill_read_file_locally(req: &RunnerRequest) -> (i32, String, Stri
         Err(error) => {
             let reason = if matches!(
                 error.reason,
-                webcodex_workspace::file_read_range::ReadFileReason::InvalidUtf8
+                zxcz_workspace::file_read_range::ReadFileReason::InvalidUtf8
             ) {
                 "skill_invalid_utf8"
             } else {
@@ -1036,7 +1036,7 @@ pub(in crate::tool_runtime::tests) fn canonical_agent_file_read_range(
     start_line: usize,
     limit: usize,
 ) -> String {
-    use webcodex_workspace::file_read_range::{self, EffectiveRange};
+    use zxcz_workspace::file_read_range::{self, EffectiveRange};
     let range = EffectiveRange::new(Some(start_line), Some(limit));
     let result = file_read_range::read_range_from(content.as_bytes(), range)
         .expect("canonical agent file read fixture range fits budget");

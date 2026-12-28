@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::time::Instant;
 
 use crate::auth::AuthContext;
-use webcodex_tool_contracts::tool_call::GitReviewScopeInput;
+use zxcz_tool_contracts::tool_call::GitReviewScopeInput;
 
 use super::git::shared::GitTargetError;
 use super::git_review_snapshot::{caller_fingerprint, GitReviewSnapshot};
@@ -626,7 +626,7 @@ mod tests {
         expected["continuation"] = json!("exact-token");
         assert_eq!(next["arguments"], expected);
         assert_eq!(next["follow_up_kind"], "mechanically_followable");
-        webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(&next)
+        zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(&next)
             .expect("review_changes next_call must pass the registered inputSchema");
     }
 
@@ -642,7 +642,7 @@ mod tests {
         );
         let next = review_next_call("project", None, &projection, "exact-token");
         assert_eq!(next["arguments"]["sub_repo"], "packages/frontend");
-        webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(&next)
+        zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(&next)
             .expect("review_changes next_call with sub_repo must pass inputSchema");
     }
 

@@ -246,15 +246,14 @@ fn project_read_file_success(
     with_line_numbers: bool,
     path: Option<&str>,
 ) -> Result<Value, FileReadFailure> {
-    let mut output =
-        webcodex_workspace::file_read_normalize::success_output(result, with_line_numbers);
+    let mut output = zxcz_workspace::file_read_normalize::success_output(result, with_line_numbers);
     if let Some(path) = path {
         output["path"] = json!(path);
     }
     // Re-check the hard serialized limit after numbering and JSON escaping.
     // The content budget already bounds the raw range, but a heavily escaped or
     // numbered payload could still grow; fail closed rather than truncate.
-    if !webcodex_workspace::file_read_normalize::serialized_fits(&output) {
+    if !zxcz_workspace::file_read_normalize::serialized_fits(&output) {
         return Err(ReadFileReason::RangeTooLarge.into());
     }
     Ok(output)
@@ -468,9 +467,9 @@ fn relative_entry_path(rel_path: &str, name: &str) -> String {
 /// Native pages encode leaf names as JSON, not newline-delimited pseudo paths.
 fn parse_directory_page(
     stdout: &str,
-    request: &webcodex_core::directory_page::DirectoryPageRequest,
-) -> Result<webcodex_core::directory_page::DirectoryPage, String> {
-    use webcodex_core::directory_page::{DirectoryPage, MAX_PAGE_BYTES};
+    request: &zxcz_core::directory_page::DirectoryPageRequest,
+) -> Result<zxcz_core::directory_page::DirectoryPage, String> {
+    use zxcz_core::directory_page::{DirectoryPage, MAX_PAGE_BYTES};
     if stdout.len() > MAX_PAGE_BYTES {
         return Err("directory page exceeds byte bound".into());
     }
@@ -501,7 +500,7 @@ const LIST_PROJECT_FILES_RESULT_BYTES: usize = 64 * 1024;
 
 fn directory_page_wire_limit(rel_path: &str, limit: usize) -> usize {
     use crate::json_measurement::serialized_json_len;
-    use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
+    use zxcz_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
 
     // Each projected entry repeats the prefix. Prefetch at most the number
     // of entries that could fit even with short leaf names. The final budget
@@ -518,12 +517,12 @@ fn directory_page_wire_limit(rel_path: &str, limit: usize) -> usize {
 pub(crate) fn list_project_files_page_result<'a>(
     project: &str,
     rel_path: &str,
-    request: &webcodex_core::directory_page::DirectoryPageRequest,
+    request: &zxcz_core::directory_page::DirectoryPageRequest,
     total: usize,
     names: impl Iterator<Item = (&'a str, bool)>,
 ) -> ToolResult {
     use crate::json_measurement::serialized_json_len;
-    use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
+    use zxcz_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
 
     let start = request.offset.min(total);
     let mut result = ToolResult::ok(json!({
@@ -902,11 +901,11 @@ impl ToolRuntime {
             .is_ok_and(|features| {
                 features.supports(crate::runner_http::RunnerFeature::FileListPage)
             });
-        let page_request = webcodex_core::directory_page::DirectoryPageRequest {
+        let page_request = zxcz_core::directory_page::DirectoryPageRequest {
             offset,
             limit: max_entries,
         };
-        let wire_request = webcodex_core::directory_page::DirectoryPageRequest {
+        let wire_request = zxcz_core::directory_page::DirectoryPageRequest {
             limit: directory_page_wire_limit(&rel_path, max_entries),
             ..page_request
         };
@@ -1479,7 +1478,7 @@ mod tests {
         limit: Option<usize>,
         numbered: bool,
     ) -> Value {
-        use webcodex_workspace::file_read_range::{self, EffectiveRange};
+        use zxcz_workspace::file_read_range::{self, EffectiveRange};
         let range = EffectiveRange::new(start, limit);
         let result = file_read_range::read_range_from(content.as_bytes(), range).unwrap();
         let envelope = serde_json::json!({
@@ -1628,7 +1627,7 @@ mod tests {
 
     #[test]
     fn read_file_runner_rejects_oversized_formal_content() {
-        let big = "x".repeat(webcodex_workspace::file_read_range::MAX_RANGE_CONTENT_BYTES + 1);
+        let big = "x".repeat(zxcz_workspace::file_read_range::MAX_RANGE_CONTENT_BYTES + 1);
         let envelope = serde_json::json!({
             "format": "webcodex.file_read_range.v1",
             "content": big,
@@ -1666,15 +1665,13 @@ mod tests {
         let serialized = serde_json::to_string(&result.output).unwrap();
         assert!(!serialized.contains("leak"));
         assert!(!serialized.contains("runner_secret"));
-        assert!(
-            serialized.len() < webcodex_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES
-        );
+        assert!(serialized.len() < zxcz_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES);
     }
 
     #[test]
     fn read_file_error_no_absolute_path_or_os_text() {
         let result = read_file_failure(
-            webcodex_workspace::file_read_range::ReadFileReason::NotFound,
+            zxcz_workspace::file_read_range::ReadFileReason::NotFound,
             Some("README.md"),
         );
         assert!(!result.success);
@@ -1700,9 +1697,7 @@ mod tests {
         let text = out["text"].as_str().unwrap();
         assert!(text.len() < 256);
         let serialized = serde_json::to_string(&out).unwrap();
-        assert!(
-            serialized.len() < webcodex_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES
-        );
+        assert!(serialized.len() < zxcz_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES);
     }
 
     #[test]
@@ -1849,7 +1844,7 @@ mod tests {
         }
         let serialized = serde_json::to_string(&out).unwrap();
         assert!(
-            serialized.len() <= webcodex_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES,
+            serialized.len() <= zxcz_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES,
             "serialized output {} exceeds hard limit",
             serialized.len()
         );

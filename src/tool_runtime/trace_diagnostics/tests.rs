@@ -14,7 +14,7 @@ fn request(value: Value) -> ToolCall {
 fn fixture() -> (tempfile::TempDir, Arc<crate::Database>, ToolRuntime) {
     let tmp = tempfile::tempdir().unwrap();
     let db = Arc::new(crate::Database::open(&tmp.path().join("trace-query.db")).unwrap());
-    let session: webcodex_store::models::ActionSessionRecord = serde_json::from_value(json!({
+    let session: zxcz_store::models::ActionSessionRecord = serde_json::from_value(json!({
         "session_id":"diagnostics-fixture","status":"open","created_at":1,"updated_at":1,
         "total_actions":0,"success_count":0,"failed_count":0,"timeout_or_unknown_count":0,
         "warning_count":0,"total_duration_ms":0,"changed_files_count":0,"job_ids_count":0
@@ -45,7 +45,7 @@ fn fixture() -> (tempfile::TempDir, Arc<crate::Database>, ToolRuntime) {
             false,
         ),
     ] {
-        let record: webcodex_store::models::ActionEventRecord = serde_json::from_value(json!({
+        let record: zxcz_store::models::ActionEventRecord = serde_json::from_value(json!({
             "event_id":format!("event-{index}"),"session_id":"diagnostics-fixture",
             "started_at":index,"ended_at":index,"duration_ms":10,"endpoint":"/mcp",
             "operation":tool,"action_name":"toolsCall","project":project,"status":"success",

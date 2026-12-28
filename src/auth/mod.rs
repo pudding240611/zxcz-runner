@@ -79,7 +79,7 @@ pub(crate) use middleware::{
     scope_forbidden_body, AuthMiddleware,
 };
 
-pub(crate) use webcodex_core::authority::validate_username;
+pub(crate) use zxcz_core::authority::validate_username;
 
 pub(crate) use pat::{
     clean_token_name, generate_account_credential, generate_agent_token, generate_api_token,
@@ -115,12 +115,12 @@ impl AuthEnvGuard {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Self {
             _env_lock: env_lock,
-            shared_key_enabled: std::env::var_os("WEBCODEX_SHARED_KEY_ENABLED"),
-            shared_key_remote_enabled: std::env::var_os("WEBCODEX_SHARED_KEY_REMOTE_ENABLED"),
-            public_url: std::env::var_os("WEBCODEX_PUBLIC_URL"),
-            quic_enabled: std::env::var_os("WEBCODEX_QUIC_ENABLED"),
-            quic_listen: std::env::var_os("WEBCODEX_QUIC_LISTEN"),
-            allow_anonymous: std::env::var_os("WEBCODEX_ALLOW_ANONYMOUS"),
+            shared_key_enabled: std::env::var_os("ZXCZ_SHARED_KEY_ENABLED"),
+            shared_key_remote_enabled: std::env::var_os("ZXCZ_SHARED_KEY_REMOTE_ENABLED"),
+            public_url: std::env::var_os("ZXCZ_PUBLIC_URL"),
+            quic_enabled: std::env::var_os("ZXCZ_QUIC_ENABLED"),
+            quic_listen: std::env::var_os("ZXCZ_QUIC_LISTEN"),
+            allow_anonymous: std::env::var_os("ZXCZ_ALLOW_ANONYMOUS"),
         }
     }
 
@@ -135,60 +135,60 @@ impl AuthEnvGuard {
     }
 
     pub(crate) fn enable_direct_shared_key(&self) {
-        std::env::set_var("WEBCODEX_SHARED_KEY_ENABLED", "true");
+        std::env::set_var("ZXCZ_SHARED_KEY_ENABLED", "true");
     }
 
     pub(crate) fn disable_direct_shared_key(&self) {
-        std::env::remove_var("WEBCODEX_SHARED_KEY_ENABLED");
+        std::env::remove_var("ZXCZ_SHARED_KEY_ENABLED");
     }
 
     pub(crate) fn enable_remote_shared_key(&self) {
-        std::env::set_var("WEBCODEX_SHARED_KEY_REMOTE_ENABLED", "true");
+        std::env::set_var("ZXCZ_SHARED_KEY_REMOTE_ENABLED", "true");
     }
 
     pub(crate) fn disable_remote_shared_key(&self) {
-        std::env::remove_var("WEBCODEX_SHARED_KEY_REMOTE_ENABLED");
+        std::env::remove_var("ZXCZ_SHARED_KEY_REMOTE_ENABLED");
     }
 
     pub(crate) fn set_public_url(&self, url: &str) {
-        std::env::set_var("WEBCODEX_PUBLIC_URL", url);
+        std::env::set_var("ZXCZ_PUBLIC_URL", url);
     }
 
     pub(crate) fn clear_public_url(&self) {
-        std::env::remove_var("WEBCODEX_PUBLIC_URL");
+        std::env::remove_var("ZXCZ_PUBLIC_URL");
     }
 
     pub(crate) fn set_quic_listener(&self, listen: &str) {
-        std::env::set_var("WEBCODEX_QUIC_ENABLED", "true");
-        std::env::set_var("WEBCODEX_QUIC_LISTEN", listen);
+        std::env::set_var("ZXCZ_QUIC_ENABLED", "true");
+        std::env::set_var("ZXCZ_QUIC_LISTEN", listen);
     }
 
     pub(crate) fn disable_quic_listener(&self) {
-        std::env::remove_var("WEBCODEX_QUIC_ENABLED");
-        std::env::remove_var("WEBCODEX_QUIC_LISTEN");
+        std::env::remove_var("ZXCZ_QUIC_ENABLED");
+        std::env::remove_var("ZXCZ_QUIC_LISTEN");
     }
 
     pub(crate) fn enable_open_anonymous(&self) {
-        std::env::set_var("WEBCODEX_ALLOW_ANONYMOUS", "true");
+        std::env::set_var("ZXCZ_ALLOW_ANONYMOUS", "true");
     }
 
     pub(crate) fn disable_open_anonymous(&self) {
-        std::env::remove_var("WEBCODEX_ALLOW_ANONYMOUS");
+        std::env::remove_var("ZXCZ_ALLOW_ANONYMOUS");
     }
 }
 
 #[cfg(test)]
 impl Drop for AuthEnvGuard {
     fn drop(&mut self) {
-        restore_test_env("WEBCODEX_SHARED_KEY_ENABLED", &self.shared_key_enabled);
+        restore_test_env("ZXCZ_SHARED_KEY_ENABLED", &self.shared_key_enabled);
         restore_test_env(
-            "WEBCODEX_SHARED_KEY_REMOTE_ENABLED",
+            "ZXCZ_SHARED_KEY_REMOTE_ENABLED",
             &self.shared_key_remote_enabled,
         );
-        restore_test_env("WEBCODEX_PUBLIC_URL", &self.public_url);
-        restore_test_env("WEBCODEX_QUIC_ENABLED", &self.quic_enabled);
-        restore_test_env("WEBCODEX_QUIC_LISTEN", &self.quic_listen);
-        restore_test_env("WEBCODEX_ALLOW_ANONYMOUS", &self.allow_anonymous);
+        restore_test_env("ZXCZ_PUBLIC_URL", &self.public_url);
+        restore_test_env("ZXCZ_QUIC_ENABLED", &self.quic_enabled);
+        restore_test_env("ZXCZ_QUIC_LISTEN", &self.quic_listen);
+        restore_test_env("ZXCZ_ALLOW_ANONYMOUS", &self.allow_anonymous);
     }
 }
 
@@ -279,7 +279,7 @@ pub(crate) async fn authenticate_bearer(
 }
 
 /// Build the bootstrap `AuthContext` used when auth is disabled or the
-/// server-wide `WEBCODEX_TOKEN` is presented. Kept private to `auth`; the only
+/// server-wide `ZXCZ_TOKEN` is presented. Kept private to `auth`; the only
 /// callers are `AuthMiddleware` (inline) and `authenticate_bearer`.
 fn bootstrap_context() -> AuthContext {
     AuthContext {

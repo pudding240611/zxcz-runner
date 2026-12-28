@@ -161,7 +161,7 @@ pub(crate) async fn run_runner_quic_listener(
     let listen: std::net::SocketAddr = match quic_cfg.listen.parse() {
         Ok(listen) => listen,
         Err(e) => {
-            let error = format!("invalid WEBCODEX_QUIC_LISTEN '{}': {}", quic_cfg.listen, e);
+            let error = format!("invalid ZXCZ_QUIC_LISTEN '{}': {}", quic_cfg.listen, e);
             if let Some(status) = quic_status.as_ref() {
                 status
                     .lock()
@@ -548,7 +548,7 @@ mod tests {
         RUNNER_QUIC_ALPN_V1,
     };
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    use webcodex_runner_registry::JobStartRequest;
+    use zxcz_runner_registry::JobStartRequest;
 
     /// ALPN used by the QUIC integration tests.
     const TEST_ALPN: &str = RUNNER_QUIC_ALPN_V1;

@@ -1080,7 +1080,7 @@ part of this contract.
 | Internal module | `action_audit_sessions` (crate-private; formerly the module path `action_sessions`) |
 | HTTP handlers | `audit_http` under `/api/audit/*` |
 | Persistence | SQLite tables `action_sessions` and `action_events` |
-| Related types | `ActionSessionRecord`, `ActionEventRecord`, DB helpers in [`webcodex-store/src/audit.rs`](../../crates/webcodex-store/src/audit.rs) |
+| Related types | `ActionSessionRecord`, `ActionEventRecord`, DB helpers in [`webcodex-store/src/audit.rs`](../../crates/zxcz-store/src/audit.rs) |
 
 ### Lifecycle (sketch)
 
@@ -1179,7 +1179,7 @@ renamed without an explicit compatibility migration:
 - Table: `action_sessions`
 - Table: `action_events`
 - Index: `idx_action_sessions_status_last_event`
-- Column names and migration history in [`webcodex-store/src/schema.rs`](../../crates/webcodex-store/src/schema.rs) / [`audit.rs`](../../crates/webcodex-store/src/audit.rs)
+- Column names and migration history in [`webcodex-store/src/schema.rs`](../../crates/zxcz-store/src/schema.rs) / [`audit.rs`](../../crates/zxcz-store/src/audit.rs)
 
 ### HTTP routes
 

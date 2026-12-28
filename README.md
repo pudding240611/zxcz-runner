@@ -23,32 +23,33 @@ Web / macOS / iOS clients
            │
            │ Loopback MCP (HTTP + scoped PAT, X-Zxcz-MCP-Surface: zxcz-v1)
            ▼
-   zxcz-runner Gateway (Server)     <-- THIS REPO (webcodex-server)
+   zxcz-runner Gateway (Server)     <-- THIS REPO (zxcz-server)
            │
            │ Authenticated Runner connection (HTTP / WebSocket / QUIC)
            ▼
-   zxcz-runner Agent (Runner)       <-- THIS REPO (webcodex-runner)
+   zxcz-runner Agent (Runner)       <-- THIS REPO (zxcz-runner)
    - Authorized project checkout only (account-free Mac / Linux / container)
    - Files, Search, Git diffs/history, Shell/Process & observable Jobs
 ```
 
 ## 工作区包与二进制 · Workspace Layout & Binaries
 
-精简后工作区包含 **14 个 Cargo 包**（根包 `webcodex` + 13 个 `crates/*`）与 **3 个核心二进制**：
+精简后工作区包含 **14 个 Cargo 包**（根包 `zxcz-server` + 13 个 `crates/zxcz-*`）与 **3 个核心二进制**：
 
 - **3 个二进制**：
-  - `webcodex`（`crates/webcodex-cli`）：运维与管理 CLI（Server/Runner 管理、健康检查、`ops smoke-preflight` 等）。
-  - `webcodex-server`（根包 `src/bin/webcodex-server.rs`）：MCP 网关、Runtime HTTP/Admin API 与 Runner 注册/调度控制面。
-  - `webcodex-runner`（`crates/webcodex-runner`）：远端无账号执行代理（受控文件/Patch/Git/Shell/Process/Job 执行与进程树管理）。
-- **14 个包**：`webcodex`（root）、`webcodex-admin`、`webcodex-build-info`、`webcodex-cli`、`webcodex-core`、`webcodex-environment`、`webcodex-process`、`webcodex-runner`、`webcodex-runner-config`、`webcodex-runner-registry`、`webcodex-store`、`webcodex-tool-contracts`、`webcodex-tool-runtime-contracts`、`webcodex-workspace`。
+  - `zxcz`（`crates/zxcz-cli`）：运维与管理 CLI（Server/Runner 管理、健康检查、`ops smoke-preflight` 等）。
+  - `zxcz-server`（根包 `src/bin/zxcz-server.rs`）：`zxcz-v1` MCP 网关、Runtime HTTP API 与 Runner 注册/调度控制面。
+  - `zxcz-runner`（`crates/zxcz-runner`）：远端无账号执行代理（受控文件/Patch/Git/Shell/Process/Job 执行与进程树管理）。
+- **14 个包**：`zxcz-server`（root）、`zxcz-admin`、`zxcz-build-info`、`zxcz-cli`、`zxcz-core`、`zxcz-environment`、`zxcz-process`、`zxcz-runner`、`zxcz-runner-config`、`zxcz-runner-registry`、`zxcz-store`、`zxcz-tool-contracts`、`zxcz-tool-runtime-contracts`、`zxcz-workspace`。
 
 ## `zxcz-v1` 协议与核心契约 · Protocol Highlights
 
 完整契约详见 [docs/zxcz-code-fork.md](docs/zxcz-code-fork.md)：
 
-- **专用结构化 MCP 表面**：仅保留 `zxcz-v1`（+ `direct` profile）；客户端通过请求头 `X-Zxcz-MCP-Surface: zxcz-v1`（可选 `X-Zxcz-MCP-Project` 指定默认项目）接入，旧 `X-WebCodex-MCP-*` 请求头与 `cli`/`adaptive` 表面均已移除；`initialize` 返回 `capabilities.experimental.zxcz`。
+- **专用结构化 MCP 表面**：仅保留 `zxcz-v1`（+ `direct` profile）；请求头仅认 `X-Zxcz-MCP-Surface: zxcz-v1` / `X-Zxcz-MCP-Profile` / `X-Zxcz-MCP-Project` / `X-Zxcz-MCP-Budget-Secs`（旧 `X-WebCodex-MCP-*` 请求头已移除）；`initialize` 返回 `capabilities.experimental.zxcz`。
+- **纯 `zxcz` 运行时配置**：环境变量统一使用 `ZXCZ_*`，默认目录为 `~/.zxcz-server` 与 `~/.zxcz-runner`（不再保留 `WEBCODEX_*` / `~/.webcodex-server` 兼容层）。
 - **无损结构化输出**：`zxcz-v1` 在文本渲染外保留稀疏化前（pre-sparsification）的 `structuredContent = { success, output, error }`，彻底消除客户端文本反解析。
-- **直出工具集与受控网关**：`tools/list` 直出 **19 个高频核心工具**（未设默认项目时含 `list_projects`），其余 34 个保留工具中的运维/诊断能力继续通过 `call_runtime_tool` 访问。
+- **直出工具集与兼容网关**：`tools/list` 直出 **19 个高频核心工具**（未设默认项目时含 `list_projects`），其余 34 个保留工具中的运维/诊断能力继续通过 `call_runtime_tool` 访问。
 - **正交作业生命周期与防重放围栏**：执行与作业结果统一暴露正交字段 `lifecycle`、`terminal`、`server_recovery_state`；`wc_execution_admissions` 与 `fence_execution_requests` 提供持久化 tombstone 围栏，所有执行及围栏响应（含早期参数/鉴权失败）均携带单调递增的 `current_admission_seq`。
 - **Git 提交校验与存储迁移**：已提交 Git 视图严格校验 40 位十六进制 SHA-1 commit ID（SHA-256 仓库支持列入下阶段 Backlog）；SQLite 数据库自动升级至 `PRAGMA user_version = 1001`，升级前自动执行在线备份 `<db_path>.pre-zxcz-<ts>.bak` 以支持安全回滚。
 

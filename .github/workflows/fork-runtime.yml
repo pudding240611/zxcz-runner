@@ -98,8 +98,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential cmake perl pkg-config libssl-dev ripgrep
       - name: Test server, tool contracts, CLI, and Runner
         run: |
-          cargo test --locked -p webcodex -p webcodex-tool-contracts --lib
-          cargo test --locked -p webcodex-cli -p webcodex-runner
+          cargo test --locked -p zxcz-server -p zxcz-tool-contracts --lib
+          cargo test --locked -p zxcz-cli -p zxcz-runner
 
   build:
     needs: select
@@ -113,9 +113,9 @@ jobs:
       RESOURCE_KEY: ${{ matrix.key }}
       RUST_TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.select.outputs.version }}
-      WEBCODEX_BUILT_AT: ${{ needs.select.outputs.built_at }}
-      WEBCODEX_GIT_COMMIT: ${{ github.sha }}
-      WEBCODEX_GIT_DIRTY: "false"
+      ZXCZ_BUILT_AT: ${{ needs.select.outputs.built_at }}
+      ZXCZ_GIT_COMMIT: ${{ github.sha }}
+      ZXCZ_GIT_DIRTY: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -161,9 +161,9 @@ jobs:
             profile="release"
             profile_dir="release"
           fi
-          cargo build --locked --profile "$profile" -p webcodex -p webcodex-cli -p webcodex-runner
-          archive="webcodex-$VERSION-$RESOURCE_KEY.tar.gz"
-          binaries=(webcodex webcodex-server webcodex-runner)
+          cargo build --locked --profile "$profile" -p zxcz-server -p zxcz-cli -p zxcz-runner
+          archive="zxcz-$VERSION-$RESOURCE_KEY.tar.gz"
+          binaries=(zxcz zxcz-server zxcz-runner)
           mkdir -p release
           COPYFILE_DISABLE=1 tar -czf "release/$archive" -C "target/$profile_dir" "${binaries[@]}"
           diff -u <(printf '%s\n' "${binaries[@]}") <(tar -tzf "release/$archive")
@@ -172,7 +172,7 @@ jobs:
           tar -xzf "release/$archive" -C "$smoke"
           for binary in "${binaries[@]}"; do
             actual=$("$smoke/$binary" --version)
-            expected="$binary $VERSION (commit $WEBCODEX_GIT_COMMIT, dirty=false, built_at=$WEBCODEX_BUILT_AT)"
+            expected="$binary $VERSION (commit $ZXCZ_GIT_COMMIT, dirty=false, built_at=$ZXCZ_BUILT_AT)"
             if [[ "$actual" != "$expected" ]]; then
               printf 'Unexpected %s identity: %s\n' "$binary" "$actual" >&2
               exit 1
@@ -227,7 +227,7 @@ jobs:
             # Single-platform artifact downloads unpack flat into release/.
             platform=$(printf '%s\n' "$platforms")
             [[ "$(printf '%s\n' "$platforms" | wc -l)" -eq 1 ]]
-            archive="webcodex-$VERSION-$platform.tar.gz"
+            archive="zxcz-$VERSION-$platform.tar.gz"
             diff -u <(printf 'SHA256SUMS\n%s\n' "$archive") \
               <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
             sha256sum "$archive" | diff -u SHA256SUMS -
@@ -236,7 +236,7 @@ jobs:
             diff -u <(printf '%s\n' "$platforms" | sed 's/^/fork-runtime-/') \
               <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
             while IFS= read -r platform; do
-              archive="webcodex-$VERSION-$platform.tar.gz"
+              archive="zxcz-$VERSION-$platform.tar.gz"
               directory="fork-runtime-$platform"
               diff -u <(printf 'SHA256SUMS\n%s\n' "$archive") \
                 <(find "$directory" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)

@@ -33,7 +33,7 @@ pub(crate) fn bearer_token(req: &Request) -> Option<String> {
         .map(|v| v.to_string())
 }
 
-const PROJECT_SHARE_MCP_QUERY_TOKEN_ENV: &str = "WEBCODEX_PROJECT_SHARE_MCP_QUERY_TOKEN_ENABLED";
+const PROJECT_SHARE_MCP_QUERY_TOKEN_ENV: &str = "ZXCZ_PROJECT_SHARE_MCP_QUERY_TOKEN_ENABLED";
 
 fn allow_project_share_mcp_query_token(path: &str, project_mode: bool, enabled: bool) -> bool {
     project_mode && enabled && path == "/mcp"
@@ -506,7 +506,7 @@ fn is_unspecified_host(host: &str) -> bool {
 }
 
 fn configured_public_origin() -> Option<HttpOrigin> {
-    let value = std::env::var("WEBCODEX_PUBLIC_URL").ok()?;
+    let value = std::env::var("ZXCZ_PUBLIC_URL").ok()?;
     let value = value.trim();
     if value.is_empty() {
         return None;

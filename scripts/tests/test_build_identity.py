@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 
-BUILD_SCRIPT = Path(__file__).resolve().parents[2] / "crates/webcodex-build-info/build.rs"
+BUILD_SCRIPT = Path(__file__).resolve().parents[2] / "crates/zxcz-build-info/build.rs"
 
 
 def run_fixture_build(package, env):
@@ -60,7 +60,7 @@ class BuildIdentityTests(unittest.TestCase):
                 root = Path(tmp)
                 env = os.environ.copy()
                 for key in (
-                    "WEBCODEX_GIT_COMMIT", "WEBCODEX_GIT_DIRTY", "WEBCODEX_BUILT_AT",
+                    "ZXCZ_GIT_COMMIT", "ZXCZ_GIT_DIRTY", "ZXCZ_BUILT_AT",
                     "SOURCE_DATE_EPOCH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                 ):
                     env.pop(key, None)
@@ -86,7 +86,7 @@ class BuildIdentityTests(unittest.TestCase):
                 )
                 shutil.copyfile(BUILD_SCRIPT, package / "build.rs")
                 (package / "src/main.rs").write_text(
-                    'fn main() { println!("{}", env!("WEBCODEX_BUILD_GIT_COMMIT")); }\n',
+                    'fn main() { println!("{}", env!("ZXCZ_BUILD_GIT_COMMIT")); }\n',
                     encoding="utf-8",
                 )
                 run(repo, "git", "add", ".")
@@ -126,7 +126,7 @@ class BuildIdentityTests(unittest.TestCase):
                 root = Path(tmp)
                 env = os.environ.copy()
                 for key in (
-                    "WEBCODEX_GIT_COMMIT", "WEBCODEX_GIT_DIRTY", "WEBCODEX_BUILT_AT",
+                    "ZXCZ_GIT_COMMIT", "ZXCZ_GIT_DIRTY", "ZXCZ_BUILT_AT",
                     "SOURCE_DATE_EPOCH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                 ):
                     env.pop(key, None)
@@ -153,7 +153,7 @@ class BuildIdentityTests(unittest.TestCase):
                 )
                 shutil.copyfile(BUILD_SCRIPT, package / "build.rs")
                 (package / "src/main.rs").write_text(
-                    'fn main() { println!("{}", env!("WEBCODEX_BUILD_GIT_DIRTY")); }\n',
+                    'fn main() { println!("{}", env!("ZXCZ_BUILD_GIT_DIRTY")); }\n',
                     encoding="utf-8",
                 )
                 run(repo, "git", "add", ".")
@@ -197,7 +197,7 @@ class BuildIdentityTests(unittest.TestCase):
                 run(repo, "git", "restore", "tracked.txt")
                 self.assertEqual(build(), "false")
 
-                env["WEBCODEX_GIT_DIRTY"] = "false"
+                env["ZXCZ_GIT_DIRTY"] = "false"
                 self.assertEqual(build(), "false")
                 self.assertEqual(len(outputs), 1)
                 stamp = outputs[0].stat().st_mtime_ns
@@ -212,7 +212,7 @@ class BuildIdentityTests(unittest.TestCase):
                 root = Path(tmp)
                 env = os.environ.copy()
                 for key in (
-                    "WEBCODEX_GIT_COMMIT", "WEBCODEX_GIT_DIRTY", "WEBCODEX_BUILT_AT",
+                    "ZXCZ_GIT_COMMIT", "ZXCZ_GIT_DIRTY", "ZXCZ_BUILT_AT",
                     "SOURCE_DATE_EPOCH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                 ):
                     env.pop(key, None)
@@ -240,7 +240,7 @@ class BuildIdentityTests(unittest.TestCase):
                 )
                 shutil.copyfile(BUILD_SCRIPT, package / "build.rs")
                 (package / "src/main.rs").write_text(
-                    'fn main() { println!("{}", env!("WEBCODEX_BUILD_GIT_DIRTY")); }\n',
+                    'fn main() { println!("{}", env!("ZXCZ_BUILD_GIT_DIRTY")); }\n',
                     encoding="utf-8",
                 )
                 run(repo, "git", "add", ".")
@@ -282,7 +282,7 @@ class BuildIdentityBoundaryTests(unittest.TestCase):
             repo.mkdir()
             env = os.environ.copy()
             for key in (
-                "WEBCODEX_GIT_COMMIT", "WEBCODEX_GIT_DIRTY", "WEBCODEX_BUILT_AT",
+                "ZXCZ_GIT_COMMIT", "ZXCZ_GIT_DIRTY", "ZXCZ_BUILT_AT",
                 "SOURCE_DATE_EPOCH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
             ):
                 env.pop(key, None)
@@ -299,9 +299,9 @@ class BuildIdentityBoundaryTests(unittest.TestCase):
                 "identity-domain": ('pub fn value() -> u8 { identity_core::value() }\n',
                                     {"identity-core": "../identity-core"}),
                 "identity-build": (
-                    'pub fn values() -> [&\'static str; 5] { [env!("WEBCODEX_BUILD_GIT_COMMIT"), '
-                    'env!("WEBCODEX_BUILD_GIT_DIRTY"), env!("WEBCODEX_BUILD_BUILT_AT"), '
-                    'env!("WEBCODEX_BUILD_TARGET"), env!("WEBCODEX_BUILD_ARCHITECTURE")] }\n',
+                    'pub fn values() -> [&\'static str; 5] { [env!("ZXCZ_BUILD_GIT_COMMIT"), '
+                    'env!("ZXCZ_BUILD_GIT_DIRTY"), env!("ZXCZ_BUILD_BUILT_AT"), '
+                    'env!("ZXCZ_BUILD_TARGET"), env!("ZXCZ_BUILD_ARCHITECTURE")] }\n',
                     {"identity-core": "../identity-core"}),
                 "identity-app": (
                     'fn main() { assert_eq!(identity_domain::value(), 7); '
@@ -379,10 +379,10 @@ class BuildIdentityBoundaryTests(unittest.TestCase):
                 '[package]\nname = "identity-archive"\nversion = "0.0.0"\nedition = "2021"\n', encoding="utf-8")
             shutil.copyfile(BUILD_SCRIPT, package / "build.rs")
             (package / "src/main.rs").write_text(
-                'fn main() { println!("{}|{}|{}", env!("WEBCODEX_BUILD_GIT_COMMIT"), '
-                'env!("WEBCODEX_BUILD_GIT_DIRTY"), env!("WEBCODEX_BUILD_BUILT_AT")); }\n', encoding="utf-8")
+                'fn main() { println!("{}|{}|{}", env!("ZXCZ_BUILD_GIT_COMMIT"), '
+                'env!("ZXCZ_BUILD_GIT_DIRTY"), env!("ZXCZ_BUILD_BUILT_AT")); }\n', encoding="utf-8")
             env = os.environ.copy()
-            for key in ("WEBCODEX_GIT_COMMIT", "WEBCODEX_GIT_DIRTY", "WEBCODEX_BUILT_AT", "SOURCE_DATE_EPOCH",
+            for key in ("ZXCZ_GIT_COMMIT", "ZXCZ_GIT_DIRTY", "ZXCZ_BUILT_AT", "SOURCE_DATE_EPOCH",
                         "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
                 env.pop(key, None)
             env["CARGO_TARGET_DIR"] = str(root / "target")
@@ -393,9 +393,9 @@ class BuildIdentityBoundaryTests(unittest.TestCase):
                                       env=env, check=True, capture_output=True, text=True, timeout=90).stdout.strip()
 
             self.assertEqual(build(), "unknown|unknown|1234567890")
-            env.update(WEBCODEX_GIT_COMMIT="abcdef012345", WEBCODEX_GIT_DIRTY="false", WEBCODEX_BUILT_AT="1234567891")
+            env.update(ZXCZ_GIT_COMMIT="abcdef012345", ZXCZ_GIT_DIRTY="false", ZXCZ_BUILT_AT="1234567891")
             self.assertEqual(build(), "abcdef012345|false|1234567891")
-            env["WEBCODEX_GIT_DIRTY"] = "true"
+            env["ZXCZ_GIT_DIRTY"] = "true"
             self.assertEqual(build(), "abcdef012345|true|1234567891")
 
 

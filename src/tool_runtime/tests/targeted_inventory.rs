@@ -206,13 +206,13 @@ async fn list_projects_batch_job_counts_join_exact_projects_and_skip_empty_selec
         runtime
             .runner_registry
             .start_job(
-                webcodex_runner_registry::JobStartRequest {
+                zxcz_runner_registry::JobStartRequest {
                     timeout_secs: 60,
-                    context: webcodex_runner_registry::JobStartContext {
+                    context: zxcz_runner_registry::JobStartContext {
                         project_id: Some(format!("agent:batch:{id}")),
                         ..Default::default()
                     },
-                    ..webcodex_runner_registry::JobStartRequest::shell("batch", "echo fixture")
+                    ..zxcz_runner_registry::JobStartRequest::shell("batch", "echo fixture")
                 },
                 "fixture".into(),
                 None,
@@ -909,16 +909,13 @@ async fn runtime_status_focused_job_counts_do_not_leak_other_runners() {
             runtime
                 .runner_registry
                 .start_job(
-                    webcodex_runner_registry::JobStartRequest {
+                    zxcz_runner_registry::JobStartRequest {
                         timeout_secs: 60,
-                        context: webcodex_runner_registry::JobStartContext {
+                        context: zxcz_runner_registry::JobStartContext {
                             project_id: Some(format!("agent:{client_id}:root")),
                             ..Default::default()
                         },
-                        ..webcodex_runner_registry::JobStartRequest::shell(
-                            client_id,
-                            "echo fixture",
-                        )
+                        ..zxcz_runner_registry::JobStartRequest::shell(client_id, "echo fixture")
                     },
                     "fixture".into(),
                     None,
@@ -1752,7 +1749,7 @@ async fn unregister_batch_preview_and_invalid_inputs_never_dispatch() {
     let runtime = test_runtime();
     let oversized = runtime
         .unregister_projects(
-            vec![webcodex_tool_contracts::tool_call::ProjectUnregisterInput {
+            vec![zxcz_tool_contracts::tool_call::ProjectUnregisterInput {
                 project: format!("agent:special:{}", "x".repeat(513)),
                 expected_revision: format!("sha256:{}", "a".repeat(64)),
             }],
@@ -1840,7 +1837,7 @@ async fn unregister_batch_uses_exact_per_item_cas_and_retains_partial_results() 
         let request =
             wait_for_runner_request_for_instance(&runtime, "special", "inst-special").await;
         assert_eq!(request.kind, "project_lifecycle_unregister");
-        let webcodex_core::runner_operation::RunnerOperation::Project(operation) =
+        let zxcz_core::runner_operation::RunnerOperation::Project(operation) =
             request.decode_operation().unwrap()
         else {
             panic!("expected typed Project operation")

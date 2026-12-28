@@ -1,0 +1,42 @@
+[package]
+name = "zxcz-cli"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "zxcz"
+path = "src/main.rs"
+
+[features]
+local-preview-installer = ["zxcz-environment/local-preview-installer"]
+
+[dependencies]
+zxcz-build-info = { path = "../zxcz-build-info" }
+zxcz-server = { path = "../.." }
+zxcz-admin = { path = "../zxcz-admin" }
+zxcz-runner-config = { path = "../zxcz-runner-config" }
+zxcz-core = { path = "../zxcz-core" }
+zxcz-environment = { path = "../zxcz-environment" }
+chrono = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustls = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+toml_edit = "0.22"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+zxcz-process = { path = "../zxcz-process" }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+crossterm = "0.29"
+signal-hook = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

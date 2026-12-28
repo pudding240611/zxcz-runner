@@ -13,9 +13,9 @@ fn context(transport: ToolTransport) -> ToolCallContext<'static> {
 
 #[test]
 fn canonical_audit_capture_covers_every_declared_private_or_execution_projection() {
-    use webcodex_tool_contracts::{ToolAuditExecutionDetail, ToolAuditResultPolicy};
+    use zxcz_tool_contracts::{ToolAuditExecutionDetail, ToolAuditResultPolicy};
     let output = process_result().output;
-    for definition in webcodex_tool_contracts::tool_definition::tool_definitions() {
+    for definition in zxcz_tool_contracts::tool_definition::tool_definitions() {
         let policy = definition.audit_policy();
         if policy.execution.detail != ToolAuditExecutionDetail::Omit
             || !matches!(

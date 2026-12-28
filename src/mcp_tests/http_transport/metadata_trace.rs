@@ -20,12 +20,9 @@ fn metadata_trace_captures_direct_gateway_and_invalid_envelopes_without_payloads
 async fn exercise() {
     let root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        root.path().to_str().unwrap(),
-    );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", root.path().to_str().unwrap());
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     let config = test_config(Some("ingress-secret-never-copy"));
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
@@ -144,11 +141,8 @@ fn saturated_metadata_writer_does_not_change_mcp_success() {
                 .block_on(async {
                     let root = tempfile::tempdir().unwrap();
                     let mut env = crate::test_support::TestEnvGuard::new();
-                    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-                    env.set(
-                        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-                        root.path().to_str().unwrap(),
-                    );
+                    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+                    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", root.path().to_str().unwrap());
                     let (_tmp, db) = test_db();
                     let service = Service::new(build_test_router(
                         test_config(Some("fixture")),

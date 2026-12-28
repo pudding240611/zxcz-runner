@@ -340,7 +340,7 @@ impl ToolRuntime {
             .parent_project_path
             .clone()
             .unwrap_or_else(|| target.config.path.clone());
-        let req = webcodex_core::git_read_native::GitLogRequest {
+        let req = zxcz_core::git_read_native::GitLogRequest {
             project_path: project_path.clone(),
             sub_repo: target.sub_repo.clone(),
             head_commit: head_commit.map(str::to_string),
@@ -391,7 +391,7 @@ impl ToolRuntime {
                 }),
             ));
         }
-        let parsed: webcodex_core::git_read_native::GitLogResponse =
+        let parsed: zxcz_core::git_read_native::GitLogResponse =
             match serde_json::from_str(resp.stdout.as_deref().unwrap_or_default()) {
                 Ok(parsed) => parsed,
                 Err(_) => {

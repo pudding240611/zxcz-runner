@@ -8,7 +8,7 @@ BUILD_OVERLAY=compose.build.yaml
 HOST_IP=127.0.0.1
 HOST_PORT=8080
 ZERO_TOKEN=0000000000000000000000000000000000000000000000000000000000000000
-HEALTH_WAIT_SECS=${WEBCODEX_BOOTSTRAP_HEALTH_WAIT_SECS:-90}
+HEALTH_WAIT_SECS=${ZXCZ_BOOTSTRAP_HEALTH_WAIT_SECS:-90}
 TEMP_FILES=
 
 cleanup_temps() {
@@ -395,23 +395,23 @@ validate_committed_env() {
     lines=$(wc -l < "$ENV_FILE" | tr -d ' ')
     [ "$lines" -eq "$expected_lines" ] || fail "$ENV_FILE does not match the canonical bootstrap layout"
     for expected in \
-        "WEBCODEX_PUBLIC_URL=$PUBLIC_URL" \
-        "WEBCODEX_HOST_IP=$HOST_IP" \
-        "WEBCODEX_HOST_PORT=$HOST_PORT" \
+        "ZXCZ_PUBLIC_URL=$PUBLIC_URL" \
+        "ZXCZ_HOST_IP=$HOST_IP" \
+        "ZXCZ_HOST_PORT=$HOST_PORT" \
         "RUST_LOG=info" \
         "COMPOSE_FILE=$COMPOSE_FILE"; do
         [ "$(grep -Fxc "$expected" "$ENV_FILE" || true)" -eq 1 ] \
             || fail "$ENV_FILE does not match the installation receipt"
     done
     if [ "$MODE" = image ]; then
-        [ "$(grep -Fxc "WEBCODEX_SERVER_IMAGE=$SERVER_IMAGE" "$ENV_FILE" || true)" -eq 1 ] \
+        [ "$(grep -Fxc "ZXCZ_SERVER_IMAGE=$SERVER_IMAGE" "$ENV_FILE" || true)" -eq 1 ] \
             || fail "$ENV_FILE does not match the recorded Server image"
-    elif grep -q '^WEBCODEX_SERVER_IMAGE=' "$ENV_FILE"; then
+    elif grep -q '^ZXCZ_SERVER_IMAGE=' "$ENV_FILE"; then
         fail "$ENV_FILE unexpectedly contains a Server image for source mode"
     fi
-    [ "$(grep -c '^WEBCODEX_TOKEN=' "$ENV_FILE" || true)" -eq 1 ] \
+    [ "$(grep -c '^ZXCZ_TOKEN=' "$ENV_FILE" || true)" -eq 1 ] \
         || fail "$ENV_FILE does not contain exactly one administrator token"
-    token=$(sed -n 's/^WEBCODEX_TOKEN=//p' "$ENV_FILE")
+    token=$(sed -n 's/^ZXCZ_TOKEN=//p' "$ENV_FILE")
     [ "${#token}" -eq 64 ] || fail "$ENV_FILE administrator token has an invalid length"
     case "$token" in
         *[!0-9a-f]*) fail "$ENV_FILE administrator token is not lowercase hex" ;;
@@ -454,39 +454,39 @@ preflight_fresh_install() {
     require_runtime_dependencies
 
     if [ "$MODE" = source ]; then
-        [ "${WEBCODEX_RELEASE_BOOTSTRAP:-false}" != true ] || fail "release bootstrap assets do not support --build-from-source"
+        [ "${ZXCZ_RELEASE_BOOTSTRAP:-false}" != true ] || fail "release bootstrap assets do not support --build-from-source"
         [ -f "$BUILD_OVERLAY" ] || fail "$BUILD_OVERLAY is required for --build-from-source"
         [ -f Dockerfile ] || fail "Dockerfile is required for --build-from-source"
     fi
 
     if [ "$MODE" = source ]; then
-        WEBCODEX_TOKEN=$ZERO_TOKEN WEBCODEX_PUBLIC_URL="$PUBLIC_URL" \
+        ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" \
             compose_full config >/dev/null || fail "source Compose configuration is invalid"
     else
         if [ -z "$SERVER_IMAGE" ]; then
-            SERVER_IMAGE=$(WEBCODEX_TOKEN=$ZERO_TOKEN WEBCODEX_PUBLIC_URL="$PUBLIC_URL" compose_base config --images)
+            SERVER_IMAGE=$(ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" compose_base config --images)
         fi
         validate_server_image "$SERVER_IMAGE" || {
-            echo "invalid WEBCODEX_SERVER_IMAGE: expected a Docker image reference" >&2
+            echo "invalid ZXCZ_SERVER_IMAGE: expected a Docker image reference" >&2
             exit 2
         }
-        WEBCODEX_TOKEN=$ZERO_TOKEN WEBCODEX_PUBLIC_URL="$PUBLIC_URL" WEBCODEX_SERVER_IMAGE="$SERVER_IMAGE" \
+        ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" ZXCZ_SERVER_IMAGE="$SERVER_IMAGE" \
             compose_base config >/dev/null || fail "Compose configuration is invalid"
     fi
 
     if [ "$MODE" = image ]; then
-        existing=$(WEBCODEX_TOKEN=$ZERO_TOKEN WEBCODEX_PUBLIC_URL="$PUBLIC_URL" WEBCODEX_SERVER_IMAGE="$SERVER_IMAGE" \
-            compose_full ps -aq webcodex 2>/dev/null || true)
+        existing=$(ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" ZXCZ_SERVER_IMAGE="$SERVER_IMAGE" \
+            compose_full ps -aq zxcz 2>/dev/null || true)
     else
-        existing=$(WEBCODEX_TOKEN=$ZERO_TOKEN WEBCODEX_PUBLIC_URL="$PUBLIC_URL" \
-            compose_full ps -aq webcodex 2>/dev/null || true)
+        existing=$(ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" \
+            compose_full ps -aq zxcz 2>/dev/null || true)
     fi
     [ -z "$existing" ] || fail "an existing WebCodex Compose container was found without an installation receipt; refusing to adopt it implicitly"
     port_preflight
 
     if [ "$MODE" = image ]; then
-        WEBCODEX_TOKEN=$ZERO_TOKEN WEBCODEX_PUBLIC_URL="$PUBLIC_URL" WEBCODEX_SERVER_IMAGE="$SERVER_IMAGE" \
-            compose_base pull webcodex || {
+        ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" ZXCZ_SERVER_IMAGE="$SERVER_IMAGE" \
+            compose_base pull zxcz || {
                 echo "could not pull the published WebCodex Server image: $SERVER_IMAGE" >&2
                 echo "If the official image is not published/public yet, retry with --build-from-source." >&2
                 exit 1
@@ -524,14 +524,14 @@ commit_secret_env() {
     TEMP_FILES=$tmp
     umask 077
     {
-        printf 'WEBCODEX_PUBLIC_URL=%s\n' "$PUBLIC_URL"
-        printf 'WEBCODEX_TOKEN=%s\n' "$TOKEN"
-        printf 'WEBCODEX_HOST_IP=%s\n' "$HOST_IP"
-        printf 'WEBCODEX_HOST_PORT=%s\n' "$HOST_PORT"
+        printf 'ZXCZ_PUBLIC_URL=%s\n' "$PUBLIC_URL"
+        printf 'ZXCZ_TOKEN=%s\n' "$TOKEN"
+        printf 'ZXCZ_HOST_IP=%s\n' "$HOST_IP"
+        printf 'ZXCZ_HOST_PORT=%s\n' "$HOST_PORT"
         printf 'RUST_LOG=info\n'
         printf 'COMPOSE_FILE=%s\n' "$COMPOSE_FILE"
         if [ "$MODE" = image ]; then
-            printf 'WEBCODEX_SERVER_IMAGE=%s\n' "$SERVER_IMAGE"
+            printf 'ZXCZ_SERVER_IMAGE=%s\n' "$SERVER_IMAGE"
         fi
     } > "$tmp"
     atomic_commit "$ENV_FILE" "$tmp" || return 1
@@ -540,22 +540,22 @@ commit_secret_env() {
 }
 
 prepare_source_build_identity() {
-    WEBCODEX_GIT_COMMIT=
-    WEBCODEX_GIT_DIRTY=
+    ZXCZ_GIT_COMMIT=
+    ZXCZ_GIT_DIRTY=
     if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        WEBCODEX_GIT_COMMIT=$(git rev-parse --short=12 HEAD)
+        ZXCZ_GIT_COMMIT=$(git rev-parse --short=12 HEAD)
         if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
-            WEBCODEX_GIT_DIRTY=true
+            ZXCZ_GIT_DIRTY=true
         else
-            WEBCODEX_GIT_DIRTY=false
+            ZXCZ_GIT_DIRTY=false
         fi
     fi
-    WEBCODEX_BUILT_AT=$(date +%s)
-    export WEBCODEX_GIT_COMMIT WEBCODEX_GIT_DIRTY WEBCODEX_BUILT_AT
+    ZXCZ_BUILT_AT=$(date +%s)
+    export ZXCZ_GIT_COMMIT ZXCZ_GIT_DIRTY ZXCZ_BUILT_AT
 }
 
 container_id() {
-    compose_full ps -q webcodex 2>/dev/null || true
+    compose_full ps -q zxcz 2>/dev/null || true
 }
 
 start_container_if_needed() {
@@ -576,7 +576,7 @@ start_container_if_needed() {
         compose_base up -d --no-build --pull never || return 1
     fi
     existing=$(container_id)
-    [ -n "$existing" ] || fail "docker compose up returned success but no webcodex container exists"
+    [ -n "$existing" ] || fail "docker compose up returned success but no zxcz container exists"
     write_receipt ContainerStarted "$ENV_DIGEST"
 }
 
@@ -588,7 +588,7 @@ wait_for_server_health() {
         health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || true)
         case "$health" in
             healthy)
-                compose_full exec -T webcodex curl -fsS http://127.0.0.1:8080/healthz >/dev/null \
+                compose_full exec -T zxcz curl -fsS http://127.0.0.1:8080/healthz >/dev/null \
                     || fail "WebCodex healthcheck is healthy but /healthz verification failed"
                 write_receipt ServerHealthy "$ENV_DIGEST"
                 return 0
@@ -710,7 +710,7 @@ rollback_install() {
     fi
 
     require_runtime_dependencies
-    existing=$(compose_full ps -aq webcodex 2>/dev/null || true)
+    existing=$(compose_full ps -aq zxcz 2>/dev/null || true)
     if [ -n "$existing" ]; then
         compose_full down || fail "rollback could not stop/remove the Compose container; receipt and administrator token were preserved"
     fi
@@ -729,7 +729,7 @@ ACTION=install
 BUILD_FROM_SOURCE=false
 PUBLIC_URL=
 COMPOSE_FILE=${COMPOSE_FILE:-compose.yaml}
-SERVER_IMAGE=${WEBCODEX_SERVER_IMAGE:-}
+SERVER_IMAGE=${ZXCZ_SERVER_IMAGE:-}
 MODE=image
 PHASE=
 COMPOSE_DIGEST=-

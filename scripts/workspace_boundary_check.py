@@ -529,8 +529,8 @@ def check_runner_entry_dependencies(root: Path) -> list[str]:
     but must import external crates directly rather than through main.rs aliases.
     This is a source convention check, not a replacement for Rust compilation.
     """
-    source_root = root / "crates/webcodex-runner/src/webcodex_runner"
-    forbidden_root = re.compile(r"\bcrate\s*::\s*(?!webcodex_runner\b|tests\b)([A-Za-z_]\w*|\{|\*)")
+    source_root = root / "crates/zxcz-runner/src/zxcz_runner"
+    forbidden_root = re.compile(r"\bcrate\s*::\s*(?!zxcz_runner\b|tests\b)([A-Za-z_]\w*|\{|\*)")
     violations: list[str] = []
     for path in sorted(source_root.rglob("*.rs")):
         if path.stem.endswith("tests") or any(

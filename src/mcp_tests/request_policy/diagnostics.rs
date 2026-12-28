@@ -4,12 +4,9 @@ use super::*;
 fn request_policy_metadata_receipts_record_selection_not_client_brand_or_history() {
     let root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        root.path().to_str().unwrap(),
-    );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", root.path().to_str().unwrap());
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let (_db_dir, db) = test_db();
         let runtime = Arc::new(test_runtime().with_mcp_host_policy(deployment()));

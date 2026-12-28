@@ -9,11 +9,11 @@ import json
 import re
 from pathlib import Path
 
-SERVER_IMAGE = "ghcr.io/yyjeqhc/webcodex-server"
-BOOTSTRAP_ASSET = "webcodex-server-bootstrap.sh"
-MATERIALIZED_COMPOSE = "webcodex-server-compose.yaml"
-DEFAULT_IMAGE_MARKER = f"image: ${{WEBCODEX_SERVER_IMAGE:-{SERVER_IMAGE}:latest}}"
-HEREDOC_MARKER = "__WEBCODEX_RELEASE_COMPOSE_EOF__"
+SERVER_IMAGE = "ghcr.io/pudding240611/zxcz-server"
+BOOTSTRAP_ASSET = "zxcz-server-bootstrap.sh"
+MATERIALIZED_COMPOSE = "zxcz-server-compose.yaml"
+DEFAULT_IMAGE_MARKER = f"image: ${{ZXCZ_SERVER_IMAGE:-{SERVER_IMAGE}:latest}}"
+HEREDOC_MARKER = "__ZXCZ_RELEASE_COMPOSE_EOF__"
 MAX_SOURCE_BYTES = 256 * 1024
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -36,12 +36,12 @@ def render_bootstrap(*, compose: str, bootstrap: str, digest: str) -> str:
         raise ValueError(f"invalid server image digest: {digest!r}")
     if compose.count(DEFAULT_IMAGE_MARKER) != 1:
         raise ValueError("canonical compose image marker is missing or duplicated")
-    if "\n    build:\n" in compose or "webcodex-runner" in compose:
+    if "\n    build:\n" in compose or "zxcz-runner" in compose or "webcodex-runner" in compose:
         raise ValueError("canonical server compose unexpectedly contains build or Runner content")
     if HEREDOC_MARKER in compose:
         raise ValueError("canonical compose collides with the bootstrap heredoc marker")
 
-    pinned = f"image: ${{WEBCODEX_SERVER_IMAGE:-{SERVER_IMAGE}@{digest}}}"
+    pinned = f"image: ${{ZXCZ_SERVER_IMAGE:-{SERVER_IMAGE}@{digest}}}"
     compose = compose.replace(DEFAULT_IMAGE_MARKER, pinned, 1)
 
     required_bootstrap_markers = (
@@ -81,8 +81,8 @@ else
 fi
 trap - EXIT HUP INT TERM
 COMPOSE_FILE="$compose_target"
-WEBCODEX_RELEASE_BOOTSTRAP=true
-export COMPOSE_FILE WEBCODEX_RELEASE_BOOTSTRAP
+ZXCZ_RELEASE_BOOTSTRAP=true
+export COMPOSE_FILE ZXCZ_RELEASE_BOOTSTRAP
 
 """
     return prelude + body

@@ -132,8 +132,8 @@ async fn mcp_runtime_status_defaults_sparse_preserves_explicit_full() {
         .await;
     assert!(canonical.output.get("authority").is_some());
     assert_eq!(
-        webcodex_tool_contracts::input_schema_for_tool("get_runtime_status")["properties"]
-            ["compact"]["default"],
+        zxcz_tool_contracts::input_schema_for_tool("get_runtime_status")["properties"]["compact"]
+            ["default"],
         false,
         "canonical/API get_runtime_status default must remain full"
     );

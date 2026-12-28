@@ -133,7 +133,7 @@ fn workspace_diff_sensitive_guard_filters_before_runner_capture() {
             fs::create_dir_all(parent).unwrap();
         }
         commit_file(tmp.path(), path, "old synthetic value\n", "track fixture");
-        let content = if webcodex_core::sensitive_paths::is_secret_path(path) {
+        let content = if zxcz_core::sensitive_paths::is_secret_path(path) {
             "PROTECTED_DIFF_SENTINEL\n"
         } else {
             "PUBLIC_DIFF_SENTINEL\n"
@@ -166,7 +166,7 @@ fn workspace_diff_sensitive_guard_filters_before_runner_capture() {
     assert!(output.get("diff_review_handoff").is_none());
     assert_show_changes_envelope_value_matches_schema(&output, "protected diff omission");
     assert!(output["hunks"].as_array().unwrap().iter().all(|file| {
-        !webcodex_core::sensitive_paths::is_secret_path(file["path"].as_str().unwrap())
+        !zxcz_core::sensitive_paths::is_secret_path(file["path"].as_str().unwrap())
     }));
     let limited = bounded_show_changes_output(tmp.path(), true, 1, 80);
     assert_eq!(limited["hunk_count"], 1);
@@ -1701,13 +1701,13 @@ async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capabi
 
     let req = wait_for_runner_request_for_client(&runtime, client_id).await;
     assert_eq!(req.kind, "project_git_snapshot");
-    let snap_req: webcodex_core::git_snapshot::GitSnapshotRequest =
+    let snap_req: zxcz_core::git_snapshot::GitSnapshotRequest =
         serde_json::from_str(req.stdin.as_deref().unwrap()).unwrap();
     assert_eq!(snap_req.project_path, "/srv/demo");
     assert_eq!(snap_req.sub_repo.as_deref(), Some("frontend"));
     assert_eq!(snap_req.max_output_bytes, None);
 
-    let snap_resp = webcodex_core::git_snapshot::GitSnapshotResponse {
+    let snap_resp = zxcz_core::git_snapshot::GitSnapshotResponse {
         is_git_repo: true,
         sub_repo: Some("frontend".to_string()),
         exit_code: Some(0),
@@ -1719,7 +1719,7 @@ async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capabi
         ahead: 2,
         behind: 1,
         clean: false,
-        counts: webcodex_core::git_snapshot::GitStatusCounts {
+        counts: zxcz_core::git_snapshot::GitStatusCounts {
             total: 1,
             unstaged: 1,
             modified: 1,
@@ -1756,8 +1756,8 @@ async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capabi
     assert_eq!(result.output["sub_repo"], "frontend");
     assert_eq!(result.output["truncated"], false);
     assert_eq!(result.output["total_bytes"], 15);
-    let schema = webcodex_tool_contracts::output_schema_for_tool("get_git_status");
-    webcodex_tool_contracts::test_support::validate_schema_instance(
+    let schema = zxcz_tool_contracts::output_schema_for_tool("get_git_status");
+    zxcz_tool_contracts::test_support::validate_schema_instance(
         &serde_json::to_value(&result).unwrap(),
         &schema,
     )
@@ -1766,7 +1766,7 @@ async fn get_git_status_uses_single_rtt_git_snapshot_when_runner_supports_capabi
 
 #[tokio::test]
 async fn show_changes_sub_repo_bounds_the_preflight_snapshot_stdout() {
-    use webcodex_core::git_snapshot::{
+    use zxcz_core::git_snapshot::{
         GitSnapshotRequest, GitSnapshotResponse, MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES,
     };
 
@@ -2154,7 +2154,7 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     let log_next = &log_p1.output["suggested_call"];
     assert_eq!(log_next["arguments"]["sub_repo"], "alpha");
     assert!(log_next["arguments"]["continuation"].as_str().is_some_and(|t| t.starts_with("wclg1.")));
-    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(log_next).unwrap();
+    zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(log_next).unwrap();
     let log_p2 = dispatch_sub_repo_tool(&rt, cid, &auth, "read_git_log", log_next["arguments"].clone()).await;
     assert_eq!(log_p2.output["commits"][0]["subject"], "alpha commit 1");
     for bad_sub in ["alpha_clone", "missing_sub"] {
@@ -2187,7 +2187,7 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
     assert!(rev_p1.success && rev_p1.output["sub_repo"] == "alpha");
     let rev_next = &rev_p1.output["next_call"];
     assert_eq!(rev_next["arguments"]["sub_repo"], "alpha");
-    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(rev_next).unwrap();
+    zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(rev_next).unwrap();
     let token = rev_p1.output["continuation"].as_str().unwrap().to_string();
     let cross_rev = dispatch_sub_repo_tool(&rt, cid, &auth, "review_changes", json!({"project": project, "sub_repo": "beta", "scope": {"kind": "workspace"}, "max_hunks": 1, "continuation": token})).await;
     assert!(!cross_rev.success && cross_rev.output["reason_code"] == "snapshot_unavailable");
@@ -2502,7 +2502,7 @@ fn read_git_refs_validates_filters_and_enforces_exact_truncation_and_byte_budget
         git_refs_command, git_refs_scan_limit, normalize_git_refs_limit, parse_git_refs_output,
         validate_git_ref_prefix, validate_git_ref_query, GIT_REFS_PAYLOAD_BUDGET_BYTES,
     };
-    use webcodex_tool_contracts::GitRefKind;
+    use zxcz_tool_contracts::GitRefKind;
 
     assert_eq!(normalize_git_refs_limit(None), 100);
     assert_eq!(normalize_git_refs_limit(Some(0)), 1);
@@ -2787,12 +2787,12 @@ async fn read_git_blob_and_log_prefer_native_runner_op_and_fallback_for_legacy_r
     .await
     .expect("timed out waiting for project_git_blob request");
     assert_eq!(blob_req.kind, "project_git_blob");
-    let decoded_blob_req: webcodex_core::git_read_native::GitBlobRequest =
+    let decoded_blob_req: zxcz_core::git_read_native::GitBlobRequest =
         serde_json::from_str(blob_req.stdin.as_deref().unwrap()).unwrap();
     assert_eq!(decoded_blob_req.sub_repo.as_deref(), Some("alpha"));
     assert_eq!(decoded_blob_req.path, "hello.txt");
     let head_sha = "1".repeat(40);
-    let blob_resp = webcodex_core::git_read_native::GitBlobResponse {
+    let blob_resp = zxcz_core::git_read_native::GitBlobResponse {
         status: "ok".to_string(),
         commit: Some(head_sha.clone()),
         text: Some("line-2-v2\nline-3\n".to_string()),
@@ -2862,14 +2862,14 @@ async fn read_git_blob_and_log_prefer_native_runner_op_and_fallback_for_legacy_r
     .await
     .expect("timed out waiting for project_git_log request");
     assert_eq!(log_req.kind, "project_git_log");
-    let decoded_log_req: webcodex_core::git_read_native::GitLogRequest =
+    let decoded_log_req: zxcz_core::git_read_native::GitLogRequest =
         serde_json::from_str(log_req.stdin.as_deref().unwrap()).unwrap();
     assert_eq!(decoded_log_req.sub_repo.as_deref(), Some("alpha"));
     assert_eq!(decoded_log_req.limit, 1);
-    let log_resp = webcodex_core::git_read_native::GitLogResponse {
+    let log_resp = zxcz_core::git_read_native::GitLogResponse {
         status: "ok".to_string(),
         head_commit: Some(head_sha.clone()),
-        commits: vec![webcodex_core::git_read_native::GitLogCommit {
+        commits: vec![zxcz_core::git_read_native::GitLogCommit {
             hash: head_sha.clone(),
             short_hash: "1111111".to_string(),
             parents: vec!["2".repeat(40)],

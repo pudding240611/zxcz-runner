@@ -639,7 +639,7 @@ mod raw_shell_bound_tests {
     }
 }
 
-pub(crate) use webcodex_core::shell_quote::shell_escape_simple;
+pub(crate) use zxcz_core::shell_quote::shell_escape_simple;
 
 pub(crate) fn validate_limited_cleanup_paths(
     paths: &[String],
@@ -789,7 +789,7 @@ pub(crate) fn looks_like_command_timeout(
             .contains(&format!("command timed out after {} seconds", timeout_secs))
 }
 
-pub(crate) use webcodex_core::workflow_session_contract::is_safe_job_id;
+pub(crate) use zxcz_core::workflow_session_contract::is_safe_job_id;
 
 pub(crate) const DEFAULT_JOB_LOG_TAIL_LINES: usize = 200;
 

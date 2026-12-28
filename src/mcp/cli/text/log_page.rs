@@ -1,7 +1,7 @@
 //! CLI-only continuation projection for synchronous head/tail previews. Preserve
 //! the canonical Job binding/epoch/revision; change only read cursors, never effects.
 use serde_json::{json, Value};
-use webcodex_core::job_observation::JobObservationToken;
+use zxcz_core::job_observation::JobObservationToken;
 
 pub(super) fn skip_displayed_prefix(tool: &str, output: &mut Value) {
     if !matches!(tool, "run_shell" | "run_process" | "run_script") {

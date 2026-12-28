@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
-use webcodex_workspace::file_read_range::{EffectiveRange, FileReadRange, ReadFileReason};
+use zxcz_workspace::file_read_range::{EffectiveRange, FileReadRange, ReadFileReason};
 
 const MAX_SNAPSHOTS: usize = 64;
 const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;

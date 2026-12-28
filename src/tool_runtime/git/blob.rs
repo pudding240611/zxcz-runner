@@ -445,7 +445,7 @@ impl ToolRuntime {
             .parent_project_path
             .clone()
             .unwrap_or_else(|| target.config.path.clone());
-        let req = webcodex_core::git_read_native::GitBlobRequest {
+        let req = zxcz_core::git_read_native::GitBlobRequest {
             project_path: project_path.clone(),
             sub_repo: target.sub_repo.clone(),
             commit: commit.to_string(),
@@ -508,7 +508,7 @@ impl ToolRuntime {
                 "blob_unavailable",
             ));
         }
-        let parsed: webcodex_core::git_read_native::GitBlobResponse =
+        let parsed: zxcz_core::git_read_native::GitBlobResponse =
             match serde_json::from_str(resp.stdout.as_deref().unwrap_or_default()) {
                 Ok(parsed) => parsed,
                 Err(_) => {
@@ -525,7 +525,7 @@ impl ToolRuntime {
         }
         let Some(resolved_commit) = parsed
             .commit
-            .filter(|c| webcodex_core::git_read_native::is_git_object_hex(c))
+            .filter(|c| zxcz_core::git_read_native::is_git_object_hex(c))
         else {
             return Some(read_git_blob_failure(
                 project,

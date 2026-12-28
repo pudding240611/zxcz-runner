@@ -76,7 +76,7 @@ pub(crate) fn is_secret_like_path(path: &str) -> bool {
 
     // `.env` and credential-bearing variants, excluding the small conventional
     // public template allowlist shared with direct project-file policy.
-    if !webcodex_core::sensitive_paths::is_public_dotenv_template_component(last)
+    if !zxcz_core::sensitive_paths::is_public_dotenv_template_component(last)
         && (last == ".env" || last.starts_with(".env."))
     {
         return true;
@@ -123,7 +123,7 @@ pub(crate) fn is_strong_tracked_secret_path(path: &str) -> bool {
     let Some(last) = parts.last().copied() else {
         return false;
     };
-    if (!webcodex_core::sensitive_paths::is_public_dotenv_template_component(last)
+    if (!zxcz_core::sensitive_paths::is_public_dotenv_template_component(last)
         && (last == ".env" || last.starts_with(".env.")))
         || matches!(
             last,

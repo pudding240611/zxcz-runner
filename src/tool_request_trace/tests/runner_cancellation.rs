@@ -1,16 +1,13 @@
 use super::*;
 use crate::runner_protocol::{RunnerCapabilities, RunnerPollRequest, ShellRunRequest};
-use webcodex_runner_registry::RunnerRegistry;
+use zxcz_runner_registry::RunnerRegistry;
 
 #[tokio::test]
 async fn registry_cancellation_paths_record_terminal_state_and_finalize_exact_trace() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        temp.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", temp.path().to_str().unwrap());
     let registry =
         RunnerRegistry::with_telemetry(crate::runner_http::tool_request_trace_telemetry());
     let mut registration = crate::test_support::runner_registration(
@@ -126,11 +123,8 @@ async fn registry_cancellation_paths_record_terminal_state_and_finalize_exact_tr
 async fn runner_disconnect_returns_failure_and_finishes_the_original_handler_trace() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        temp.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", temp.path().to_str().unwrap());
     let registry =
         RunnerRegistry::with_telemetry(crate::runner_http::tool_request_trace_telemetry());
     for dispatched in [false, true] {

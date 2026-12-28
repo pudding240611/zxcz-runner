@@ -12,7 +12,7 @@ use crate::tool_runtime::model_ergonomics_telemetry::ModelErgonomicsRecord;
 use crate::tool_runtime::{ToolResult, ToolRuntime, ToolSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use webcodex_tool_contracts::registry::ToolDescriptor;
+use zxcz_tool_contracts::registry::ToolDescriptor;
 
 mod call;
 pub(super) use call::handle_call;

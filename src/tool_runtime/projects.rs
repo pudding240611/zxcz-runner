@@ -1266,7 +1266,7 @@ fn validate_project_op_description(desc: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) use webcodex_core::runtime_contract::validate_project_op_path;
+pub(super) use zxcz_core::runtime_contract::validate_project_op_path;
 
 /// Truncate a string for inclusion in an error message (bounded).
 fn truncate_for_error(s: &str) -> String {

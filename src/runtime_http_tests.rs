@@ -590,12 +590,12 @@ fn full_trace_dir_with_payload(
 async fn http_tools_call_full_trace_captures_raw_effective_and_final_payloads() {
     let trace_root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         trace_root.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
 
     let (_tmp, service) = phase2_service();
     let request = json!({
@@ -646,12 +646,12 @@ async fn http_tools_call_full_trace_captures_raw_effective_and_final_payloads() 
 async fn http_tools_call_full_trace_captures_pre_dispatch_error_response() {
     let trace_root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         trace_root.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
 
     let (_tmp, service) = phase2_service();
     let request = json!({"params": {"project": "demo"}});
@@ -1112,7 +1112,7 @@ async fn http_tools_list_includes_phase4_edit_tools() {
     ] {
         assert!(!names.iter().any(|n| n == removed));
     }
-    for hidden in webcodex_tool_contracts::EXACT_MANIFEST_SPECIALIST_TOOL_NAMES {
+    for hidden in zxcz_tool_contracts::EXACT_MANIFEST_SPECIALIST_TOOL_NAMES {
         assert!(
             !names.iter().any(|n| n == hidden),
             "exact-manifest specialist leaked into ordinary tools/list: {hidden}"

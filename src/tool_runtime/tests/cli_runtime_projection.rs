@@ -242,7 +242,7 @@ fn assert_model_evidence_survives_cli(tool: &str, model: &Value, body: &Value) {
                             // observation revision cannot.
                             if let Some(raw) = value.as_str() {
                                 if !rendered.contains(raw) {
-                                    use webcodex_core::job_observation::JobObservationToken;
+                                    use zxcz_core::job_observation::JobObservationToken;
                                     let original = JobObservationToken::parse(raw).unwrap();
                                     assert!(
                                         calls.iter().any(|call| {

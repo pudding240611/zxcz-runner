@@ -1,6 +1,6 @@
 //! Gated lifecycle and forensic tracing for model-facing tool invocations.
 //!
-//! `WEBCODEX_TOOL_REQUEST_TRACE=true|metadata` persists bounded lifecycle and
+//! `ZXCZ_TOOL_REQUEST_TRACE=true|metadata` persists bounded lifecycle and
 //! selected operator diagnostics without raw bodies. `full` additionally
 //! persists semantic JSON request/argument/result payloads on the Server host.
 //! Full payloads are zstd-compressed files under a bounded trace directory; they

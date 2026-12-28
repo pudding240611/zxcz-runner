@@ -401,12 +401,12 @@ fn new_mcp_window_values_are_absent_from_full_trace_and_durable_audit() {
 async fn window_privacy_fixture() {
     let trace_root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         trace_root.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     let (_temp, db) = test_db();
     let user = seed_user(&db, "window-privacy");
     let token = seed_action_audit_pat(&db, &user);

@@ -132,8 +132,8 @@ mod tests {
     fn explicit_host_timing_caps_flow_to_real_mcp_wait_paths_only() {
         let policy = {
             let mut env = crate::test_support::TestEnvGuard::new();
-            env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
-            env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
+            env.set("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
+            env.set("ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
             McpHostRuntimePolicy::default()
                 .with_timing_overrides(crate::mcp_host::McpHostTimingOverrides::from_env().unwrap())
         };

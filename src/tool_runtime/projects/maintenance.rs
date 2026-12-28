@@ -1,7 +1,7 @@
 //! Read-only target discovery and explicit bounded registration maintenance.
 use super::*;
 use std::collections::HashSet;
-use webcodex_tool_contracts::tool_call::ProjectUnregisterInput;
+use zxcz_tool_contracts::tool_call::ProjectUnregisterInput;
 
 pub(super) fn registered_git_summary(project: &RunnerProjectSummary) -> Value {
     json!({"branch":project.git_branch,"head":project.git_head,"dirty":project.git_dirty,

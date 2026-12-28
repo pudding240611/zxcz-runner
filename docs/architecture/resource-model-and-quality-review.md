@@ -37,15 +37,15 @@ revision 并原子更新 generation。Project id 被复用于其他 root 时派�
 `read_through=false`，不能当 Memory/Skill/Plugin 的版本或继承授权。
 
 源码入口：Memory runtime（`src/tool_runtime/memory.rs`，已移除）、
-Memory store（`crates/webcodex-store/src/memory.rs`，已移除）、
-Memory scopes（`crates/webcodex-tool-contracts/src/tool_definition/memory.rs`，已移除）、
+Memory store（`crates/zxcz-store/src/memory.rs`，已移除）、
+Memory scopes（`crates/zxcz-tool-contracts/src/tool_definition/memory.rs`，已移除）、
 Skill resolver/load/execution（`src/tool_runtime/skills.rs`，已移除）、
-Runner Skill boundary（`crates/webcodex-runner/src/webcodex_runner/runner_skills.rs`，已移除）、
+Runner Skill boundary（`crates/zxcz-runner/src/zxcz_runner/runner_skills.rs`，已移除）、
 Plugin gateway（`src/plugin_gateway.rs`，Phase 3 已移除）、
 [tool ranker](../../src/tool_runtime/surface/discovery.rs)、
 Knowledge search（`plugins/project-knowledge/knowledge.py`，Phase 3 已移除）。
 回归入口：Memory scope/CAS tests（`src/tool_runtime/tests/memory.rs`，已移除）、
-Memory ABA tests（`crates/webcodex-store/src/memory_tests.rs`，已移除）、
+Memory ABA tests（`crates/zxcz-store/src/memory_tests.rs`，已移除）、
 Skill tests（`src/tool_runtime/tests/skills.rs`，已移除）、
 Plugin replacement tests（`src/mcp_tests/plugin_tools.rs`，Phase 3 已移除）、
 Knowledge stale-source tests（`plugins/project-knowledge/test_knowledge.py`，Phase 3 已移除）。
@@ -66,10 +66,10 @@ WebCodex 不缺架构：Server/Runner 分离、分层 workspace、统一 ToolDef
 | 已有结构 | 源码证据 | 判断 |
 |---|---|---|
 | 17 个 workspace package 的依赖策略 | [workspace-boundaries.toml](../../workspace-boundaries.toml)、[检查器](../../scripts/workspace_boundary_check.py)，本轮实际检查通过 | 分层已有机器约束，不需要再发明一套目录约定替代它 |
-| 统一工具定义 | [ToolDefinition](../../crates/webcodex-tool-contracts/src/tool_definition.rs)，698–712 | 审计、策略、模型暴露、Session evidence 已有合理归属，应沿此继续收敛 |
-| 线协议与内部语义分离 | [RunnerOperation](../../crates/webcodex-core/src/runner_operation.rs)，1–6、30–44 | 在边界解码旧 DTO，内部携带类型化操作；比重写全部 wire protocol 更稳健 |
+| 统一工具定义 | [ToolDefinition](../../crates/zxcz-tool-contracts/src/tool_definition.rs)，698–712 | 审计、策略、模型暴露、Session evidence 已有合理归属，应沿此继续收敛 |
+| 线协议与内部语义分离 | [RunnerOperation](../../crates/zxcz-core/src/runner_operation.rs)，1–6、30–44 | 在边界解码旧 DTO，内部携带类型化操作；比重写全部 wire protocol 更稳健 |
 | 描述与执行权限分离 | `PluginBinding/PluginOperation`（`src/plugin_gateway.rs`，Phase 3 已移除），27–34、135–187 | describe 不是执行授权，metadata hint 不是权限；必须保留 |
-| Memory 事务与条件更新 | `set_project_memory_attributed`（`crates/webcodex-store/src/memory.rs`，已移除），962–1054 | 内容相同的幂等重试、CAS、实例/代际身份不能简化为一个内容哈希 |
+| Memory 事务与条件更新 | `set_project_memory_attributed`（`crates/zxcz-store/src/memory.rs`，已移除），962–1054 | 内容相同的幂等重试、CAS、实例/代际身份不能简化为一个内容哈希 |
 | 语义不同的任务对象独立 | [Durable Agent 设计](durable-agent-runtime.md)、[Session 模型](../agent/session-model.md) | AgentTask、Workflow Session、Job、ClientWindow 不是四种同名 Task |
 | 有界观察而非完整转储 | `context_projection`（`src/tool_runtime/context_projection.rs`，已移除）、`startup_brief`（`src/tool_runtime/startup_brief.rs`，已移除） | 模型上下文是受预算约束的投影，不能当完整数据库或权限凭证 |
 
@@ -104,7 +104,7 @@ Runner 因此从面向用户的资源 scope 降为 **placement / provider host**
 | Native Plugin | scope=`user`、placement=`runner` 的 executable provider；当前 Project applicability 由 provider cwd 与 exact Project root 匹配产生 | plugin_tool list / describe / call；binding 固定 exact Runner/provider instance 与 schema | 进程实例、冻结 catalog、check/reload、结果不确定性；现有 execution authority 不由资源目录替代 |
 | User-private ACL / sharing namespace | 当前无真实产品需求，近期不实现 | 不新增 `wc_userns_*`、resource ACL、share grant 或跨用户枚举 | 若未来出现真实多用户/SaaS需求，再以独立产品问题重新设计 |
 
-证据：Memory scope（`src/tool_runtime/memory.rs`，已移除），38–56；Skill descriptor/locator（`src/tool_runtime/skills.rs`，已移除），61–94、562–638；Skill store（`crates/webcodex-core/src/skill_store.rs`，已移除），35–103；Plugin project catalog（`crates/webcodex-runner/src/webcodex_runner/plugin.rs`，Phase 3 已移除），392–490。
+证据：Memory scope（`src/tool_runtime/memory.rs`，已移除），38–56；Skill descriptor/locator（`src/tool_runtime/skills.rs`，已移除），61–94、562–638；Skill store（`crates/zxcz-core/src/skill_store.rs`，已移除），35–103；Plugin project catalog（`crates/zxcz-runner/src/zxcz_runner/plugin.rs`，Phase 3 已移除），392–490。
 
 ### 3.3 推荐的共同边界是只读目录，不是万能 ResourceManager
 
@@ -143,13 +143,13 @@ Memory provider    Skill providers    Plugin provider
 
 后续 consolidation 已将这一个静态事实收敛到 canonical `ToolDefinition`：`ToolOperatorExtensionFamily` 只描述 `SkillRuntime / SkillManagement / MemoryRuntime / MemoryManagement / TraceDiagnostics` 的 Stateless Operator protocol admission family，各定义在 Skill、Memory、diagnostic 的 ToolDefinition 旁显式声明。Registry、Kernel capability gate、tool manifest 与 MCP Stateless protocol-extension projection 统一通过 `runtime_tool_operator_extension_family` 消费；旧 Skill/Memory classifier 和 registry 中对应的硬编码 family name sets 已从 live code 删除。
 
-证据：[tool_definition.rs](../../crates/webcodex-tool-contracts/src/tool_definition.rs)、[tool_policy.rs](../../crates/webcodex-tool-contracts/src/tool_policy.rs)、[tool_specs.rs](../../crates/webcodex-tool-contracts/src/registry/tool_specs.rs)、[kernel.rs](../../src/tool_runtime/kernel.rs)、[surface.rs](../../src/tool_runtime/surface.rs)、[mcp/tools.rs](../../src/mcp/tools.rs)。
+证据：[tool_definition.rs](../../crates/zxcz-tool-contracts/src/tool_definition.rs)、[tool_policy.rs](../../crates/zxcz-tool-contracts/src/tool_policy.rs)、[tool_specs.rs](../../crates/zxcz-tool-contracts/src/registry/tool_specs.rs)、[kernel.rs](../../src/tool_runtime/kernel.rs)、[surface.rs](../../src/tool_runtime/surface.rs)、[mcp/tools.rs](../../src/mcp/tools.rs)。
 
 这个收敛没有把 authorization 混入 family：Skill Management 的 admin 要求、Memory conjunctive scopes、Project/Runner authority、permission 与 Session evidence 仍由原 canonical policy 所有；Goal Plan、Work Result、Agent Continuation 的 MCP App/Host capability 也保持独立。Definition invariant 还要求 operator-extension family 必须保持 `ModelHidden`，避免普通 model-visible 工具因误标 family 同时进入通用 registry 与 extension projection。
 
 ### B. Skill 目录观察与精确读取（P1 风险已进入 observer/resolver split）
 
-#420 建立 baseline 时，`discover_project_skills` 会逐个读取包定义，`discover_skills` 依次观察 Project、configured、managed 来源，而 `read_skill_file` 也先重建完整目录再按 id 定位。Stage 2 后续实现已把 known-id read 从这个完整 catalog observer 中分离；`list_skills`、startup/context catalog 仍保留完整 `discover_skills` 语义。证据：`src/tool_runtime/skills.rs`（已移除）、`crates/webcodex-runner/src/webcodex_runner/configured_skills.rs`（已移除）。
+#420 建立 baseline 时，`discover_project_skills` 会逐个读取包定义，`discover_skills` 依次观察 Project、configured、managed 来源，而 `read_skill_file` 也先重建完整目录再按 id 定位。Stage 2 后续实现已把 known-id read 从这个完整 catalog observer 中分离；`list_skills`、startup/context catalog 仍保留完整 `discover_skills` 语义。证据：`src/tool_runtime/skills.rs`（已移除）、`crates/zxcz-runner/src/zxcz_runner/configured_skills.rs`（已移除）。
 
 注意：启动层的 Skill 和 Plugin 已经并行等待，见 `src/tool_runtime/coding_task.rs`（已移除），1232–1269；不能把它描述为整个启动串行。
 
@@ -209,7 +209,7 @@ Stage 4A1 因此保留为 **managed-worktree source lineage foundation**：它�
 
 ### E. 存储访问需要测量隔离，不宜先换数据库（Stage 3A 已建立基线）
 
-[Database](../../crates/webcodex-store/src/lib.rs) 仍由单个 `Mutex<Connection>` 持有 SQLite connection，因此不同 store domain 在结构上可能互相排队；这仍然只是 bottleneck 假设，不是优化依据。Stage 3A 没有改连接数、线程模型、WAL、事务、CAS、replay 或 schema，而是把 production connection acquisition 收敛到一个 store-local observation boundary。
+[Database](../../crates/zxcz-store/src/lib.rs) 仍由单个 `Mutex<Connection>` 持有 SQLite connection，因此不同 store domain 在结构上可能互相排队；这仍然只是 bottleneck 假设，不是优化依据。Stage 3A 没有改连接数、线程模型、WAL、事务、CAS、replay 或 schema，而是把 production connection acquisition 收敛到一个 store-local observation boundary。
 
 该边界只暴露三个稳定 measurement name：`store_connection_acquisitions_total`、`store_connection_lock_wait_seconds`、`store_connection_hold_seconds`。唯一业务 label 是 closed `domain`，当前集合为 `accounts`、`activity`、`admin_project_lifecycle`、`agent_task`、`agent_wake`、`audit`、`communication`、`core`、`executions`、`goal`、`job_receipts`、`memory`、`oauth`、`schema`、`task_kernel`、`window_activity`。不记录 project/principal/account/Agent/Goal/Task/request id、路径、SQL 文本、table 动态字符串或用户数据。
 
@@ -252,7 +252,7 @@ Job 的 running/recovering、Memory 的 CAS changed、Plugin 的 stale binding�
 
 ### 5.2 把“是否执行过”与“是否成功”分开
 
-Plugin 已有 `NotStarted / OutcomeUnknown / Completed`，原见 `crates/webcodex-core/src/plugin.rs`（#23 Stage 2 已移除），83–89。结构化执行也区分排队、运行和 unknown，见 [structured_execution.rs](../../src/tool_runtime/structured_execution.rs)，162–182。
+Plugin 已有 `NotStarted / OutcomeUnknown / Completed`，原见 `crates/zxcz-core/src/plugin.rs`（#23 Stage 2 已移除），83–89。结构化执行也区分排队、运行和 unknown，见 [structured_execution.rs](../../src/tool_runtime/structured_execution.rs)，162–182。
 
 建议建立跨工具一致的恢复语义：未执行可调整输入；明确业务失败按失败处理；结果未知先观察原执行。共享的是这套知识模型，不是把所有操作转成 Job，也不是引入通用自动 retry。执行能力与可安全重试性不能从 readOnly/idempotent hint 推导。
 

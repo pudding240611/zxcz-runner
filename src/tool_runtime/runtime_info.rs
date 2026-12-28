@@ -10,9 +10,9 @@ use super::{permissions, ToolResult, ToolRuntime};
 use crate::auth::AuthContext;
 use crate::runner_protocol::{RunnerView, ShellJobInfo};
 use serde_json::{json, Value};
-use webcodex_core::desktop_runtime_contract::{ProtocolCompatibility, DESKTOP_RUNTIME_CONTRACT};
-use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle;
-use webcodex_runner_registry::RuntimeJobAggregateSnapshot;
+use zxcz_core::desktop_runtime_contract::{ProtocolCompatibility, DESKTOP_RUNTIME_CONTRACT};
+use zxcz_core::runner_job_lifecycle::RunnerJobLifecycle;
+use zxcz_runner_registry::RuntimeJobAggregateSnapshot;
 
 const LIST_RUNNERS_MAX_CLIENT_IDS: usize = 8;
 const LIST_RUNNERS_DEFAULT_LIMIT: usize = 30;
@@ -28,7 +28,7 @@ pub(crate) struct ListRunnersOptions {
     pub(crate) projects_offset: usize,
     pub(crate) summary_only: bool,
     pub(crate) query: Option<String>,
-    pub(crate) status: Option<webcodex_tool_contracts::tool_call::RunnerStatusFilter>,
+    pub(crate) status: Option<zxcz_tool_contracts::tool_call::RunnerStatusFilter>,
     pub(crate) limit: Option<usize>,
     pub(crate) offset: usize,
 }
@@ -41,7 +41,7 @@ pub(crate) struct RunnerInventoryPage {
 
 pub(crate) struct RunnerInventoryRow {
     pub(crate) client: RunnerView,
-    pub(crate) active: webcodex_runner_registry::ActiveJobAggregate,
+    pub(crate) active: zxcz_runner_registry::ActiveJobAggregate,
     pub(crate) projects_count: usize,
     pub(crate) last_seen_age_secs: i64,
 }
@@ -150,20 +150,20 @@ impl RunnerInventoryPage {
 /// tools (e.g. `get_runtime_status`) can report bounded auth/OAuth/public-url state
 /// without the runtime holding a full `Config` (which would couple it to HTTP/fs details).
 ///
-/// `configured_public_url` is `None` when `WEBCODEX_PUBLIC_URL` is unset; the
+/// `configured_public_url` is `None` when `ZXCZ_PUBLIC_URL` is unset; the
 /// observability output reports this as `null` so a deployer can immediately
 /// see that the public URL has not been configured.
 #[derive(Debug, Clone)]
 pub struct RuntimeInfo {
     pub auth_enabled: bool,
-    /// Raw base flag (`WEBCODEX_SHARED_KEY_ENABLED`) captured at Runtime
+    /// Raw base flag (`ZXCZ_SHARED_KEY_ENABLED`) captured at Runtime
     /// construction, before the remote-boundary policy is applied.
     pub shared_key_configured: bool,
     /// Effective direct shared-key policy captured at Runtime construction.
     /// Unlike `shared_key_configured`, this is false at a remote boundary
     /// unless the explicit remote opt-in is configured.
     pub shared_key_enabled: bool,
-    /// Raw explicit remote opt-in (`WEBCODEX_SHARED_KEY_REMOTE_ENABLED`)
+    /// Raw explicit remote opt-in (`ZXCZ_SHARED_KEY_REMOTE_ENABLED`)
     /// captured at Runtime construction.
     pub shared_key_remote_enabled: bool,
     pub configured_public_url: Option<String>,
@@ -192,7 +192,7 @@ impl RuntimeInfo {
         quic_cfg: &crate::config::QuicServerConfig,
     ) -> Self {
         let auth_enabled = config.is_auth_enabled();
-        let configured_public_url = std::env::var("WEBCODEX_PUBLIC_URL")
+        let configured_public_url = std::env::var("ZXCZ_PUBLIC_URL")
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
@@ -371,7 +371,7 @@ impl ToolRuntime {
             true
         });
         clients.retain(|client| {
-            use webcodex_tool_contracts::tool_call::RunnerStatusFilter;
+            use zxcz_tool_contracts::tool_call::RunnerStatusFilter;
             let status_matches = match options.status {
                 None | Some(RunnerStatusFilter::Any) => true,
                 Some(RunnerStatusFilter::Online) => client.connected,
@@ -926,7 +926,7 @@ fn runtime_job_counts(runner_jobs: &[ShellJobInfo]) -> Value {
     let runner_known_count = runner_jobs.len();
     let active_count = runner_jobs
         .iter()
-        .filter(|j| webcodex_runner_registry::job_status_is_active(&j.status))
+        .filter(|j| zxcz_runner_registry::job_status_is_active(&j.status))
         .count();
     let recovering_count = runner_jobs
         .iter()
@@ -1481,8 +1481,7 @@ fn active_jobs_for_client(runner_jobs: &[ShellJobInfo], client_id: &str) -> usiz
     runner_jobs
         .iter()
         .filter(|job| {
-            job.client_id == client_id
-                && webcodex_runner_registry::job_status_is_active(&job.status)
+            job.client_id == client_id && zxcz_runner_registry::job_status_is_active(&job.status)
         })
         .count()
 }

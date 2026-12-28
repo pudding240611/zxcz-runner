@@ -5,10 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn canonical_names_do_not_rename_risk_or_native_protocol_vocabulary() {
+    assert_eq!(crate::ToolRisk::Read.session_risk_class(), "read_only");
     assert_eq!(
-        crate::ToolRisk::ComputerControl.session_risk_class(),
-        "computer_control"
+        crate::ToolRisk::ProjectWrite.session_risk_class(),
+        "project_write"
     );
+    assert_eq!(
+        crate::ToolRisk::RunControl.session_risk_class(),
+        "run_control"
+    );
+    assert_eq!(crate::ToolRisk::JobRun.session_risk_class(), "job_run");
+    assert_eq!(crate::ToolRisk::Unknown.session_risk_class(), "unknown");
     let schema = crate::output_schema_for_tool("read_files");
     fn visit(value: &serde_json::Value) {
         if let Some(object) = value.as_object() {

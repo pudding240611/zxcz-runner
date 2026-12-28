@@ -48,21 +48,12 @@ pub use super::tool_policy::{
 };
 use webcodex_core::runner_protocol::{
     RUNNER_CAPABILITY_APPLY_PATCH_MATCH_METADATA, RUNNER_CAPABILITY_ASYNC_JOBS,
-    RUNNER_CAPABILITY_ASYNC_SHELL_JOBS, RUNNER_CAPABILITY_CODING_AGENT_RUNS,
-    RUNNER_CAPABILITY_COMPUTER_ACCESSIBILITY_OBSERVE,
-    RUNNER_CAPABILITY_COMPUTER_APPLICATION_DISCOVERY,
-    RUNNER_CAPABILITY_COMPUTER_APPLICATION_LAUNCH, RUNNER_CAPABILITY_COMPUTER_CLIPBOARD_READ,
-    RUNNER_CAPABILITY_COMPUTER_CLIPBOARD_WRITE, RUNNER_CAPABILITY_COMPUTER_CONTROL,
-    RUNNER_CAPABILITY_COMPUTER_DISPLAY_OBSERVE, RUNNER_CAPABILITY_COMPUTER_ELEMENT_STATE,
-    RUNNER_CAPABILITY_COMPUTER_KEY_INPUT, RUNNER_CAPABILITY_COMPUTER_OBSERVE,
-    RUNNER_CAPABILITY_COMPUTER_POINTER_CONTROL, RUNNER_CAPABILITY_COMPUTER_SCROLL_TO_ELEMENT,
-    RUNNER_CAPABILITY_COMPUTER_TEXT_INPUT, RUNNER_CAPABILITY_COMPUTER_WINDOW_ACTIVATE,
-    RUNNER_CAPABILITY_DETACHED_PROCESS_JOBS, RUNNER_CAPABILITY_FILE_READ,
-    RUNNER_CAPABILITY_FILE_WRITE, RUNNER_CAPABILITY_GIT, RUNNER_CAPABILITY_INTERNAL_POSIX_SCRIPT,
-    RUNNER_CAPABILITY_LSP_CALL_HIERARCHY, RUNNER_CAPABILITY_LSP_READ_ONLY_NAVIGATION,
-    RUNNER_CAPABILITY_PERSISTENT_SHELL, RUNNER_CAPABILITY_PROJECT_BUILD,
-    RUNNER_CAPABILITY_PROJECT_FORMAT, RUNNER_CAPABILITY_RUNNER_CONFIG_CONTROL,
-    RUNNER_CAPABILITY_SHELL, RUNNER_CAPABILITY_SKILL_MANAGEMENT,
+    RUNNER_CAPABILITY_ASYNC_SHELL_JOBS, RUNNER_CAPABILITY_DETACHED_PROCESS_JOBS,
+    RUNNER_CAPABILITY_FILE_READ, RUNNER_CAPABILITY_FILE_WRITE, RUNNER_CAPABILITY_GIT,
+    RUNNER_CAPABILITY_INTERNAL_POSIX_SCRIPT, RUNNER_CAPABILITY_LSP_CALL_HIERARCHY,
+    RUNNER_CAPABILITY_LSP_READ_ONLY_NAVIGATION, RUNNER_CAPABILITY_PERSISTENT_SHELL,
+    RUNNER_CAPABILITY_PROJECT_BUILD, RUNNER_CAPABILITY_PROJECT_FORMAT,
+    RUNNER_CAPABILITY_RUNNER_CONFIG_CONTROL, RUNNER_CAPABILITY_SHELL,
     RUNNER_CAPABILITY_SKILL_RESOURCE_EXECUTION, RUNNER_CAPABILITY_STRUCTURED_PROCESS_ARGV,
     RUNNER_CAPABILITY_STRUCTURED_SCRIPT_PAYLOAD,
 };
@@ -110,46 +101,13 @@ pub enum RunnerCapabilityRequirement {
     AsyncJobs,
     /// Explicit process-local Workflow Session persistent shells.
     PersistentShell,
-    /// Native read-only desktop/window observation on the exact target Runner.
-    ComputerObserve,
-    /// Native bounded installed-application discovery on the exact target Runner.
-    ComputerApplicationDiscovery,
-    /// Native launch of one exact fresh opaque application handle.
-    ComputerApplicationLaunch,
-    /// Native exact full-display discovery and snapshot observation.
-    ComputerDisplayObserve,
-    /// Native bounded global clipboard Unicode-text observation.
-    ComputerClipboardRead,
-    /// Native bounded global clipboard Unicode-text replacement.
-    ComputerClipboardWrite,
-    /// Snapshot-fenced exact coordinate pointer control on the exact Runner.
-    ComputerPointerControl,
-    /// Native read-only semantic accessibility inspection on the exact Runner.
-    ComputerAccessibilityObserve,
-    /// Native read-only normalized state for one exact observed element.
-    ComputerElementState,
-    /// Native bounded accessibility control on the exact target Runner.
-    ComputerControl,
-    /// Native semantic scroll-to-visible on one exact observed Accessibility element.
-    ComputerScrollToElement,
-    /// Native closed-vocabulary key input on one exact already-focused window.
-    ComputerKeyInput,
-    /// Native activation/raise of one exact previously observed window.
-    ComputerWindowActivate,
-    /// Native bounded Accessibility text input on the exact target Runner.
-    ComputerTextInput,
     /// Read-only Runner-side semantic navigation through constrained LSP profiles.
     LspReadOnlyNavigation,
     /// Bounded typed call-hierarchy traversal; never inferred from navigation.
     LspCallHierarchy,
-    /// Runner-owned delegated ACP coding-agent execution. Never inferred from
-    /// shell, Job, MCP, or file-write capability.
-    CodingAgentRuns,
     /// Exact Runner process-local first-class config check/reload. Never inferred
-    /// from SIGHUP, generic shell execution, Plugin support, or protocol generation.
+    /// from SIGHUP, generic shell execution, or protocol generation.
     RunnerConfigControl,
-    /// Runner-global managed Skill lifecycle and revision management.
-    SkillManagement,
 }
 
 impl RunnerCapabilityRequirement {
@@ -170,25 +128,9 @@ impl RunnerCapabilityRequirement {
             Self::GitOrShell => "shell or git",
             Self::AsyncJobs => "async shell jobs",
             Self::PersistentShell => RUNNER_CAPABILITY_PERSISTENT_SHELL,
-            Self::ComputerObserve => RUNNER_CAPABILITY_COMPUTER_OBSERVE,
-            Self::ComputerApplicationDiscovery => RUNNER_CAPABILITY_COMPUTER_APPLICATION_DISCOVERY,
-            Self::ComputerApplicationLaunch => RUNNER_CAPABILITY_COMPUTER_APPLICATION_LAUNCH,
-            Self::ComputerDisplayObserve => RUNNER_CAPABILITY_COMPUTER_DISPLAY_OBSERVE,
-            Self::ComputerClipboardRead => RUNNER_CAPABILITY_COMPUTER_CLIPBOARD_READ,
-            Self::ComputerClipboardWrite => RUNNER_CAPABILITY_COMPUTER_CLIPBOARD_WRITE,
-            Self::ComputerPointerControl => RUNNER_CAPABILITY_COMPUTER_POINTER_CONTROL,
-            Self::ComputerAccessibilityObserve => RUNNER_CAPABILITY_COMPUTER_ACCESSIBILITY_OBSERVE,
-            Self::ComputerElementState => RUNNER_CAPABILITY_COMPUTER_ELEMENT_STATE,
-            Self::ComputerControl => RUNNER_CAPABILITY_COMPUTER_CONTROL,
-            Self::ComputerScrollToElement => RUNNER_CAPABILITY_COMPUTER_SCROLL_TO_ELEMENT,
-            Self::ComputerKeyInput => RUNNER_CAPABILITY_COMPUTER_KEY_INPUT,
-            Self::ComputerWindowActivate => RUNNER_CAPABILITY_COMPUTER_WINDOW_ACTIVATE,
-            Self::ComputerTextInput => RUNNER_CAPABILITY_COMPUTER_TEXT_INPUT,
             Self::LspReadOnlyNavigation => RUNNER_CAPABILITY_LSP_READ_ONLY_NAVIGATION,
             Self::LspCallHierarchy => RUNNER_CAPABILITY_LSP_CALL_HIERARCHY,
-            Self::CodingAgentRuns => RUNNER_CAPABILITY_CODING_AGENT_RUNS,
             Self::RunnerConfigControl => RUNNER_CAPABILITY_RUNNER_CONFIG_CONTROL,
-            Self::SkillManagement => RUNNER_CAPABILITY_SKILL_MANAGEMENT,
         }
     }
 
@@ -212,29 +154,9 @@ impl RunnerCapabilityRequirement {
                 RUNNER_CAPABILITY_ASYNC_SHELL_JOBS,
             ],
             Self::PersistentShell => &[RUNNER_CAPABILITY_PERSISTENT_SHELL],
-            Self::ComputerObserve => &[RUNNER_CAPABILITY_COMPUTER_OBSERVE],
-            Self::ComputerApplicationDiscovery => {
-                &[RUNNER_CAPABILITY_COMPUTER_APPLICATION_DISCOVERY]
-            }
-            Self::ComputerApplicationLaunch => &[RUNNER_CAPABILITY_COMPUTER_APPLICATION_LAUNCH],
-            Self::ComputerDisplayObserve => &[RUNNER_CAPABILITY_COMPUTER_DISPLAY_OBSERVE],
-            Self::ComputerClipboardRead => &[RUNNER_CAPABILITY_COMPUTER_CLIPBOARD_READ],
-            Self::ComputerClipboardWrite => &[RUNNER_CAPABILITY_COMPUTER_CLIPBOARD_WRITE],
-            Self::ComputerPointerControl => &[RUNNER_CAPABILITY_COMPUTER_POINTER_CONTROL],
-            Self::ComputerAccessibilityObserve => {
-                &[RUNNER_CAPABILITY_COMPUTER_ACCESSIBILITY_OBSERVE]
-            }
-            Self::ComputerElementState => &[RUNNER_CAPABILITY_COMPUTER_ELEMENT_STATE],
-            Self::ComputerControl => &[RUNNER_CAPABILITY_COMPUTER_CONTROL],
-            Self::ComputerScrollToElement => &[RUNNER_CAPABILITY_COMPUTER_SCROLL_TO_ELEMENT],
-            Self::ComputerKeyInput => &[RUNNER_CAPABILITY_COMPUTER_KEY_INPUT],
-            Self::ComputerWindowActivate => &[RUNNER_CAPABILITY_COMPUTER_WINDOW_ACTIVATE],
-            Self::ComputerTextInput => &[RUNNER_CAPABILITY_COMPUTER_TEXT_INPUT],
             Self::LspReadOnlyNavigation => &[RUNNER_CAPABILITY_LSP_READ_ONLY_NAVIGATION],
             Self::LspCallHierarchy => &[RUNNER_CAPABILITY_LSP_CALL_HIERARCHY],
-            Self::CodingAgentRuns => &[RUNNER_CAPABILITY_CODING_AGENT_RUNS],
             Self::RunnerConfigControl => &[RUNNER_CAPABILITY_RUNNER_CONFIG_CONTROL],
-            Self::SkillManagement => &[RUNNER_CAPABILITY_SKILL_MANAGEMENT],
         }
     }
 
@@ -572,25 +494,6 @@ pub enum ToolChangedPathEvidence {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PersistentShellEvidenceAction {
-    Open,
-    Exec,
-    Status,
-    Close,
-}
-
-impl PersistentShellEvidenceAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Exec => "exec",
-            Self::Status => "status",
-            Self::Close => "close",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolDiffReviewEvidence {
     None,
     Always,
@@ -626,7 +529,6 @@ pub use webcodex_core::validation_identity::ToolValidationIdentityKind;
 pub struct ToolSessionEvidencePolicy {
     pub exploration: ToolExplorationEvidence,
     pub changed_paths: ToolChangedPathEvidence,
-    pub persistent_shell: Option<PersistentShellEvidenceAction>,
     pub diff_review: ToolDiffReviewEvidence,
     pub review: ToolReviewEvidence,
     pub failure: ToolFailureEvidence,
@@ -638,7 +540,6 @@ impl ToolSessionEvidencePolicy {
     pub const NONE: Self = Self {
         exploration: ToolExplorationEvidence::None,
         changed_paths: ToolChangedPathEvidence::None,
-        persistent_shell: None,
         diff_review: ToolDiffReviewEvidence::None,
         review: ToolReviewEvidence::None,
         failure: ToolFailureEvidence::Default,
@@ -653,11 +554,6 @@ impl ToolSessionEvidencePolicy {
 
     pub const fn changed_paths(mut self, evidence: ToolChangedPathEvidence) -> Self {
         self.changed_paths = evidence;
-        self
-    }
-
-    pub const fn persistent_shell(mut self, action: PersistentShellEvidenceAction) -> Self {
-        self.persistent_shell = Some(action);
         self
     }
 
@@ -797,10 +693,6 @@ impl ToolExecutionContract {
 /// permission, Project authority, and Runner capability remain independent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolOperatorExtensionFamily {
-    SkillRuntime,
-    SkillManagement,
-    MemoryRuntime,
-    MemoryManagement,
     TraceDiagnostics,
 }
 
@@ -1061,33 +953,17 @@ impl ToolDefinition {
     }
 }
 
-pub const TOOL_CATEGORY_AGENT_TASK: &str = "agent_task";
-pub const TOOL_CATEGORY_AGENT_WAIT: &str = "agent_wait";
-pub const TOOL_CATEGORY_ARTIFACT: &str = "artifact";
-pub const TOOL_CATEGORY_CHECKPOINT: &str = "checkpoint";
-pub const TOOL_CATEGORY_CODING_AGENT: &str = "coding_agent";
-pub const TOOL_CATEGORY_BROWSER: &str = "browser";
-pub const TOOL_CATEGORY_COMPUTER: &str = "computer";
-pub const TOOL_CATEGORY_COMMUNICATION: &str = "communication";
 pub const TOOL_CATEGORY_CLEANUP: &str = "cleanup";
 pub const TOOL_CATEGORY_EDIT: &str = "edit";
 pub const TOOL_CATEGORY_EXECUTION: &str = "execution";
 pub const TOOL_CATEGORY_FILE: &str = "file";
 pub const TOOL_CATEGORY_GIT: &str = "git";
-pub const TOOL_CATEGORY_GOAL: &str = "goal";
 pub const TOOL_CATEGORY_JOB: &str = "job";
-pub const TOOL_CATEGORY_LSP: &str = "lsp";
-pub const TOOL_CATEGORY_MEMORY: &str = "memory";
-pub const TOOL_CATEGORY_PLUGIN: &str = "plugin";
 pub const TOOL_CATEGORY_PATCH: &str = "patch";
 pub const TOOL_CATEGORY_PROJECT: &str = "project";
 pub const TOOL_CATEGORY_RUNTIME: &str = "runtime";
-pub const TOOL_CATEGORY_SESSION: &str = "session";
-pub const TOOL_CATEGORY_SKILL: &str = "skill";
-pub const TOOL_CATEGORY_VALIDATION: &str = "validation";
 
 pub const PERMISSION_RISK_ARTIFACT_WRITE: &str = "artifact_write";
-pub const PERMISSION_RISK_BROWSER_CONTROL: &str = "browser_control";
 pub const PERMISSION_RISK_DESTRUCTIVE: &str = "destructive";
 pub const PERMISSION_RISK_JOB: &str = "job";
 pub const PERMISSION_RISK_PATCH: &str = "patch";

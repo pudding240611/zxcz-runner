@@ -121,12 +121,7 @@ impl ToolExposure {
         job_continuation: true,
     };
 
-    pub(super) fn allows(self, name: &str) -> bool {
-        if webcodex_tool_contracts::lookup_tool_definition(name).is_some_and(|definition| {
-            definition.category == webcodex_tool_contracts::tool_definition::TOOL_CATEGORY_GOAL
-        }) {
-            return self.goals;
-        }
+    pub(super) fn allows(self, _name: &str) -> bool {
         true
     }
 

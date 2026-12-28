@@ -536,7 +536,6 @@ pub fn compute_stats(events: &[ActionEventView]) -> ActionSessionStats {
     let mut job_count = 0;
     let mut command_count = 0;
     let mut report_count = 0;
-    let mut artifact_count = 0;
     let mut git_count = 0;
     let mut shell_count = 0;
     for event in events {
@@ -567,7 +566,6 @@ pub fn compute_stats(events: &[ActionEventView]) -> ActionSessionStats {
             Some(AuditClass::Job) => job_count += 1,
             Some(AuditClass::Command) => command_count += 1,
             Some(AuditClass::Report) => report_count += 1,
-            Some(AuditClass::Artifact) => artifact_count += 1,
             Some(AuditClass::Git) => git_count += 1,
             Some(AuditClass::Shell) => shell_count += 1,
             Some(AuditClass::Other) => {}
@@ -589,7 +587,7 @@ pub fn compute_stats(events: &[ActionEventView]) -> ActionSessionStats {
         job_count,
         command_count,
         report_count,
-        artifact_count,
+        artifact_count: 0,
         git_count,
         shell_count,
         changed_files_distinct_count: changed_files.len(),

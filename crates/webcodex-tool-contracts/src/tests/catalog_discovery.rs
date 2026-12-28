@@ -238,8 +238,24 @@ fn tool_categories_and_recommended_flows_are_well_formed() {
         );
     }
     // Categories are complete taxonomy, not recommendation rankings. Hidden
-    // specialists/extensions still require their independent admission path.
-    assert!(categories.get(TOOL_CATEGORY_MEMORY).is_none());
+    // specialists/extensions still require their independent admission path,
+    // and retired non-A+ categories must never reappear.
+    for retired in [
+        "memory",
+        "browser",
+        "computer",
+        "goal",
+        "plugin",
+        "skill",
+        "session",
+        "checkpoint",
+        "coding_agent",
+    ] {
+        assert!(
+            categories.get(retired).is_none(),
+            "retired non-A+ category {retired} must stay absent"
+        );
+    }
     for members in categories.as_object().unwrap().values() {
         for hidden in EXACT_MANIFEST_SPECIALIST_TOOL_NAMES {
             assert!(!members

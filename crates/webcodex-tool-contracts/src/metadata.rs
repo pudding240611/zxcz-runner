@@ -4,15 +4,7 @@ pub enum ToolRisk {
     /// tool has side effects; `ToolEffect` is authoritative for that question.
     Read,
     ProjectWrite,
-    SkillManage,
-    MemoryManage,
-    CommunicationManage,
-    SessionCollaborate,
-    WorkflowManage,
-    CheckpointManage,
     RunControl,
-    ComputerControl,
-    BrowserControl,
     JobRun,
     Unknown,
 }
@@ -24,15 +16,7 @@ impl ToolRisk {
             // read-only effect semantics from risk classification internally.
             ToolRisk::Read => "read_only",
             ToolRisk::ProjectWrite => "project_write",
-            ToolRisk::SkillManage => "skill_manage",
-            ToolRisk::MemoryManage => "memory_manage",
-            ToolRisk::CommunicationManage => "communication_manage",
-            ToolRisk::SessionCollaborate => "session_collaborate",
-            ToolRisk::WorkflowManage => "workflow_manage",
-            ToolRisk::CheckpointManage => "checkpoint_manage",
             ToolRisk::RunControl => "run_control",
-            ToolRisk::ComputerControl => "computer_control",
-            ToolRisk::BrowserControl => "browser_control",
             ToolRisk::JobRun => "job_run",
             ToolRisk::Unknown => "unknown",
         }
@@ -165,28 +149,10 @@ pub struct ToolMetadata {
 
 pub const RUNTIME_READ: &str = webcodex_core::authority::SCOPE_RUNTIME_READ;
 pub const RUNNER_MANAGE: &str = webcodex_core::authority::SCOPE_RUNNER_MANAGE;
-pub const SESSION_COLLABORATE: &str = webcodex_core::authority::SCOPE_SESSION_COLLABORATE;
-pub const COMMUNICATION_READ: &str = webcodex_core::authority::SCOPE_COMMUNICATION_READ;
-pub const COMMUNICATION_MANAGE: &str = webcodex_core::authority::SCOPE_COMMUNICATION_MANAGE;
 pub const PROJECT_READ: &str = webcodex_core::authority::SCOPE_PROJECT_READ;
 pub const PROJECT_WRITE: &str = webcodex_core::authority::SCOPE_PROJECT_WRITE;
 pub const ADMIN: &str = webcodex_core::authority::SCOPE_ADMIN;
 pub const JOB_RUN: &str = webcodex_core::authority::SCOPE_JOB_RUN;
-pub const CODING_AGENT_RUN: &str = webcodex_core::authority::SCOPE_CODING_AGENT_RUN;
-pub const BROWSER_READ: &str = webcodex_core::authority::SCOPE_BROWSER_READ;
-pub const BROWSER_CONTROL: &str = webcodex_core::authority::SCOPE_BROWSER_CONTROL;
-pub const BROWSER_LAUNCH: &str = webcodex_core::authority::SCOPE_BROWSER_LAUNCH;
-pub const COMPUTER_READ: &str = webcodex_core::authority::SCOPE_COMPUTER_READ;
-pub const COMPUTER_CONTROL: &str = webcodex_core::authority::SCOPE_COMPUTER_CONTROL;
-pub const COMPUTER_LAUNCH: &str = webcodex_core::authority::SCOPE_COMPUTER_LAUNCH;
-pub const COMPUTER_DISPLAY_READ: &str = webcodex_core::authority::SCOPE_COMPUTER_DISPLAY_READ;
-pub const COMPUTER_POINTER_CONTROL: &str = webcodex_core::authority::SCOPE_COMPUTER_POINTER_CONTROL;
-pub const COMPUTER_CLIPBOARD_READ: &str = webcodex_core::authority::SCOPE_COMPUTER_CLIPBOARD_READ;
-pub const COMPUTER_CLIPBOARD_WRITE: &str = webcodex_core::authority::SCOPE_COMPUTER_CLIPBOARD_WRITE;
-pub const PLUGIN_INSPECT: &str = webcodex_core::authority::SCOPE_PLUGIN_INSPECT;
-pub const PLUGIN_INVOKE: &str = webcodex_core::authority::SCOPE_PLUGIN_INVOKE;
-pub const PLUGIN_MANAGE: &str = webcodex_core::authority::SCOPE_PLUGIN_MANAGE;
-pub const SSH_LOCAL: &str = webcodex_core::authority::SCOPE_SSH_LOCAL;
 
 /// Canonical Rust name for tools executed by a Runner. The serialized
 /// provider_id remains the historical `"agent"` compatibility value.

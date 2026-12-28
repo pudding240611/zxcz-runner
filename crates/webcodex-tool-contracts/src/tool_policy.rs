@@ -41,14 +41,7 @@ impl ToolDefinition {
     }
 
     pub fn is_write_like(self) -> bool {
-        matches!(
-            self.metadata.risk,
-            ToolRisk::ProjectWrite
-                | ToolRisk::SkillManage
-                | ToolRisk::MemoryManage
-                | ToolRisk::CommunicationManage
-                | ToolRisk::ComputerControl
-        )
+        self.metadata.risk == ToolRisk::ProjectWrite
     }
 
     pub fn is_shell_like(self) -> bool {
@@ -129,7 +122,6 @@ impl ToolDefinition {
                 return ToolActivityKind::Edit;
             }
             if self.execution.is_some()
-                || self.session_evidence.persistent_shell.is_some()
                 || self.metadata.effect == ToolEffect::Execute
                 || self.metadata.shell_like
                 || self.metadata.risk == ToolRisk::JobRun
@@ -196,14 +188,7 @@ fn permission_risk_from_metadata(metadata: ToolMetadata) -> &'static str {
     if metadata.path_hint == ToolPathHint::Patch {
         return PERMISSION_RISK_PATCH;
     }
-    if matches!(
-        metadata.risk,
-        ToolRisk::ProjectWrite
-            | ToolRisk::SkillManage
-            | ToolRisk::MemoryManage
-            | ToolRisk::ComputerControl
-            | ToolRisk::CommunicationManage
-    ) {
+    if metadata.risk == ToolRisk::ProjectWrite {
         return PERMISSION_RISK_WRITE;
     }
     PERMISSION_RISK_WRITE
@@ -351,14 +336,7 @@ pub fn runtime_tool_is_read_like(name: &str) -> bool {
 pub fn runtime_tool_is_write_like(name: &str) -> bool {
     match definition_or_metadata_facade(name) {
         Ok(definition) => definition.is_write_like(),
-        Err(metadata) => matches!(
-            metadata.risk,
-            ToolRisk::ProjectWrite
-                | ToolRisk::SkillManage
-                | ToolRisk::MemoryManage
-                | ToolRisk::CommunicationManage
-                | ToolRisk::ComputerControl
-        ),
+        Err(metadata) => metadata.risk == ToolRisk::ProjectWrite,
     }
 }
 

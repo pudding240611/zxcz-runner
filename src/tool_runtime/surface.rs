@@ -16,8 +16,8 @@ use super::tool_definition::{
     model_visible_recommended_flows, resolve_tool_manifest_intent, runtime_tool_category,
     runtime_tool_execution_contract, runtime_tool_host_orchestration_hint, runtime_tool_metadata,
     runtime_tool_operator_extension_family, ToolExecutionContract, ToolManifestIntent,
-    ToolOperatorExtensionFamily, TOOL_CATEGORY_ARTIFACT, TOOL_CATEGORY_EDIT, TOOL_CATEGORY_GIT,
-    TOOL_CATEGORY_PATCH, TOOL_CATEGORY_RUNTIME, TOOL_CATEGORY_SESSION, TOOL_CATEGORY_VALIDATION,
+    ToolOperatorExtensionFamily, TOOL_CATEGORY_EDIT, TOOL_CATEGORY_GIT, TOOL_CATEGORY_PATCH,
+    TOOL_CATEGORY_RUNTIME,
 };
 use super::tool_inputs::ListToolsOptions;
 use super::tool_result::ToolResult;
@@ -952,23 +952,13 @@ fn list_tool_matches_feature(name: &str, feature: &str) -> bool {
         return true;
     }
     match feature {
-        "artifact" => category == TOOL_CATEGORY_ARTIFACT,
-        "artifact_upload" | "upload" => matches!(
-            name,
-            "begin_artifact_upload"
-                | "upload_artifact_chunk"
-                | "finish_artifact_upload"
-                | "abort_artifact_upload"
-        ),
         "read" => {
             runtime_tool_metadata(name).effect.read_only_hint()
                 || name.starts_with("read_")
                 || name.contains("_read_")
         }
         "edit" => matches!(category, TOOL_CATEGORY_EDIT | TOOL_CATEGORY_PATCH),
-        "session" => category == TOOL_CATEGORY_SESSION,
         "git" => category == TOOL_CATEGORY_GIT,
-        "validation" => category == TOOL_CATEGORY_VALIDATION,
         "runtime" => category == TOOL_CATEGORY_RUNTIME,
         other => name.contains(other),
     }

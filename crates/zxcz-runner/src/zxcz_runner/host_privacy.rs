@@ -896,9 +896,10 @@ impl HostFingerprintRedactor {
             .0
     }
 
-    /// Unified redaction entry point that computes original per-line timezone
-    /// context and both left-truncated and right-unterminated edge cuts on the
-    /// SAME unrewritten `input` before splicing and running full-buffer rules.
+    /// Unified redaction entry point: collects ALL redaction intervals
+    /// `(start, end, priority, placeholder)` on the SAME original unrewritten
+    /// `input`, merges strictly overlapping intervals (`next.start < cur.end`),
+    /// and emits the redacted output in a single pass.
     fn redact_with_extra_and_edge_cuts(
         &self,
         input: &str,
@@ -910,113 +911,124 @@ impl HostFingerprintRedactor {
         if input.is_empty() {
             return (String::new(), false);
         }
-        // Snapshot per-line timezone context on the original unrewritten text:
-        // edge cuts and full-buffer replacements never add or remove `\n`, so
-        // line indices stay 1:1 with `orig_line_tz_ctx`.
-        let orig_line_tz_ctx: Vec<bool> = input
-            .split_inclusive('\n')
-            .map(line_has_tz_context)
-            .collect();
 
-        let left_cut = if left_truncated {
-            self.compute_truncated_leading_cut(input, extra, is_source_code)
-        } else {
-            None
-        };
+        const PRIORITY_TRAILING_CRED: u8 = 5;
+        const PRIORITY_CRED_OR_LEFT_EDGE: u8 = 4;
+        const PRIORITY_IP: u8 = 3;
+        const PRIORITY_HOST: u8 = 2;
+        const PRIORITY_TZ: u8 = 1;
+
+        let mut spans: Vec<RedactSpan> = Vec::new();
+
+        // Edge cuts computed on the original unrewritten `input`.
+        if left_truncated {
+            if let Some((left_end, placeholder)) =
+                self.compute_truncated_leading_cut(input, extra, is_source_code)
+            {
+                spans.push(RedactSpan {
+                    start: 0,
+                    end: left_end,
+                    priority: PRIORITY_CRED_OR_LEFT_EDGE,
+                    placeholder,
+                });
+            }
+            if let Some(userinfo_end) = find_leading_truncated_userinfo_end(input) {
+                spans.push(RedactSpan {
+                    start: 0,
+                    end: userinfo_end,
+                    priority: PRIORITY_CRED_OR_LEFT_EDGE,
+                    placeholder: REDACTED_HOST,
+                });
+            }
+        }
+
         let right_cut = if right_unterminated {
             compute_trailing_credential_prefix_cut(input, self, extra)
         } else {
             None
         };
         let right_scrubbed = right_cut.is_some();
-
-        let mut out = match (left_cut, right_cut) {
-            (Some((left_end, _)), Some(right_start)) if left_end >= right_start => {
-                REDACTED_HOST_CREDENTIAL.to_string()
-            }
-            (Some((left_end, left_placeholder)), Some(right_start)) => {
-                let mut s = String::with_capacity(
-                    left_placeholder.len()
-                        + (right_start - left_end)
-                        + REDACTED_HOST_CREDENTIAL.len(),
-                );
-                s.push_str(left_placeholder);
-                s.push_str(&input[left_end..right_start]);
-                s.push_str(REDACTED_HOST_CREDENTIAL);
-                s
-            }
-            (Some((left_end, left_placeholder)), None) => {
-                let mut s =
-                    String::with_capacity(left_placeholder.len() + (input.len() - left_end));
-                s.push_str(left_placeholder);
-                s.push_str(&input[left_end..]);
-                s
-            }
-            (None, Some(right_start)) => {
-                let mut s = String::with_capacity(right_start + REDACTED_HOST_CREDENTIAL.len());
-                s.push_str(&input[..right_start]);
-                s.push_str(REDACTED_HOST_CREDENTIAL);
-                s
-            }
-            (None, None) => input.to_string(),
-        };
-        if left_truncated {
-            out = scrub_leading_truncated_userinfo(out);
+        if let Some(right_start) = right_cut {
+            spans.push(RedactSpan {
+                start: right_start,
+                end: input.len(),
+                priority: PRIORITY_TRAILING_CRED,
+                placeholder: REDACTED_HOST_CREDENTIAL,
+            });
         }
 
-        // 0. Embedded proxy URL credentials (user:pass@...)
+        // 0. Embedded proxy URL credentials (all overlapping occurrences on `input`).
         for cred in self
             .fingerprints
             .proxy_credentials
             .iter()
             .chain(extra.proxy_credentials.iter())
         {
-            if !cred.is_empty() {
-                out = out.replace(cred, REDACTED_HOST);
-            }
+            collect_substring_spans(
+                input,
+                cred,
+                PRIORITY_CRED_OR_LEFT_EDGE,
+                REDACTED_HOST,
+                &mut spans,
+            );
         }
 
-        // 1. CIDRs from proxy/host config (IPv6 CIDRs first, then longest-first,
-        // so embedded-IPv4 IPv6 CIDRs are redacted before standalone IPv4 CIDRs).
-        let mut all_cidrs: Vec<&str> = self
-            .fingerprints
-            .cidrs
-            .iter()
-            .chain(extra.cidrs.iter())
-            .map(String::as_str)
-            .collect();
-        all_cidrs.sort_by(|a, b| {
-            b.contains(':')
-                .cmp(&a.contains(':'))
-                .then_with(|| b.len().cmp(&a.len()))
-        });
-        for cidr in all_cidrs {
-            out = replace_with_boundaries(&out, cidr, REDACTED_HOST_IP, false, is_ip_boundary);
+        // 1. CIDRs from proxy/host config.
+        for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
+            collect_boundary_spans(
+                input,
+                0,
+                cidr,
+                false,
+                is_ip_boundary,
+                PRIORITY_IP,
+                REDACTED_HOST_IP,
+                &mut spans,
+            );
         }
 
-        // 2. Collected non-loopback IPv6 addresses FIRST (literal + parsed
-        // non-canonical/mixed IPv4-embedded forms), then IPv4 addresses, so a
-        // standalone IPv4 never splits a mixed IPv6 like `::ffff:192.0.2.1`.
+        // 2. Collected non-loopback IPv6 (literal + parsed non-canonical/mixed
+        // IPv4-embedded forms) and IPv4 addresses.
         for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
-            out = replace_with_boundaries(&out, ip, REDACTED_HOST_IP, true, is_ipv6_boundary);
+            collect_boundary_spans(
+                input,
+                0,
+                ip,
+                true,
+                is_ipv6_boundary,
+                PRIORITY_IP,
+                REDACTED_HOST_IP,
+                &mut spans,
+            );
         }
         if (!self.fingerprints.ipv6_addrs.is_empty() || !extra.ipv6_addrs.is_empty())
-            && out.contains(':')
+            && input.contains(':')
         {
             let mut all_v6 = self.fingerprints.ipv6_addrs.clone();
             all_v6.extend_from_slice(&extra.ipv6_addrs);
-            out = redact_parsed_ipv6_tokens(&out, &all_v6);
+            for (start, end) in scan_parsed_ipv6_matches(input, &all_v6, None) {
+                spans.push(RedactSpan {
+                    start,
+                    end,
+                    priority: PRIORITY_IP,
+                    placeholder: REDACTED_HOST_IP,
+                });
+            }
         }
         for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
-            out = replace_with_boundaries(&out, ip, REDACTED_HOST_IP, false, is_ipv4_boundary);
+            collect_boundary_spans(
+                input,
+                0,
+                ip,
+                false,
+                is_ipv4_boundary,
+                PRIORITY_IP,
+                REDACTED_HOST_IP,
+                &mut spans,
+            );
         }
 
-        // 3. Generic network interface output fallback (ip addr / ifconfig lines)
-        out = redact_interface_output_lines(&out);
-
-        // 4. Hostnames (case-insensitive, word/host boundary)
-        // Skip bare <=3-char short hostnames in source-code files to prevent
-        // false positives on ordinary short identifiers (`dev`, `app`, etc.).
+        // 4. Hostnames (skip <=3-char bare tokens in source-code mode).
         for host in self
             .fingerprints
             .hostnames
@@ -1026,22 +1038,117 @@ impl HostFingerprintRedactor {
             if is_source_code && host.len() <= 3 {
                 continue;
             }
-            out = replace_with_boundaries(&out, host, REDACTED_HOST, true, is_hostname_boundary);
+            collect_boundary_spans(
+                input,
+                0,
+                host,
+                true,
+                is_hostname_boundary,
+                PRIORITY_HOST,
+                REDACTED_HOST,
+                &mut spans,
+            );
         }
 
-        // 5. Original host timezone names and combinations
+        // 5. Original host timezone names, combinations, and per-original-line
+        // date/TZ-context standalone abbreviations & offsets.
         for combo in &self.fingerprints.tz_combos {
-            out = replace_with_boundaries(&out, combo, REDACTED_HOST_TZ, false, is_tz_boundary);
+            collect_boundary_spans(
+                input,
+                0,
+                combo,
+                false,
+                is_tz_boundary,
+                PRIORITY_TZ,
+                REDACTED_HOST_TZ,
+                &mut spans,
+            );
         }
         for tz in &self.fingerprints.tz_names {
-            out = replace_with_boundaries(&out, tz, REDACTED_HOST_TZ, false, is_tz_boundary);
+            collect_boundary_spans(
+                input,
+                0,
+                tz,
+                false,
+                is_tz_boundary,
+                PRIORITY_TZ,
+                REDACTED_HOST_TZ,
+                &mut spans,
+            );
         }
         if self.fingerprints.tz_abbr.is_some()
             || self.fingerprints.tz_offset_compact.is_some()
             || self.fingerprints.tz_offset_colon.is_some()
         {
-            out = self.redact_date_style_timezone_tokens(&out, &orig_line_tz_ctx);
+            let mut line_offset = 0usize;
+            for line in input.split_inclusive('\n') {
+                let trimmed_line = line.trim_end_matches(['\r', '\n']);
+                if line_has_tz_context(trimmed_line) {
+                    for tz_token in [
+                        self.fingerprints.tz_abbr.as_deref(),
+                        self.fingerprints.tz_offset_compact.as_deref(),
+                        self.fingerprints.tz_offset_colon.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        collect_boundary_spans(
+                            trimmed_line,
+                            line_offset,
+                            tz_token,
+                            false,
+                            is_tz_boundary,
+                            PRIORITY_TZ,
+                            REDACTED_HOST_TZ,
+                            &mut spans,
+                        );
+                    }
+                }
+                line_offset += line.len();
+            }
         }
+
+        // Merge strictly overlapping intervals (`next.start < cur.end`) and
+        // emit the redacted output in a single pass.
+        let mut out = if spans.is_empty() {
+            input.to_string()
+        } else {
+            spans.retain(|s| s.start < s.end && s.end <= input.len());
+            spans.sort_by(|a, b| {
+                a.start
+                    .cmp(&b.start)
+                    .then_with(|| b.end.cmp(&a.end))
+                    .then_with(|| b.priority.cmp(&a.priority))
+            });
+            let mut merged: Vec<RedactSpan> = Vec::with_capacity(spans.len());
+            for span in spans {
+                if let Some(last) = merged.last_mut() {
+                    if span.start < last.end {
+                        if span.end > last.end {
+                            last.end = span.end;
+                        }
+                        if span.priority > last.priority {
+                            last.priority = span.priority;
+                            last.placeholder = span.placeholder;
+                        }
+                        continue;
+                    }
+                }
+                merged.push(span);
+            }
+            let mut built = String::with_capacity(input.len());
+            let mut cursor = 0usize;
+            for span in merged {
+                built.push_str(&input[cursor..span.start]);
+                built.push_str(span.placeholder);
+                cursor = span.end;
+            }
+            built.push_str(&input[cursor..]);
+            built
+        };
+
+        // 3. Generic network interface output fallback (ip addr / ifconfig lines).
+        out = redact_interface_output_lines(&out);
 
         (out, right_scrubbed)
     }
@@ -1269,50 +1376,6 @@ impl HostFingerprintRedactor {
 
         (best_k > 0).then_some((best_k, best_placeholder))
     }
-
-    fn redact_date_style_timezone_tokens(&self, text: &str, orig_line_tz_ctx: &[bool]) -> String {
-        let mut result = String::with_capacity(text.len());
-        for (idx, line) in text.split_inclusive('\n').enumerate() {
-            let trimmed_line = line.trim_end_matches(['\r', '\n']);
-            let line_ending = &line[trimmed_line.len()..];
-            let orig_had_ctx = orig_line_tz_ctx.get(idx).copied().unwrap_or(false);
-            if !orig_had_ctx && !line_has_tz_context(trimmed_line) {
-                result.push_str(line);
-                continue;
-            }
-            let mut updated = trimmed_line.to_string();
-            if let Some(abbr) = self.fingerprints.tz_abbr.as_deref() {
-                updated = replace_with_boundaries(
-                    &updated,
-                    abbr,
-                    REDACTED_HOST_TZ,
-                    false,
-                    is_tz_boundary,
-                );
-            }
-            if let Some(compact) = self.fingerprints.tz_offset_compact.as_deref() {
-                updated = replace_with_boundaries(
-                    &updated,
-                    compact,
-                    REDACTED_HOST_TZ,
-                    false,
-                    is_tz_boundary,
-                );
-            }
-            if let Some(colon) = self.fingerprints.tz_offset_colon.as_deref() {
-                updated = replace_with_boundaries(
-                    &updated,
-                    colon,
-                    REDACTED_HOST_TZ,
-                    false,
-                    is_tz_boundary,
-                );
-            }
-            result.push_str(&updated);
-            result.push_str(line_ending);
-        }
-        result
-    }
 }
 
 /// Redact all text fields in an outgoing `RunnerResultPayload` when enabled.
@@ -1440,18 +1503,27 @@ fn hold_incomplete_trailing_line(text: String) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct RedactSpan {
+    start: usize,
+    end: usize,
+    priority: u8,
+    placeholder: &'static str,
+}
+
 fn line_has_tz_context(line: &str) -> bool {
     let trimmed = line.trim_end_matches(['\r', '\n']);
     contains_hms_time(trimmed) || trimmed.contains("TZ=") || trimmed.contains("Time zone:")
 }
 
-/// Scrub any leading truncated URL userinfo fragment (`<pass_tail>@<host>`)
-/// before the first whitespace/quote/slash when no `://` precedes `@`.
-fn scrub_leading_truncated_userinfo(mut out: String) -> String {
-    let first_delim = out
+/// Find the end byte offset of a leading truncated URL userinfo fragment
+/// (`<pass_tail>@<host>`) before the first whitespace/quote/slash when no `://`
+/// precedes `@`.
+fn find_leading_truncated_userinfo_end(text: &str) -> Option<usize> {
+    let first_delim = text
         .find([' ', '\t', '\r', '\n', '"', '\'', '/'])
-        .unwrap_or(out.len());
-    let leading_token = &out[..first_delim];
+        .unwrap_or(text.len());
+    let leading_token = &text[..first_delim];
     if !leading_token.contains("://") {
         if let Some(at_pos) = leading_token.find('@') {
             if at_pos > 0 && at_pos + 1 < leading_token.len() {
@@ -1459,16 +1531,13 @@ fn scrub_leading_truncated_userinfo(mut out: String) -> String {
                 let looks_like_host = after_at.starts_with("<redacted-")
                     || after_at.contains('.')
                     || after_at.contains(':');
-                if looks_like_host && &leading_token[..at_pos] != REDACTED_HOST {
-                    let mut s = String::with_capacity(REDACTED_HOST.len() + (out.len() - at_pos));
-                    s.push_str(REDACTED_HOST);
-                    s.push_str(&out[at_pos..]);
-                    out = s;
+                if looks_like_host {
+                    return Some(at_pos);
                 }
             }
         }
     }
-    out
+    None
 }
 
 /// For a non-detached terminal stream whose final line has no `\n`, compute the
@@ -1982,7 +2051,7 @@ fn extract_proxy_fingerprints(
     ipv4s: &mut BTreeSet<String>,
     ipv6s: &mut BTreeSet<String>,
 ) {
-    for token in raw.split([',', ' ', '\t']) {
+    for token in raw.split([',', ' ', '\t', '\r', '\n']) {
         let item = token.trim();
         if item.is_empty() || item == "*" {
             continue;
@@ -2136,25 +2205,6 @@ fn find_overlapping_url_userinfo_end(text: &str, mut best_k: usize) -> usize {
         search_from = authority_start;
     }
     best_k
-}
-
-fn redact_parsed_ipv6_tokens(text: &str, targets: &[Ipv6Addr]) -> String {
-    let matches = scan_parsed_ipv6_matches(text, targets, None);
-    if matches.is_empty() {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0usize;
-    for (start, end) in matches {
-        if start < last {
-            continue;
-        }
-        out.push_str(&text[last..start]);
-        out.push_str(REDACTED_HOST_IP);
-        last = end;
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 #[cfg(unix)]
@@ -2404,34 +2454,57 @@ fn is_tz_boundary(prev: Option<char>, next: Option<char>, _next_after: Option<ch
     ok_prev && ok_next
 }
 
-fn replace_with_boundaries(
+fn collect_substring_spans(
     text: &str,
     needle: &str,
-    replacement: &str,
+    priority: u8,
+    placeholder: &'static str,
+    spans: &mut Vec<RedactSpan>,
+) {
+    if needle.is_empty() || text.len() < needle.len() {
+        return;
+    }
+    let mut search_from = 0usize;
+    while search_from <= text.len().saturating_sub(needle.len()) {
+        let Some(rel_pos) = text[search_from..].find(needle) else {
+            break;
+        };
+        let start = search_from + rel_pos;
+        let end = start + needle.len();
+        spans.push(RedactSpan {
+            start,
+            end,
+            priority,
+            placeholder,
+        });
+        let step = text[start..].chars().next().map_or(1, char::len_utf8);
+        search_from = start + step;
+    }
+}
+
+fn collect_boundary_spans(
+    text: &str,
+    base_offset: usize,
+    needle: &str,
     case_insensitive: bool,
     boundary_ok: fn(Option<char>, Option<char>, Option<char>) -> bool,
-) -> String {
+    priority: u8,
+    placeholder: &'static str,
+    spans: &mut Vec<RedactSpan>,
+) {
     if needle.is_empty() || text.len() < needle.len() {
-        return text.to_string();
+        return;
     }
     let haystack_lower;
     let needle_lower;
-    let (haystack_search, needle_search) = if case_insensitive {
-        if needle.is_ascii() {
-            haystack_lower = text.to_ascii_lowercase();
-            needle_lower = needle.to_ascii_lowercase();
-            (haystack_lower.as_str(), needle_lower.as_str())
-        } else {
-            (text, needle)
-        }
+    let (haystack_search, needle_search) = if case_insensitive && needle.is_ascii() {
+        haystack_lower = text.to_ascii_lowercase();
+        needle_lower = needle.to_ascii_lowercase();
+        (haystack_lower.as_str(), needle_lower.as_str())
     } else {
         (text, needle)
     };
-
-    let mut out = String::with_capacity(text.len());
-    let mut last_copied = 0usize;
     let mut search_from = 0usize;
-
     while search_from <= haystack_search.len().saturating_sub(needle_search.len()) {
         let Some(rel_pos) = haystack_search[search_from..].find(needle_search) else {
             break;
@@ -2444,22 +2517,17 @@ fn replace_with_boundaries(
             let next = after.next();
             let next_after = after.next();
             if boundary_ok(prev, next, next_after) {
-                out.push_str(&text[last_copied..start]);
-                out.push_str(replacement);
-                last_copied = end;
-                search_from = end;
-                continue;
+                spans.push(RedactSpan {
+                    start: base_offset + start,
+                    end: base_offset + end,
+                    priority,
+                    placeholder,
+                });
             }
         }
         let step = text[start..].chars().next().map_or(1, char::len_utf8);
         search_from = start + step;
     }
-
-    if last_copied == 0 {
-        return text.to_string();
-    }
-    out.push_str(&text[last_copied..]);
-    out
 }
 
 fn contains_hms_time(line: &str) -> bool {
@@ -3201,6 +3269,36 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             full_cred_tz,
             format!("{REDACTED_HOST} offset={REDACTED_HOST_TZ}")
         );
+
+        // Full credential partially overlapping a standalone timezone offset:
+        // `"TZ=fixture:+05"` (`[0..14)`) overlaps `"+05:30"` (`[11..17)`);
+        // interval union on original input merges them into `[0..17)` with
+        // zero `:30` or `+05` leakage.
+        let overlap_tz_extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["TZ=fixture:+05".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+        let overlap_tz_out =
+            tz_redactor.redact_with_extra("TZ=fixture:+05:30", &overlap_tz_extra, false);
+        assert_eq!(overlap_tz_out, REDACTED_HOST);
+        assert!(!overlap_tz_out.contains(":30") && !overlap_tz_out.contains("+05"));
+
+        // Multiline credential spanning `\n` must not shift line indices or
+        // lose original line 2's `TZ=` context for `IST` and `+05:30`.
+        let multiline_cred_extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["fixture:part\nTZ=demo".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+        let multiline_out = tz_redactor.redact_with_extra(
+            "fixture:part\nTZ=demo abbr=IST offset=+05:30",
+            &multiline_cred_extra,
+            false,
+        );
+        assert_eq!(
+            multiline_out,
+            format!("{REDACTED_HOST} abbr={REDACTED_HOST_TZ} offset={REDACTED_HOST_TZ}")
+        );
+        assert!(!multiline_out.contains("IST") && !multiline_out.contains("+05:30"));
     }
 
     #[test]

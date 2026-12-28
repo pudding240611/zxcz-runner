@@ -217,6 +217,7 @@ async fn observe_tool_skips_permission_evaluator() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: vec![crate::tool_runtime::ReadFilesItem {
                             path: "README.md".to_string(),

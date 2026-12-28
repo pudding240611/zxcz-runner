@@ -205,6 +205,7 @@ impl UploadFixture {
 
     fn call(&mut self, action: &str, path: &str, payload: Value) -> Value {
         let request = RunnerFilePayload {
+            sub_repo: None,
             cwd: Some(self.root.to_string_lossy().into_owned()),
             path: path.to_string(),
             content: Some(payload.to_string()),

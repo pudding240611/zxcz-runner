@@ -216,6 +216,18 @@ impl ProjectDispatchFence {
                 required.as_wire_name()
             ));
         }
+        if matches!(
+            operation,
+            RunnerOperation::File(RunnerFileOperation::Read(payload)) if payload.sub_repo.is_some()
+        ) && !runner
+            .runner_features
+            .supports(RunnerFeature::SubRepoFileReadV1)
+        {
+            return Some(format!(
+                "stale_authority: target Runner no longer advertises {} before dispatch",
+                RunnerFeature::SubRepoFileReadV1.as_wire_name()
+            ));
+        }
         (!runner.projects.iter().any(|project| {
             !project.disabled && project.id == self.project_id && project.path == self.cwd
         }))

@@ -37,6 +37,7 @@ use webcodex_core::runner_protocol::{
     RUNNER_CAPABILITY_EXPLICIT_SHELL_SELECTION, RUNNER_CAPABILITY_FILE_READ,
     RUNNER_CAPABILITY_FILE_WRITE, RUNNER_CAPABILITY_INTERNAL_POSIX_SCRIPT,
     RUNNER_CAPABILITY_STRUCTURED_FILE_DELETE, RUNNER_CAPABILITY_STRUCTURED_PROCESS_ARGV,
+    RUNNER_CAPABILITY_SUB_REPO_FILE_READ_V1,
 };
 use webcodex_core::workflow_session_contract::ExecutionShell;
 
@@ -348,6 +349,11 @@ impl RunnerRegistry {
                 "{} is internal-only; generic file-op enqueue is forbidden",
                 body.op
             ));
+        }
+        if body.sub_repo.is_some() {
+            return Err(
+                "sub_repo file reads must use fenced project-file read admission".to_string(),
+            );
         }
         let (
             requires_occurrence,
@@ -686,6 +692,16 @@ impl RunnerRegistry {
         if !current.runner_features.supports(RunnerFeature::FileRead) {
             return Err(format!(
                 "capability_unavailable: runner {} does not support {RUNNER_CAPABILITY_FILE_READ}",
+                body.client_id
+            ));
+        }
+        if body.sub_repo.is_some()
+            && !current
+                .runner_features
+                .supports(RunnerFeature::SubRepoFileReadV1)
+        {
+            return Err(format!(
+                "capability_unavailable: runner {} does not support {RUNNER_CAPABILITY_SUB_REPO_FILE_READ_V1}",
                 body.client_id
             ));
         }

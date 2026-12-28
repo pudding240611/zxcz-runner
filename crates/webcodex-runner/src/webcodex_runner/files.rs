@@ -338,6 +338,24 @@ fn read_file_reason_message(reason: ReadFileReason) -> String {
     format!("read_file failed: {}", reason.as_str())
 }
 
+fn relative_path_escapes_root_lexically(path: &str) -> bool {
+    let mut depth: isize = 0;
+    for component in Path::new(path).components() {
+        match component {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
 pub(crate) fn open_file_read_target_in_project_with_hook(
     request: &RunnerFilePayload,
     resolved: &Path,
@@ -347,6 +365,173 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
     let project_root = Path::new(project_root)
         .canonicalize()
         .map_err(|error| read_file_reason_from_io(&error))?;
+
+    if let Some(raw_sub_repo) = request.sub_repo.as_deref() {
+        let norm_sub_repo =
+            webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw_sub_repo)
+                .map_err(|_| ReadFileReason::InvalidPath)?;
+        let sub_as_dir = format!("{norm_sub_repo}/x");
+        if webcodex_core::sensitive_paths::is_secret_path(&norm_sub_repo)
+            || webcodex_core::sensitive_paths::is_secret_path(&sub_as_dir)
+            || webcodex_workspace::path_policy::project_overview_protected_path(&norm_sub_repo)
+            || webcodex_workspace::path_policy::project_overview_protected_path(&sub_as_dir)
+        {
+            return Err(ReadFileReason::SensitivePath);
+        }
+        if request.path.is_empty() || request.path.contains(['\\', '\0']) {
+            return Err(ReadFileReason::InvalidPath);
+        }
+        if Path::new(&request.path).is_absolute()
+            || relative_path_escapes_root_lexically(&request.path)
+        {
+            return Err(ReadFileReason::OutsideProject);
+        }
+        let sub_repo_path = project_root.join(&norm_sub_repo);
+        #[cfg(unix)]
+        let (root_fd, sub_fd, canonical_sub_repo) = {
+            use std::os::fd::AsRawFd;
+            let root_fd = super::file_access::open_unix_directory_pinned(&project_root)
+                .map_err(|error| read_file_reason_from_io(&error))?;
+            let sub_fd = super::file_access::open_subdir_under_pinned_dir_unix(
+                root_fd.as_raw_fd(),
+                Path::new(&norm_sub_repo),
+            )
+            .map_err(|error| {
+                if error.raw_os_error() == Some(libc::ELOOP) {
+                    ReadFileReason::OutsideProject
+                } else {
+                    read_file_reason_from_io(&error)
+                }
+            })?;
+            super::file_access::verify_pinned_sub_repo_git_worktree_unix(
+                sub_fd.as_raw_fd(),
+                &sub_repo_path,
+                &project_root,
+            )
+            .map_err(|code| {
+                if code == "not_a_git_repository" {
+                    ReadFileReason::InvalidPath
+                } else {
+                    ReadFileReason::OutsideProject
+                }
+            })?;
+            let canonical_sub_repo = sub_repo_path
+                .canonicalize()
+                .map_err(|error| read_file_reason_from_io(&error))?;
+            if !webcodex_runner_config::paths::path_is_within(&canonical_sub_repo, &project_root)
+                || !super::file_access::unix_dir_still_current(&sub_repo_path, sub_fd.as_raw_fd())
+            {
+                return Err(ReadFileReason::OutsideProject);
+            }
+            (root_fd, sub_fd, canonical_sub_repo)
+        };
+        #[cfg(not(unix))]
+        let canonical_sub_repo = {
+            let mut cursor = project_root.clone();
+            for segment in norm_sub_repo.split('/') {
+                cursor.push(segment);
+                let meta = std::fs::symlink_metadata(&cursor)
+                    .map_err(|error| read_file_reason_from_io(&error))?;
+                if meta.file_type().is_symlink() {
+                    return Err(ReadFileReason::OutsideProject);
+                }
+            }
+            let dot_git_meta = std::fs::symlink_metadata(sub_repo_path.join(".git"))
+                .map_err(|error| read_file_reason_from_io(&error))?;
+            if dot_git_meta.file_type().is_symlink() {
+                return Err(ReadFileReason::OutsideProject);
+            }
+            let canonical_sub_repo = sub_repo_path
+                .canonicalize()
+                .map_err(|error| read_file_reason_from_io(&error))?;
+            if !webcodex_runner_config::paths::path_is_within(&canonical_sub_repo, &project_root) {
+                return Err(ReadFileReason::OutsideProject);
+            }
+            canonical_sub_repo
+        };
+        let candidate = sub_repo_path.join(&request.path);
+        let target = match candidate.canonicalize() {
+            Ok(target) => target,
+            Err(error) => {
+                // On ANY canonicalize error (NotFound, NotADirectory/ENOTDIR,
+                // PermissionDenied/EACCES, ELOOP, etc.), first walk the relative
+                // path under sub_repo_path without following symlinks. If any
+                // segment or the leaf itself is a symlink whose boundary cannot
+                // be proven inside canonical_sub_repo, fail closed as
+                // OutsideProject so error codes never oracle external host state.
+                if std::fs::symlink_metadata(&candidate)
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+                {
+                    return Err(ReadFileReason::OutsideProject);
+                }
+                let mut cursor = sub_repo_path.clone();
+                for component in Path::new(&request.path).components() {
+                    if let std::path::Component::Normal(seg) = component {
+                        cursor.push(seg);
+                        match std::fs::symlink_metadata(&cursor) {
+                            Ok(meta) if meta.file_type().is_symlink() => {
+                                return Err(ReadFileReason::OutsideProject);
+                            }
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+                return Err(read_file_reason_from_io(&error));
+            }
+        };
+        if !webcodex_runner_config::paths::path_is_within(&target, &canonical_sub_repo)
+            || !webcodex_runner_config::paths::path_is_within(&target, &project_root)
+        {
+            return Err(ReadFileReason::OutsideProject);
+        }
+        let sub_relative = target
+            .strip_prefix(&canonical_sub_repo)
+            .map_err(|_| ReadFileReason::InvalidPath)?;
+        let project_relative = target
+            .strip_prefix(&project_root)
+            .map_err(|_| ReadFileReason::InvalidPath)?;
+        if webcodex_core::sensitive_paths::is_secret_path(&request.path)
+            || webcodex_core::sensitive_paths::is_secret_path(&sub_relative.to_string_lossy())
+            || webcodex_core::sensitive_paths::is_secret_path(&project_relative.to_string_lossy())
+        {
+            return Err(ReadFileReason::SensitivePath);
+        }
+        if !target.is_file() {
+            return Err(ReadFileReason::NotFile);
+        }
+        #[cfg(unix)]
+        let file = {
+            use std::os::fd::AsRawFd;
+            let file = super::file_access::open_regular_file_from_pinned_dir_unix(
+                sub_fd.as_raw_fd(),
+                &sub_repo_path,
+                sub_relative,
+                before_leaf,
+            )
+            .map_err(|error| {
+                if error.raw_os_error() == Some(libc::ELOOP) {
+                    ReadFileReason::OutsideProject
+                } else {
+                    read_file_reason_from_io(&error)
+                }
+            })?;
+            if !super::file_access::unix_dir_still_current(&sub_repo_path, sub_fd.as_raw_fd())
+                || !super::file_access::unix_dir_still_current(&project_root, root_fd.as_raw_fd())
+            {
+                return Err(ReadFileReason::OutsideProject);
+            }
+            file
+        };
+        #[cfg(not(unix))]
+        let file = {
+            let _ = before_leaf;
+            super::file_access::open_regular_file(&target)
+                .map_err(|error| read_file_reason_from_io(&error))?
+        };
+        return Ok((file, target));
+    }
+
     let target = resolved
         .canonicalize()
         .map_err(|error| read_file_reason_from_io(&error))?;

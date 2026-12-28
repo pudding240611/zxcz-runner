@@ -9,11 +9,12 @@ const DEFAULT_HANDSHAKE_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HandshakeRunnerMetadata {
-    pub(crate) os: String,
-    pub(crate) arch: String,
+    pub(crate) os: Option<String>,
+    pub(crate) arch: Option<String>,
     pub(crate) max_output_bytes: usize,
     pub(crate) git_snapshot_v1: bool,
     pub(crate) internal_posix_script: bool,
+    pub(crate) sub_repo_file_read_v1: bool,
 }
 
 fn os_from_target_triple(target: &str) -> Option<&'static str> {
@@ -80,23 +81,28 @@ impl ToolRuntime {
                 access.as_ref(),
             )
             .await?;
-        let build = metadata.build.as_ref()?;
-        let os = build.target.as_deref().and_then(os_from_target_triple)?;
-        let arch = build
-            .architecture
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .or_else(|| build.target.as_deref().and_then(arch_from_target_triple))?;
+        let build = metadata.build.as_ref();
+        let os = build
+            .and_then(|b| b.target.as_deref())
+            .and_then(os_from_target_triple)
+            .map(str::to_string);
+        let arch = build.and_then(|b| {
+            b.architecture
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .or_else(|| b.target.as_deref().and_then(arch_from_target_triple))
+        });
         Some(HandshakeRunnerMetadata {
-            os: os.to_string(),
+            os,
             arch,
             max_output_bytes: metadata
                 .max_output_bytes
                 .unwrap_or(DEFAULT_HANDSHAKE_MAX_OUTPUT_BYTES),
             git_snapshot_v1: metadata.git_snapshot_v1,
             internal_posix_script: metadata.internal_posix_script,
+            sub_repo_file_read_v1: metadata.sub_repo_file_read_v1,
         })
     }
 }

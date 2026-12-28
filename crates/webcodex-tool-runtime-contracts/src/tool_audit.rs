@@ -114,7 +114,7 @@ impl ToolCallAuditProjection for ToolCall {
                 GitRestorePaths { project, paths },
                 DiscardUntracked { project, paths },
                 GitStatus { project },
-                ReadFiles { project, items, with_line_numbers },
+                ReadFiles { project, sub_repo, items, with_line_numbers },
                 ListProjectFiles { project, path, limit, offset },
                 ProjectOverview { project, path, max_depth, limit },
                 ShowChanges {

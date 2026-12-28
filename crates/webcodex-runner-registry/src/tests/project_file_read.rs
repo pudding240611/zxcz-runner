@@ -2,6 +2,7 @@ use super::*;
 
 fn read_request(client_id: &str, cwd: &str) -> ShellFileOpRequest {
     ShellFileOpRequest {
+        sub_repo: None,
         op: "read".to_string(),
         client_id: client_id.to_string(),
         path: "src/lib.rs".to_string(),
@@ -156,5 +157,79 @@ async fn exact_project_read_revalidates_placement_before_dequeue() {
             .unwrap_or_default()
             .contains("stale_project"),
         "{response:?}"
+    );
+}
+
+#[tokio::test]
+async fn exact_project_read_gates_sub_repo_on_sub_repo_file_read_v1_capability() {
+    let registry = RunnerRegistry::default();
+    let legacy_client = "project-read-sub-repo-legacy";
+    let capable_client = "project-read-sub-repo-capable";
+
+    // Legacy runner omits SubRepoFileReadV1.
+    register_read_runner(&registry, legacy_client, "inst-old", "/tmp/project").await;
+
+    let mut legacy_req = read_request(legacy_client, "/tmp/project");
+    legacy_req.sub_repo = Some("pkg-a".to_string());
+    let err = registry
+        .enqueue_project_file_read(
+            legacy_req,
+            "demo",
+            "/tmp/project",
+            "inst-old",
+            "tool_runtime".to_string(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("capability_unavailable") && err.contains("sub_repo_file_read_v1"),
+        "{err}"
+    );
+
+    // Capable runner advertises SubRepoFileReadV1.
+    let mut reg =
+        current_runner_registration(runner_registration(capable_client, "inst-new", Vec::new()));
+    reg.capabilities.sub_repo_file_read_v1 = true;
+    registry.register(reg).await.unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &registry,
+        capable_client,
+        "inst-new",
+        vec![project_summary("demo", "/tmp/project")],
+    )
+    .await;
+
+    let mut capable_req = read_request(capable_client, "/tmp/project");
+    capable_req.sub_repo = Some("pkg-a".to_string());
+    let (_req_id, _rx) = registry
+        .enqueue_project_file_read(
+            capable_req,
+            "demo",
+            "/tmp/project",
+            "inst-new",
+            "tool_runtime".to_string(),
+        )
+        .await
+        .expect("capable runner should accept sub_repo file_read");
+    let polled = registry
+        .poll(RunnerPollRequest {
+            client_id: capable_client.to_string(),
+            runner_instance_id: "inst-new".to_string(),
+        })
+        .await
+        .unwrap()
+        .expect("enqueued sub_repo read request");
+    assert_eq!(polled.sub_repo.as_deref(), Some("pkg-a"));
+
+    // Generic unfenced enqueue_file_op must reject sub_repo reads.
+    let mut unfenced_req = read_request(capable_client, "/tmp/project");
+    unfenced_req.sub_repo = Some("pkg-a".to_string());
+    let unfenced_err = registry
+        .enqueue_file_op(unfenced_req, "tool_runtime".to_string())
+        .await
+        .unwrap_err();
+    assert!(
+        unfenced_err.contains("fenced project-file read admission"),
+        "{unfenced_err}"
     );
 }

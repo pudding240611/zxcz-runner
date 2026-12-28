@@ -140,6 +140,7 @@ impl ToolRuntime {
             client_id,
             path: routing_path,
             cwd: Some(proj.path.clone()),
+            sub_repo: None,
             content: Some(serialized),
             max_bytes: None,
             old_text: None,

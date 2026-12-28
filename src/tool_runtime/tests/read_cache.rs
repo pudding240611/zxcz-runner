@@ -8,6 +8,7 @@ fn key() -> ReadKey {
         snapshot: SnapshotKey {
             scope: ReadScope::new(None, Some("session-a")),
             target: ReadRevisionTarget {
+                sub_repo: None,
                 project_id: "agent:r:p".into(),
                 path: "a.rs".into(),
                 client_id: "r".into(),

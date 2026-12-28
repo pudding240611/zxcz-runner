@@ -3057,6 +3057,7 @@ fn wait_for_pid_marker(path: &Path, deadline: Instant, tag: &str) -> u32 {
 
 pub(crate) fn shell_job_request(cwd: &Path, command: &str) -> RunnerRequest {
     RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,
@@ -3317,6 +3318,7 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
     );
     let (sink, mut rx) = ws_sink("ws-client");
     let request = RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,

@@ -26,6 +26,20 @@ impl WorkspaceReadRuntime {
         ReadRevisionTarget::from_resolved(resolved, path, runner_instance_id)
     }
 
+    pub(super) fn revision_target_with_sub_repo(
+        resolved: &ResolvedProject,
+        sub_repo: Option<&str>,
+        path: &str,
+        runner_instance_id: &str,
+    ) -> ReadRevisionTarget {
+        ReadRevisionTarget::from_resolved_with_sub_repo(
+            resolved,
+            sub_repo,
+            path,
+            runner_instance_id,
+        )
+    }
+
     pub(crate) fn observe_revision(
         &self,
         target: ReadRevisionTarget,
@@ -44,12 +58,14 @@ impl WorkspaceReadRuntime {
         self.revisions.resolve(revision, target)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn read_project_snapshot(
         &self,
         reader: &ProjectFileReader,
         resolved: &ResolvedProject,
         runner_project_id: &str,
         runner_instance_id: &str,
+        sub_repo: Option<&str>,
         path: String,
         start_line: Option<usize>,
         limit: Option<usize>,
@@ -62,6 +78,7 @@ impl WorkspaceReadRuntime {
                 resolved,
                 runner_project_id,
                 runner_instance_id,
+                sub_repo,
                 path,
                 start_line,
                 limit,

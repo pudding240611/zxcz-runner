@@ -589,6 +589,7 @@ fn start_concurrent_polling_server(
 
 fn sync_file_request(request_id: &str) -> RunnerRequest {
     RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,
@@ -625,6 +626,7 @@ fn sync_file_request(request_id: &str) -> RunnerRequest {
 #[cfg(unix)]
 fn polling_shell_request(request_id: &str, cwd: &Path, command: String) -> RunnerRequest {
     RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,

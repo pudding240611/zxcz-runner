@@ -19,6 +19,7 @@ pub(crate) const READ_REVISION_HARD_BOUND: usize = 2048;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ReadRevisionTarget {
     pub project_id: String,
+    pub sub_repo: Option<String>,
     pub path: String,
     pub client_id: String,
     pub runner_instance_id: String,
@@ -30,14 +31,24 @@ pub(crate) struct ReadRevisionTarget {
 
 impl ReadRevisionTarget {
     /// Single construction path for read caches, revision observations and edit
-    /// preflight. These six fields are the exact Project/path/owner/root fence.
+    /// preflight. These fields are the exact Project/sub_repo/path/owner/root fence.
     pub(super) fn from_resolved(
         resolved: &super::ResolvedProject,
         path: &str,
         runner_instance_id: &str,
     ) -> Self {
+        Self::from_resolved_with_sub_repo(resolved, None, path, runner_instance_id)
+    }
+
+    pub(super) fn from_resolved_with_sub_repo(
+        resolved: &super::ResolvedProject,
+        sub_repo: Option<&str>,
+        path: &str,
+        runner_instance_id: &str,
+    ) -> Self {
         Self {
             project_id: resolved.resolved_id.clone(),
+            sub_repo: sub_repo.map(str::to_string),
             path: path.to_string(),
             client_id: resolved.config.client_id.clone(),
             runner_instance_id: runner_instance_id.to_string(),
@@ -61,12 +72,7 @@ impl PartialEq for ReadRevisionSnapshot {
 
 impl Hash for ReadRevisionSnapshot {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.target.project_id.hash(state);
-        self.target.path.hash(state);
-        self.target.client_id.hash(state);
-        self.target.runner_instance_id.hash(state);
-        self.target.project_root.hash(state);
-        self.target.root_fingerprint.hash(state);
+        self.target.hash(state);
         self.sha256.hash(state);
     }
 }
@@ -177,7 +183,7 @@ impl ReadRevisionRegistry {
         if snapshot.target.project_id != expected.project_id {
             return Err(ReadRevisionLookupError::ProjectMismatch);
         }
-        if snapshot.target.path != expected.path {
+        if snapshot.target.sub_repo != expected.sub_repo || snapshot.target.path != expected.path {
             return Err(ReadRevisionLookupError::PathMismatch);
         }
         if snapshot.target.client_id != expected.client_id
@@ -216,6 +222,7 @@ mod tests {
     fn target(project: &str, path: &str) -> ReadRevisionTarget {
         ReadRevisionTarget {
             project_id: project.to_string(),
+            sub_repo: None,
             path: path.to_string(),
             client_id: "runner-a".to_string(),
             runner_instance_id: "instance-a".to_string(),
@@ -309,5 +316,36 @@ mod tests {
             );
             assert!((1..=MAX_JSON_SAFE_INTEGER).contains(&revision));
         }
+    }
+
+    #[test]
+    fn sub_repo_revisions_do_not_replay_across_root_or_sibling_sub_repos() {
+        let registry = ReadRevisionRegistry::with_epoch_and_bound(61, 8);
+        let root_target = target("agent:r:p", "README.md");
+        let mut sub_a = root_target.clone();
+        sub_a.sub_repo = Some("pkg-a".to_string());
+        let mut sub_b = root_target.clone();
+        sub_b.sub_repo = Some("pkg-b".to_string());
+
+        let rev_root = registry.observe(root_target.clone(), "same-sha");
+        let rev_a = registry.observe(sub_a.clone(), "same-sha");
+        let rev_b = registry.observe(sub_b.clone(), "same-sha");
+        assert_ne!(rev_root, rev_a);
+        assert_ne!(rev_a, rev_b);
+        assert_ne!(rev_root, rev_b);
+
+        assert_eq!(
+            registry.resolve(rev_a, &root_target),
+            Err(ReadRevisionLookupError::PathMismatch)
+        );
+        assert_eq!(
+            registry.resolve(rev_a, &sub_b),
+            Err(ReadRevisionLookupError::PathMismatch)
+        );
+        assert_eq!(
+            registry.resolve(rev_root, &sub_a),
+            Err(ReadRevisionLookupError::PathMismatch)
+        );
+        assert_eq!(registry.resolve(rev_a, &sub_a), Ok("same-sha".to_string()));
     }
 }

@@ -1025,6 +1025,7 @@ mod tests {
 
     fn artifact_request(root: &Path, kind: &str, path: &str, payload: Value) -> RunnerRequest {
         RunnerRequest {
+            sub_repo: None,
             computer_control_epoch: None,
             login: false,
             shell: None,

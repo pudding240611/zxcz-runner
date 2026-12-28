@@ -340,6 +340,13 @@ pub(super) fn validate_file_request(body: &ShellFileOpRequest) -> Result<(), Str
             return Err("cwd cannot contain NUL bytes".to_string());
         }
     }
+    if let Some(sub_repo) = body.sub_repo.as_deref() {
+        if body.op != "read" {
+            return Err("sub_repo is only allowed for op=read".to_string());
+        }
+        webcodex_core::git_snapshot::validate_sub_repo_relative_path(sub_repo)
+            .map_err(str::to_string)?;
+    }
 
     validate_sha256(&body.expected_sha256)?;
     if body.expected_sha256.is_some() && body.op != "write" {

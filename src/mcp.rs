@@ -1007,18 +1007,31 @@ async fn attach_zxcz_v1_capabilities(
         max_output_bytes,
         git_snapshot_supported,
         internal_posix_script_supported,
+        sub_repo_file_read_supported,
     ) = match runtime
         .resolve_handshake_runner_metadata(default_project, auth)
         .await
     {
-        Some(runner) => (
-            "runner",
-            runner.os,
-            runner.arch,
-            runner.max_output_bytes,
-            runner.git_snapshot_v1,
-            runner.internal_posix_script,
-        ),
+        Some(runner) => match (runner.os, runner.arch) {
+            (Some(os), Some(arch)) => (
+                "runner",
+                os,
+                arch,
+                runner.max_output_bytes,
+                runner.git_snapshot_v1,
+                runner.internal_posix_script,
+                runner.sub_repo_file_read_v1,
+            ),
+            _ => (
+                "server",
+                std::env::consts::OS.to_string(),
+                std::env::consts::ARCH.to_string(),
+                runner.max_output_bytes,
+                runner.git_snapshot_v1,
+                runner.internal_posix_script,
+                runner.sub_repo_file_read_v1,
+            ),
+        },
         None => (
             "server",
             std::env::consts::OS.to_string(),
@@ -1026,6 +1039,7 @@ async fn attach_zxcz_v1_capabilities(
             ZXCZ_V1_DEFAULT_MAX_OUTPUT_BYTES,
             default_project.is_none(),
             default_project.is_none(),
+            false,
         ),
     };
     let supported_tools = cli::supported_tool_names_for_surface(
@@ -1055,6 +1069,15 @@ async fn attach_zxcz_v1_capabilities(
     } else {
         Vec::new()
     };
+    let sub_repo_file_tools: Vec<&str> = if sub_repo_file_read_supported
+        && supported_tools
+            .iter()
+            .any(|supported| supported == "read_files")
+    {
+        vec!["read_files"]
+    } else {
+        Vec::new()
+    };
     let experimental = capabilities
         .entry("experimental".to_string())
         .or_insert_with(|| json!({}));
@@ -1073,6 +1096,7 @@ async fn attach_zxcz_v1_capabilities(
                 "git_snapshot": git_snapshot_supported,
                 "multi_repo": git_snapshot_supported,
                 "sub_repo_git_tools": sub_repo_git_tools,
+                "sub_repo_file_tools": sub_repo_file_tools,
             }),
         );
     }

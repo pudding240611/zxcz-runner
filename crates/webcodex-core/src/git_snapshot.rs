@@ -78,6 +78,9 @@ pub struct GitSnapshotResponse {
 /// paths, drive prefixes, backslashes, `..`, `.`, `.git` segments, control
 /// characters, and oversized paths before any filesystem traversal.
 pub fn validate_sub_repo_relative_path(raw: &str) -> Result<String, &'static str> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err("invalid_sub_repo: sub_repo must be a safe POSIX relative path");
+    }
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() || trimmed.len() > MAX_SUB_REPO_PATH_BYTES {
         return Err("invalid_sub_repo: sub_repo must be a non-empty bounded relative path");
@@ -273,6 +276,9 @@ mod tests {
             "a\\b",
             "C:foo",
             "bad\nname",
+            "\tfrontend",
+            "frontend\n",
+            "\rpackages/web",
         ] {
             assert!(validate_sub_repo_relative_path(bad).is_err(), "{bad:?}");
         }

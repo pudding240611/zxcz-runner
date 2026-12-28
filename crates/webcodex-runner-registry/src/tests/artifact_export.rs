@@ -6,6 +6,7 @@ async fn generic_file_enqueue_rejects_internal_artifact_export_chunk() {
     let error = registry
         .enqueue_file_op(
             ShellFileOpRequest {
+                sub_repo: None,
                 op: "read_project_artifact_export_chunk".to_string(),
                 client_id: "internal-only-probe".to_string(),
                 path: "paper/report.pdf".to_string(),

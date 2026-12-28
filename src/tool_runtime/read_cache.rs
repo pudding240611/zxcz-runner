@@ -118,6 +118,7 @@ fn snapshot_bytes(key: &SnapshotKey, range: &FileReadRange) -> usize {
         .saturating_add(key.scope.authority.capacity())
         .saturating_add(key.scope.session.as_ref().map_or(0, String::capacity))
         .saturating_add(key.target.project_id.capacity())
+        .saturating_add(key.target.sub_repo.as_ref().map_or(0, String::capacity))
         .saturating_add(key.target.path.capacity().saturating_mul(7))
         .saturating_add(key.target.client_id.capacity())
         .saturating_add(key.target.runner_instance_id.capacity())
@@ -286,12 +287,14 @@ impl ReadCache {
 }
 
 impl ReadCache {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn read_project_snapshot(
         self: &Arc<Self>,
         reader: &ProjectFileReader,
         resolved: &ResolvedProject,
         runner_project_id: &str,
         runner_instance_id: &str,
+        sub_repo: Option<&str>,
         path: String,
         start_line: Option<usize>,
         limit: Option<usize>,
@@ -304,6 +307,7 @@ impl ReadCache {
                     &resolved.config,
                     runner_project_id,
                     runner_instance_id,
+                    sub_repo,
                     path,
                     start_line,
                     limit,
@@ -319,7 +323,12 @@ impl ReadCache {
         let key = ReadKey {
             snapshot: SnapshotKey {
                 scope,
-                target: ReadRevisionTarget::from_resolved(resolved, &path, runner_instance_id),
+                target: ReadRevisionTarget::from_resolved_with_sub_repo(
+                    resolved,
+                    sub_repo,
+                    &path,
+                    runner_instance_id,
+                ),
             },
             start: range.start_line,
             limit: range.limit,
@@ -341,6 +350,7 @@ impl ReadCache {
                     &project,
                     &runner_project_id,
                     &target.runner_instance_id,
+                    target.sub_repo.as_deref(),
                     target.path.clone(),
                     Some(start),
                     Some(limit),

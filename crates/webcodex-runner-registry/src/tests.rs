@@ -117,6 +117,7 @@ fn async_job_capabilities() -> RunnerCapabilities {
 
 fn file_request(op: &str) -> ShellFileOpRequest {
     ShellFileOpRequest {
+        sub_repo: None,
         op: op.to_string(),
         client_id: "oe".to_string(),
         path: "src/auth/scopes.rs".to_string(),

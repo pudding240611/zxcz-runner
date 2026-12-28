@@ -282,6 +282,7 @@ pub(crate) enum ReadModelProjection {
     None,
     Batch {
         project: String,
+        sub_repo: Option<String>,
         items: Vec<ReadFilesItem>,
         session_id: Option<String>,
         with_line_numbers: Option<bool>,
@@ -294,12 +295,17 @@ impl ReadModelProjection {
         match call {
             ToolCall::ReadFiles {
                 project,
+                sub_repo,
                 items,
                 session_id,
                 with_line_numbers,
                 max_result_bytes,
             } => Self::Batch {
                 project: project.clone(),
+                sub_repo: sub_repo.as_deref().map(|raw| {
+                    webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw)
+                        .unwrap_or_else(|_| raw.to_string())
+                }),
                 items: items.clone(),
                 session_id: session_id.clone(),
                 with_line_numbers: *with_line_numbers,
@@ -358,6 +364,7 @@ fn read_range_next_item(item: &Value) -> Option<ReadFilesItem> {
 
 fn read_files_suggested_arguments(
     project: &str,
+    sub_repo: Option<&str>,
     items: &[ReadFilesItem],
     session_id: Option<&str>,
     with_line_numbers: Option<bool>,
@@ -383,6 +390,9 @@ fn read_files_suggested_arguments(
         "project": project,
         "items": suggested_items,
     });
+    if let Some(sub_repo) = sub_repo {
+        arguments["sub_repo"] = json!(sub_repo);
+    }
     if let Some(session_id) = session_id {
         arguments["session_id"] = json!(session_id);
     }
@@ -407,6 +417,7 @@ pub(crate) fn add_actionable_read_continuations(
     }
     let ReadModelProjection::Batch {
         project,
+        sub_repo,
         items: original_items,
         session_id,
         with_line_numbers,
@@ -473,6 +484,7 @@ pub(crate) fn add_actionable_read_continuations(
                 "read_files",
                 read_files_suggested_arguments(
                     project,
+                    sub_repo.as_deref(),
                     &next_items,
                     session_id.as_deref(),
                     *with_line_numbers,
@@ -1254,11 +1266,13 @@ pub(crate) fn enforce_final_model_facing_hard_cap(
 impl ToolRuntime {
     /// Compose the read service without exposing unrelated runtime capabilities
     /// to its shared physical work. Authorization remains in the caller path.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn read_project_snapshot(
         &self,
         resolved: &ResolvedProject,
         runner_project_id: &str,
         runner_instance_id: &str,
+        sub_repo: Option<&str>,
         path: String,
         start_line: Option<usize>,
         limit: Option<usize>,
@@ -1272,6 +1286,7 @@ impl ToolRuntime {
                 resolved,
                 runner_project_id,
                 runner_instance_id,
+                sub_repo,
                 path,
                 start_line,
                 limit,
@@ -1281,9 +1296,21 @@ impl ToolRuntime {
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn read_files(
         &self,
         project: String,
+        items: Vec<ReadFilesItem>,
+        with_line_numbers: Option<bool>,
+    ) -> ToolResult {
+        self.read_files_with_sub_repo(project, None, items, with_line_numbers)
+            .await
+    }
+
+    pub(crate) async fn read_files_with_sub_repo(
+        &self,
+        project: String,
+        sub_repo: Option<String>,
         items: Vec<ReadFilesItem>,
         with_line_numbers: Option<bool>,
     ) -> ToolResult {
@@ -1291,15 +1318,17 @@ impl ToolRuntime {
             Ok(project) => project,
             Err(error) => return ToolResult::err(error),
         };
-        self.read_files_resolved(&resolved, items, with_line_numbers)
+        self.read_files_resolved_with_sub_repo(&resolved, sub_repo, items, with_line_numbers)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn read_planned_member(
         &self,
         resolved: &ResolvedProject,
         runner_project_id: &str,
         runner_instance_id: &str,
+        sub_repo: Option<&str>,
         path: &str,
         member: PlannedReadMember,
         expected_sha256: Option<&str>,
@@ -1311,6 +1340,7 @@ impl ToolRuntime {
                 resolved,
                 runner_project_id,
                 runner_instance_id,
+                sub_repo,
                 path.to_string(),
                 member.start_line,
                 member.limit,
@@ -1320,8 +1350,12 @@ impl ToolRuntime {
             .await;
         let observed = match &result {
             Ok(range) => {
-                let target =
-                    WorkspaceReadRuntime::revision_target(resolved, path, runner_instance_id);
+                let target = WorkspaceReadRuntime::revision_target_with_sub_repo(
+                    resolved,
+                    sub_repo,
+                    path,
+                    runner_instance_id,
+                );
                 Ok((
                     range,
                     self.reads.observe_revision(target, range.sha256.clone()),
@@ -1332,13 +1366,14 @@ impl ToolRuntime {
         CompletedReadMember::new(member, path, observed, with_line_numbers)
     }
 
-    pub(crate) async fn read_files_resolved(
+    pub(crate) async fn read_files_resolved_with_sub_repo(
         &self,
         resolved: &ResolvedProject,
+        sub_repo: Option<String>,
         items: Vec<ReadFilesItem>,
         with_line_numbers: Option<bool>,
     ) -> ToolResult {
-        self.read_files_planned_resolved(resolved, items, with_line_numbers, false)
+        self.read_files_planned_resolved(resolved, sub_repo, items, with_line_numbers, false)
             .await
             .result
     }
@@ -1353,17 +1388,28 @@ impl ToolRuntime {
         items: Vec<ReadFilesItem>,
         with_line_numbers: Option<bool>,
     ) -> ReadFilesOutput {
-        self.read_files_planned_resolved(resolved, items, with_line_numbers, true)
+        self.read_files_planned_resolved(resolved, None, items, with_line_numbers, true)
             .await
     }
 
     async fn read_files_planned_resolved(
         &self,
         resolved: &ResolvedProject,
+        sub_repo: Option<String>,
         mut items: Vec<ReadFilesItem>,
         with_line_numbers: Option<bool>,
         coalesced_output: bool,
     ) -> ReadFilesOutput {
+        let normalized_sub_repo = match sub_repo.as_deref() {
+            Some(raw) => {
+                match crate::tool_runtime::git::show_changes::validate_sub_repo_for_git_target(raw)
+                {
+                    Ok(norm) => Some(norm),
+                    Err(err) => return ReadFilesOutput::failure(err.into_tool_result()),
+                }
+            }
+            None => None,
+        };
         if !(1..=MAX_READ_FILES_ITEMS).contains(&items.len())
             || items.iter().any(|item| item.path.trim().is_empty())
         {
@@ -1372,12 +1418,14 @@ impl ToolRuntime {
             ));
         }
 
-        for item in &mut items {
-            // Keep invalid members for the existing per-item rejection path.
-            if let Ok(relative) =
-                super::helpers::project_relative_file_path(&resolved.config, &item.path)
-            {
-                item.path = relative;
+        if normalized_sub_repo.is_none() {
+            for item in &mut items {
+                // Keep invalid members for the existing per-item rejection path.
+                if let Ok(relative) =
+                    super::helpers::project_relative_file_path(&resolved.config, &item.path)
+                {
+                    item.path = relative;
+                }
             }
         }
         let runtime_project_id = resolved.resolved_id.clone();
@@ -1417,6 +1465,26 @@ impl ToolRuntime {
                 )
             }
         };
+        if let Some(sub) = normalized_sub_repo.as_deref() {
+            let supports_sub_repo = self
+                .runner_registry
+                .get_runner_feature_set(&resolved.config.client_id)
+                .await
+                .is_ok_and(|features| {
+                    features.supports(crate::runner_http::RunnerFeature::SubRepoFileReadV1)
+                });
+            if !supports_sub_repo {
+                return ReadFilesOutput::failure(ToolResult::err_with_output(
+                    "read_files failed: capability_unavailable: runner does not support sub_repo_file_read_v1",
+                    json!({
+                        "project": runtime_project_id,
+                        "sub_repo": sub,
+                        "error_kind": "capability_unavailable",
+                        "state_changed": false,
+                    }),
+                ));
+            }
+        }
 
         // The concurrency slot covers validation, enqueue, and response wait.
         // No request can reach the Runner until its future is polled by
@@ -1426,11 +1494,16 @@ impl ToolRuntime {
             stream::iter(planned_reads.into_iter().map(|planned| {
                 let runner_project_id = runner_project_id.clone();
                 let runner_instance_id = runner_instance_id.clone();
+                let sub_repo_ref = normalized_sub_repo.as_deref();
                 async move {
                     let PlannedRead { item, members } = planned;
                     let path = item.path;
-                    let target =
-                        WorkspaceReadRuntime::revision_target(resolved, &path, &runner_instance_id);
+                    let target = WorkspaceReadRuntime::revision_target_with_sub_repo(
+                        resolved,
+                        sub_repo_ref,
+                        &path,
+                        &runner_instance_id,
+                    );
                     let expected_sha256 = match item.expected_read_revision {
                         Some(revision) => match self.reads.resolve_revision(revision, &target) {
                             Ok(sha256) => Some(sha256),
@@ -1455,6 +1528,7 @@ impl ToolRuntime {
                             resolved,
                             &runner_project_id,
                             &runner_instance_id,
+                            sub_repo_ref,
                             path.clone(),
                             item.start_line,
                             item.limit,
@@ -1480,6 +1554,7 @@ impl ToolRuntime {
                                     resolved,
                                     &runner_project_id,
                                     &runner_instance_id,
+                                    sub_repo_ref,
                                     &path,
                                     member,
                                     expected_sha256.as_deref(),
@@ -1721,6 +1796,7 @@ mod tests {
     fn batch_projection(count: usize, max_result_bytes: Option<usize>) -> ReadModelProjection {
         ReadModelProjection::Batch {
             project: "agent:oe:demo".to_string(),
+            sub_repo: None,
             session_id: None,
             items: (0..count)
                 .map(|index| ReadFilesItem {
@@ -2754,6 +2830,7 @@ mod tests {
         let partial_batch = batch_output("agent:oe:demo", 1, vec![partial_item], false, None, None);
         let partial_batch_projection = ReadModelProjection::Batch {
             project: "agent:oe:demo".to_string(),
+            sub_repo: None,
             session_id: None,
             items: vec![ReadFilesItem {
                 path: "src/0.rs".to_string(),
@@ -3258,6 +3335,7 @@ mod tests {
                 });
                 let projection = ReadModelProjection::Batch {
                     project: "agent:oe:demo".to_string(),
+                    sub_repo: None,
                     items: vec![ReadFilesItem {
                         path: "src/0.rs".to_string(),
                         start_line: Some(if numbered { 11 } else { 1 }),
@@ -3356,6 +3434,7 @@ mod tests {
             (MAX_SERIALIZED_OUTPUT_BYTES * 2, MAX_SERIALIZED_OUTPUT_BYTES),
         ] {
             let call = ToolCall::ReadFiles {
+                sub_repo: None,
                 project: "demo".to_string(),
                 items: vec![ReadFilesItem {
                     path: "src/lib.rs".to_string(),

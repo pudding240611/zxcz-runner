@@ -8,6 +8,7 @@ fn file_read_request(
     max_bytes: Option<usize>,
 ) -> RunnerRequest {
     RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,
@@ -440,6 +441,7 @@ fn runner_untracked_preview_enforces_security_toctou_special_files_caps_and_sub_
             .unwrap()
     };
     let mk_payload = |cwd: &Path, path: &str| webcodex_core::runner_operation::RunnerFilePayload {
+        sub_repo: None,
         cwd: Some(cwd.to_string_lossy().to_string()),
         path: path.to_string(),
         content: None,
@@ -569,4 +571,186 @@ fn runner_untracked_preview_enforces_security_toctou_special_files_caps_and_sub_
             "{bad_sub}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_file_read_sub_repo_reads_valid_file_and_enforces_confinement() {
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let policy = project_policy(project.path());
+
+    // Umbrella root file (ensures omitted sub_repo behavior is unchanged).
+    std::fs::write(project.path().join("root.txt"), "root-line\n").unwrap();
+
+    // Two sibling git sub-repos inside the umbrella project.
+    let sub_a = project.path().join("sub-a");
+    let sub_b = project.path().join("sub-b");
+    for repo in [&sub_a, &sub_b] {
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+    std::fs::create_dir_all(sub_a.join("src")).unwrap();
+    std::fs::write(sub_a.join("src/app.rs"), "pub fn ok() -> u8 { 1 }\n").unwrap();
+    std::fs::write(sub_a.join(".netrc"), "machine example login a password b\n").unwrap();
+    std::fs::write(sub_b.join("secret.txt"), "sibling-secret\n").unwrap();
+    std::fs::write(outside.path().join("outside.txt"), "outside-secret\n").unwrap();
+
+    // Plain non-git directory inside project.
+    let plain = project.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("file.txt"), "plain-file\n").unwrap();
+
+    // Symlinks for escape & sensitive-alias regression tests.
+    std::os::unix::fs::symlink(sub_b.join("secret.txt"), sub_a.join("leak_sibling.txt")).unwrap();
+    std::os::unix::fs::symlink(
+        project.path().join("root.txt"),
+        sub_a.join("leak_parent.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("outside.txt"),
+        sub_a.join("leak_outside.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(sub_a.join(".netrc"), sub_a.join("alias_netrc.txt")).unwrap();
+    std::os::unix::fs::symlink(&sub_b, project.path().join("symlink_sub")).unwrap();
+
+    let mk_req = |sub_repo: Option<&str>, path: &str| {
+        let mut req = file_read_request(project.path(), path, Some(1), Some(20), Some(4096));
+        req.sub_repo = sub_repo.map(str::to_string);
+        req
+    };
+
+    // 1. Omitted sub_repo still reads umbrella root file normally.
+    let root_out = file_read_json(handle_file_request(&policy, &mk_req(None, "root.txt")));
+    assert_eq!(root_out["content"], "root-line");
+
+    // 2. Valid sub_repo file read succeeds and returns exact SHA-256.
+    let sub_out = file_read_json(handle_file_request(
+        &policy,
+        &mk_req(Some("sub-a"), "src/app.rs"),
+    ));
+    assert_eq!(sub_out["content"], "pub fn ok() -> u8 { 1 }");
+    assert_eq!(
+        sub_out["sha256"],
+        sha256_hex_bytes(b"pub fn ok() -> u8 { 1 }\n")
+    );
+
+    // 3. Traversal, sibling symlink, parent symlink, outside symlink, and symlink sub_repo all fail closed as outside_project.
+    for (sub, path) in [
+        ("sub-a", "../sub-b/secret.txt"),
+        ("sub-a", "../sub-b/nonexistent.txt"),
+        ("sub-a", "../root.txt"),
+        ("sub-a", "/etc/passwd"),
+        ("sub-a", "leak_sibling.txt"),
+        ("sub-a", "leak_parent.txt"),
+        ("sub-a", "leak_outside.txt"),
+        ("symlink_sub", "secret.txt"),
+    ] {
+        let res = handle_file_request(&policy, &mk_req(Some(sub), path));
+        assert_eq!(res.exit_code, None, "sub={sub} path={path} res={res:?}");
+        assert_eq!(
+            res.error.as_deref(),
+            Some("read_file failed: outside_project"),
+            "sub={sub} path={path}"
+        );
+        assert!(res.stdout.is_none());
+    }
+
+    // 4. Symlink alias pointing to .netrc inside sub_repo fails closed as sensitive_path.
+    let alias_res = handle_file_request(&policy, &mk_req(Some("sub-a"), "alias_netrc.txt"));
+    assert_eq!(alias_res.exit_code, None);
+    assert_eq!(
+        alias_res.error.as_deref(),
+        Some("read_file failed: sensitive_path")
+    );
+    assert!(alias_res.stdout.is_none());
+
+    // 5. Non-git sub_repo directory is rejected.
+    let plain_res = handle_file_request(&policy, &mk_req(Some("plain"), "file.txt"));
+    assert_eq!(plain_res.exit_code, None);
+    assert_eq!(
+        plain_res.error.as_deref(),
+        Some("read_file failed: invalid_path")
+    );
+
+    // 6. Sensitive sub_repo directory name is rejected before touching filesystem.
+    let sens_sub = project.path().join(".env.example");
+    std::fs::create_dir_all(sens_sub.join(".git")).unwrap();
+    std::fs::write(sens_sub.join("a.txt"), "nope\n").unwrap();
+    let sens_res = handle_file_request(&policy, &mk_req(Some(".env.example"), "a.txt"));
+    assert_eq!(sens_res.exit_code, None);
+    assert_eq!(
+        sens_res.error.as_deref(),
+        Some("read_file failed: sensitive_path")
+    );
+
+    // 7. Dangling symlink and non-directory symlink ancestor escaping sub_repo
+    //    must both return outside_project (never not_found or io_error/ENOTDIR).
+    std::os::unix::fs::symlink(
+        sub_b.join("does_not_exist.txt"),
+        sub_a.join("dangling_escape.txt"),
+    )
+    .unwrap();
+    let dangling_res = handle_file_request(&policy, &mk_req(Some("sub-a"), "dangling_escape.txt"));
+    assert_eq!(dangling_res.exit_code, None);
+    assert_eq!(
+        dangling_res.error.as_deref(),
+        Some("read_file failed: outside_project")
+    );
+
+    let enotdir_res = handle_file_request(
+        &policy,
+        &mk_req(Some("sub-a"), "leak_outside.txt/child.txt"),
+    );
+    assert_eq!(enotdir_res.exit_code, None);
+    assert_eq!(
+        enotdir_res.error.as_deref(),
+        Some("read_file failed: outside_project")
+    );
+
+    // 8. Empty `.git/` directory without HEAD is rejected as not a real Git worktree.
+    let fake_git = project.path().join("fake-git");
+    std::fs::create_dir_all(fake_git.join(".git")).unwrap();
+    std::fs::write(fake_git.join("a.txt"), "fake\n").unwrap();
+    let fake_res = handle_file_request(&policy, &mk_req(Some("fake-git"), "a.txt"));
+    assert_eq!(fake_res.exit_code, None);
+    assert_eq!(
+        fake_res.error.as_deref(),
+        Some("read_file failed: invalid_path")
+    );
+
+    // 9. Deterministic sub_repo swap TOCTOU: moving sub_repo away before leaf open fails closed.
+    let swap_root = tempfile::tempdir().unwrap();
+    let swap_sub = swap_root.path().join("sub-swap");
+    let moved_sub = swap_root.path().join("sub-moved");
+    std::fs::create_dir_all(swap_sub.join(".git")).unwrap();
+    std::fs::write(swap_sub.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(swap_sub.join("file.txt"), "orig\n").unwrap();
+    let payload = webcodex_core::runner_operation::RunnerFilePayload {
+        cwd: Some(swap_root.path().to_string_lossy().into_owned()),
+        sub_repo: Some("sub-swap".to_string()),
+        path: "file.txt".to_string(),
+        content: None,
+        max_bytes: Some(4096),
+        expected_sha256: None,
+        expected_prefix: None,
+        start_line: Some(1),
+        end_line: Some(10),
+        create_dirs: false,
+    };
+    let toctou_err = crate::webcodex_runner::files::open_file_read_target_in_project_with_hook(
+        &payload,
+        &swap_sub.join("file.txt"),
+        || {
+            std::fs::rename(&swap_sub, &moved_sub).unwrap();
+            std::fs::create_dir_all(&swap_sub).unwrap();
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        toctou_err,
+        webcodex_workspace::file_read_range::ReadFileReason::OutsideProject
+    );
 }

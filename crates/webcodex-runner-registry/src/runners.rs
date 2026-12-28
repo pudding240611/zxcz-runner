@@ -32,6 +32,7 @@ pub struct RunnerHandshakeProjectMetadata {
     pub max_output_bytes: Option<usize>,
     pub git_snapshot_v1: bool,
     pub internal_posix_script: bool,
+    pub sub_repo_file_read_v1: bool,
 }
 use tokio::sync::{watch, Notify};
 use webcodex_core::runner_protocol::{
@@ -1303,6 +1304,9 @@ impl RunnerRegistry {
             internal_posix_script: runner
                 .runner_features
                 .supports(RunnerFeature::InternalPosixScript),
+            sub_repo_file_read_v1: runner
+                .runner_features
+                .supports(RunnerFeature::SubRepoFileReadV1),
         })
     }
 

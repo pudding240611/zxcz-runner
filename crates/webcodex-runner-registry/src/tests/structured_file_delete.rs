@@ -31,6 +31,7 @@ async fn register_structured_delete_instance(
 
 fn structured_delete_request(client_id: &str) -> ShellFileOpRequest {
     ShellFileOpRequest {
+        sub_repo: None,
         op: "delete_project_files".to_string(),
         client_id: client_id.to_string(),
         path: ".".to_string(),

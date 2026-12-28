@@ -24,6 +24,7 @@ fn apply_text_edits_request(
         });
     }
     RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,

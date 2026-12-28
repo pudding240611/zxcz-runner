@@ -7,6 +7,7 @@ fn patch_request(client_id: &str) -> ShellFileOpRequest {
         "matching_mode": "unique",
     });
     ShellFileOpRequest {
+        sub_repo: None,
         op: "apply_patch".to_string(),
         client_id: client_id.to_string(),
         path: "src/lib.rs".to_string(),

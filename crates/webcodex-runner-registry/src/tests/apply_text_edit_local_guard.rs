@@ -14,6 +14,7 @@ fn local_edit_request(client_id: &str, expected_sha256: Option<&str>) -> ShellFi
         change["expected_sha256"] = expected_sha256.into();
     }
     ShellFileOpRequest {
+        sub_repo: None,
         op: "apply_text_edits".to_string(),
         client_id: client_id.to_string(),
         path: "src/lib.rs".to_string(),

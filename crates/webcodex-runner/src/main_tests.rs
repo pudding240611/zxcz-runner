@@ -359,6 +359,7 @@ fn json_file_op_request(
     payload: serde_json::Value,
 ) -> RunnerRequest {
     RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,
@@ -705,6 +706,7 @@ fn project_policy(root: &Path) -> RunnerPolicy {
 
 fn project_request(kind: &str, payload: serde_json::Value) -> RunnerRequest {
     RunnerRequest {
+        sub_repo: None,
         computer_control_epoch: None,
         login: false,
         shell: None,

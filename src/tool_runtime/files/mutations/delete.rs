@@ -81,6 +81,7 @@ impl ToolRuntime {
                     client_id,
                     path: ".".to_string(),
                     cwd: Some(proj.path.clone()),
+                    sub_repo: None,
                     content: Some(payload),
                     max_bytes: None,
                     old_text: None,

@@ -140,6 +140,7 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
             "read_git_refs"
         ])
     );
+    assert_eq!(zxcz["sub_repo_file_tools"], json!([]));
     let supported = zxcz["supported_tools"].as_array().expect("supported_tools");
     assert_eq!(supported.len(), 20, "{zxcz}");
     assert!(supported.iter().any(|tool| tool == "list_projects"));
@@ -188,6 +189,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
             shell: true,
             git_snapshot_v1: true,
             internal_posix_script: true,
+            sub_repo_file_read_v1: true,
             ..Default::default()
         },
     );
@@ -285,8 +287,9 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     assert_eq!(alice_zxcz["max_output_bytes"], 512 * 1024);
     assert_eq!(alice_zxcz["git_snapshot"], true);
     assert_eq!(alice_zxcz["multi_repo"], true);
-    // SCOPE_RUNTIME_READ alone does not admit git read tools, so sub_repo_git_tools stays empty.
+    // SCOPE_RUNTIME_READ alone does not admit git read tools or read_files, so both stay empty.
     assert_eq!(alice_zxcz["sub_repo_git_tools"], json!([]));
+    assert_eq!(alice_zxcz["sub_repo_file_tools"], json!([]));
 
     // With project:read, sub_repo_git_tools advertises all 6 tools; legacy runners emit [].
     let init_with = |tok: String, proj: &'static str, id: u64| {
@@ -304,8 +307,9 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
                 .clone()
         }
     };
+    let capable_zxcz = init_with(alice_read_pat.clone(), "agent:seattle-x64:repo", 11).await;
     assert_eq!(
-        init_with(alice_read_pat.clone(), "agent:seattle-x64:repo", 11).await["sub_repo_git_tools"],
+        capable_zxcz["sub_repo_git_tools"],
         json!([
             "get_git_status",
             "read_workspace_changes",
@@ -315,6 +319,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
             "read_git_refs"
         ])
     );
+    assert_eq!(capable_zxcz["sub_repo_file_tools"], json!(["read_files"]));
     let mut legacy_reg = runner_registration(
         "legacy-x64",
         "inst-legacy-1",
@@ -348,6 +353,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     assert_eq!(legacy_zxcz["metadata_source"], "runner", "{legacy_zxcz}");
     assert_eq!(legacy_zxcz["multi_repo"], false);
     assert_eq!(legacy_zxcz["sub_repo_git_tools"], json!([]));
+    assert_eq!(legacy_zxcz["sub_repo_file_tools"], json!([]));
     assert!(
         !alice_zxcz["supported_tools"]
             .as_array()
@@ -375,6 +381,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     let bob_zxcz = &bob_init["result"]["capabilities"]["experimental"]["zxcz"];
     assert_eq!(bob_zxcz["metadata_source"], "server", "{bob_zxcz}");
     assert_eq!(bob_zxcz["max_output_bytes"], 256 * 1024);
+    assert_eq!(bob_zxcz["sub_repo_file_tools"], json!([]));
 
     // Authorized owner (alice) pointing at a deferred-unverified project MUST
     // fail closed to server metadata without probing the Runner.
@@ -398,6 +405,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
         "deferred unverified root must fall back to server metadata: {deferred_zxcz}"
     );
     assert_eq!(deferred_zxcz["max_output_bytes"], 256 * 1024);
+    assert_eq!(deferred_zxcz["sub_repo_file_tools"], json!([]));
 }
 
 #[tokio::test]

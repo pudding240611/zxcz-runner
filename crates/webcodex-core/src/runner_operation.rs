@@ -279,6 +279,7 @@ impl RunnerJobOperation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerFilePayload {
     pub cwd: Option<String>,
+    pub sub_repo: Option<String>,
     pub path: String,
     pub content: Option<String>,
     pub max_bytes: Option<usize>,
@@ -329,6 +330,7 @@ macro_rules! runner_file_operations {
                 };
                 let payload = RunnerFilePayload {
                     cwd: body.cwd.clone().map(|cwd| cwd.trim().to_string()),
+                    sub_repo: body.sub_repo.clone(),
                     path,
                     content: body.content.clone(),
                     max_bytes: body.max_bytes,
@@ -902,6 +904,7 @@ fn empty_wire(metadata: RunnerInvocationMetadata, kind: &str, timeout_secs: u64)
         kind: kind.to_string(),
         job_id: None,
         cwd: None,
+        sub_repo: None,
         path: None,
         content: None,
         max_bytes: None,
@@ -983,6 +986,7 @@ fn encode_operation(
             validate_file_payload(operation.wire_kind(), &payload)?;
             wire.kind = operation.wire_kind().to_string();
             wire.cwd = payload.cwd;
+            wire.sub_repo = payload.sub_repo;
             wire.path = Some(payload.path);
             wire.content = payload.content;
             wire.max_bytes = payload.max_bytes;
@@ -1364,6 +1368,7 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
                 kind,
                 RunnerFilePayload {
                     cwd: wire.cwd.clone(),
+                    sub_repo: wire.sub_repo.clone(),
                     path,
                     content: wire.content.clone(),
                     max_bytes: wire.max_bytes,
@@ -1990,6 +1995,12 @@ fn validate_file_payload(kind: &str, payload: &RunnerFilePayload) -> Result<(), 
     if payload.cwd.as_deref().is_some_and(|cwd| cwd.contains('\0')) {
         return Err("file operation cwd cannot contain NUL".to_string());
     }
+    if let Some(sub_repo) = payload.sub_repo.as_deref() {
+        if kind != "file_read" {
+            return Err("sub_repo is only allowed on file_read operations".to_string());
+        }
+        crate::git_snapshot::validate_sub_repo_relative_path(sub_repo).map_err(str::to_string)?;
+    }
     if kind == "file_list_page" {
         let raw = payload
             .content
@@ -2105,6 +2116,7 @@ fn bounded_content<'a>(
 
 fn ensure_no_file_fields_except_content(wire: &RunnerRequest) -> Result<(), String> {
     if wire.path.is_some()
+        || wire.sub_repo.is_some()
         || wire.max_bytes.is_some()
         || wire.expected_sha256.is_some()
         || wire.expected_prefix.is_some()
@@ -2119,6 +2131,7 @@ fn ensure_no_file_fields_except_content(wire: &RunnerRequest) -> Result<(), Stri
 
 fn ensure_no_file_fields(wire: &RunnerRequest) -> Result<(), String> {
     if wire.path.is_some()
+        || wire.sub_repo.is_some()
         || wire.content.is_some()
         || wire.max_bytes.is_some()
         || wire.expected_sha256.is_some()
@@ -2134,6 +2147,7 @@ fn ensure_no_file_fields(wire: &RunnerRequest) -> Result<(), String> {
 
 fn ensure_no_file_fields_except_max_bytes(wire: &RunnerRequest) -> Result<(), String> {
     if wire.path.is_some()
+        || wire.sub_repo.is_some()
         || wire.content.is_some()
         || wire.expected_sha256.is_some()
         || wire.expected_prefix.is_some()
@@ -2482,6 +2496,7 @@ mod tests {
     fn file_payload(content: Option<&str>) -> RunnerFilePayload {
         RunnerFilePayload {
             cwd: Some("/repo".to_string()),
+            sub_repo: None,
             path: "path.txt".to_string(),
             content: content.map(str::to_string),
             max_bytes: None,
@@ -2882,6 +2897,7 @@ mod tests {
     fn canonical_file_and_project_operations_round_trip() {
         let file = RunnerFileOperation::Read(RunnerFilePayload {
             cwd: Some("/repo".to_string()),
+            sub_repo: None,
             path: "src/lib.rs".to_string(),
             content: None,
             max_bytes: Some(4096),

@@ -2,6 +2,7 @@ use super::*;
 
 fn occurrence_request(client_id: &str) -> ShellFileOpRequest {
     ShellFileOpRequest {
+        sub_repo: None,
         op: "apply_text_edits".to_string(),
         client_id: client_id.to_string(),
         path: "src/lib.rs".to_string(),

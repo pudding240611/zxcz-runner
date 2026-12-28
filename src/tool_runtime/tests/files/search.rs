@@ -3117,6 +3117,7 @@ async fn project_read_adapters_reject_out_of_project_paths_before_agent_dispatch
         (
             "read_file parent traversal",
             ToolCall::ReadFiles {
+                sub_repo: None,
                 project: project.clone(),
                 items: vec![crate::tool_runtime::ReadFilesItem {
                     path: "../outside.txt".to_string(),
@@ -3133,6 +3134,7 @@ async fn project_read_adapters_reject_out_of_project_paths_before_agent_dispatch
         (
             "read_file nested parent traversal",
             ToolCall::ReadFiles {
+                sub_repo: None,
                 project: project.clone(),
                 items: vec![crate::tool_runtime::ReadFilesItem {
                     path: "src/../../outside.txt".to_string(),
@@ -3149,6 +3151,7 @@ async fn project_read_adapters_reject_out_of_project_paths_before_agent_dispatch
         (
             "read_file absolute path",
             ToolCall::ReadFiles {
+                sub_repo: None,
                 project: project.clone(),
                 items: vec![crate::tool_runtime::ReadFilesItem {
                     path: "/etc/passwd".to_string(),
@@ -3165,6 +3168,7 @@ async fn project_read_adapters_reject_out_of_project_paths_before_agent_dispatch
         (
             "read_file deep parent traversal",
             ToolCall::ReadFiles {
+                sub_repo: None,
                 project: project.clone(),
                 items: vec![crate::tool_runtime::ReadFilesItem {
                     path: "sub/../../../etc/passwd".to_string(),

@@ -719,6 +719,7 @@ impl ToolRuntime {
                 &resolved.config,
                 runner_project_id,
                 &runner.runner_instance_id,
+                None,
                 &path,
                 start_line,
                 limit,
@@ -740,11 +741,13 @@ impl ToolRuntime {
 }
 
 impl ProjectFileReader {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn read_one_resolved_project_file(
         &self,
         project: &ProjectConfig,
         runner_project_id: &str,
         expected_runner_instance_id: &str,
+        sub_repo: Option<&str>,
         path: String,
         start_line: Option<usize>,
         limit: Option<usize>,
@@ -754,10 +757,16 @@ impl ProjectFileReader {
             return Err(ReadFileReason::Timeout.into());
         }
         validate_read_file_path(&path)?;
+        if let Some(sub) = sub_repo {
+            if crate::sensitive_paths::is_secret_path(&format!("{sub}/{path}")) {
+                return Err(ReadFileReason::SensitivePath.into());
+            }
+        }
         self.read_one_validated_project_file(
             project,
             runner_project_id,
             expected_runner_instance_id,
+            sub_repo,
             &path,
             start_line,
             limit,
@@ -767,11 +776,13 @@ impl ProjectFileReader {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn read_one_validated_project_file(
         &self,
         proj: &ProjectConfig,
         runner_project_id: &str,
         expected_runner_instance_id: &str,
+        sub_repo: Option<&str>,
         path: &str,
         start_line: Option<usize>,
         limit: Option<usize>,
@@ -789,6 +800,7 @@ impl ProjectFileReader {
                     client_id,
                     path: path.to_string(),
                     cwd: Some(proj.path.clone()),
+                    sub_repo: sub_repo.map(str::to_string),
                     content: None,
                     // The shared scanner bounds raw content. The Runner
                     // preflights the complete v1 envelope against this cap,
@@ -906,6 +918,7 @@ impl ToolRuntime {
                     client_id,
                     path: rel_path.clone(),
                     cwd: Some(proj.path.clone()),
+                    sub_repo: None,
                     content: native_page.then(|| {
                         serde_json::to_string(&wire_request)
                             .expect("bounded page request serializes")
@@ -1185,6 +1198,7 @@ impl ToolRuntime {
                     client_id,
                     path: runner_path,
                     cwd: Some(proj.path.clone()),
+                    sub_repo: None,
                     content: Some(json!({"max_depth": max_depth, "limit": limit}).to_string()),
                     max_bytes: None,
                     old_text: None,

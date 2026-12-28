@@ -2603,6 +2603,7 @@ impl ToolRuntime {
             client_id: client_id.to_string(),
             op: "untracked_preview".to_string(),
             cwd: Some(project_root.to_string()),
+            sub_repo: None,
             path: path.to_string(),
             content,
             pattern: None,

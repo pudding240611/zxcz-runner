@@ -640,6 +640,7 @@ impl ToolRuntime {
             client_id: resolved.config.client_id.clone(),
             path: routing_path,
             cwd: Some(resolved.config.path.clone()),
+            sub_repo: None,
             content: Some(serialized),
             max_bytes: None,
             old_text: None,

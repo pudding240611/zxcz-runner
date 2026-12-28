@@ -44,6 +44,10 @@ fn defers_root_probe_for_git_preflight(call: &ToolCall) -> bool {
                 sub_repo: Some(_),
                 ..
             }
+            | ToolCall::ReadFiles {
+                sub_repo: Some(_),
+                ..
+            }
     )
 }
 
@@ -57,7 +61,8 @@ fn preflight_git_sub_repo_or_log_continuation(
         | ToolCall::ReadGitBlob { sub_repo, .. }
         | ToolCall::ReadGitRefs { sub_repo, .. }
         | ToolCall::ReviewChanges { sub_repo, .. }
-        | ToolCall::ShowChanges { sub_repo, .. } => sub_repo.as_deref(),
+        | ToolCall::ShowChanges { sub_repo, .. }
+        | ToolCall::ReadFiles { sub_repo, .. } => sub_repo.as_deref(),
         _ => return None,
     };
     let normalized_sub_repo = match sub_repo_raw {

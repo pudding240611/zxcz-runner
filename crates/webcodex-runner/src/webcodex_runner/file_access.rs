@@ -221,11 +221,18 @@ pub(crate) fn verify_pinned_sub_repo_git_worktree_unix(
     } else {
         return Err("invalid_sub_repo");
     };
-    for name in [b"HEAD\0".as_slice(), b"commondir\0".as_slice()] {
-        let c = CStr::from_bytes_with_nul(name).unwrap();
-        if fstatat_mode_nofollow(git_dir_fd.as_raw_fd(), c).ok() == Some(libc::S_IFLNK) {
-            return Err("invalid_sub_repo");
-        }
+    // Require HEAD to exist as a regular non-symlink file so an empty `.git/`
+    // directory cannot masquerade as a real Git worktree.
+    let head = CStr::from_bytes_with_nul(b"HEAD\0").unwrap();
+    match fstatat_mode_nofollow(git_dir_fd.as_raw_fd(), head) {
+        Ok(m) if m == libc::S_IFREG => {}
+        Ok(_) => return Err("invalid_sub_repo"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err("not_a_git_repository"),
+        Err(_) => return Err("invalid_sub_repo"),
+    }
+    let commondir = CStr::from_bytes_with_nul(b"commondir\0").unwrap();
+    if fstatat_mode_nofollow(git_dir_fd.as_raw_fd(), commondir).ok() == Some(libc::S_IFLNK) {
+        return Err("invalid_sub_repo");
     }
     let alt = CStr::from_bytes_with_nul(b"objects/info/alternates\0").unwrap();
     if fstatat_mode_nofollow(git_dir_fd.as_raw_fd(), alt).is_ok() {

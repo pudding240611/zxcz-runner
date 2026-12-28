@@ -27,6 +27,7 @@ fn revision_target_keeps_all_six_retarget_fences() {
     assert_eq!(
         target,
         ReadRevisionTarget {
+            sub_repo: None,
             project_id: "agent:runner:project".into(),
             path: "a.rs".into(),
             client_id: "runner".into(),

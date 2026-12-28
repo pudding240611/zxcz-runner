@@ -67,6 +67,7 @@ async fn registry_allows_quic_v1_file_and_project_ops_queueing() {
     let (_file_request_id, _file_rx) = registry
         .enqueue_file_op(
             ShellFileOpRequest {
+                sub_repo: None,
                 op: "read".to_string(),
                 client_id: "quic-ops".to_string(),
                 path: "README.md".to_string(),

@@ -39,6 +39,7 @@ async fn read_files_snapshot_service_does_not_retain_unrelated_runtime_state() {
             &resolved,
             &runner_project_id,
             &runner.runner_instance_id,
+            None,
             "a.rs".into(),
             Some(1),
             Some(2),
@@ -90,6 +91,7 @@ async fn read_files_snapshot_service_fences_sha_without_read_scope() {
         &resolved,
         runner_project_id,
         &runner.runner_instance_id,
+        None,
         "a.rs".into(),
         Some(1),
         Some(2),
@@ -235,6 +237,7 @@ async fn read_files_singleflight_merges_pending_reads_but_not_completed_reads() 
     register_runner_project_at_path(&runtime, client, "demo", root.path()).await;
     let auth = auth_context(None, true);
     let call = |start| ToolCall::ReadFiles {
+        sub_repo: None,
         project: "demo".into(),
         items: vec![item("a.rs", start, Some(2))],
         session_id: None,
@@ -336,6 +339,7 @@ async fn read_files_singleflight_late_waiter_keeps_its_own_deadline_budget() {
             &resolved,
             &runner_project_id,
             &runner_instance_id,
+            None,
             "a.rs".into(),
             Some(1),
             Some(2),
@@ -356,6 +360,7 @@ async fn read_files_singleflight_late_waiter_keeps_its_own_deadline_budget() {
             &resolved,
             &runner_project_id,
             &runner_instance_id,
+            None,
             "a.rs".into(),
             Some(1),
             Some(2),
@@ -795,6 +800,7 @@ async fn read_files_returns_ordered_normalized_successes_after_out_of_order_comp
     let mut result = result;
     let projection =
         super::super::result_projection::ModelFacingProjectionPlan::capture(&ToolCall::ReadFiles {
+            sub_repo: None,
             project: runtime_project,
             items: vec![
                 item("src/lib.rs", Some(2), Some(2)),
@@ -1116,6 +1122,7 @@ async fn read_file_dispatch_complete_success_is_sparse_after_session_recording()
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: vec![crate::tool_runtime::ReadFilesItem {
                             path: "src/lib.rs".to_string(),
@@ -1190,6 +1197,7 @@ async fn read_files_explicit_followup_rejects_changed_snapshot() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: vec![crate::tool_runtime::ReadFilesItem {
                             path: "src/lib.rs".to_string(),
@@ -1215,6 +1223,7 @@ async fn read_files_explicit_followup_rejects_changed_snapshot() {
         .expect("first read revision");
     assert!(first.output.get("suggested_call").is_none());
     let next_call = ToolCall::ReadFiles {
+        sub_repo: None,
         project: project.clone(),
         items: vec![ReadFilesItem {
             path: "src/lib.rs".into(),
@@ -1409,6 +1418,7 @@ async fn read_file_dispatch_complete_explicit_range_keeps_full_range_metadata() 
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: vec![crate::tool_runtime::ReadFilesItem {
                             path: "src/lib.rs".to_string(),
@@ -1466,6 +1476,7 @@ async fn read_files_dispatch_complete_batch_is_sparse_and_schema_valid() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: vec![
                             item("src/lib.rs", None, None),
@@ -1568,6 +1579,7 @@ async fn read_files_dispatch_large_default_batch_uses_sparse_fit_before_budget()
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: paths.iter().map(|path| item(path, None, None)).collect(),
                         session_id: None,
@@ -1622,6 +1634,7 @@ async fn read_files_dispatch_mixed_batch_keeps_outer_and_failure_semantics() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: vec![item("good.txt", None, Some(1)), item(".env", None, None)],
                         session_id: None,
@@ -1863,6 +1876,7 @@ async fn read_files_records_one_outer_session_event_and_keeps_metadata_outer_onl
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project,
                         items: vec![item("a.rs", None, None), item("b.rs", None, None)],
                         session_id: Some(session_id),
@@ -1916,6 +1930,7 @@ async fn read_files_complete_item_projection_byte_regression() {
         assert!(result.success, "{:?}", result.error);
         let before = serde_json::to_vec(&result.output).unwrap().len();
         result_projection::ModelFacingProjectionPlan::capture(&ToolCall::ReadFiles {
+            sub_repo: None,
             project,
             items,
             session_id: None,
@@ -1995,4 +2010,191 @@ async fn read_files_session_cache_reuses_single_line_probe_on_external_change() 
         result.output["items"][0]["output"]["read_revision"],
         first_rev
     );
+}
+
+#[tokio::test]
+async fn read_files_sub_repo_gates_capability_isolates_cache_revisions_and_preserves_pagination() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = ToolRuntime::new_for_tests();
+
+    // 1. Register a capable runner (sub_repo_file_read_v1 = true) and a legacy runner (false).
+    let capable_client = "read-sub-repo-capable";
+    let legacy_client = "read-sub-repo-legacy";
+    let capable_caps = RunnerCapabilities {
+        shell: true,
+        file_read: true,
+        file_write: true,
+        internal_posix_script: true,
+        sub_repo_file_read_v1: true,
+        ..Default::default()
+    };
+    let legacy_caps = RunnerCapabilities {
+        sub_repo_file_read_v1: false,
+        ..capable_caps.clone()
+    };
+    let capable_project = register_runner_project_at_path_with_capabilities(
+        &runtime,
+        capable_client,
+        "demo",
+        root.path(),
+        capable_caps,
+    )
+    .await;
+    let legacy_project = register_runner_project_at_path_with_capabilities(
+        &runtime,
+        legacy_client,
+        "demo",
+        root.path(),
+        legacy_caps,
+    )
+    .await;
+    let auth = auth_context(None, true);
+
+    // 2. Legacy runner fails closed before dispatching any Runner request.
+    let legacy_res = runtime
+        .dispatch_with_auth(
+            ToolCall::ReadFiles {
+                project: legacy_project,
+                sub_repo: Some("pkg-a".to_string()),
+                items: vec![item("README.md", Some(1), Some(2))],
+                session_id: None,
+                with_line_numbers: None,
+                max_result_bytes: None,
+            },
+            Some(&auth),
+        )
+        .await;
+    assert!(!legacy_res.success, "{legacy_res:?}");
+    assert_eq!(
+        legacy_res.output["error_kind"], "capability_unavailable",
+        "{legacy_res:?}"
+    );
+    assert_no_pending_read(&runtime, legacy_client, "inst").await;
+
+    // 3. Invalid or sensitive sub_repo fails closed at governance preflight with zero Runner dispatch.
+    for bad_sub in ["../escape", "/abs", ".env.example", ".ssh"] {
+        let bad_res = runtime
+            .dispatch_with_auth(
+                ToolCall::ReadFiles {
+                    project: capable_project.clone(),
+                    sub_repo: Some(bad_sub.to_string()),
+                    items: vec![item("README.md", Some(1), Some(2))],
+                    session_id: None,
+                    with_line_numbers: None,
+                    max_result_bytes: None,
+                },
+                Some(&auth),
+            )
+            .await;
+        assert!(!bad_res.success, "bad_sub={bad_sub} res={bad_res:?}");
+        assert!(
+            bad_res
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("invalid_sub_repo"),
+            "bad_sub={bad_sub} err={:?}",
+            bad_res.error
+        );
+        assert_no_pending_read(&runtime, capable_client, "inst").await;
+    }
+
+    // 4. Capable runner forwards sub_repo, isolates session cache & read_revision per sub_repo,
+    //    and preserves normalized sub_repo in paginated suggested_call.
+    let sub_a_fut = runtime.dispatch_with_auth(
+        ToolCall::ReadFiles {
+            project: capable_project.clone(),
+            sub_repo: Some("pkg-a/".to_string()),
+            items: vec![item("README.md", Some(1), None)],
+            session_id: Some("wc_sess_subrepo_12345678".to_string()),
+            with_line_numbers: None,
+            max_result_bytes: Some(8192),
+        },
+        Some(&auth),
+    );
+    tokio::pin!(sub_a_fut);
+    assert!(futures_util::poll!(&mut sub_a_fut).is_pending());
+    let req_a = next_read_request(&runtime, capable_client).await;
+    assert_eq!(req_a.sub_repo.as_deref(), Some("pkg-a"));
+    assert_eq!(req_a.path.as_deref(), Some("README.md"));
+    let sub_a_content = (1..=250)
+        .map(|line| format!("sub-a-line-{line:03}-{}", "x".repeat(64)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    complete_read(&runtime, capable_client, &req_a, &sub_a_content).await;
+    let res_a = sub_a_fut.await;
+    assert!(res_a.success, "{res_a:?}");
+    assert!(res_a.output["items"][0]["output"]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("sub-a-line-001-"));
+    let rev_a = res_a.output["items"][0]["output"]["read_revision"]
+        .as_u64()
+        .unwrap();
+    let suggested = &res_a.output["suggested_call"];
+    assert_eq!(suggested["tool"], "read_files", "{res_a:?}");
+    assert_eq!(suggested["arguments"]["sub_repo"], "pkg-a");
+    let parsed_next = ToolCall::from_tool_name("read_files", suggested["arguments"].clone())
+        .expect("sub_repo suggested_call must parse");
+    assert!(matches!(
+        parsed_next,
+        ToolCall::ReadFiles {
+            sub_repo: Some(ref s),
+            ..
+        } if s == "pkg-a"
+    ));
+
+    // Replaying pkg-a's read_revision against umbrella root (sub_repo: None) fails closed as stale_read_revision.
+    let replay_root = runtime
+        .dispatch_with_auth(
+            ToolCall::ReadFiles {
+                project: capable_project.clone(),
+                sub_repo: None,
+                items: vec![ReadFilesItem {
+                    path: "README.md".to_string(),
+                    start_line: Some(1),
+                    limit: Some(1),
+                    expected_read_revision: Some(rev_a),
+                }],
+                session_id: Some("wc_sess_subrepo_12345678".to_string()),
+                with_line_numbers: None,
+                max_result_bytes: None,
+            },
+            Some(&auth),
+        )
+        .await;
+    assert!(replay_root.success, "{replay_root:?}");
+    assert_eq!(replay_root.output["items"][0]["success"], false);
+    assert_eq!(
+        replay_root.output["items"][0]["output"]["reason_code"],
+        "stale_read_revision"
+    );
+    assert_no_pending_read(&runtime, capable_client, "inst").await;
+
+    // Reading the same relative path in sibling pkg-b must NOT hit pkg-a's cache and must forward sub_repo="pkg-b".
+    let sub_b_fut = runtime.dispatch_with_auth(
+        ToolCall::ReadFiles {
+            project: capable_project,
+            sub_repo: Some("pkg-b".to_string()),
+            items: vec![item("README.md", Some(1), Some(1))],
+            session_id: Some("wc_sess_subrepo_12345678".to_string()),
+            with_line_numbers: None,
+            max_result_bytes: None,
+        },
+        Some(&auth),
+    );
+    tokio::pin!(sub_b_fut);
+    assert!(futures_util::poll!(&mut sub_b_fut).is_pending());
+    let req_b = next_read_request(&runtime, capable_client).await;
+    assert_eq!(req_b.sub_repo.as_deref(), Some("pkg-b"));
+    complete_read(
+        &runtime,
+        capable_client,
+        &req_b,
+        "sub-b-line-1\nsub-b-line-2\n",
+    )
+    .await;
+    let res_b = sub_b_fut.await;
+    assert!(res_b.success, "{res_b:?}");
+    assert_eq!(res_b.output["items"][0]["output"]["text"], "sub-b-line-1");
 }

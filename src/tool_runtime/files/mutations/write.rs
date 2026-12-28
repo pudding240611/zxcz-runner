@@ -219,6 +219,7 @@ impl ToolRuntime {
             client_id: resolved.config.client_id.clone(),
             path: path.clone(),
             cwd: Some(resolved.config.path.clone()),
+            sub_repo: None,
             content: Some(payload.to_string()),
             max_bytes: None,
             old_text: None,

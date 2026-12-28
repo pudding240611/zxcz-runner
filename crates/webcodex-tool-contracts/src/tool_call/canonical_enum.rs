@@ -336,6 +336,10 @@ pub enum ToolCall {
     ReadFiles {
         /// Configured project id.
         project: String,
+        /// Optional relative sub-repository path inside a multi-repo project root.
+        #[schemars(length(min = 1, max = 256))]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub_repo: Option<String>,
         /// One to eight project-relative UTF-8 file ranges, returned in request order.
         #[schemars(length(min = 1, max = 8))]
         #[serde(deserialize_with = "deserialize_read_files_items")]

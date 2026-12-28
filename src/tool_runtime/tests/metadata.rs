@@ -491,6 +491,7 @@ async fn shared_key_list_projects_and_dispatch_are_filtered_by_auth_group() {
             runtime
                 .dispatch_with_auth(
                     ToolCall::ReadFiles {
+                        sub_repo: None,
                         project: "agent:client-open:proj-open".to_string(),
                         items: vec![crate::tool_runtime::ReadFilesItem {
                             path: "README.md".to_string(),
@@ -556,6 +557,7 @@ async fn shared_key_list_projects_and_dispatch_are_filtered_by_auth_group() {
     let result = runtime
         .dispatch_with_auth(
             ToolCall::ReadFiles {
+                sub_repo: None,
                 project: "agent:client-a:proj-a".to_string(),
                 items: vec![crate::tool_runtime::ReadFilesItem {
                     path: "README.md".to_string(),
@@ -596,6 +598,7 @@ async fn shared_key_list_projects_and_dispatch_are_filtered_by_auth_group() {
     let result = runtime
         .dispatch_with_auth(
             ToolCall::ReadFiles {
+                sub_repo: None,
                 project: "agent:client-b:proj-b".to_string(),
                 items: vec![crate::tool_runtime::ReadFilesItem {
                     path: "README.md".to_string(),
@@ -616,6 +619,7 @@ async fn shared_key_list_projects_and_dispatch_are_filtered_by_auth_group() {
     let result = runtime
         .dispatch_with_auth(
             ToolCall::ReadFiles {
+                sub_repo: None,
                 project: "agent:client-open:proj-open".to_string(),
                 items: vec![crate::tool_runtime::ReadFilesItem {
                     path: "README.md".to_string(),
@@ -949,6 +953,7 @@ async fn replacement_runner_pending_inventory_has_zero_project_routing_authority
             sent_after_seq: None,
         },
         ToolCall::ReadFiles {
+            sub_repo: None,
             project: project_id.clone(),
             items: vec![crate::tool_runtime::ReadFilesItem {
                 path: "README.md".to_string(),

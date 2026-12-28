@@ -1252,6 +1252,14 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub untracked_preview_v1: bool = false;
     }
+    /// Runner-side `sub_repo` sandbox confinement and canonical sensitive-path
+    /// enforcement for `file_read`. Missing on older Runners is false and fails closed.
+    SubRepoFileReadV1 => RUNNER_CAPABILITY_SUB_REPO_FILE_READ_V1("sub_repo_file_read_v1"),
+    v2_baseline = false {
+        /// Runner enforces canonical `sub_repo` containment on `file_read`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub sub_repo_file_read_v1: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -2428,6 +2436,10 @@ pub struct RunnerRequest {
     pub job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Optional validated relative `sub_repo` confinement root for `kind = "file_read"`.
+    /// Omitted on legacy requests and non-sub-repo reads for wire compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_repo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2697,6 +2709,9 @@ pub struct ShellFileOpRequest {
     pub path: String,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Optional relative `sub_repo` confinement root for `op = "read"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_repo: Option<String>,
     #[serde(default)]
     pub content: Option<String>,
     #[serde(default)]
@@ -2845,6 +2860,7 @@ mod envelope_tests {
             kind: "run_process".to_string(),
             job_id: None,
             cwd: Some("sub dir".to_string()),
+            sub_repo: None,
             path: None,
             content: None,
             max_bytes: None,
@@ -2916,6 +2932,7 @@ mod envelope_tests {
             kind: "run_script".to_string(),
             job_id: None,
             cwd: Some("sub dir".to_string()),
+            sub_repo: None,
             path: None,
             content: None,
             max_bytes: None,
@@ -3145,6 +3162,7 @@ mod envelope_tests {
                 instruction_runtime: false,
                 git_snapshot_v1: false,
                 untracked_preview_v1: false,
+                sub_repo_file_read_v1: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),
@@ -3638,6 +3656,7 @@ mod envelope_tests {
             kind: "run_shell".to_string(),
             job_id: None,
             cwd: Some("/tmp".to_string()),
+            sub_repo: None,
             path: None,
             content: None,
             max_bytes: None,

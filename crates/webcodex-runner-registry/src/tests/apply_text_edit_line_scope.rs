@@ -11,6 +11,7 @@ fn line_scope_request(client_id: &str, occurrence: Option<usize>) -> ShellFileOp
         edit["occurrence"] = occurrence.into();
     }
     ShellFileOpRequest {
+        sub_repo: None,
         op: "apply_text_edits".to_string(),
         client_id: client_id.to_string(),
         path: "src/lib.rs".to_string(),

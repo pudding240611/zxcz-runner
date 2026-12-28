@@ -178,7 +178,12 @@ pub(crate) fn handle_file_operation_with_locks(
                 error: Some("path cannot be empty".to_string()),
             };
         }
-        let target = Path::new(request.cwd.as_deref().unwrap_or("")).join(path);
+        let target = match request.sub_repo.as_deref() {
+            Some(sub_repo) => Path::new(request.cwd.as_deref().unwrap_or(""))
+                .join(sub_repo)
+                .join(path),
+            None => Path::new(request.cwd.as_deref().unwrap_or("")).join(path),
+        };
         let (file, canonical_target) =
             match super::files::open_file_read_target_in_project(request, &target) {
                 Ok(opened) => opened,
@@ -326,6 +331,7 @@ mod concurrent_write_lock_tests {
         });
         RunnerFileOperation::ApplyTextEdits(RunnerFilePayload {
             cwd: Some(cwd.to_string_lossy().into_owned()),
+            sub_repo: None,
             path: rel_path.to_string(),
             content: Some(payload.to_string()),
             max_bytes: None,

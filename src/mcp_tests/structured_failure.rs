@@ -394,6 +394,7 @@ async fn seed_failure_edit_revision(runtime: &ToolRuntime) -> u64 {
         .expect("failure Runner");
     runtime.reads.observe_revision(
         crate::tool_runtime::ReadRevisionTarget {
+            sub_repo: None,
             project_id: resolved.resolved_id,
             path: "probe.txt".to_string(),
             client_id: resolved.config.client_id,

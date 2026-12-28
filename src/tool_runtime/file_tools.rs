@@ -17,17 +17,26 @@ impl ToolRuntime {
             } => self.delete_project_files(project, paths).await,
             ToolCall::ReadFiles {
                 project,
+                sub_repo,
                 items,
                 session_id: _,
                 with_line_numbers,
                 max_result_bytes: _,
             } => match project_resolution {
                 Some(Ok(resolved)) => {
-                    self.read_files_resolved(&resolved, items, with_line_numbers)
-                        .await
+                    self.read_files_resolved_with_sub_repo(
+                        &resolved,
+                        sub_repo,
+                        items,
+                        with_line_numbers,
+                    )
+                    .await
                 }
                 Some(Err(error)) => error.into_tool_result(),
-                None => self.read_files(project, items, with_line_numbers).await,
+                None => {
+                    self.read_files_with_sub_repo(project, sub_repo, items, with_line_numbers)
+                        .await
+                }
             },
             ToolCall::ListProjectFiles {
                 project,

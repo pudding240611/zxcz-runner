@@ -337,6 +337,12 @@ fn suggested_read_files_arguments_schema() -> Value {
         "additionalProperties": false,
         "properties": {
             "project": schema_type("string", "Exact resolved Project id selected by the current batch; shorthand is never replayed by recovery."),
+            "sub_repo": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Original validated relative sub-repository path, present only when the triggering read_files call scoped reads to a sub-repository."
+            },
             "items": {
                 "type": "array",
                 "minItems": 1,

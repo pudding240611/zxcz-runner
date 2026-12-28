@@ -386,3 +386,109 @@ async fn server_stream_liveness_timeout_closes_half_open_session_and_reconciles(
         "liveness timeout must reconcile half-open disconnect: {view:?}"
     );
 }
+
+struct SkippingReader {
+    skips: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl RunnerReader for SkippingReader {
+    async fn recv(&mut self) -> RecvOutcome {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        self.skips.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        RecvOutcome::Skip
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_stream_liveness_timeout_ignores_skip_frames_and_recovers_reconcilable_job() {
+    use crate::runner_protocol::ShellJobInventory;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let registry = Arc::new(RunnerRegistry::default());
+    let mut reg = streaming_registration("half-open-reconcile", "inst-1");
+    reg.capabilities.job_state_reconciliation = true;
+    reg.job_inventory = Some(ShellJobInventory {
+        active_complete: true,
+        jobs: vec![],
+    });
+    let notify = Arc::new(Notify::new());
+    let (_view, cancel) = registry
+        .register_streaming_session_with_cancel(
+            reg,
+            None,
+            "conn-1",
+            RunnerTransport::WebSocket,
+            notify.clone(),
+        )
+        .await
+        .unwrap();
+
+    let job = registry
+        .start_job(
+            start_job_request("half-open-reconcile"),
+            "test".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (out_tx, mut out_rx) = mpsc::channel(OUTGOING_CHANNEL_CAPACITY);
+    let (dispatched_tx, dispatched_rx) = tokio::sync::oneshot::channel();
+    let writer_task = tokio::spawn(async move {
+        let mut dispatched_tx = Some(dispatched_tx);
+        while let Some(env) = out_rx.recv().await {
+            if matches!(env, RunnerEnvelope::Request { .. }) {
+                if let Some(tx) = dispatched_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        WriterExit::ChannelClosed
+    });
+    let ctx = SessionContext {
+        registry: &registry,
+        client_id: "half-open-reconcile",
+        runner_instance_id: "inst-1",
+        connection_id: "conn-1",
+        notify,
+        cancel,
+        transport: RunnerTransport::WebSocket,
+    };
+    let pump_task = spawn_request_pump(&ctx, out_tx.clone());
+    tokio::time::timeout(Duration::from_secs(1), dispatched_rx)
+        .await
+        .expect("start_job dispatch timed out")
+        .expect("request pump must dispatch start_job before liveness check");
+
+    let skips = Arc::new(AtomicUsize::new(0));
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        run_runner_session_with_pump_and_liveness(
+            ctx,
+            out_tx,
+            SkippingReader {
+                skips: Arc::clone(&skips),
+            },
+            writer_task,
+            pump_task,
+            Duration::from_millis(80),
+        ),
+    )
+    .await
+    .expect("repeated Skip frames must not starve liveness timeout");
+
+    assert!(
+        skips.load(Ordering::SeqCst) >= 3,
+        "reader must consume multiple Skip frames before liveness timeout"
+    );
+    let view = registry
+        .get_runner_view("half-open-reconcile")
+        .await
+        .unwrap();
+    assert!(!view.connected);
+    let recovering = registry.get_job(&job.job_id).await.unwrap();
+    assert_eq!(
+        recovering.status, "recovering",
+        "reconcilable job must transition to recovering on half-open timeout, not lost"
+    );
+}

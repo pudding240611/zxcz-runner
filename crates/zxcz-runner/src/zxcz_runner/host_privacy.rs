@@ -892,14 +892,77 @@ impl HostFingerprintRedactor {
         is_source_code: bool,
         left_truncated: bool,
     ) -> String {
+        self.redact_with_extra_and_edge_cuts(input, extra, is_source_code, left_truncated, false)
+            .0
+    }
+
+    /// Unified redaction entry point that computes original per-line timezone
+    /// context and both left-truncated and right-unterminated edge cuts on the
+    /// SAME unrewritten `input` before splicing and running full-buffer rules.
+    fn redact_with_extra_and_edge_cuts(
+        &self,
+        input: &str,
+        extra: &ExtraProxyFingerprints,
+        is_source_code: bool,
+        left_truncated: bool,
+        right_unterminated: bool,
+    ) -> (String, bool) {
         if input.is_empty() {
-            return String::new();
+            return (String::new(), false);
         }
-        let mut out = if left_truncated {
-            self.scrub_truncated_leading_fragment(input, extra, is_source_code)
+        // Snapshot per-line timezone context on the original unrewritten text:
+        // edge cuts and full-buffer replacements never add or remove `\n`, so
+        // line indices stay 1:1 with `orig_line_tz_ctx`.
+        let orig_line_tz_ctx: Vec<bool> = input
+            .split_inclusive('\n')
+            .map(line_has_tz_context)
+            .collect();
+
+        let left_cut = if left_truncated {
+            self.compute_truncated_leading_cut(input, extra, is_source_code)
         } else {
-            input.to_string()
+            None
         };
+        let right_cut = if right_unterminated {
+            compute_trailing_credential_prefix_cut(input, self, extra)
+        } else {
+            None
+        };
+        let right_scrubbed = right_cut.is_some();
+
+        let mut out = match (left_cut, right_cut) {
+            (Some((left_end, _)), Some(right_start)) if left_end >= right_start => {
+                REDACTED_HOST_CREDENTIAL.to_string()
+            }
+            (Some((left_end, left_placeholder)), Some(right_start)) => {
+                let mut s = String::with_capacity(
+                    left_placeholder.len()
+                        + (right_start - left_end)
+                        + REDACTED_HOST_CREDENTIAL.len(),
+                );
+                s.push_str(left_placeholder);
+                s.push_str(&input[left_end..right_start]);
+                s.push_str(REDACTED_HOST_CREDENTIAL);
+                s
+            }
+            (Some((left_end, left_placeholder)), None) => {
+                let mut s =
+                    String::with_capacity(left_placeholder.len() + (input.len() - left_end));
+                s.push_str(left_placeholder);
+                s.push_str(&input[left_end..]);
+                s
+            }
+            (None, Some(right_start)) => {
+                let mut s = String::with_capacity(right_start + REDACTED_HOST_CREDENTIAL.len());
+                s.push_str(&input[..right_start]);
+                s.push_str(REDACTED_HOST_CREDENTIAL);
+                s
+            }
+            (None, None) => input.to_string(),
+        };
+        if left_truncated {
+            out = scrub_leading_truncated_userinfo(out);
+        }
 
         // 0. Embedded proxy URL credentials (user:pass@...)
         for cred in self
@@ -977,24 +1040,25 @@ impl HostFingerprintRedactor {
             || self.fingerprints.tz_offset_compact.is_some()
             || self.fingerprints.tz_offset_colon.is_some()
         {
-            out = self.redact_date_style_timezone_tokens(&out);
+            out = self.redact_date_style_timezone_tokens(&out, &orig_line_tz_ctx);
         }
 
-        out
+        (out, right_scrubbed)
     }
 
     /// When a raw buffer was left-truncated, index 0 is the only position where
     /// a sensitive literal can be split in half. Match the longest suffix of any
-    /// collected credential, IP/CIDR, hostname, or timezone at `text[0..]` and
-    /// replace it with its redaction placeholder before full-buffer redaction.
-    fn scrub_truncated_leading_fragment(
+    /// collected credential, IP/CIDR, hostname, or timezone at `text[0..]`,
+    /// expand rightward across any overlapping full fingerprint intervals on the
+    /// original unrewritten text, and return `Some((best_k, placeholder))`.
+    fn compute_truncated_leading_cut(
         &self,
         text: &str,
         extra: &ExtraProxyFingerprints,
         is_source_code: bool,
-    ) -> String {
+    ) -> Option<(usize, &'static str)> {
         if text.is_empty() {
-            return String::new();
+            return None;
         }
         let mut best_k = 0usize;
         let mut best_placeholder = REDACTED_HOST;
@@ -1203,50 +1267,16 @@ impl HostFingerprintRedactor {
             }
         }
 
-        let mut out = if best_k > 0 {
-            let mut s = String::with_capacity(best_placeholder.len() + (text.len() - best_k));
-            s.push_str(best_placeholder);
-            s.push_str(&text[best_k..]);
-            s
-        } else {
-            text.to_string()
-        };
-
-        // Also scrub any leading truncated URL userinfo fragment (`<pass_tail>@<host>`)
-        // before the first whitespace/quote/slash when no `://` precedes `@`.
-        let first_delim = out
-            .find([' ', '\t', '\r', '\n', '"', '\'', '/'])
-            .unwrap_or(out.len());
-        let leading_token = &out[..first_delim];
-        if !leading_token.contains("://") {
-            if let Some(at_pos) = leading_token.find('@') {
-                if at_pos > 0 && at_pos + 1 < leading_token.len() {
-                    let after_at = &leading_token[at_pos + 1..];
-                    let looks_like_host = after_at.starts_with("<redacted-")
-                        || after_at.contains('.')
-                        || after_at.contains(':');
-                    if looks_like_host && &leading_token[..at_pos] != REDACTED_HOST {
-                        let mut s =
-                            String::with_capacity(REDACTED_HOST.len() + (out.len() - at_pos));
-                        s.push_str(REDACTED_HOST);
-                        s.push_str(&out[at_pos..]);
-                        out = s;
-                    }
-                }
-            }
-        }
-
-        out
+        (best_k > 0).then_some((best_k, best_placeholder))
     }
 
-    fn redact_date_style_timezone_tokens(&self, text: &str) -> String {
+    fn redact_date_style_timezone_tokens(&self, text: &str, orig_line_tz_ctx: &[bool]) -> String {
         let mut result = String::with_capacity(text.len());
-        for line in text.split_inclusive('\n') {
+        for (idx, line) in text.split_inclusive('\n').enumerate() {
             let trimmed_line = line.trim_end_matches(['\r', '\n']);
             let line_ending = &line[trimmed_line.len()..];
-            let has_time_pattern = contains_hms_time(trimmed_line);
-            let has_tz_prefix = trimmed_line.contains("TZ=") || trimmed_line.contains("Time zone:");
-            if !has_time_pattern && !has_tz_prefix {
+            let orig_had_ctx = orig_line_tz_ctx.get(idx).copied().unwrap_or(false);
+            if !orig_had_ctx && !line_has_tz_context(trimmed_line) {
                 result.push_str(line);
                 continue;
             }
@@ -1410,18 +1440,49 @@ fn hold_incomplete_trailing_line(text: String) -> String {
     }
 }
 
-/// For a non-detached terminal stream whose final line has no `\n`, scrub only
-/// a right-truncated prefix of a known proxy credential or an unclosed
-/// `scheme://user:pass...` URL authority at the end of that final line.
-/// Ordinary non-newline output (e.g. `printf "hello"`) is left untouched, and
-/// `tail.lines().count()` stays strictly invariant.
-fn scrub_trailing_credential_prefix(
-    text: String,
+fn line_has_tz_context(line: &str) -> bool {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    contains_hms_time(trimmed) || trimmed.contains("TZ=") || trimmed.contains("Time zone:")
+}
+
+/// Scrub any leading truncated URL userinfo fragment (`<pass_tail>@<host>`)
+/// before the first whitespace/quote/slash when no `://` precedes `@`.
+fn scrub_leading_truncated_userinfo(mut out: String) -> String {
+    let first_delim = out
+        .find([' ', '\t', '\r', '\n', '"', '\'', '/'])
+        .unwrap_or(out.len());
+    let leading_token = &out[..first_delim];
+    if !leading_token.contains("://") {
+        if let Some(at_pos) = leading_token.find('@') {
+            if at_pos > 0 && at_pos + 1 < leading_token.len() {
+                let after_at = &leading_token[at_pos + 1..];
+                let looks_like_host = after_at.starts_with("<redacted-")
+                    || after_at.contains('.')
+                    || after_at.contains(':');
+                if looks_like_host && &leading_token[..at_pos] != REDACTED_HOST {
+                    let mut s = String::with_capacity(REDACTED_HOST.len() + (out.len() - at_pos));
+                    s.push_str(REDACTED_HOST);
+                    s.push_str(&out[at_pos..]);
+                    out = s;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// For a non-detached terminal stream whose final line has no `\n`, compute the
+/// earliest byte cut position `Some(abs_cut)` in `text` for a right-truncated
+/// prefix of a known proxy credential or an unclosed `scheme://user:pass...`
+/// URL authority at the end of that final line, expanded leftward across any
+/// overlapping full fingerprint/timezone/URL intervals on the original text.
+fn compute_trailing_credential_prefix_cut(
+    text: &str,
     redactor: &HostFingerprintRedactor,
     extra: &ExtraProxyFingerprints,
-) -> (String, bool) {
+) -> Option<usize> {
     if text.is_empty() || text.ends_with('\n') {
-        return (text, false);
+        return None;
     }
     let line_start = text.rfind('\n').map_or(0, |p| p + 1);
     let trailing = &text[line_start..];
@@ -1490,9 +1551,7 @@ fn scrub_trailing_credential_prefix(
         }
     }
 
-    let Some(mut rel_cut) = cut_in_trailing else {
-        return (text, false);
-    };
+    let mut rel_cut = cut_in_trailing?;
 
     // Fixed-point leftward union loop: before rewriting `trailing[rel_cut..]`,
     // expand `rel_cut` leftward across any full fingerprint / parsed IPv6 / URL
@@ -1616,11 +1675,7 @@ fn scrub_trailing_credential_prefix(
         }
     }
 
-    let abs_cut = line_start + rel_cut;
-    let mut out = String::with_capacity(abs_cut + REDACTED_HOST_CREDENTIAL.len());
-    out.push_str(&text[..abs_cut]);
-    out.push_str(REDACTED_HOST_CREDENTIAL);
-    (out, true)
+    Some(line_start + rel_cut)
 }
 
 /// Return the extended left boundary `<= rel_cut` if any `scheme://user:pass@`
@@ -1721,15 +1776,19 @@ fn redact_stream_snapshot_with_options(
             REDACTED_HOST_CREDENTIAL.to_string()
         }
     } else if !stream.tail.is_empty() && !stream.tail.ends_with('\n') {
-        // Scrub any right-truncated credential prefix on the ORIGINAL unrewritten
-        // trailing line BEFORE full-buffer replacement, so a shorter credential
-        // (`user:pass`) cannot split a longer credential prefix (`user:pass_ext`).
-        let (pre_scrubbed, changed) =
-            scrub_trailing_credential_prefix(stream.tail.clone(), redactor, extra);
-        if changed {
+        // Compute both left-truncated and right-unterminated edge cuts plus
+        // per-line timezone context on the SAME original unrewritten text.
+        let (redacted, right_scrubbed) = redactor.redact_with_extra_and_edge_cuts(
+            &stream.tail,
+            extra,
+            false,
+            left_truncated,
+            true,
+        );
+        if right_scrubbed {
             stream.truncated = true;
         }
-        redactor.redact_with_extra_and_truncation(&pre_scrubbed, extra, false, left_truncated)
+        redacted
     } else {
         redactor.redact_with_extra_and_truncation(&stream.tail, extra, false, left_truncated)
     };
@@ -3095,6 +3154,53 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         assert_eq!(tz_snap.tail, format!("TZ={REDACTED_HOST_CREDENTIAL}"));
         assert!(!tz_snap.tail.contains("+05:"));
         assert!(tz_snap.truncated);
+
+        // Single-line double-edge truncation: left suffix `tag:+05` overlaps
+        // `+05:30` while right prefix `TZ=fixture` would otherwise erase `TZ=`
+        // if applied first. Computing both cuts + TZ context on the original
+        // unrewritten text must redact both `+05:30` and `TZ=fixture`.
+        let double_edge_extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["fixture:tag:+05".to_string(), "TZ=fixture:pass".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+        let mut double_edge_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "tag:+05:30 TZ=fixture".to_string(),
+            first_retained_line: 5,
+            next_line: 6,
+            truncated: true,
+            total_bytes: None,
+            ..Default::default()
+        };
+        redact_stream_snapshot_with_options(
+            &mut double_edge_snap,
+            &tz_redactor,
+            &double_edge_extra,
+            false,
+            0,
+        );
+        assert!(
+            !double_edge_snap.tail.contains("+05") && !double_edge_snap.tail.contains(":30"),
+            "double-edge timezone offset leaked: {}",
+            double_edge_snap.tail
+        );
+        assert!(
+            !double_edge_snap.tail.contains("TZ=fixture"),
+            "double-edge right credential leaked: {}",
+            double_edge_snap.tail
+        );
+
+        // Full credential containing `TZ=` redacted in step 0 must preserve
+        // original line timezone context so standalone `+05:30` on the same
+        // line is still redacted.
+        let full_cred_tz = tz_redactor.redact_with_extra(
+            "TZ=fixture:pass offset=+05:30",
+            &double_edge_extra,
+            false,
+        );
+        assert_eq!(
+            full_cred_tz,
+            format!("{REDACTED_HOST} offset={REDACTED_HOST_TZ}")
+        );
     }
 
     #[test]

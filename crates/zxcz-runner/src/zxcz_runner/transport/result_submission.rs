@@ -8,7 +8,8 @@ use super::http_client::{RunnerHttpError, RunnerHttpErrorKind};
 use crate::zxcz_runner::config::{HotRunnerConfig, ReloadableRunnerConfig};
 use crate::zxcz_runner::dispatch::runner_tool_trace_enabled;
 use crate::zxcz_runner::host_privacy::{
-    redact_job_update, redact_result_payload, runtime_redaction_enabled,
+    commit_published_job_update, redact_job_update, redact_result_payload,
+    runtime_redaction_enabled,
 };
 use crate::zxcz_runner::output::CommandResult;
 use crate::zxcz_runner::ShellCommandResult;
@@ -534,6 +535,7 @@ impl RunnerSink {
                 )
                 .map_err(|e| e.to_string())?;
                 if resp.success {
+                    commit_published_job_update(body);
                     Ok(true)
                 } else {
                     Err(resp
@@ -550,6 +552,7 @@ impl RunnerSink {
                 };
                 match tx.try_send(env) {
                     Ok(()) => {
+                        commit_published_job_update(body);
                         observe_runner_stream_outgoing_channel(
                             transport,
                             "job_update",
@@ -608,6 +611,7 @@ impl RunnerSink {
                 )
                 .map_err(|e| e.to_string())?;
                 if resp.success {
+                    commit_published_job_update(body);
                     Ok(())
                 } else {
                     Err(resp
@@ -625,6 +629,7 @@ impl RunnerSink {
                 };
                 match tx.blocking_send(env) {
                     Ok(()) => {
+                        commit_published_job_update(body);
                         observe_runner_stream_outgoing_channel(
                             transport,
                             "job_update",

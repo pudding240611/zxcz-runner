@@ -25,7 +25,7 @@ pub(crate) const REDACTED_HOST: &str = "<redacted-host>";
 pub(crate) const REDACTED_HOST_TZ: &str = "<redacted-host-tz>";
 pub(crate) const REDACTED_HOST_CREDENTIAL: &str = "[REDACTED_CREDENTIAL]";
 
-const MAX_TRACKED_JOB_PRIVACY_ENTRIES: usize = 1024;
+const MAX_TRACKED_JOB_PRIVACY_ENTRIES: usize = 8192;
 
 #[derive(Default)]
 struct JobStreamPrivacyState {
@@ -62,6 +62,35 @@ pub(crate) fn is_job_output_right_detached(job_id: &str) -> bool {
         .read()
         .map(|g| g.right_detached_jobs.contains(job_id))
         .unwrap_or(false)
+}
+
+/// Release per-job privacy state once `JobManager` prunes a terminal job.
+pub(crate) fn forget_job_privacy_state(job_id: &str) {
+    if let Ok(mut guard) = job_stream_privacy_state().write() {
+        if guard.right_detached_jobs.remove(job_id) {
+            guard.right_detached_order.retain(|id| id != job_id);
+        }
+        let removed_out = guard
+            .published_next_lines
+            .remove(&(job_id.to_string(), false))
+            .is_some();
+        let removed_err = guard
+            .published_next_lines
+            .remove(&(job_id.to_string(), true))
+            .is_some();
+        if removed_out || removed_err {
+            guard.published_order.retain(|(id, _)| id != job_id);
+        }
+    }
+}
+
+/// Commit the `next_line` cursors of a job update after it has actually been
+/// accepted by the transport (HTTP 200 success or WS/QUIC channel enqueue).
+pub(crate) fn commit_published_job_update(update: &RunnerJobUpdateRequest) {
+    if let Some(snapshot) = update.log_snapshot.as_ref() {
+        record_published_next_line(&update.job_id, false, snapshot.stdout.next_line);
+        record_published_next_line(&update.job_id, true, snapshot.stderr.next_line);
+    }
 }
 
 fn record_published_next_line(job_id: &str, is_stderr: bool, next_line: usize) {
@@ -903,15 +932,27 @@ impl HostFingerprintRedactor {
             }
         }
 
-        // 1. CIDRs from proxy/host config
-        for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
+        // 1. CIDRs from proxy/host config (IPv6 CIDRs first, then longest-first,
+        // so embedded-IPv4 IPv6 CIDRs are redacted before standalone IPv4 CIDRs).
+        let mut all_cidrs: Vec<&str> = self
+            .fingerprints
+            .cidrs
+            .iter()
+            .chain(extra.cidrs.iter())
+            .map(String::as_str)
+            .collect();
+        all_cidrs.sort_by(|a, b| {
+            b.contains(':')
+                .cmp(&a.contains(':'))
+                .then_with(|| b.len().cmp(&a.len()))
+        });
+        for cidr in all_cidrs {
             out = replace_with_boundaries(&out, cidr, REDACTED_HOST_IP, false, is_ip_boundary);
         }
 
-        // 2. Collected non-loopback IPv4 & IPv6 addresses
-        for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
-            out = replace_with_boundaries(&out, ip, REDACTED_HOST_IP, false, is_ipv4_boundary);
-        }
+        // 2. Collected non-loopback IPv6 addresses FIRST (literal + parsed
+        // non-canonical/mixed IPv4-embedded forms), then IPv4 addresses, so a
+        // standalone IPv4 never splits a mixed IPv6 like `::ffff:192.0.2.1`.
         for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
             out = replace_with_boundaries(&out, ip, REDACTED_HOST_IP, true, is_ipv6_boundary);
         }
@@ -921,6 +962,9 @@ impl HostFingerprintRedactor {
             let mut all_v6 = self.fingerprints.ipv6_addrs.clone();
             all_v6.extend_from_slice(&extra.ipv6_addrs);
             out = redact_parsed_ipv6_tokens(&out, &all_v6);
+        }
+        for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
+            out = replace_with_boundaries(&out, ip, REDACTED_HOST_IP, false, is_ipv4_boundary);
         }
 
         // 3. Generic network interface output fallback (ip addr / ifconfig lines)
@@ -1383,6 +1427,93 @@ fn replace_incomplete_trailing_line_with_placeholder(text: String) -> String {
     }
 }
 
+/// For a non-detached terminal stream whose final line has no `\n`, scrub only
+/// a right-truncated prefix of a known proxy credential or an unclosed
+/// `scheme://user:pass...` URL authority at the end of that final line.
+/// Ordinary non-newline output (e.g. `printf "hello"`) is left untouched, and
+/// `tail.lines().count()` stays strictly invariant.
+fn scrub_trailing_credential_prefix(
+    text: String,
+    redactor: &HostFingerprintRedactor,
+    extra: &ExtraProxyFingerprints,
+) -> (String, bool) {
+    if text.is_empty() || text.ends_with('\n') {
+        return (text, false);
+    }
+    let line_start = text.rfind('\n').map_or(0, |p| p + 1);
+    let trailing = &text[line_start..];
+    let mut cut_in_trailing: Option<usize> = None;
+
+    // 1. Prefix of any collected proxy credential reaching the exact end of `trailing`.
+    for cred in redactor
+        .fingerprints
+        .proxy_credentials
+        .iter()
+        .chain(extra.proxy_credentials.iter())
+    {
+        if cred.len() <= 3 {
+            continue;
+        }
+        let max_k = trailing.len().min(cred.len() - 1);
+        for k in (3..=max_k).rev() {
+            if !cred.is_char_boundary(k) {
+                continue;
+            }
+            let pos = trailing.len() - k;
+            if !trailing.is_char_boundary(pos) {
+                continue;
+            }
+            if &trailing[pos..] == &cred[..k] {
+                let left_ok = pos == 0
+                    || trailing[..pos]
+                        .chars()
+                        .next_back()
+                        .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
+                if left_ok {
+                    cut_in_trailing = Some(cut_in_trailing.map_or(pos, |prev| prev.min(pos)));
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Unclosed `scheme://user:pass...` authority reaching the exact end of `trailing`.
+    if let Some(sep) = trailing.rfind("://") {
+        let authority = &trailing[sep + 3..];
+        let is_unclosed = !authority.is_empty()
+            && !authority.contains([' ', '\t', '\r', '\n', '"', '\'', '/', '?', '#', '@']);
+        if is_unclosed {
+            if let Some(colon) = authority.find(':') {
+                let after_colon = &authority[colon + 1..];
+                let looks_like_port =
+                    !after_colon.is_empty() && after_colon.bytes().all(|b| b.is_ascii_digit());
+                if !looks_like_port {
+                    let mut scheme_start = sep;
+                    while scheme_start > 0 {
+                        let b = trailing.as_bytes()[scheme_start - 1];
+                        if b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.' {
+                            scheme_start -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    cut_in_trailing =
+                        Some(cut_in_trailing.map_or(scheme_start, |prev| prev.min(scheme_start)));
+                }
+            }
+        }
+    }
+
+    let Some(rel_cut) = cut_in_trailing else {
+        return (text, false);
+    };
+    let abs_cut = line_start + rel_cut;
+    let mut out = String::with_capacity(abs_cut + REDACTED_HOST_CREDENTIAL.len());
+    out.push_str(&text[..abs_cut]);
+    out.push_str(REDACTED_HOST_CREDENTIAL);
+    (out, true)
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 fn redact_stream_snapshot(
     stream: &mut zxcz_core::runner_protocol::ShellJobStreamSnapshot,
@@ -1426,6 +1557,12 @@ fn redact_stream_snapshot_with_options(
     } else if right_detached && !tail.is_empty() && !tail.ends_with('\n') {
         tail = replace_incomplete_trailing_line_with_placeholder(tail);
         stream.truncated = true;
+    } else if !tail.is_empty() && !tail.ends_with('\n') {
+        let (scrubbed, changed) = scrub_trailing_credential_prefix(tail, redactor, extra);
+        tail = scrubbed;
+        if changed {
+            stream.truncated = true;
+        }
     }
     if tail.len() > JOB_SNAPSHOT_STREAM_MAX_BYTES {
         let min_start = tail.len() - JOB_SNAPSHOT_STREAM_MAX_BYTES;
@@ -1450,12 +1587,11 @@ fn redact_stream_snapshot_with_options(
 
 /// Redact all text fields in an outgoing `RunnerJobUpdateRequest` when enabled,
 /// keeping redacted tails within the server's per-stream retention ceiling.
+///
+/// Call `commit_published_job_update` only after the transport accepts the
+/// update so failed or backpressured sends do not advance `published_next_line`.
 pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &HostPrivacyConfig) {
     if !privacy.redact_host_fingerprints {
-        if let Some(snapshot) = update.log_snapshot.as_ref() {
-            record_published_next_line(&update.job_id, false, snapshot.stdout.next_line);
-            record_published_next_line(&update.job_id, true, snapshot.stderr.next_line);
-        }
         return;
     }
     let extra = extra_proxy_lock()
@@ -1496,8 +1632,6 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
             right_detached,
             min_stderr_next,
         );
-        record_published_next_line(&update.job_id, false, snapshot.stdout.next_line);
-        record_published_next_line(&update.job_id, true, snapshot.stderr.next_line);
     }
     if let Some(error) = update.error.as_mut() {
         *error = redactor.redact_with_extra(error, &extra, false);
@@ -2618,6 +2752,62 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         assert_eq!(left_trunc, format!("{REDACTED_HOST} connected"));
         assert!(!left_trunc.contains("192.0.2.1"));
         assert!(!left_trunc.contains("db8"));
+    }
+
+    #[test]
+    fn mixed_ipv6_redacts_whole_before_standalone_ipv4_and_terminal_scrubs_trailing_cred_prefix() {
+        // Simultaneous standalone IPv4 + mixed IPv4-embedded IPv6 + overlapping CIDRs.
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &[],
+            &["192.0.2.0/24", "::ffff:192.0.2.0/120"],
+            &["192.0.2.1", "::ffff:192.0.2.1"],
+            &[],
+            None,
+            None,
+        );
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["u900:super_secret_token".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+
+        let out = redactor.redact_with_extra(
+            "v6=::ffff:192.0.2.1 v4=192.0.2.1 cidr6=::ffff:192.0.2.0/120 cidr4=192.0.2.0/24",
+            &extra,
+            false,
+        );
+        assert_eq!(
+            out,
+            format!(
+                "v6={REDACTED_HOST_IP} v4={REDACTED_HOST_IP} cidr6={REDACTED_HOST_IP} cidr4={REDACTED_HOST_IP}"
+            )
+        );
+        assert!(!out.contains("::ffff:"));
+
+        // Non-detached terminal stream with truncated credential prefix on final line.
+        let mut cred_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "done\nhttp://u900:super_sec".to_string(),
+            first_retained_line: 1,
+            next_line: 3,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot_with_options(&mut cred_snap, &redactor, &extra, false, false, 0);
+        assert_eq!(cred_snap.tail, format!("done\n{REDACTED_HOST_CREDENTIAL}"));
+        assert!(cred_snap.truncated);
+        assert_eq!(cred_snap.next_line, 3);
+
+        // Ordinary non-newline output is preserved verbatim.
+        let mut plain_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "hello world".to_string(),
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot_with_options(&mut plain_snap, &redactor, &extra, false, false, 0);
+        assert_eq!(plain_snap.tail, "hello world");
+        assert!(!plain_snap.truncated);
+        assert_eq!(plain_snap.next_line, 2);
     }
 
     #[test]

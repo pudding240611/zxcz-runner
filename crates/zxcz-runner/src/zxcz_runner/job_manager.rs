@@ -490,6 +490,7 @@ mod utf8_truncation_tests {
             ..Default::default()
         };
         crate::zxcz_runner::host_privacy::redact_job_update(&mut prev_running_update, &privacy_off);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&prev_running_update);
         let prev_published_next = prev_running_update
             .log_snapshot
             .as_ref()
@@ -498,12 +499,62 @@ mod utf8_truncation_tests {
             .next_line;
         assert_eq!(prev_published_next, 3);
 
+        // Phase 1b: Hot-reload enables redaction (`true`) while job is still running:
+        // first running update with the incomplete trailing line must emit a single
+        // placeholder line so `next_line` stays at 3 (no cursor regression).
+        let privacy_on = zxcz_runner_config::HostPrivacyConfig {
+            redact_host_fingerprints: true,
+            ..Default::default()
+        };
+        let (mut post_reload_partial, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("-more".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("post-reload partial running update recorded");
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut post_reload_partial, &privacy_on);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&post_reload_partial);
+        let post_partial_stdout = &post_reload_partial.log_snapshot.unwrap().stdout;
+        assert_eq!(
+            post_partial_stdout.tail,
+            format!(
+                "complete-line\n{}",
+                crate::zxcz_runner::host_privacy::REDACTED_HOST_CREDENTIAL
+            )
+        );
+        assert_eq!(post_partial_stdout.next_line, 3);
+
+        // Phase 1c: Next running update finishes that line with `\n` and adds a new
+        // complete line -> cursor advances cleanly to 4 with no duplicate line count.
+        let (mut post_reload_complete, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("\nthird-line\n".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("post-reload complete running update recorded");
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut post_reload_complete, &privacy_on);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&post_reload_complete);
+        let post_complete_stdout = &post_reload_complete.log_snapshot.unwrap().stdout;
+        assert_eq!(
+            post_complete_stdout.tail,
+            "complete-line\npartial-before-reload-more\nthird-line\n"
+        );
+        assert_eq!(post_complete_stdout.next_line, 4);
+
         // Phase 2: Slow/unclosed pipe triggers real short-timeout detach (`detached == 1`).
         let (tx_slow, rx_slow) = mpsc::sync_channel::<OutputChunk>(8);
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let slow_reader = std::thread::spawn(move || {
             let _ = tx_slow.send(OutputChunk::Stdout(
-                ":http://user:half_secret_token".to_string(),
+                "http://user:half_secret_token".to_string(),
             ));
             let _ = release_rx.recv_timeout(Duration::from_secs(2));
         });
@@ -536,13 +587,9 @@ mod utf8_truncation_tests {
             )
             .expect("detached terminal update recorded");
 
-        // Phase 3: Hot-reload enables redaction (`true`) before sending terminal update
-        // and reconnect inventory.
-        let privacy_on = zxcz_runner_config::HostPrivacyConfig {
-            redact_host_fingerprints: true,
-            ..Default::default()
-        };
+        // Phase 3: Send terminal update and reconnect inventory under redaction ON.
         crate::zxcz_runner::host_privacy::redact_job_update(&mut detached_update, &privacy_on);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&detached_update);
         let detached_stdout = &detached_update.log_snapshot.unwrap().stdout;
         assert!(
             !detached_stdout.tail.contains("half_secret_token"),
@@ -554,10 +601,10 @@ mod utf8_truncation_tests {
             .contains(crate::zxcz_runner::host_privacy::REDACTED_HOST_CREDENTIAL));
         assert!(detached_stdout.truncated);
         assert!(
-            detached_stdout.next_line >= prev_published_next,
+            detached_stdout.next_line >= post_complete_stdout.next_line,
             "terminal next_line {} regressed below previous published {}",
             detached_stdout.next_line,
-            prev_published_next
+            post_complete_stdout.next_line
         );
         assert_eq!(
             detached_stdout.next_line,
@@ -579,10 +626,11 @@ mod utf8_truncation_tests {
             inv_job.stdout.tail
         );
         assert!(inv_job.stdout.truncated);
-        assert!(inv_job.stdout.next_line >= prev_published_next);
+        assert!(inv_job.stdout.next_line >= post_complete_stdout.next_line);
         assert_eq!(
             inv_job.stdout.next_line,
             inv_job.stdout.first_retained_line + inv_job.stdout.tail.lines().count()
         );
+        crate::zxcz_runner::host_privacy::forget_job_privacy_state(detached_job_id);
     }
 }

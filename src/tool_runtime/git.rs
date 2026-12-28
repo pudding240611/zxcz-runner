@@ -4,6 +4,7 @@ mod blob;
 mod diff_hunks;
 pub(super) mod log;
 mod mutations;
+pub(super) mod refs;
 pub(super) mod shared;
 pub(super) mod show_changes;
 
@@ -21,6 +22,11 @@ pub(crate) use self::diff_hunks::{
 pub(crate) use self::log::{
     git_log_command, git_log_command_at_head_with_options, git_log_command_with_options,
     normalize_git_log_limit, normalize_git_log_skip, parse_git_log_commits,
+};
+#[cfg(test)]
+pub(crate) use self::refs::{
+    git_refs_command, git_refs_scan_limit, normalize_git_refs_limit, parse_git_refs_output,
+    validate_git_ref_prefix, validate_git_ref_query, GIT_REFS_PAYLOAD_BUDGET_BYTES,
 };
 #[cfg(all(test, unix))]
 pub(crate) use self::show_changes::SHOW_CHANGES_DIFF_BYTES;

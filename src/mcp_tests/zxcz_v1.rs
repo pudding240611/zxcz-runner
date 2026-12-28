@@ -136,11 +136,12 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
             "read_workspace_changes",
             "review_changes",
             "read_git_log",
-            "read_git_blob"
+            "read_git_blob",
+            "read_git_refs"
         ])
     );
     let supported = zxcz["supported_tools"].as_array().expect("supported_tools");
-    assert_eq!(supported.len(), 19, "{zxcz}");
+    assert_eq!(supported.len(), 20, "{zxcz}");
     assert!(supported.iter().any(|tool| tool == "list_projects"));
     assert!(init["result"]["instructions"].is_string(), "{init}");
 
@@ -287,7 +288,7 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
     // SCOPE_RUNTIME_READ alone does not admit git read tools, so sub_repo_git_tools stays empty.
     assert_eq!(alice_zxcz["sub_repo_git_tools"], json!([]));
 
-    // With project:read, sub_repo_git_tools advertises all 5 tools; legacy runners emit [].
+    // With project:read, sub_repo_git_tools advertises all 6 tools; legacy runners emit [].
     let init_with = |tok: String, proj: &'static str, id: u64| {
         let svc = &service;
         async move {
@@ -310,7 +311,8 @@ async fn zxcz_v1_initialize_resolves_authorized_runner_capabilities_without_prob
             "read_workspace_changes",
             "review_changes",
             "read_git_log",
-            "read_git_blob"
+            "read_git_blob",
+            "read_git_refs"
         ])
     );
     let mut legacy_reg = runner_registration(
@@ -414,6 +416,7 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
         "read_workspace_changes",
         "read_git_log",
         "read_git_blob",
+        "read_git_refs",
         "write_project_file",
         "apply_patch",
         "run_process",
@@ -422,7 +425,7 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
         "get_git_status",
     ];
 
-    // Without default project: exact 19 direct tools (12 model + list_projects + 6 workbench/Git).
+    // Without default project: exact 20 direct tools (12 model + list_projects + 7 workbench/Git).
     // Meta/gateway tools (call_runtime_tool, read_tool_manifest) are omitted on zxcz-v1.
     let (status, listed) =
         post_surface(&service, Some("zxcz-v1"), None, "tools/list", json!({})).await;
@@ -430,8 +433,8 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert_eq!(
         tools.len(),
-        19,
-        "zxcz-v1 without default project must expose exactly 19 tools: {:?}",
+        20,
+        "zxcz-v1 without default project must expose exactly 20 tools: {:?}",
         tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -479,7 +482,7 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
         );
     }
 
-    // With default project: list_projects is omitted (18 tools), while extra direct tools retain project property.
+    // With default project: list_projects is omitted (19 tools), while extra direct tools retain project property.
     let (status, with_default) = post_surface(
         &service,
         Some("zxcz-v1"),
@@ -490,7 +493,7 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
     .await;
     assert_eq!(status, StatusCode::OK, "{with_default}");
     let default_tools = with_default["result"]["tools"].as_array().unwrap();
-    assert_eq!(default_tools.len(), 18);
+    assert_eq!(default_tools.len(), 19);
     assert!(!default_tools
         .iter()
         .any(|tool| tool["name"] == "list_projects"));

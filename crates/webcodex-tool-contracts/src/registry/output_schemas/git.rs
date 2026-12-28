@@ -236,6 +236,45 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
             ("byte_length", schema_type("integer", "Total byte length of the committed file.")),
             ("truncated", schema_type("boolean", "Whether returned text was bounded by start_line/end_line or max_result_bytes.")),
         ])),
+        "read_git_refs" => Some(wrapped_output_schema(vec![
+            ("project", schema_type("string", "Runtime project id.")),
+            (
+                "sub_repo",
+                nullable_schema("string", "Normalized relative sub-repository path when targeted."),
+            ),
+            (
+                "ref_kind",
+                json!({
+                    "type": "string",
+                    "enum": ["local", "remote"],
+                    "description": "Closed ref namespace: local (refs/heads) or remote (refs/remotes)."
+                }),
+            ),
+            (
+                "refs",
+                array_schema(
+                    json!({
+                        "type": "object",
+                        "description": "Sanitized Git ref entry.",
+                        "additionalProperties": false,
+                        "properties": {
+                            "name": schema_type("string", "Namespace-stripped ref name (preserves <remote>/<branch> for remote refs)."),
+                            "full_ref": schema_type("string", "Full canonical ref name under refs/heads/ or refs/remotes/."),
+                            "commit": schema_type("string", "Resolved 40/64-hex commit SHA."),
+                            "is_head": schema_type("boolean", "True when this local ref is the currently checked-out HEAD branch."),
+                            "is_symbolic": schema_type("boolean", "True when this ref is a symbolic pointer such as origin/HEAD.")
+                        },
+                        "required": ["name", "full_ref", "commit"]
+                    }),
+                    "Bounded list of matching Git refs.",
+                ),
+            ),
+            ("count", schema_type("integer", "Returned ref count.")),
+            (
+                "truncated",
+                schema_type("boolean", "True when more matching refs could remain unreturned due to limit, scan cap, stdout cap, or 64 KiB response byte budget."),
+            ),
+        ])),
         "read_workspace_changes" => Some(wrapped_output_schema(vec![
             ("project", schema_type("string", "Runtime project id.")),
             (

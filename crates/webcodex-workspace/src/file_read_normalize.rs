@@ -118,7 +118,7 @@ fn json_str_fits(s: &str, remaining: &mut usize) -> bool {
     true
 }
 
-fn json_value_fits(value: &Value, remaining: &mut usize) -> bool {
+pub fn json_value_fits(value: &Value, remaining: &mut usize) -> bool {
     match value {
         Value::Null => consume_budget(remaining, 4),
         Value::Bool(true) => consume_budget(remaining, 4),

@@ -482,6 +482,35 @@ fn search_batch_omitted_summary_schema_is_bounded_and_content_free() {
 }
 
 #[test]
+fn read_git_refs_output_schema_exposes_ref_entries_and_truncation() {
+    let specs = registered_tool_specs();
+    let refs_out =
+        &spec_named(&specs, "read_git_refs").output_schema["properties"]["output"]["properties"];
+    for field in [
+        "project",
+        "sub_repo",
+        "ref_kind",
+        "refs",
+        "count",
+        "truncated",
+    ] {
+        assert!(
+            refs_out.get(field).is_some(),
+            "missing read_git_refs.{field}"
+        );
+    }
+    assert_eq!(refs_out["ref_kind"]["enum"], json!(["local", "remote"]));
+    let item = &refs_out["refs"]["items"];
+    assert_eq!(item["additionalProperties"], false);
+    for field in ["name", "full_ref", "commit", "is_head", "is_symbolic"] {
+        assert!(
+            item["properties"].get(field).is_some(),
+            "missing read_git_refs.refs[].{field}"
+        );
+    }
+}
+
+#[test]
 fn git_log_and_directory_listing_expose_parser_ready_next_pages() {
     let specs = registered_tool_specs();
 

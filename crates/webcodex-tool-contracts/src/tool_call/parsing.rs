@@ -158,6 +158,7 @@ impl ToolCall {
             Self::ReviewChanges { .. } => "review_changes",
             Self::GitLog { .. } => "read_git_log",
             Self::ReadGitBlob { .. } => "read_git_blob",
+            Self::ReadGitRefs { .. } => "read_git_refs",
             Self::ReadFiles { .. } => "read_files",
             Self::StopJob { .. } => "stop_job",
             Self::ObserveJobs { .. } => "observe_jobs",
@@ -196,6 +197,7 @@ impl ToolCall {
             | Self::GitStatus { session_id, .. }
             | Self::ReviewChanges { session_id, .. }
             | Self::GitLog { session_id, .. }
+            | Self::ReadGitRefs { session_id, .. }
             | Self::ReadFiles { session_id, .. }
             | Self::StopJob { session_id, .. }
             | Self::ListProjectFiles { session_id, .. }
@@ -221,6 +223,7 @@ impl ToolCall {
             | Self::ReviewChanges { project, .. }
             | Self::GitLog { project, .. }
             | Self::ReadGitBlob { project, .. }
+            | Self::ReadGitRefs { project, .. }
             | Self::FenceExecutionRequests { project, .. }
             | Self::ReadFiles { project, .. }
             | Self::StopJob { project, .. }

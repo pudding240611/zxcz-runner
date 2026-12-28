@@ -35,6 +35,7 @@ pub(super) const ZXCZ_V1_EXTRA_DIRECT_TOOLS: &[&str] = &[
     "read_workspace_changes",
     "read_git_log",
     "read_git_blob",
+    "read_git_refs",
 ];
 
 pub(super) const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 600;

@@ -122,4 +122,25 @@ pub(super) const DETAIL_DEFINITIONS: &[ToolDefinition] = &[
         ),
         "Read one bounded UTF-8 file from an exact Git commit snapshot (HEAD or 40/64-hex commit SHA) without modifying the worktree. Enforces project-relative path validation, sensitive-path denial, 512 KiB source size cap, binary/NUL rejection, and optional 1-based inclusive start_line/end_line and max_result_bytes slicing. Read-only.",
     ).with_discovery_keywords(&["git", "commit", "file", "history", "snapshot", "提交", "历史", "文件", "快照"])),
+    git_like(model_spec(
+        runner_project_read_def(
+            "read_git_refs",
+            super::ToolAuditPolicy::typed_fields(&[
+                super::ToolAuditResultField::value("project"),
+                super::ToolAuditResultField::value("sub_repo"),
+                super::ToolAuditResultField::value("ref_kind"),
+                super::ToolAuditResultField::value("count"),
+                super::ToolAuditResultField::value("truncated"),
+            ]),
+            TOOL_CATEGORY_GIT,
+            GitOrShell,
+            NoPath,
+            super::ToolSessionEvidencePolicy::NONE,
+        )
+        .with_composition_policy(super::ToolCompositionPolicy::Parallel)
+        .with_host_orchestration_hint(
+            super::ToolHostOrchestrationHint::independent_parallel_read(),
+        ),
+        "List bounded local (refs/heads) or remote (refs/remotes) Git refs for a project or validated sub_repo without executing hooks/filters or mutating repo state. Supports optional ref prefix and case-insensitive substring query filters, runtime-clamped limit (default 100, 1..=500), and a 64 KiB serialized result cap. Marks checked-out local branch with is_head and symbolic refs (e.g. origin/HEAD) with is_symbolic. Read-only.",
+    ).with_discovery_keywords(&["git", "refs", "branch", "branches", "remote", "local", "分支", "引用"])),
 ];

@@ -2442,11 +2442,26 @@ impl ToolRuntime {
         project: &str,
         sub_repo: Option<&str>,
     ) -> Result<ValidatedGitTarget, GitTargetError> {
-        let normalized_sub_repo = sub_repo.map(validate_sub_repo_for_git_target).transpose()?;
-        let observed = self
-            .resolve_project_input(project)
+        self.resolve_git_target_with_resolved(project, sub_repo, None)
             .await
-            .map_err(GitTargetError::Project)?;
+    }
+
+    pub(crate) async fn resolve_git_target_with_resolved(
+        &self,
+        project: &str,
+        sub_repo: Option<&str>,
+        pre_resolved: Option<
+            Result<crate::tool_runtime::ResolvedProject, crate::tool_runtime::ProjectResolverError>,
+        >,
+    ) -> Result<ValidatedGitTarget, GitTargetError> {
+        let normalized_sub_repo = sub_repo.map(validate_sub_repo_for_git_target).transpose()?;
+        let observed = match pre_resolved {
+            Some(result) => result.map_err(GitTargetError::Project)?,
+            None => self
+                .resolve_project_input(project)
+                .await
+                .map_err(GitTargetError::Project)?,
+        };
         let Some(sub) = normalized_sub_repo else {
             return Ok(ValidatedGitTarget {
                 resolved_project: observed.resolved_id,

@@ -519,6 +519,7 @@ fn ensure_registry_directory(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn register_existing_project(
     project_registry_dir: &Path,
     project: &Path,

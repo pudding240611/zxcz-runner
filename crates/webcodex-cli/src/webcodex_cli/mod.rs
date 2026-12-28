@@ -5,7 +5,6 @@ pub(crate) mod http;
 pub(crate) mod login;
 pub(crate) mod ops;
 pub(crate) mod output;
-pub(crate) mod pairing;
 pub(crate) mod profiles;
 pub(crate) mod project;
 pub(crate) mod runner_service;
@@ -50,22 +49,11 @@ pub(crate) use controller::{parse_controller_command, run_controller_command, Co
 pub(crate) use env::is_effective_root;
 #[cfg(test)]
 pub(crate) use env::parse_env_content_value;
-pub(crate) use env::{
-    default_server_paths, read_env_file_value, read_pairing_server_env_file_value,
-    render_server_env,
-};
+pub(crate) use env::{default_server_paths, read_env_file_value, render_server_env};
+pub(crate) use http::{call_runtime_tool_status, fetch_runtime_status, http_post_json_status};
 #[cfg(test)]
-pub(crate) use http::format_error_body;
-#[cfg(test)]
-pub(crate) use http::post_json_unauthed;
-pub(crate) use http::{
-    call_runtime_tool_status, fetch_runtime_status, http_post_json_status, post_json_authed,
-    ApiCall,
-};
-pub(crate) use login::{
-    base_dir_or_default, default_device_name, run_login, run_logout, run_status, LoginOptions,
-    LogoutOptions, StatusOptions,
-};
+pub(crate) use http::{format_error_body, post_json_authed, post_json_unauthed, ApiCall};
+pub(crate) use login::{base_dir_or_default, run_logout, run_status, LogoutOptions, StatusOptions};
 pub(crate) use ops::{
     run_ops_command, OpsCommand, OpsCommonOptions, OpsRunnerOptions, OpsSmokePreflightOptions,
     OpsWindowsOptions,
@@ -76,7 +64,6 @@ pub(crate) use output::{
     compare_build_commits, local_cli_build_metadata, render_build_metadata_block,
     runtime_build_metadata, server_status_revision_check,
 };
-pub(crate) use pairing::run_pairing_create;
 #[cfg(test)]
 pub(crate) use profiles::{client_output_dir_for_profile, CLIENT_PROFILE_ERROR};
 pub(crate) use profiles::{
@@ -87,8 +74,7 @@ pub(crate) use profiles::{
     validate_service_file_scope,
 };
 pub(crate) use project::{
-    register_existing_project, run_project_activate, run_project_register, ProjectActivateOptions,
-    ProjectRegisterOptions, ProjectRegistration,
+    run_project_activate, run_project_register, ProjectActivateOptions, ProjectRegisterOptions,
 };
 #[cfg(all(test, unix))]
 pub(crate) use runner_service::render_runner_systemd_unit;
@@ -122,12 +108,11 @@ pub(crate) use tokens::{
     hash_local_token, local_token_prefix, render_token_generate, token_prefix,
 };
 pub(crate) use usage::{
-    controller_usage, login_usage, logout_usage, ops_projects_usage, ops_runner_usage,
-    ops_runners_usage, ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
-    pairing_create_usage, pairing_usage, project_activate_usage, project_register_usage,
-    runner_init_usage, runner_install_service_usage, runner_status_usage, runner_usage,
-    server_init_usage, server_install_service_usage, server_status_usage, server_usage,
-    status_usage, usage,
+    controller_usage, logout_usage, ops_projects_usage, ops_runner_usage, ops_runners_usage,
+    ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
+    project_activate_usage, project_register_usage, runner_init_usage,
+    runner_install_service_usage, runner_status_usage, runner_usage, server_init_usage,
+    server_install_service_usage, server_status_usage, server_usage, status_usage, usage,
 };
 
 #[cfg(test)]

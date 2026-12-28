@@ -46,9 +46,9 @@ Web / macOS / iOS clients
 
 完整契约详见 [docs/zxcz-code-fork.md](docs/zxcz-code-fork.md)：
 
-- **专用结构化 MCP 表面**：客户端通过请求头 `X-WebCodex-MCP-Surface: zxcz-v1`（可选 `X-WebCodex-MCP-Project` 指定默认项目）接入；`initialize` 返回 `capabilities.experimental.zxcz = { surface: "zxcz-v1", current_admission_seq }`。
+- **专用结构化 MCP 表面**：仅保留 `zxcz-v1`（+ `direct` profile）；客户端通过请求头 `X-Zxcz-MCP-Surface: zxcz-v1`（可选 `X-Zxcz-MCP-Project` 指定默认项目）接入，旧 `X-WebCodex-MCP-*` 请求头与 `cli`/`adaptive` 表面均已移除；`initialize` 返回 `capabilities.experimental.zxcz`。
 - **无损结构化输出**：`zxcz-v1` 在文本渲染外保留稀疏化前（pre-sparsification）的 `structuredContent = { success, output, error }`，彻底消除客户端文本反解析。
-- **直出工具集与兼容网关**：`tools/list` 直出 **19 个高频核心工具**（未设默认项目时含 `list_projects`），其余 34 个保留工具中的运维/诊断能力继续通过 `call_runtime_tool` 访问；原有 `X-WebCodex-MCP-Surface: cli` + `call_runtime_tool` 保持过渡期兼容。
+- **直出工具集与受控网关**：`tools/list` 直出 **19 个高频核心工具**（未设默认项目时含 `list_projects`），其余 34 个保留工具中的运维/诊断能力继续通过 `call_runtime_tool` 访问。
 - **正交作业生命周期与防重放围栏**：执行与作业结果统一暴露正交字段 `lifecycle`、`terminal`、`server_recovery_state`；`wc_execution_admissions` 与 `fence_execution_requests` 提供持久化 tombstone 围栏，所有执行及围栏响应（含早期参数/鉴权失败）均携带单调递增的 `current_admission_seq`。
 - **Git 提交校验与存储迁移**：已提交 Git 视图严格校验 40 位十六进制 SHA-1 commit ID（SHA-256 仓库支持列入下阶段 Backlog）；SQLite 数据库自动升级至 `PRAGMA user_version = 1001`，升级前自动执行在线备份 `<db_path>.pre-zxcz-<ts>.bak` 以支持安全回滚。
 

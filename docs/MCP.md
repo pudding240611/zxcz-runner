@@ -518,15 +518,15 @@ Claude Code `.mcp.json` example (replace the URL with the reported endpoint):
 ```json
 {
   "mcpServers": {
-    "webcodex-cli": {
+    "zxcz": {
       "type": "http",
       "alwaysLoad": true,
-      "url": "${WEBCODEX_MCP_URL}",
+      "url": "${ZXCZ_MCP_URL}",
       "headers": {
-        "Authorization": "Bearer ${WEBCODEX_MCP_TOKEN}",
-        "X-WebCodex-MCP-Surface": "cli",
-        "X-WebCodex-MCP-Profile": "direct",
-        "X-WebCodex-MCP-Budget-Secs": "55"
+        "Authorization": "Bearer ${ZXCZ_MCP_TOKEN}",
+        "X-Zxcz-MCP-Surface": "zxcz-v1",
+        "X-Zxcz-MCP-Profile": "direct",
+        "X-Zxcz-MCP-Budget-Secs": "55"
       }
     }
   }
@@ -535,17 +535,16 @@ Claude Code `.mcp.json` example (replace the URL with the reported endpoint):
 
 Keep credentials in the environment, not the configuration file. Claude Code's
 [HTTP headers and variable expansion](https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json)
-provide this connection shape. For OAuth, omit the Authorization entry and use
-the client's normal OAuth flow.
+provide this connection shape.
 
 Codex `config.toml` example (replace the example URL):
 
 ```toml
-[mcp_servers.webcodex_cli]
+[mcp_servers.zxcz]
 url = "http://127.0.0.1:8080/mcp"
-bearer_token_env_var = "WEBCODEX_MCP_TOKEN"
+bearer_token_env_var = "ZXCZ_MCP_TOKEN"
 tool_timeout_sec = 60
-http_headers = { "X-WebCodex-MCP-Surface" = "cli", "X-WebCodex-MCP-Profile" = "direct", "X-WebCodex-MCP-Budget-Secs" = "55" }
+http_headers = { "X-Zxcz-MCP-Surface" = "zxcz-v1", "X-Zxcz-MCP-Profile" = "direct", "X-Zxcz-MCP-Budget-Secs" = "55" }
 ```
 
 The [Codex MCP configuration reference](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)

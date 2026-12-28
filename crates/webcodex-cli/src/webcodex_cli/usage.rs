@@ -9,8 +9,6 @@ Daily self-hosted setup:\n\
 Advanced component commands:\n\
   server                        Configure and operate the Server\n\
   controller                    CLI/TUI management for Server and Runner\n\
-  pairing create                Create a one-time login code\n\
-  login                         Log the project machine in with that code\n\
   project register              Add an existing project for a stopped/legacy Runner\n\
   project activate              Activate an existing project on the current Runner\n\
   runner                        Configure and operate the Runner\n\
@@ -83,44 +81,6 @@ Options:\n\
   --user-token-file PATH     Existing user API token for operator Server calls\n\
   --json                     Print machine-readable output\n\
   -h, --help                 Print help and exit\n"
-}
-
-pub(crate) fn pairing_usage() -> &'static str {
-    "Usage: webcodex pairing <COMMAND>\n\n\
-     Commands:\n\
-       create       Create a short-lived one-time login code\n"
-}
-
-pub(crate) fn pairing_create_usage() -> &'static str {
-    "Usage: webcodex pairing create --server-url URL --username USER [--client-id CLIENT_ID] [OPTIONS]\n\n\
-     Create a one-time login code on the Server, then use it once on the machine that holds the project.\n\n\
-     Options:\n\
-       --server-url URL          WebCodex server URL\n\
-       --proxy http://HOST:PORT Explicit proxy override for this CLI request\n\
-       --no-system-proxy        Ignore proxy environment and connect directly\n\
-       --env-file PATH           Read WEBCODEX_TOKEN from env file\n\
-       --token-file PATH         Read bootstrap/admin bearer token from file\n\
-       --token TOKEN             Bootstrap/admin bearer token (discouraged in shell history)\n\
-       --username USER           User to ensure/create for enrollment\n\
-       --client-id CLIENT_ID     Optional device binding; omit to let the login device claim it.\n\
-                                 When set, login must use the same --device value.\n\
-       --display-name NAME       Optional display name for a newly created user\n\
-       --ttl-secs SECS           Pairing code lifetime [default: 600; range: 60..3600]\n\
-       --user-token-name NAME    Name for the user API token created during enroll\n\
-       --runner-token-name NAME  Name for the Runner transport token created during enroll\n\
-       --runner-capabilities    Explicitly grant SSH resource management and ACP coding runs\n\
-       --json                    Print machine-readable output\n\
-       -h, --help                Print help and exit\n\n\
-     Server/admin-side command:\n\
-       pairing create needs server bootstrap/admin auth. The default server\n\
-       bootstrap env file lives on the server, not the client.\n\
-       On the client, redeem the code with: webcodex login <server-url> --code <code>\n\
-       If --client-id was specified, append the matching\n\
-       --device <client-id> to that login command.\n\
-     Copy only the short-lived wc_pair_* code to the client. Do not copy\n\
-     WEBCODEX_TOKEN, wc_pat_*, or wc_agent_* values from server to client.\n\
-     This command does not create wc_pat_* or wc_agent_* token files on the\n\
-     server.\n"
 }
 
 pub(crate) fn ops_usage() -> &'static str {
@@ -393,32 +353,6 @@ pub(crate) fn runner_status_usage() -> &'static str {
      /etc/systemd/system. Explicit path flags override profile-derived defaults.\n\
      Status prints safe metadata only:\n\
      no tokens, Authorization headers, full Runner config, env files, or secrets.\n"
-}
-
-pub(crate) fn login_usage() -> &'static str {
-    "Usage: webcodex login <SERVER-URL> (--code <PAIRING-CODE>|--code-stdin) [OPTIONS]\n\n\
-     Use a one-time login code (`webcodex pairing create`) to connect this project machine.\n\
-     Add --project to add an existing project during the same login.\n\n\
-     Options:\n\
-     \x20\x20--code CODE          Pairing code from the server\n\
-     \x20\x20--code-stdin         Read the pairing code from bounded UTF-8 stdin; avoids argv exposure\n\
-     \x20\x20--proxy http://HOST:PORT Explicit proxy override for this CLI request\n\
-     \x20\x20--no-system-proxy   Ignore proxy environment and connect directly\n\
-     \x20\x20--device NAME        Name for this device [default: hostname + local suffix]\n\
-     \x20\x20--allowed-root PATH  Repeatable location under which projects may be added later\n\
-     \x20\x20--project PATH       Existing workspace to register with this login\n\
-     \x20\x20--transport NAME     websocket|polling|quic|auto [default: websocket]\n\
-     \x20\x20--dir PATH           Where enrollments are stored [default: root /etc/webcodex;\n\
-     \x20\x20                       non-root ~/.config/webcodex]\n\
-     \x20\x20--overwrite          Replace an existing login for this server and user\n\
-     \x20\x20--json               Print machine-readable output (no credentials)\n\
-     \x20\x20--print-mcp-config   Print a Bearer MCP connection block (includes a\n\
-     \x20\x20                       credential); mutually exclusive with --json\n\
-     \x20\x20-h, --help           Print help and exit\n\n\
-     Credentials are written to <dir>/<server>/<user>/ with restrictive\n\
-     permissions (0600 on Unix).\n\
-     The same user can be logged in on several servers, and several users can\n\
-     be logged in on one server; each is a separate directory.\n"
 }
 
 pub(crate) fn logout_usage() -> &'static str {

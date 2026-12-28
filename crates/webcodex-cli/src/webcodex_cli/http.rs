@@ -5,6 +5,7 @@ use webcodex_admin::{build_server_http_client, ServerHttpOptions};
 /// A single authenticated JSON POST against the server. Reuses
 /// `build_admin_request` to construct the path/body for known admin commands,
 /// but accepts arbitrary `(path, body)` so setup can issue its own calls.
+#[cfg(test)]
 pub(crate) struct ApiCall<'a> {
     pub(crate) server_url: &'a str,
     pub(crate) server_http: &'a ServerHttpOptions,
@@ -13,6 +14,7 @@ pub(crate) struct ApiCall<'a> {
     pub(crate) body: Value,
 }
 
+#[cfg(test)]
 pub(crate) async fn post_json_authed(call: ApiCall<'_>) -> Result<Value, String> {
     let url = format!("{}{}", call.server_url.trim_end_matches('/'), call.path);
     let client = build_server_http_client(call.server_http)?;
@@ -46,6 +48,7 @@ pub(crate) async fn post_json_authed(call: ApiCall<'_>) -> Result<Value, String>
     })
 }
 
+#[cfg(test)]
 pub(crate) async fn post_json_unauthed(
     server_url: &str,
     server_http: &ServerHttpOptions,
@@ -85,6 +88,7 @@ pub(crate) async fn post_json_unauthed(
 /// Format an error response without echoing the bearer token. For JSON
 /// errors, surface the server's `error` field (sanitized). For non-JSON
 /// errors, report status + content-type only (never the body).
+#[cfg(test)]
 pub(crate) fn format_error_body(status: u16, content_type: &str, body: &str) -> String {
     if content_type
         .split(';')

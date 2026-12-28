@@ -91,20 +91,6 @@ pub(crate) fn read_env_file_value(path: &Path, key: &str) -> Result<Option<Strin
     Ok(parse_env_content_value(&content, key))
 }
 
-pub(crate) fn read_pairing_server_env_file_value(
-    path: &Path,
-    key: &str,
-) -> Result<Option<String>, String> {
-    let content = std::fs::read_to_string(path).map_err(|e| {
-        format!(
-            "failed to read server env file {}: {}; pairing create is a server/admin-side command. Run it on the server or pass a server/admin token file.",
-            path.display(),
-            e
-        )
-    })?;
-    Ok(parse_env_content_value(&content, key))
-}
-
 pub(crate) fn parse_env_content_value(content: &str, key: &str) -> Option<String> {
     for line in content.lines() {
         let line = line.trim();

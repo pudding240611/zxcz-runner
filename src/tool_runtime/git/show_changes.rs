@@ -2557,18 +2557,16 @@ impl ToolRuntime {
                     continue;
                 }
             }
-            // Fail closed on the legacy shell base64 preview path when the
-            // target Runner enforces host-privacy redaction (shell base64
-            // output bypasses text-level fingerprint redaction).
+            // Fail closed on the legacy shell base64 preview path unless the
+            // target Runner explicitly confirmed `host_privacy_tier == Off`.
             if let Some((client_id, _, _)) = resolved_proj.as_ref() {
-                let privacy_active = self
+                let tier = self
                     .runner_registry
                     .get_runner_view_for_auth(client_id, None)
                     .await
                     .and_then(|view| view.policy)
-                    .and_then(|policy| policy.host_privacy_tier)
-                    .is_some_and(|tier| tier != zxcz_core::runner_protocol::HostPrivacyTier::Off);
-                if privacy_active {
+                    .and_then(|policy| policy.host_privacy_tier);
+                if tier != Some(zxcz_core::runner_protocol::HostPrivacyTier::Off) {
                     previews.push(skipped_untracked_preview(
                         path,
                         "host_privacy_requires_native_preview",

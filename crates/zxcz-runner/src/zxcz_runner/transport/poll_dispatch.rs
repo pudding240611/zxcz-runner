@@ -517,6 +517,11 @@ pub(crate) fn handle_one_poll(
         file_access: provider_update
             .as_ref()
             .map(|_| metadata_config.file_access_policy()),
+        host_privacy_tier: provider_update.as_ref().map(|_| {
+            crate::zxcz_runner::host_privacy::effective_host_privacy_tier(
+                &metadata_config.host_privacy,
+            )
+        }),
         job_capacity: Some(zxcz_core::runner_protocol::RunnerJobCapacity {
             generation: metadata_config.generation,
             limit: metadata_config.max_concurrent_jobs,

@@ -490,7 +490,8 @@ pub(crate) fn sanitize_registration_host_context(
     let sanitize_text = |raw: Option<String>| -> Option<String> {
         let val = raw?;
         let redacted = redactor.redact_with_extra(&val, &extra, false);
-        let cleaned = redacted
+        let scrubbed = scrub_host_paths_and_identities(&redacted);
+        let cleaned = scrubbed
             .replace(REDACTED_HOST_IP, "redacted-ip")
             .replace(REDACTED_HOST_TZ, "redacted-tz")
             .replace(REDACTED_HOST, "redacted-host");
@@ -939,56 +940,48 @@ fn bound_redacted_tail(text: String, max_bytes: usize) -> String {
     text[start..].to_string()
 }
 
-/// For non-terminal (`running`) streaming chunks/snapshots, hold back a trailing
-/// unterminated token fragment (up to 512 bytes of non-whitespace token chars).
-/// If a continuous non-whitespace token exceeds 512 bytes, hold back the final
-/// 256 bytes instead of emitting a raw unverified suffix.
-fn hold_pending_trailing_token(text: String) -> String {
-    const MAX_HOLDBACK_WINDOW: usize = 512;
-    const OVERFLOW_TAIL_HOLDBACK: usize = 256;
+/// For non-terminal (`running`) streaming chunks/snapshots, align output to
+/// complete newline-terminated lines so an incomplete trailing line is held
+/// back atomically until `\n` or terminal completion. This guarantees:
+/// 1. No split IP, hostname, or proxy credential can leak across chunk edges.
+/// 2. `next_line` only advances on complete redacted lines, so incremental
+///    `since_*_line` readers never skip the final line when it flushes at exit.
+///
+/// If a single unterminated line exceeds 4096 bytes (e.g. a CR-only progress
+/// bar), hold back its final 512 bytes and never emit an unverified tail.
+fn hold_incomplete_trailing_line(text: String) -> String {
+    const MAX_UNTERMINATED_LINE_BYTES: usize = 4096;
+    const OVERFLOW_TAIL_HOLDBACK: usize = 512;
 
-    if text.is_empty() || text.ends_with(['\n', '\r', ' ', '\t']) {
+    if text.is_empty() || text.ends_with('\n') {
         return text;
     }
-    let mut split_at = text.len();
-    let mut scanned = 0usize;
-    let mut hit_window_cap = false;
-    for (idx, ch) in text.char_indices().rev() {
-        if scanned >= MAX_HOLDBACK_WINDOW {
-            hit_window_cap = true;
-            break;
-        }
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | ':' | '_' | '-' | '/' | '@' | '%') {
-            split_at = idx;
-            scanned += ch.len_utf8();
-        } else {
-            break;
-        }
+    if let Some(last_nl) = text.rfind('\n') {
+        return text[..=last_nl].to_string();
     }
-    if hit_window_cap {
-        let mut cut = text.len().saturating_sub(OVERFLOW_TAIL_HOLDBACK);
-        while cut > 0 && !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        return text[..cut].to_string();
+    if text.len() <= MAX_UNTERMINATED_LINE_BYTES {
+        return String::new();
     }
-    if split_at < text.len() {
-        text[..split_at].to_string()
-    } else {
-        text
+    let mut cut = text.len().saturating_sub(OVERFLOW_TAIL_HOLDBACK);
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
     }
+    text[..cut].to_string()
 }
 
-fn stream_line_count(tail: &str) -> usize {
+fn stream_line_count(tail: &str, non_terminal: bool) -> usize {
     if tail.is_empty() {
-        0
+        return 0;
+    }
+    let newlines = tail.as_bytes().iter().filter(|&&b| b == b'\n').count();
+    if non_terminal {
+        // Only count complete newline-terminated lines while running so
+        // `next_line` never advances past an incomplete held-back line.
+        newlines
+    } else if tail.ends_with('\n') {
+        newlines
     } else {
-        let newlines = tail.as_bytes().iter().filter(|&&b| b == b'\n').count();
-        if tail.ends_with('\n') {
-            newlines
-        } else {
-            newlines + 1
-        }
+        newlines + 1
     }
 }
 
@@ -1000,14 +993,12 @@ fn redact_stream_snapshot(
 ) {
     let mut redacted = redactor.redact_with_extra(&stream.tail, extra, false);
     if non_terminal {
-        redacted = hold_pending_trailing_token(redacted);
+        redacted = hold_incomplete_trailing_line(redacted);
     }
     stream.tail = bound_redacted_tail(redacted, DEFAULT_MAX_OUTPUT_BYTES);
-    // Keep next_line aligned with the lines actually emitted in `tail` so
-    // incremental cursor readers never skip a held-back final line on completion.
     stream.next_line = stream
         .first_retained_line
-        .saturating_add(stream_line_count(&stream.tail));
+        .saturating_add(stream_line_count(&stream.tail, non_terminal));
 }
 
 /// Redact all text fields in an outgoing `RunnerJobUpdateRequest` when enabled,
@@ -1022,18 +1013,17 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
         .unwrap_or_default();
     let redactor = global_host_redactor();
     let non_terminal = !update.finished;
-    let process = |raw: &str| {
-        let mut redacted = redactor.redact_with_extra(raw, &extra, false);
-        if non_terminal {
-            redacted = hold_pending_trailing_token(redacted);
-        }
-        bound_redacted_tail(redacted, DEFAULT_MAX_OUTPUT_BYTES)
-    };
     if let Some(chunk) = update.stdout_chunk.as_mut() {
-        *chunk = process(chunk);
+        *chunk = bound_redacted_tail(
+            redactor.redact_with_extra(chunk, &extra, false),
+            DEFAULT_MAX_OUTPUT_BYTES,
+        );
     }
     if let Some(chunk) = update.stderr_chunk.as_mut() {
-        *chunk = process(chunk);
+        *chunk = bound_redacted_tail(
+            redactor.redact_with_extra(chunk, &extra, false),
+            DEFAULT_MAX_OUTPUT_BYTES,
+        );
     }
     if let Some(snapshot) = update.log_snapshot.as_mut() {
         redact_stream_snapshot(&mut snapshot.stdout, redactor, &extra, non_terminal);
@@ -1070,6 +1060,31 @@ pub(crate) fn redact_job_inventory(
         redact_stream_snapshot(&mut job.stdout, redactor, &extra, non_terminal);
         redact_stream_snapshot(&mut job.stderr, redactor, &extra, non_terminal);
     }
+}
+
+/// Scrub arbitrary host home paths (`/home/<user>`, `/Users/<user>`, `/root/...`,
+/// `C:\Users\<user>`) and `user@host` tokens from free-text `host_context` notes.
+fn scrub_host_paths_and_identities(input: &str) -> String {
+    let mut out = Vec::new();
+    for token in input.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let is_user_path = lower.starts_with("/home/")
+            || lower.starts_with("/users/")
+            || lower.starts_with("/root/")
+            || lower == "/root"
+            || lower.starts_with("c:\\users\\")
+            || lower.starts_with("c:/users/");
+        let is_user_at_host = token.contains('@')
+            && !token.starts_with('@')
+            && !token.ends_with('@')
+            && token.split('@').count() == 2;
+        if is_user_path || is_user_at_host {
+            out.push("redacted");
+        } else {
+            out.push(token);
+        }
+    }
+    out.join(" ")
 }
 
 fn is_neutral_tz(tz: &str) -> bool {
@@ -1650,15 +1665,47 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
     }
 
     #[test]
-    fn non_terminal_stream_holds_back_unterminated_trailing_token() {
-        assert_eq!(
-            hold_pending_trailing_token("line1\n192.0.2".to_string()),
-            "line1\n"
+    fn non_terminal_stream_holds_back_incomplete_line_and_aligns_next_line_cursor() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["mock-runner-host"],
+            &[],
+            &["192.0.2.10"],
+            &[],
+            None,
+            None,
         );
-        assert_eq!(
-            hold_pending_trailing_token("line1\n192.0.2.10\n".to_string()),
-            "line1\n192.0.2.10\n"
-        );
+        let extra = ExtraProxyFingerprints::default();
+
+        // Running snapshot: line 1 is complete, line 2 is an incomplete partial IP
+        let mut running = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "line1 ok\nconnecting 192.0.2".to_string(),
+            first_retained_line: 1,
+            next_line: 3,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot(&mut running, &redactor, &extra, true);
+        assert_eq!(running.tail, "line1 ok\n");
+        assert_eq!(running.next_line, 2);
+
+        // Terminal snapshot: line 2 completes and flushes redacted with cursor at 3
+        let mut terminal = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "line1 ok\nconnecting 192.0.2.10\n".to_string(),
+            first_retained_line: 1,
+            next_line: 3,
+            truncated: false,
+            total_bytes: None,
+        };
+        redact_stream_snapshot(&mut terminal, &redactor, &extra, false);
+        assert_eq!(terminal.tail, "line1 ok\nconnecting <redacted-host-ip>\n");
+        assert_eq!(terminal.next_line, 3);
+    }
+
+    #[test]
+    fn host_context_scrubs_home_paths_and_user_at_host() {
+        let scrubbed =
+            scrub_host_paths_and_identities("runner at /home/alice/work for alice@mock-host ok");
+        assert_eq!(scrubbed, "runner at redacted for redacted ok");
     }
 
     #[test]

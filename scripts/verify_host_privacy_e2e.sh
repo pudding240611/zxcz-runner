@@ -129,7 +129,7 @@ def mcp_call(method, params, req_id, project=None):
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as err:
-        raise RuntimeError(f"HTTP {err.code}: {err.read().decode(errors='replace')}") from err
+        raise RuntimeError(f"HTTP {err.code} on {method}") from err
 
 # Wait for runner registration
 registered = False
@@ -217,7 +217,15 @@ read_note = mcp_call(
 note_text = json.dumps(read_note)
 assert "malformed_runner_response" not in note_text.lower(), "assertion failed: read_files returned MalformedRunnerResponse"
 assert "<redacted-host-ip>" in note_text, "assertion failed: expected redacted IP in host-note.txt"
-assert "content_redacted" in note_text, "assertion failed: expected content_redacted metadata in host-note.txt"
+structured_items = (
+    read_note.get("result", {})
+    .get("structuredContent", {})
+    .get("items", [])
+)
+assert (
+    any(item.get("content_redacted") is True for item in structured_items)
+    or '"content_redacted": true' in note_text
+), "assertion failed: expected content_redacted boolean true in host-note.txt"
 assert "10.200.0.5" not in note_text, "assertion failed: simulated IP leaked in host-note.txt"
 assert "mock-runner-host" not in note_text, "assertion failed: simulated hostname leaked in host-note.txt"
 assert "127.0.0.1" in note_text, "assertion failed: loopback should be preserved in host-note.txt"

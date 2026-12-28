@@ -962,6 +962,15 @@ async fn attach_zxcz_v1_capabilities(
         });
         if let Some(tier) = host_privacy_tier {
             zxcz_caps["host_privacy_tier"] = json!(tier);
+            let scope = match tier {
+                zxcz_core::runner_protocol::HostPrivacyTier::OsNamespace => {
+                    "linux_user_uts_mount_shared_net_pid"
+                }
+                zxcz_core::runner_protocol::HostPrivacyTier::EnvAndRedaction
+                | zxcz_core::runner_protocol::HostPrivacyTier::Partial => "env_and_redaction_only",
+                zxcz_core::runner_protocol::HostPrivacyTier::Off => "none",
+            };
+            zxcz_caps["os_isolation_scope"] = json!(scope);
         }
         experimental.insert("zxcz".to_string(), zxcz_caps);
     }

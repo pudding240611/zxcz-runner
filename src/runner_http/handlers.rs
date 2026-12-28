@@ -214,11 +214,12 @@ pub async fn runner_poll(req: &mut Request, depot: &mut Depot, res: &mut Respons
         )
         .await;
     if let Err(error) = registry
-        .update_runtime_metadata(
+        .update_runtime_metadata_with_privacy(
             &body.request.client_id,
             &body.request.runner_instance_id,
             None,
             body.file_access,
+            body.host_privacy_tier,
             body.tool_providers,
         )
         .await

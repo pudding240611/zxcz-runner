@@ -103,13 +103,11 @@ pub(super) fn read_bounded_pipe_tail(
     max_bytes: usize,
     stream_name: &'static str,
 ) -> Result<BoundedPipeTail, String> {
-    // Retain extra overlap bytes beyond `max_bytes` so host-privacy redaction
-    // can match full hostnames/IPs/proxy URLs across the truncation boundary
-    // before `bound_presented_text` enforces the final `max_bytes` budget.
-    const HOST_PRIVACY_BOUNDARY_OVERLAP_BYTES: usize = 512;
+    // Four extra raw bytes retain truncation evidence plus enough alignment
+    // room for the largest UTF-8 scalar. The decoded result is independently
+    // bounded after transcoding.
     let retained_limit = max_bytes
         .saturating_add(RAW_TAIL_CAPTURE_ALLOWANCE)
-        .saturating_add(HOST_PRIVACY_BOUNDARY_OVERLAP_BYTES)
         .max(RAW_TAIL_CAPTURE_ALLOWANCE);
     let mut output = Vec::with_capacity(retained_limit.min(64 * 1024));
     let mut prefix = Vec::with_capacity(3);

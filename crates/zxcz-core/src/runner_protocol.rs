@@ -2443,6 +2443,8 @@ pub struct RunnerPollPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_access: Option<RunnerFileAccessPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_privacy_tier: Option<HostPrivacyTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_capacity: Option<RunnerJobCapacity>,
     #[serde(flatten)]
     pub request: RunnerPollRequest,
@@ -4504,6 +4506,7 @@ mod envelope_tests {
         ));
         let poll = RunnerPollPayload {
             file_access: None,
+            host_privacy_tier: None,
             job_capacity: Some(RunnerJobCapacity {
                 generation: 7,
                 limit: 32,

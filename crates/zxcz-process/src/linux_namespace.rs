@@ -493,6 +493,26 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
     if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return Err(ERR_VERIFY);
     }
+    // Verify /etc/localtime starts with valid TZif magic and matches UTC zoneinfo.
+    let lt_fd = libc::open(
+        b"/etc/localtime\0".as_ptr().cast(),
+        libc::O_RDONLY | libc::O_CLOEXEC,
+    );
+    if lt_fd < 0 {
+        return Err(ERR_VERIFY);
+    }
+    let mut lt_hdr = [0u8; 4];
+    let lt_n = libc::read(lt_fd, lt_hdr.as_mut_ptr().cast(), lt_hdr.len());
+    libc::close(lt_fd);
+    if lt_n != 4 || &lt_hdr != b"TZif" {
+        return Err(ERR_VERIFY);
+    }
+
+    // Verify /etc/machine-info is absent.
+    let mut mi_st: libc::stat = std::mem::zeroed();
+    if libc::lstat(b"/etc/machine-info\0".as_ptr().cast(), &mut mi_st) == 0 {
+        return Err(ERR_VERIFY);
+    }
 
     let wr_fd = libc::open(
         b"/etc/hosts\0".as_ptr().cast(),
@@ -518,46 +538,84 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
         return Err(ERR_VERIFY);
     }
     if let Some(host_mid) = cfg.host_machine_id_bytes.as_deref() {
-        if host_mid == SANDBOX_MACHINE_ID {
-            // Host itself had all-zeros; synthetic ID is still safe.
-        } else if &mid_buf[..n as usize] == host_mid {
+        if host_mid != SANDBOX_MACHINE_ID && &mid_buf[..n as usize] == host_mid {
             return Err(ERR_VERIFY);
         }
     }
 
-    if cfg.mask_sys_class_net {
-        let dir = libc::opendir(b"/sys/class/net\0".as_ptr().cast());
-        if dir.is_null() {
-            return Err(ERR_VERIFY);
-        }
-        let mut has_entries = false;
-        loop {
-            let ent = libc::readdir(dir);
-            if ent.is_null() {
-                break;
-            }
-            let d_name = std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes();
-            if d_name != b"." && d_name != b".." {
-                has_entries = true;
-                break;
-            }
-        }
-        libc::closedir(dir);
-        if has_entries {
-            return Err(ERR_VERIFY);
-        }
-        // Confirm /sys/class/net is read-only.
-        let probe_wr = libc::open(
-            b"/sys/class/net/.probe\0".as_ptr().cast(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC,
-            0o600,
+    if cfg.mask_dbus_machine_id {
+        let dbus_fd = libc::open(
+            b"/var/lib/dbus/machine-id\0".as_ptr().cast(),
+            libc::O_RDONLY | libc::O_CLOEXEC,
         );
-        if probe_wr >= 0 {
-            libc::close(probe_wr);
+        if dbus_fd < 0 {
+            return Err(ERR_VERIFY);
+        }
+        let mut dbus_buf = [0u8; 64];
+        let dn = libc::read(dbus_fd, dbus_buf.as_mut_ptr().cast(), dbus_buf.len());
+        libc::close(dbus_fd);
+        if dn != SANDBOX_MACHINE_ID.len() as isize || &dbus_buf[..dn as usize] != SANDBOX_MACHINE_ID
+        {
             return Err(ERR_VERIFY);
         }
     }
 
+    if cfg.mask_sys_class_net
+        && verify_empty_readonly_dir(
+            b"/sys/class/net\0".as_ptr().cast(),
+            b"/sys/class/net/.probe\0".as_ptr().cast(),
+        )
+        .is_err()
+    {
+        return Err(ERR_VERIFY);
+    }
+    if cfg.mask_sys_virtual_net
+        && verify_empty_readonly_dir(
+            b"/sys/devices/virtual/net\0".as_ptr().cast(),
+            b"/sys/devices/virtual/net/.probe\0".as_ptr().cast(),
+        )
+        .is_err()
+    {
+        return Err(ERR_VERIFY);
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn verify_empty_readonly_dir(
+    dir_path: *const libc::c_char,
+    probe_file: *const libc::c_char,
+) -> Result<(), ()> {
+    let dir = libc::opendir(dir_path);
+    if dir.is_null() {
+        return Err(());
+    }
+    let mut has_entries = false;
+    loop {
+        let ent = libc::readdir(dir);
+        if ent.is_null() {
+            break;
+        }
+        let d_name = std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes();
+        if d_name != b"." && d_name != b".." {
+            has_entries = true;
+            break;
+        }
+    }
+    libc::closedir(dir);
+    if has_entries {
+        return Err(());
+    }
+    let probe_wr = libc::open(
+        probe_file,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC,
+        0o600,
+    );
+    if probe_wr >= 0 {
+        libc::close(probe_wr);
+        return Err(());
+    }
     Ok(())
 }
 

@@ -1150,7 +1150,7 @@ async fn read_register(
     }
 }
 
-async fn send_registered_ack_only(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
+fn registered_test_ack() -> RunnerEnvelope {
     let client = serde_json::from_value(serde_json::json!({
         "client_id": "oe",
         "agent_instance_id": "inst-test",
@@ -1164,12 +1164,15 @@ async fn send_registered_ack_only(ws: &mut tokio_tungstenite::WebSocketStream<to
         "project_inventory": ShellProjectInventoryStatus::pending(0)
     }))
     .unwrap();
-    let ack = RunnerEnvelope::Registered {
+    RunnerEnvelope::Registered {
         success: true,
         client: Some(client),
         error: None,
-    };
-    ws.send(WsMessage::Text(ack.to_json().unwrap().into()))
+    }
+}
+
+async fn send_registered_ack_only(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
+    ws.send(WsMessage::Text(registered_test_ack().to_json().unwrap().into()))
         .await
         .unwrap();
 }

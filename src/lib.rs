@@ -56,7 +56,7 @@ mod workspace_activity_store;
 pub(crate) use webcodex_admin as admin_cli;
 pub(crate) use webcodex_build_info as build_info;
 pub(crate) use webcodex_core::{
-    apply_edits_shared, apply_patch_shared, lsp_bridge, runner_protocol, sensitive_paths,
+    apply_edits_shared, apply_patch_shared, runner_protocol, sensitive_paths,
 };
 pub(crate) use webcodex_workspace::project_overview;
 

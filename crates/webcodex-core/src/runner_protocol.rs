@@ -2468,10 +2468,11 @@ pub struct RunnerRequest {
     /// requests with project-relative paths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<crate::validation_bridge::ValidationBridgeRequest>,
-    /// Typed read-only LSP navigation payload. Present only for `kind = "lsp"`.
-    /// Defaults to `None` so older request bodies continue to deserialize.
+    /// Retired legacy LSP navigation payload retained only for rolling wire
+    /// deserialization tolerance so older envelopes decode cleanly and fail
+    /// closed at `RunnerOperation::try_from_wire` without aborting the stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lsp: Option<crate::lsp_bridge::RunnerLspPayload>,
+    pub lsp: Option<serde_json::Value>,
     /// Server-derived safe execution metadata. Async jobs retain it for
     /// same-process recovery; Session-bound SSH shell requests use only the
     /// workflow session/resource fields. It never contains raw command text,

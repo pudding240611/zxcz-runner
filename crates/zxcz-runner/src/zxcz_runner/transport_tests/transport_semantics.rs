@@ -292,15 +292,15 @@ fn websocket_proxy_configuration_errors_are_mode_sensitive() {
 fn auto_log_lines_are_concise_and_redacted() {
     assert_eq!(
         auto_quic_not_configured_log_line(),
-        "webcodex-runner transport auto: quic not configured; skipping"
+        "zxcz-runner transport auto: quic not configured; skipping"
     );
     assert_eq!(
         auto_trying_log_line(TRANSPORT_WEBSOCKET),
-        "webcodex-runner transport auto: websocket trying"
+        "zxcz-runner transport auto: websocket trying"
     );
     assert_eq!(
         auto_trying_log_line(TRANSPORT_POLLING),
-        "webcodex-runner transport auto: polling trying"
+        "zxcz-runner transport auto: polling trying"
     );
 
     let token = "DO_NOT_LEAK_THIS_TOKEN";

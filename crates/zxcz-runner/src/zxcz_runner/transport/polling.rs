@@ -36,11 +36,11 @@ pub(super) fn send_polling_offline_best_effort(
         Ok(response) if response.status().is_success() => {}
         Ok(response) => tracing::debug!(
             status = %response.status(),
-            "webcodex-runner polling offline notice was not accepted"
+            "zxcz-runner polling offline notice was not accepted"
         ),
         Err(error) => tracing::debug!(
             error = %concise_log_error(&error.to_string(), &cfg.token),
-            "webcodex-runner polling offline notice failed"
+            "zxcz-runner polling offline notice failed"
         ),
     }
 }
@@ -108,7 +108,7 @@ pub(super) fn handle_poll_failure(
             let log_error = concise_log_error(&error.to_string(), &cfg.token);
             match log_throttle.record(&format!("poll:{log_error}")) {
                 super::backoff::LogEmission::Emit { suppressed } => eprintln!(
-                    "webcodex-runner transient poll failure; retrying delay={} error={}{}",
+                    "zxcz-runner transient poll failure; retrying delay={} error={}{}",
                     format_delay(delay),
                     log_error,
                     super::backoff::format_suppressed_suffix(suppressed)
@@ -116,7 +116,7 @@ pub(super) fn handle_poll_failure(
                 super::backoff::LogEmission::Suppress => tracing::debug!(
                     delay_ms = delay.as_millis() as u64,
                     error = %log_error,
-                    "webcodex-runner transient poll failure; retrying"
+                    "zxcz-runner transient poll failure; retrying"
                 ),
             }
             if sleep_or_shutdown(delay, shutdown) {
@@ -134,7 +134,7 @@ pub(super) fn handle_poll_failure(
             let log_error = concise_log_error(&error.to_string(), &cfg.token);
             match log_throttle.record(&format!("reregister:{log_error}")) {
                 super::backoff::LogEmission::Emit { suppressed } => eprintln!(
-                    "webcodex-runner polling session lost; re-registering delay={} error={}{}",
+                    "zxcz-runner polling session lost; re-registering delay={} error={}{}",
                     format_delay(delay),
                     log_error,
                     super::backoff::format_suppressed_suffix(suppressed)
@@ -142,7 +142,7 @@ pub(super) fn handle_poll_failure(
                 super::backoff::LogEmission::Suppress => tracing::debug!(
                     delay_ms = delay.as_millis() as u64,
                     error = %log_error,
-                    "webcodex-runner polling session lost; re-registering"
+                    "zxcz-runner polling session lost; re-registering"
                 ),
             }
             if sleep_or_shutdown(delay, shutdown) {
@@ -265,7 +265,7 @@ pub(super) fn run_polling_session(
             // defer promotion while normal polling keeps liveness/control
             // traffic moving. Jobs are independent: never drain them, send
             // Offline, or signal process shutdown for a transport handoff.
-            eprintln!("webcodex-runner transport auto: polling fallback retrying preferred stream; retaining jobs and runner instance");
+            eprintln!("zxcz-runner transport auto: polling fallback retrying preferred stream; retaining jobs and runner instance");
             return Ok(PollingSessionExit::RetryStream);
         }
         if !registered {
@@ -302,7 +302,7 @@ pub(super) fn run_polling_session(
                     jobs.replay_snapshots_since(&registered_jobs);
                     if recovering {
                         eprintln!(
-                            "webcodex-runner polling session refreshed during recovery client_id={}",
+                            "zxcz-runner polling session refreshed during recovery client_id={}",
                             concise_log_error(&cfg.client_id, &cfg.token)
                         );
                         session_refreshed_during_recovery = true;
@@ -322,7 +322,7 @@ pub(super) fn run_polling_session(
                         let log_error = concise_log_error(&error.to_string(), &cfg.token);
                         match log_throttle.record(&format!("register:{log_error}")) {
                             super::backoff::LogEmission::Emit { suppressed } => eprintln!(
-                                "webcodex-runner recoverable register failure; retaining job inventory and retrying delay={} error={}{}",
+                                "zxcz-runner recoverable register failure; retaining job inventory and retrying delay={} error={}{}",
                                 format_delay(delay),
                                 log_error,
                                 super::backoff::format_suppressed_suffix(suppressed)
@@ -330,7 +330,7 @@ pub(super) fn run_polling_session(
                             super::backoff::LogEmission::Suppress => tracing::debug!(
                                 delay_ms = delay.as_millis() as u64,
                                 error = %log_error,
-                                "webcodex-runner recoverable register failure; retrying"
+                                "zxcz-runner recoverable register failure; retrying"
                             ),
                         }
                         if sleep_or_shutdown(delay, shutdown.as_ref()) {
@@ -358,7 +358,7 @@ pub(super) fn run_polling_session(
                             ));
                         };
                         eprintln!(
-                            "webcodex-runner active-instance lease conflict; waiting client_id={} delay={}",
+                            "zxcz-runner active-instance lease conflict; waiting client_id={} delay={}",
                             concise_log_error(&cfg.client_id, &cfg.token),
                             format_delay(delay)
                         );
@@ -512,7 +512,7 @@ pub(super) fn run_polling_session(
                 if recovering {
                     idle_backoff.reset();
                     eprintln!(
-                        "webcodex-runner polling recovery succeeded phase=poll client_id={}",
+                        "zxcz-runner polling recovery succeeded phase=poll client_id={}",
                         concise_log_error(&cfg.client_id, &cfg.token)
                     );
                     recovering = false;

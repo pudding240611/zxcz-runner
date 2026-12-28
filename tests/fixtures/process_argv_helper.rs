@@ -143,12 +143,26 @@ fn write_chatty(chunks: usize) {
 fn append_start_marker(marker: &str, nonce: &str) {
     use std::io::Write;
 
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(marker)
-        .unwrap();
-    writeln!(file, "{}:{nonce}", std::process::id()).unwrap();
+    let line = format!("{}:{nonce}\n", std::process::id());
+    let tmp = format!("{marker}.{}.tmp", std::process::id());
+    std::fs::write(&tmp, line.as_bytes()).unwrap();
+    match std::fs::hard_link(&tmp, marker) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&tmp);
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(marker)
+                .unwrap();
+            file.write_all(line.as_bytes()).unwrap();
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            panic!("failed to link start marker {marker}: {error}");
+        }
+    }
 }
 
 fn main() {
@@ -332,17 +346,11 @@ fn main() {
             std::thread::sleep(Duration::from_millis(millis));
         }
         Some("gate") => {
-            use std::io::Write;
             let started = args.next().unwrap();
             let active = args.next().unwrap();
             let release = args.next().unwrap();
             let nonce = args.next().unwrap();
-            let mut started_file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&started)
-                .unwrap();
-            writeln!(started_file, "{}:{nonce}", std::process::id()).unwrap();
+            append_start_marker(&started, &nonce);
             std::fs::write(&active, format!("{nonce}\n")).unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
             while !std::path::Path::new(&release).exists() {

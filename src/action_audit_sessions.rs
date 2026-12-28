@@ -165,27 +165,11 @@ pub fn sanitize_error_summary(value: Option<&str>) -> Option<String> {
 }
 
 pub fn sanitize_value(value: &Value) -> Value {
-    sanitize_value_inner(value, false)
-}
-
-/// Stricter read-time sanitization used by the audit query API. Unlike
-/// [`sanitize_value`], secret-like keys are dropped entirely (not kept with a
-/// `[redacted]` placeholder) so an audit response never echoes sensitive field
-/// names.
-#[cfg(test)]
-pub fn sanitize_value_for_read(value: &Value) -> Value {
-    sanitize_value_inner(value, true)
-}
-
-fn sanitize_value_inner(value: &Value, drop_secrets: bool) -> Value {
     match value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (key, val) in map {
                 if secret_like_key(key) {
-                    if drop_secrets {
-                        continue;
-                    }
                     out.insert(key.clone(), Value::String("[redacted]".to_string()));
                     continue;
                 }
@@ -205,20 +189,15 @@ fn sanitize_value_inner(value: &Value, drop_secrets: bool) -> Value {
                     if let Some(text) = val.as_str() {
                         out.insert(key.clone(), summarize_command_text(key, text));
                     } else {
-                        out.insert(key.clone(), sanitize_value_inner(val, drop_secrets));
+                        out.insert(key.clone(), sanitize_value(val));
                     }
                     continue;
                 }
-                out.insert(key.clone(), sanitize_value_inner(val, drop_secrets));
+                out.insert(key.clone(), sanitize_value(val));
             }
             Value::Object(out)
         }
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|v| sanitize_value_inner(v, drop_secrets))
-                .collect(),
-        ),
+        Value::Array(items) => Value::Array(items.iter().map(sanitize_value).collect()),
         Value::String(text) => Value::String(redact_text(text)),
         _ => value.clone(),
     }
@@ -450,88 +429,6 @@ fn count_job_ids(ids: &Value) -> usize {
         }
     }
     out.len()
-}
-
-#[cfg(test)]
-pub fn decode_event(record: ActionEventRecord) -> ActionEventView {
-    let changed_files =
-        serde_json::from_str::<Vec<String>>(&record.changed_files_json).unwrap_or_default();
-    let ids = serde_json::from_str::<Value>(&record.ids_json).unwrap_or_else(|_| json!({}));
-    let summary = serde_json::from_str::<Value>(&record.summary_json).unwrap_or_else(|_| json!({}));
-    ActionEventView {
-        event_id: record.event_id,
-        session_id: record.session_id,
-        started_at: record.started_at,
-        ended_at: record.ended_at,
-        duration_ms: record.duration_ms,
-        endpoint: record.endpoint,
-        operation: record.operation,
-        action_name: record.action_name,
-        project: record.project,
-        status: record.status,
-        http_status: record.http_status,
-        error_summary: record.error_summary,
-        warning_summary: record.warning_summary,
-        changed_files,
-        ids,
-        summary,
-        request_bytes: record.request_bytes,
-        response_bytes: record.response_bytes,
-    }
-}
-
-#[cfg(test)]
-pub fn compute_attribution_stats(records: &[ActionEventRecord]) -> ActionAttributionStats {
-    let mut by_principal_kind = BTreeMap::new();
-    let mut oauth_client_counts = BTreeMap::new();
-    let mut attributed_count = 0i64;
-    let mut unattributed_count = 0i64;
-
-    for record in records {
-        if let Some(kind) = record
-            .principal_kind
-            .as_deref()
-            .map(str::trim)
-            .filter(|kind| !kind.is_empty())
-        {
-            *by_principal_kind.entry(kind.to_string()).or_insert(0) += 1;
-            attributed_count += 1;
-        } else {
-            unattributed_count += 1;
-        }
-        if let Some(client_id) = record
-            .oauth_client_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|client_id| !client_id.is_empty())
-        {
-            *oauth_client_counts
-                .entry(client_id.to_string())
-                .or_insert(0) += 1;
-        }
-    }
-
-    let mut by_oauth_client = oauth_client_counts
-        .into_iter()
-        .map(|(client_id, count)| OAuthClientActionStats {
-            client_id,
-            name: None,
-            count,
-        })
-        .collect::<Vec<_>>();
-    by_oauth_client.sort_by(|left, right| {
-        right
-            .count
-            .cmp(&left.count)
-            .then_with(|| left.client_id.cmp(&right.client_id))
-    });
-
-    ActionAttributionStats {
-        by_principal_kind,
-        attributed_count,
-        unattributed_count,
-        by_oauth_client,
-    }
 }
 
 #[cfg(test)]

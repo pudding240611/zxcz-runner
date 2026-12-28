@@ -379,7 +379,7 @@ async fn quic_session_with_roots(
                 tracing::debug!(
                     transport = "quic",
                     writer_exit = ?exit,
-                    "webcodex-runner quic writer send failed"
+                    "zxcz-runner quic writer send failed"
                 );
                 return exit;
             }

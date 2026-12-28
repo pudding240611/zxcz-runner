@@ -122,7 +122,7 @@ impl ShutdownPhaseResult {
 
     fn log_line(&self) -> String {
         let mut line = format!(
-            "webcodex-runner shutdown phase {} phase={} elapsed_ms={} resources={}",
+            "zxcz-runner shutdown phase {} phase={} elapsed_ms={} resources={}",
             self.status.label(),
             self.phase,
             self.elapsed_ms,
@@ -184,7 +184,7 @@ impl ShutdownReport {
             .map(ShutdownPhaseResult::log_line)
             .collect::<Vec<_>>();
         lines.push(format!(
-            "webcodex-runner shutdown complete elapsed_ms={} timed_out_phases={} failed_phases={}",
+            "zxcz-runner shutdown complete elapsed_ms={} timed_out_phases={} failed_phases={}",
             self.elapsed_ms,
             phase_list(&self.timed_out_phases),
             phase_list(&self.failed_phases)
@@ -235,7 +235,7 @@ impl ShutdownCoordinator {
         self.ensure_deadline();
         self.requested_watch.send_replace(true);
         if first {
-            eprintln!("webcodex-runner shutdown signal received");
+            eprintln!("zxcz-runner shutdown signal received");
         }
         first
     }
@@ -456,7 +456,7 @@ mod tests {
         assert!(lines
             .last()
             .unwrap()
-            .starts_with("webcodex-runner shutdown complete elapsed_ms="));
+            .starts_with("zxcz-runner shutdown complete elapsed_ms="));
         assert!(lines[..lines.len() - 1]
             .iter()
             .all(|line| !line.contains("shutdown complete")));
@@ -496,7 +496,7 @@ mod tests {
         );
         let lines = report.log_lines();
         assert!(lines.iter().any(|line| {
-            line.starts_with("webcodex-runner shutdown phase completed phase=active_jobs_drain ")
+            line.starts_with("zxcz-runner shutdown phase completed phase=active_jobs_drain ")
         }));
         for line in lines {
             assert!(!line.contains('\n'));

@@ -197,7 +197,7 @@ pub(super) fn schedule_reconnect(
     let delay = jittered_reconnect_delay(backoff.next_delay());
     if emit_stderr {
         eprintln!(
-            "webcodex-runner reconnect attempt scheduled transport={} delay={}",
+            "zxcz-runner reconnect attempt scheduled transport={} delay={}",
             transport,
             format_delay(delay)
         );
@@ -205,7 +205,7 @@ pub(super) fn schedule_reconnect(
     tracing::debug!(
         transport,
         delay_ms = delay.as_millis() as u64,
-        "webcodex-runner reconnect attempt scheduled"
+        "zxcz-runner reconnect attempt scheduled"
     );
     delay
 }

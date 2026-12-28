@@ -259,7 +259,7 @@ impl JobManager {
                         }
                     }
                     Err(e) => {
-                        eprintln!("webcodex-runner failed to wait job {job_id}: {e}");
+                        eprintln!("zxcz-runner failed to wait job {job_id}: {e}");
                         break (
                             "failed".to_string(),
                             None,

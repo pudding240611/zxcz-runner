@@ -3025,7 +3025,7 @@ fn wait_until(timeout: Duration, condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn wait_for_pid_marker(path: &Path, deadline: Instant, tag: &str) -> u32 {
     loop {
         let observed = std::fs::read_to_string(path)

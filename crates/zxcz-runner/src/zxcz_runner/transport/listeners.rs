@@ -26,7 +26,7 @@ pub(super) fn install_shutdown_listener(
     runtime: RunnerRuntimeState,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     std::thread::Builder::new()
-        .name("webcodex-runner-shutdown".to_string())
+        .name("zxcz-runner-shutdown".to_string())
         .spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -48,7 +48,7 @@ pub(super) fn install_parent_liveness_listener(runtime: RunnerRuntimeState) -> R
     use std::io::Read;
 
     let listener = std::thread::Builder::new()
-        .name("webcodex-runner-parent-lease".to_string())
+        .name("zxcz-runner-parent-lease".to_string())
         .spawn(move || {
             let mut stdin = std::io::stdin();
             let mut buffer = [0_u8; 64];
@@ -102,7 +102,7 @@ pub(crate) fn install_reload_listener(
             .map_err(|_| "failed to install config reload signal listener".to_string())?
     };
     std::thread::Builder::new()
-        .name("webcodex-runner-reload".to_string())
+        .name("zxcz-runner-reload".to_string())
         .spawn(move || {
             signal_runtime.block_on(async move {
                 while !runtime.is_stopping() {

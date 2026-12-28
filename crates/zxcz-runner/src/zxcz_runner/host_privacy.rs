@@ -2127,18 +2127,27 @@ fn scan_parsed_ipv6_matches(
 }
 
 /// Longest valid Rust `Ipv6Addr` literal (`ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255`)
-/// is 45 bytes; allow 1 extra byte for a trailing sentence period `.`.
+/// is 45 bytes. Trailing sentence periods (`.` / `...`) are stripped before
+/// checking this bound so arbitrarily long dot runs never cause a false miss.
 const MIN_IPV6_LITERAL_LEN: usize = 2;
-const MAX_IPV6_CANDIDATE_LEN: usize = 46;
+const MAX_IPV6_LITERAL_LEN: usize = 45;
+
+fn trim_trailing_dots(bytes: &[u8], start: usize, mut end: usize) -> usize {
+    while end > start && bytes[end - 1] == b'.' {
+        end -= 1;
+    }
+    end
+}
 
 /// Like `scan_parsed_ipv6_matches`, additionally trying sub-slices bounded by
 /// sorted `cut_starts` / `cut_ends` from already-matched credentials/edges when
 /// a greedy `[0-9a-fA-F:.]` span fails to parse as a single IPv6 address (e.g.
 /// `user:abc2001:0db8::42` or `2001:0db8::42abc:pass`).
 ///
-/// Runs in strict $O(N)$ time even under dense cut points by bounding every
-/// candidate slice to `<= MAX_IPV6_CANDIDATE_LEN` (46 bytes) and checking
-/// colon counts via an $O(1)$ prefix sum.
+/// Runs in strict Θ(N) time even under dense cut points by pre-stripping
+/// trailing dots, advancing a monotonic two-pointer `end_lo` over sorted
+/// `cand_ends`, bounding every candidate slice to `<= MAX_IPV6_LITERAL_LEN`
+/// (45 bytes), and checking colon counts via an O(1) prefix sum.
 fn scan_parsed_ipv6_matches_with_cuts(
     text: &str,
     targets: &[Ipv6Addr],
@@ -2148,41 +2157,27 @@ fn scan_parsed_ipv6_matches_with_cuts(
 ) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut matches = Vec::new();
-    let try_range = |start: usize,
-                     raw_end: usize,
-                     allow_cut_end: bool,
-                     matches: &mut Vec<(usize, usize)>|
-     -> bool {
-        let len = raw_end.saturating_sub(start);
-        if !(MIN_IPV6_LITERAL_LEN..=MAX_IPV6_CANDIDATE_LEN).contains(&len) {
+    let try_full_span = |start: usize, raw_end: usize, matches: &mut Vec<(usize, usize)>| -> bool {
+        let candidate_end = trim_trailing_dots(bytes, start, raw_end);
+        let len = candidate_end.saturating_sub(start);
+        if !(MIN_IPV6_LITERAL_LEN..=MAX_IPV6_LITERAL_LEN).contains(&len) {
             return false;
         }
-        let mut candidate_end = raw_end;
-        loop {
-            if candidate_end - start < MIN_IPV6_LITERAL_LEN {
-                return false;
-            }
-            let token = &text[start..candidate_end];
-            if token.bytes().filter(|&b| b == b':').count() >= 2 {
-                if let Ok(parsed) = token.parse::<Ipv6Addr>() {
-                    if targets.contains(&parsed) {
-                        let right_ok = allow_cut_end
-                            || bytes
-                                .get(candidate_end)
-                                .map_or(true, |&b| !b.is_ascii_hexdigit() && b != b':');
-                        if right_ok {
-                            matches.push((start, candidate_end));
-                            return true;
-                        }
+        let token = &text[start..candidate_end];
+        if token.bytes().filter(|&b| b == b':').count() >= 2 {
+            if let Ok(parsed) = token.parse::<Ipv6Addr>() {
+                if targets.contains(&parsed) {
+                    let right_ok = bytes
+                        .get(candidate_end)
+                        .map_or(true, |&b| !b.is_ascii_hexdigit() && b != b':');
+                    if right_ok {
+                        matches.push((start, candidate_end));
+                        return true;
                     }
                 }
             }
-            if candidate_end > start && bytes[candidate_end - 1] == b'.' {
-                candidate_end -= 1;
-            } else {
-                return false;
-            }
         }
+        false
     };
 
     let mut i = 0usize;
@@ -2207,7 +2202,7 @@ fn scan_parsed_ipv6_matches_with_cuts(
             }
             let raw_end = i;
             if colon_count >= 2 && raw_end - start >= MIN_IPV6_LITERAL_LEN {
-                if !try_range(start, raw_end, false, &mut matches)
+                if !try_full_span(start, raw_end, &mut matches)
                     && (!cut_starts.is_empty() || !cut_ends.is_empty())
                 {
                     let mut cand_starts = vec![start];
@@ -2220,6 +2215,25 @@ fn scan_parsed_ipv6_matches_with_cuts(
                             cand_starts.push(c);
                         }
                     }
+
+                    let tok_len = raw_end - start;
+                    let mut colon_prefix = Vec::with_capacity(tok_len + 1);
+                    let mut prev_non_dot = Vec::with_capacity(tok_len + 1);
+                    colon_prefix.push(0usize);
+                    prev_non_dot.push(0usize);
+                    let mut acc = 0usize;
+                    let mut last_non_dot = 0usize;
+                    for (offset, &b) in bytes[start..raw_end].iter().enumerate() {
+                        if b == b':' {
+                            acc += 1;
+                        }
+                        if b != b'.' {
+                            last_non_dot = offset + 1;
+                        }
+                        colon_prefix.push(acc);
+                        prev_non_dot.push(last_non_dot);
+                    }
+
                     let mut cand_ends: Vec<(usize, bool)> = Vec::new();
                     let s_lo = cut_starts.partition_point(|&c| c <= start);
                     for &c in &cut_starts[s_lo..] {
@@ -2227,33 +2241,52 @@ fn scan_parsed_ipv6_matches_with_cuts(
                             break;
                         }
                         if text.is_char_boundary(c) {
-                            cand_ends.push((c, true));
+                            let trimmed = start + prev_non_dot[c - start];
+                            if trimmed > start {
+                                cand_ends.push((trimmed, trimmed == c));
+                            }
                         }
                     }
-                    cand_ends.push((raw_end, false));
+                    let raw_trimmed = start + prev_non_dot[tok_len];
+                    if raw_trimmed > start {
+                        cand_ends.push((raw_trimmed, false));
+                    }
+                    cand_ends.sort_unstable_by_key(|&(ce, _)| ce);
+                    cand_ends.dedup_by(|b, a| {
+                        if a.0 == b.0 {
+                            a.1 |= b.1;
+                            true
+                        } else {
+                            false
+                        }
+                    });
 
                     if cand_starts.len() > 1 || cand_ends.len() > 1 {
-                        let tok_len = raw_end - start;
-                        let mut colon_prefix = Vec::with_capacity(tok_len + 1);
-                        colon_prefix.push(0usize);
-                        let mut acc = 0usize;
-                        for &b in &bytes[start..raw_end] {
-                            if b == b':' {
-                                acc += 1;
-                            }
-                            colon_prefix.push(acc);
-                        }
+                        let mut end_lo = 0usize;
                         for &cs in &cand_starts {
-                            let e_idx = cand_ends
-                                .partition_point(|&(ce, _)| ce < cs + MIN_IPV6_LITERAL_LEN);
-                            for &(ce, is_cut_end) in &cand_ends[e_idx..] {
-                                if ce - cs > MAX_IPV6_CANDIDATE_LEN {
+                            while end_lo < cand_ends.len()
+                                && cand_ends[end_lo].0 < cs + MIN_IPV6_LITERAL_LEN
+                            {
+                                end_lo += 1;
+                            }
+                            for &(ce, is_cut_end) in &cand_ends[end_lo..] {
+                                if ce - cs > MAX_IPV6_LITERAL_LEN {
                                     break;
                                 }
                                 if colon_prefix[ce - start] - colon_prefix[cs - start] < 2 {
                                     continue;
                                 }
-                                try_range(cs, ce, is_cut_end, &mut matches);
+                                if let Ok(parsed) = text[cs..ce].parse::<Ipv6Addr>() {
+                                    if targets.contains(&parsed) {
+                                        let right_ok = is_cut_end
+                                            || bytes.get(ce).map_or(true, |&b| {
+                                                !b.is_ascii_hexdigit() && b != b':'
+                                            });
+                                        if right_ok {
+                                            matches.push((cs, ce));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2682,6 +2715,10 @@ fn contains_hms_time(line: &str) -> bool {
     false
 }
 
+fn is_iface_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | 0x0B | 0x0C | b'\r')
+}
+
 fn has_interface_output_marker(text: &str) -> bool {
     text.contains("inet")
         || text.contains("ether")
@@ -2695,27 +2732,31 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
         return;
     }
     let mut line_offset = 0usize;
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if has_interface_output_marker(trimmed) {
+            tokens.clear();
+            let bytes = trimmed.as_bytes();
             let mut idx = 0usize;
-            let mut prev_keyword = "";
-            while idx < trimmed.len() {
-                if let Some(ch) = trimmed[idx..].chars().next() {
-                    if ch.is_ascii_whitespace() {
-                        idx += ch.len_utf8();
-                        continue;
-                    }
+            while idx < bytes.len() {
+                while idx < bytes.len() && is_iface_ws(bytes[idx]) {
+                    idx += 1;
                 }
                 let start = idx;
-                while idx < trimmed.len() {
-                    let ch = trimmed[idx..].chars().next().unwrap();
-                    if ch.is_ascii_whitespace() {
-                        break;
-                    }
-                    idx += ch.len_utf8();
+                while idx < bytes.len() && !is_iface_ws(bytes[idx]) {
+                    idx += 1;
                 }
-                let token = &trimmed[start..idx];
+                if start < idx {
+                    tokens.push((start, idx));
+                }
+            }
+            let has_iface_keyword = tokens
+                .iter()
+                .any(|&(s, e)| matches!(&trimmed[s..e], "inet" | "inet6" | "ether" | "link/ether"));
+            let mut prev_keyword = "";
+            for &(start, end) in &tokens {
+                let token = &trimmed[start..end];
                 if let Some(rest) = token
                     .strip_prefix("addr:")
                     .or_else(|| token.strip_prefix("Bcast:"))
@@ -2725,24 +2766,26 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
                     if is_non_loopback_ip_or_cidr(rest) {
                         spans.push(RedactSpan {
                             start: line_offset + start + prefix_len,
-                            end: line_offset + idx,
+                            end: line_offset + end,
                             priority,
                             placeholder: REDACTED_HOST_IP,
                         });
                     }
-                } else if matches!(prev_keyword, "inet" | "inet6" | "brd" | "peer") {
-                    if is_non_loopback_ip_or_cidr(token) {
-                        spans.push(RedactSpan {
-                            start: line_offset + start,
-                            end: line_offset + idx,
-                            priority,
-                            placeholder: REDACTED_HOST_IP,
-                        });
-                    }
+                } else if (matches!(prev_keyword, "inet" | "inet6")
+                    || (has_iface_keyword
+                        && matches!(prev_keyword, "brd" | "peer" | "broadcast" | "addr:")))
+                    && is_non_loopback_ip_or_cidr(token)
+                {
+                    spans.push(RedactSpan {
+                        start: line_offset + start,
+                        end: line_offset + end,
+                        priority,
+                        placeholder: REDACTED_HOST_IP,
+                    });
                 } else if matches!(prev_keyword, "link/ether" | "ether") && looks_like_mac(token) {
                     spans.push(RedactSpan {
                         start: line_offset + start,
-                        end: line_offset + idx,
+                        end: line_offset + end,
                         priority,
                         placeholder: REDACTED_HOST_IP,
                     });
@@ -2755,73 +2798,22 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
 }
 
 fn redact_interface_output_lines(text: &str) -> String {
-    if !has_interface_output_marker(text) {
+    let mut spans = Vec::new();
+    collect_interface_output_spans(text, 0, &mut spans);
+    if spans.is_empty() {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        let ending = &line[trimmed.len()..];
-        if !has_interface_output_marker(trimmed) {
-            out.push_str(line);
+    let mut cursor = 0usize;
+    for span in spans {
+        if span.start < cursor {
             continue;
         }
-        out.push_str(&redact_single_interface_line(trimmed));
-        out.push_str(ending);
+        out.push_str(&text[cursor..span.start]);
+        out.push_str(span.placeholder);
+        cursor = span.end;
     }
-    out
-}
-
-fn redact_single_interface_line(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut idx = 0usize;
-    let mut prev_keyword = "";
-
-    while idx < line.len() {
-        if let Some(ch) = line[idx..].chars().next() {
-            if ch.is_ascii_whitespace() {
-                out.push(ch);
-                idx += ch.len_utf8();
-                continue;
-            }
-        }
-        let start = idx;
-        while idx < line.len() {
-            let ch = line[idx..].chars().next().unwrap();
-            if ch.is_ascii_whitespace() {
-                break;
-            }
-            idx += ch.len_utf8();
-        }
-        let token = &line[start..idx];
-
-        let mut replaced = false;
-        if let Some(rest) = token
-            .strip_prefix("addr:")
-            .or_else(|| token.strip_prefix("Bcast:"))
-            .or_else(|| token.strip_prefix("Mask:"))
-        {
-            let prefix = &token[..token.len() - rest.len()];
-            if is_non_loopback_ip_or_cidr(rest) {
-                out.push_str(prefix);
-                out.push_str(REDACTED_HOST_IP);
-                replaced = true;
-            }
-        } else if matches!(prev_keyword, "inet" | "inet6" | "brd" | "peer") {
-            if is_non_loopback_ip_or_cidr(token) {
-                out.push_str(REDACTED_HOST_IP);
-                replaced = true;
-            }
-        } else if matches!(prev_keyword, "link/ether" | "ether") && looks_like_mac(token) {
-            out.push_str(REDACTED_HOST_IP);
-            replaced = true;
-        }
-
-        if !replaced {
-            out.push_str(token);
-        }
-        prev_keyword = token;
-    }
+    out.push_str(&text[cursor..]);
     out
 }
 
@@ -3608,6 +3600,64 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         assert!(
             elapsed < std::time::Duration::from_secs(2),
             "dense cut IPv6 scan took too long: {elapsed:?}"
+        );
+
+        // Long 44-byte non-canonical IPv6 followed by `...` ellipsis (47 bytes
+        // total before dot stripping) both standalone and adjacent to credentials.
+        let ellipsis_v6_redactor = HostFingerprintRedactor::from_fingerprints(
+            &[],
+            &[],
+            &["2001:db8::198.51.100.100"],
+            &[],
+            None,
+            None,
+        );
+        assert_eq!(
+            ellipsis_v6_redactor.redact_with_extra(
+                "2001:0db8:0000:0000:0000:0000:198.51.100.100...",
+                &ExtraProxyFingerprints::default(),
+                false,
+            ),
+            format!("{REDACTED_HOST_IP}...")
+        );
+        assert_eq!(
+            ellipsis_v6_redactor.redact_with_extra(
+                "user:abc2001:0db8:0000:0000:0000:0000:198.51.100.100...",
+                &adj_extra,
+                false,
+            ),
+            format!("{REDACTED_HOST}{REDACTED_HOST_IP}...")
+        );
+
+        // Vertical tab (`\x0B`) interface separator + exact token matching so
+        // ordinary English `"cabinet peer 192.0.2.10"` is NOT falsely redacted.
+        let empty_redactor =
+            HostFingerprintRedactor::from_fingerprints(&[], &[], &[], &[], None, None);
+        assert_eq!(
+            empty_redactor.redact_with_extra(
+                "inet\x0B192.0.2.10/24\nether\x0Baa:bb:cc:dd:ee:ff",
+                &ExtraProxyFingerprints::default(),
+                false,
+            ),
+            format!("inet\x0B{REDACTED_HOST_IP}\nether\x0B{REDACTED_HOST_IP}")
+        );
+        assert_eq!(
+            empty_redactor.redact_with_extra(
+                "cabinet peer 192.0.2.10",
+                &ExtraProxyFingerprints::default(),
+                false,
+            ),
+            "cabinet peer 192.0.2.10"
+        );
+        assert_eq!(
+            empty_redactor.redact_with_extra(
+                "    inet 192.0.2.10 peer 192.0.2.11/32 brd 192.0.2.255 scope global eth0",
+                &ExtraProxyFingerprints::default(),
+                false,
+            ),
+            format!(
+                "    inet {REDACTED_HOST_IP} peer {REDACTED_HOST_IP} brd {REDACTED_HOST_IP} scope global eth0"
+            )
         );
     }
 

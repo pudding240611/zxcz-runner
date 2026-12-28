@@ -351,7 +351,6 @@ impl JobManager {
             let mut pending = lock_unpoison(&self.pending_job_updates);
             for job_id in removed {
                 pending.remove(&job_id);
-                crate::zxcz_runner::host_privacy::forget_job_privacy_state(&job_id);
             }
         }
     }

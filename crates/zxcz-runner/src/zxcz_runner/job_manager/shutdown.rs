@@ -20,19 +20,13 @@ impl Drop for JobManagerOwnerLifetime {
         let Some(jobs) = self.jobs.upgrade() else {
             return;
         };
-        let (targets, all_job_ids) = {
+        let targets = {
             let jobs = lock_unpoison(&jobs);
-            let targets = jobs
-                .values()
+            jobs.values()
                 .filter(|job| runner_job_is_active(&job.snapshot.status))
                 .map(|job| (job.child.clone(), Arc::clone(&job.stop_requested)))
-                .collect::<Vec<_>>();
-            let all_job_ids = jobs.keys().cloned().collect::<Vec<_>>();
-            (targets, all_job_ids)
+                .collect::<Vec<_>>()
         };
-        for job_id in all_job_ids {
-            crate::zxcz_runner::host_privacy::forget_job_privacy_state(&job_id);
-        }
         for (child, stop_requested) in targets {
             stop_requested.store(true, Ordering::SeqCst);
             let Some(child) = child else {

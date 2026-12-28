@@ -1177,6 +1177,26 @@ impl HostFingerprintRedactor {
                 {
                     extend_union(&mut best_k, tz, false, Some(is_tz_boundary));
                 }
+                let first_line = text
+                    .split('\n')
+                    .next()
+                    .unwrap_or(text)
+                    .trim_end_matches('\r');
+                if contains_hms_time(first_line)
+                    || first_line.contains("TZ=")
+                    || first_line.contains("Time zone:")
+                {
+                    for tz_token in [
+                        self.fingerprints.tz_abbr.as_deref(),
+                        self.fingerprints.tz_offset_compact.as_deref(),
+                        self.fingerprints.tz_offset_colon.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        extend_union(&mut best_k, tz_token, false, Some(is_tz_boundary));
+                    }
+                }
                 if best_k == prev_k {
                     break;
                 }
@@ -1573,6 +1593,21 @@ fn scrub_trailing_credential_prefix(
             .chain(redactor.fingerprints.tz_names.iter())
         {
             extend_left(&mut rel_cut, tz, false, Some(is_tz_boundary));
+        }
+        if contains_hms_time(trailing)
+            || trailing.contains("TZ=")
+            || trailing.contains("Time zone:")
+        {
+            for tz_token in [
+                redactor.fingerprints.tz_abbr.as_deref(),
+                redactor.fingerprints.tz_offset_compact.as_deref(),
+                redactor.fingerprints.tz_offset_colon.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                extend_left(&mut rel_cut, tz_token, false, Some(is_tz_boundary));
+            }
         }
         rel_cut = find_overlapping_url_userinfo_start(trailing, rel_cut);
 
@@ -3032,6 +3067,34 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         );
         assert_eq!(ipv6_url_snap.tail, "http://[2001:db8::5]");
         assert!(!ipv6_url_snap.truncated);
+
+        // Date/TZ-context standalone timezone offset (`+05:30`) overlapping a
+        // trailing credential prefix (`30-end` of `30-end:fixture`) must pull
+        // the leftward union cut to cover `+05:30` completely.
+        let tz_redactor = HostFingerprintRedactor::from_fingerprints(
+            &[],
+            &[],
+            &[],
+            &[],
+            Some("IST"),
+            Some(5 * 3600 + 30 * 60),
+        );
+        let tz_extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["30-end:fixture".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+        let mut tz_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "TZ=+05:30-end".to_string(),
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+            ..Default::default()
+        };
+        redact_stream_snapshot_with_options(&mut tz_snap, &tz_redactor, &tz_extra, false, 0);
+        assert_eq!(tz_snap.tail, format!("TZ={REDACTED_HOST_CREDENTIAL}"));
+        assert!(!tz_snap.tail.contains("+05:"));
+        assert!(tz_snap.truncated);
     }
 
     #[test]

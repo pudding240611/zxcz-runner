@@ -193,7 +193,8 @@ impl JobManager {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 struct RunningJob {
     client_id: String,
     runner_instance_id: String,
@@ -204,6 +205,12 @@ struct RunningJob {
     child: Option<Arc<Mutex<ManagedChild>>>,
     stop_requested: Arc<AtomicBool>,
     slot_reserved: bool,
+}
+
+impl Drop for RunningJob {
+    fn drop(&mut self) {
+        crate::zxcz_runner::host_privacy::forget_job_privacy_state(&self.snapshot.job_id);
+    }
 }
 
 #[cfg(test)]

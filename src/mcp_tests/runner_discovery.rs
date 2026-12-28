@@ -53,26 +53,19 @@ async fn mcp_runner_discovery_default_211_projection_bytes() {
         .await;
     let mut response = json!({"result":{
         "structuredContent": result,
-        "content":[{"type":"text","text":"WebCodex tool completed successfully."}],
+        "content":[{"type":"text","text":"Tool completed successfully."}],
         "isError":false
     }});
-    crate::mcp::cli::project_response(Some("list_runners"), &mut response);
+    crate::mcp::cli::project_response_for_zxcz_v1(Some("list_runners"), &mut response, None);
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    eprintln!(
-        "mcp_runner_discovery_211_bytes json={} cli={}",
-        serde_json::to_vec(&result).unwrap().len(),
-        text.len()
-    );
     assert!(result.output["runners"][0].get("projects").is_none());
-    assert!(response["result"].get("structuredContent").is_none());
+    assert!(response["result"].get("structuredContent").is_some());
     assert!(!text.contains("project-000"));
 }
-async fn runner_request(
-    runtime: &ToolRuntime,
-    arguments: Value,
-    surface: crate::mcp::request_policy::McpSurface,
-) -> Value {
-    let outcome = super::super::handle_mcp_request_for_surface(
+
+async fn runner_request(runtime: &ToolRuntime, arguments: Value) -> Value {
+    let mut canonical = None;
+    let outcome = super::super::handle_mcp_request_inner(
         runtime,
         rpc(
             "tools/call",
@@ -80,44 +73,39 @@ async fn runner_request(
             adaptive_runtime_gateway_params("list_runners", arguments),
         ),
         None,
-        McpProtocolEra::Stateless2026,
         None,
         None,
         None,
-        true,
-        true,
         None,
-        surface,
+        Some(&mut canonical),
         None,
-        runtime.runtime_info.mcp_text_json_compat_enabled,
     )
     .await;
     match outcome {
         McpOutcome::Ok(mut value) => {
-            // The HTTP adapter applies CLI text projection after canonical dispatch.
-            // Match that boundary, as cli_call_for_test does for other fixtures.
-            if surface == crate::mcp::request_policy::McpSurface::Cli {
-                crate::mcp::cli::project_response(Some("list_runners"), &mut value);
-            }
+            crate::mcp::cli::project_response_for_zxcz_v1(
+                Some("list_runners"),
+                &mut value,
+                canonical,
+            );
             value
         }
         other => panic!("unexpected Runner discovery outcome: {other:?}"),
     }
 }
 
-fn runner_cli_text(response: &Value) -> &str {
+fn runner_text(response: &Value) -> &str {
     let result = &response["result"];
-    assert!(result.get("structuredContent").is_none(), "{response}");
+    assert!(result.get("structuredContent").is_some(), "{response}");
     assert_eq!(result["isError"], false, "{response}");
-    let content = result["content"].as_array().expect("CLI content blocks");
+    let content = result["content"].as_array().expect("content blocks");
     assert_eq!(content.len(), 1, "{response}");
     assert_eq!(content[0]["type"], "text");
-    content[0]["text"].as_str().expect("CLI text result")
+    content[0]["text"].as_str().expect("text result")
 }
 
-fn assert_runner_cli_field(text: &str, field: &str, expected: Value) {
+fn assert_runner_field(text: &str, field: &str, expected: Value) {
     if let Ok(structured) = serde_json::from_str::<Value>(text) {
-        // The formatter may use its lossless canonical JSON fallback.
         assert_eq!(structured["output"][field], expected, "{text}");
     } else {
         let expected_line = format!("{field}: {expected}");
@@ -126,8 +114,7 @@ fn assert_runner_cli_field(text: &str, field: &str, expected: Value) {
 }
 
 #[tokio::test]
-async fn mcp_runner_discovery_adaptive_and_cli_share_bounded_defaults_and_paging() {
-    use crate::mcp::request_policy::McpSurface;
+async fn mcp_runner_discovery_zxcz_v1_bounded_defaults_and_paging() {
     let runtime = test_runtime();
     for index in (0..31).rev() {
         runtime
@@ -140,34 +127,33 @@ async fn mcp_runner_discovery_adaptive_and_cli_share_bounded_defaults_and_paging
             .await
             .unwrap();
     }
-    let adaptive = runner_request(&runtime, json!({}), McpSurface::Adaptive).await;
-    let output = &adaptive["result"]["structuredContent"]["output"];
+    let first = runner_request(&runtime, json!({})).await;
+    let output = &first["result"]["structuredContent"]["output"];
     assert_eq!(output["count"], 30);
     assert_eq!(output["matched_count"], 31);
     assert_eq!(output["next_offset"], 30);
     assert!(output["runners"][0].get("capabilities").is_none());
-    let cli = runner_request(&runtime, json!({}), McpSurface::Cli).await;
-    let text = runner_cli_text(&cli);
-    assert_runner_cli_field(text, "count", json!(30));
-    assert_runner_cli_field(text, "matched_count", json!(31));
-    assert_runner_cli_field(text, "next_offset", json!(30));
+    let text = runner_text(&first);
+    assert_runner_field(text, "count", json!(30));
+    assert_runner_field(text, "matched_count", json!(31));
+    assert_runner_field(text, "next_offset", json!(30));
     assert!(
         text.contains("runner-000") && text.contains("runner-029"),
         "{text}"
     );
     assert!(!text.contains("runner-030"), "{text}");
     assert!(!text.contains("capabilities"), "{text}");
-    let last = runner_request(&runtime, json!({"offset":30}), McpSurface::Adaptive).await;
+
+    let last = runner_request(&runtime, json!({"offset":30})).await;
     assert_eq!(
         last["result"]["structuredContent"]["output"]["runners"][0]["client_id"],
         "runner-030"
     );
     assert!(last["result"]["structuredContent"]["output"]["next_offset"].is_null());
-    let cli_last = runner_request(&runtime, json!({"offset":30}), McpSurface::Cli).await;
-    let text = runner_cli_text(&cli_last);
-    assert_runner_cli_field(text, "count", json!(1));
-    assert_runner_cli_field(text, "matched_count", json!(31));
-    assert_runner_cli_field(text, "next_offset", Value::Null);
+    let text = runner_text(&last);
+    assert_runner_field(text, "count", json!(1));
+    assert_runner_field(text, "matched_count", json!(31));
+    assert_runner_field(text, "next_offset", Value::Null);
     assert!(text.contains("runner-030"), "{text}");
     assert!(!text.contains("runner-029"), "{text}");
 }

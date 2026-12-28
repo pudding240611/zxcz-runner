@@ -20,30 +20,12 @@ async fn mcp_initialize_returns_protocol_and_server_info() {
                 value["result"]["capabilities"]["tools"]["listChanged"],
                 false
             );
+            assert_eq!(
+                value["result"]["capabilities"]["experimental"]["zxcz"]["surface"],
+                "zxcz-v1"
+            );
         }
         other => panic!("expected Ok, got {:?}", other),
-    }
-}
-
-#[tokio::test]
-async fn mcp_initialize_echoes_chatgpt_2025_11_25_protocol() {
-    let runtime = test_runtime();
-    let outcome = handle_mcp_request(
-        &runtime,
-        rpc(
-            "initialize",
-            Some(Value::from(101)),
-            json!({"protocolVersion": MCP_CHATGPT_PROTOCOL_VERSION}),
-        ),
-        None,
-    )
-    .await;
-    match outcome {
-        McpOutcome::Ok(value) => assert_eq!(
-            value["result"]["protocolVersion"],
-            MCP_CHATGPT_PROTOCOL_VERSION
-        ),
-        other => panic!("expected ChatGPT-compatible initialize, got {other:?}"),
     }
 }
 
@@ -63,27 +45,11 @@ async fn mcp_ping_returns_empty_result() {
 }
 
 #[tokio::test]
-async fn mcp_2026_ping_is_removed() {
-    let runtime = test_runtime();
-    let outcome = handle_mcp_request(
-        &runtime,
-        rpc("ping", Some(Value::from(2002)), mcp_2026_params(json!({}))),
-        None,
-    )
-    .await;
-    match outcome {
-        McpOutcome::NotFound(value) => assert_eq!(value["error"]["code"], -32601),
-        other => panic!("modern ping must be method-not-found, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn mcp_info_advertised_methods_match_dispatch() {
     let runtime = test_runtime();
     for method in MCP_INFO_METHODS {
         let params = match *method {
-            "server/discover" | "resources/list" => mcp_2026_ui_params(json!({})),
-            "resources/read" => mcp_2026_ui_params(json!({ "uri": "ui://webcodex/computer/v12" })),
+            "resources/read" => json!({ "uri": "file:///missing" }),
             _ => json!({}),
         };
         let outcome = handle_mcp_request(&runtime, rpc(method, Some(json!(1)), params), None).await;
@@ -105,146 +71,29 @@ async fn mcp_info_advertised_methods_match_dispatch() {
 }
 
 #[tokio::test]
-async fn mcp_server_discover_advertises_modern_and_legacy_protocols() {
+async fn mcp_retired_server_discover_and_tasks_methods_are_method_not_found() {
     let runtime = test_runtime();
-    let outcome = handle_mcp_request(
-        &runtime,
-        rpc(
-            "server/discover",
-            Some(Value::from(6)),
-            json!({
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }
-            }),
-        ),
-        None,
-    )
-    .await;
-    match outcome {
-        McpOutcome::Ok(value) => {
-            assert_eq!(
-                value["result"]["supportedVersions"],
-                json!([
-                    MCP_STATELESS_PROTOCOL_VERSION,
-                    MCP_CHATGPT_PROTOCOL_VERSION,
-                    MCP_PROTOCOL_VERSION
-                ])
-            );
-            assert_eq!(
-                value["result"]["capabilities"]["tools"]["listChanged"],
-                false
-            );
-            assert_eq!(value["result"]["resultType"], "complete");
-            assert_eq!(value["result"]["ttlMs"], 0);
-            assert_eq!(value["result"]["cacheScope"], "private");
-            assert_eq!(
-                value["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-                "webcodex"
-            );
-        }
-        other => panic!("expected Ok for server/discover, got {:?}", other),
-    }
-}
-
-#[tokio::test]
-async fn mcp_legacy_server_discover_is_method_not_found() {
-    let runtime = test_runtime();
-    let outcome = handle_mcp_request(
-        &runtime,
-        rpc("server/discover", Some(Value::from(61)), json!({})),
-        None,
-    )
-    .await;
-    match outcome {
-        McpOutcome::BadRequest(value) => assert_eq!(value["error"]["code"], -32601),
-        other => panic!("legacy server/discover must be method-not-found, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn mcp_legacy_protocol_does_not_expose_tasks_extension_methods() {
-    let runtime = test_runtime();
-    for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+    for method in [
+        "server/discover",
+        "tasks/get",
+        "tasks/update",
+        "tasks/cancel",
+    ] {
         let outcome = handle_mcp_request(
             &runtime,
-            rpc(
-                method,
-                Some(Value::from(62)),
-                json!({ "taskId": "wc_exec_________________" }),
-            ),
+            rpc(method, Some(Value::from(62)), json!({})),
             None,
         )
         .await;
         match outcome {
             McpOutcome::BadRequest(value) => assert_eq!(value["error"]["code"], -32601),
-            other => panic!("legacy {method} must be method-not-found, got {other:?}"),
+            other => panic!("retired {method} must be method-not-found, got {other:?}"),
         }
     }
 }
 
 #[tokio::test]
-async fn mcp_stateless_tools_list_uses_2026_result_shape() {
-    let runtime = test_runtime();
-    let outcome = handle_mcp_request(
-        &runtime,
-        rpc(
-            "tools/list",
-            Some(Value::from(7)),
-            json!({
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": MCP_STATELESS_PROTOCOL_VERSION,
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }
-            }),
-        ),
-        None,
-    )
-    .await;
-    match outcome {
-        McpOutcome::Ok(value) => {
-            assert!(value["result"]["tools"].is_array());
-            assert_eq!(value["result"]["resultType"], "complete");
-            assert_eq!(value["result"]["ttlMs"], 0);
-            assert_eq!(value["result"]["cacheScope"], "private");
-            assert_eq!(
-                value["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-                "webcodex"
-            );
-            let read_files = value["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|tool| tool["name"] == "read_files")
-                .expect("read_files stateless schema");
-            assert!(
-                read_files["inputSchema"]["properties"].get("_wc").is_none(),
-                "read_files has no supported _wc fields"
-            );
-            assert!(read_files["inputSchema"]["properties"]
-                .get("ack_session_context_revision")
-                .is_none());
-            let run_shell = value["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|tool| tool["name"] == "run_shell")
-                .expect("run_shell stateless schema");
-            let envelope = &run_shell["inputSchema"]["properties"]["_wc"];
-            assert_eq!(envelope["type"], "object");
-            assert_eq!(envelope["additionalProperties"], false);
-            assert_eq!(
-                envelope["properties"]["compact_execution"]["type"],
-                "boolean"
-            );
-        }
-        other => panic!("expected Ok for stateless tools/list, got {:?}", other),
-    }
-}
-
-#[tokio::test]
-async fn mcp_legacy_tools_list_omits_2026_only_result_fields() {
+async fn mcp_tools_list_omits_legacy_sidecars_and_2026_fields() {
     let runtime = test_runtime();
     let outcome = handle_mcp_request(
         &runtime,
@@ -258,12 +107,8 @@ async fn mcp_legacy_tools_list_omits_2026_only_result_fields() {
             assert!(value["result"].get("resultType").is_none());
             assert!(value["result"].get("ttlMs").is_none());
             assert!(value["result"].get("cacheScope").is_none());
-            for tool in value["result"]["tools"].as_array().unwrap() {
-                if tool["inputSchema"]["properties"].get("_wc").is_some() {
-                    super::cli::business_schema_without_sidecars(&tool["inputSchema"]);
-                }
-            }
             for legacy in [
+                "_wc",
                 "recording_session_id",
                 "ack_session_message_ids",
                 "ack_ref",
@@ -279,7 +124,7 @@ async fn mcp_legacy_tools_list_omits_2026_only_result_fields() {
                     .all(|tool| tool["inputSchema"]["properties"].get(legacy).is_none()));
             }
         }
-        other => panic!("expected Ok for legacy tools/list, got {:?}", other),
+        other => panic!("expected Ok for tools/list, got {:?}", other),
     }
 }
 
@@ -325,9 +170,6 @@ async fn mcp_rejects_non_2_0_jsonrpc() {
 
 #[tokio::test]
 async fn mcp_notification_without_id_yields_no_response_body() {
-    // A notification (request without an `id` member) must not produce a
-    // JSON-RPC response body. This covers `notifications/initialized`
-    // which MCP clients send after `initialize` completes.
     let runtime = test_runtime();
     let request = JsonRpcRequest {
         jsonrpc: Some("2.0".to_string()),
@@ -345,8 +187,6 @@ async fn mcp_notification_without_id_yields_no_response_body() {
 
 #[tokio::test]
 async fn mcp_notification_unknown_method_also_silent() {
-    // Any id-less request is a notification and is accepted silently,
-    // even if the method is not recognized.
     let runtime = test_runtime();
     let request = JsonRpcRequest {
         jsonrpc: Some("2.0".to_string()),
@@ -360,8 +200,6 @@ async fn mcp_notification_unknown_method_also_silent() {
 
 #[tokio::test]
 async fn mcp_notifications_initialized_with_id_returns_result() {
-    // If a client (incorrectly) sends notifications/initialized with an
-    // id, we still treat it as a normal request and return a result.
     let runtime = test_runtime();
     let outcome = handle_mcp_request(
         &runtime,

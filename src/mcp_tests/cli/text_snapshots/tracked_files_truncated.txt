@@ -1,4 +1,0 @@
-src/ (5 files)
-depth: 1
-list_truncated: true
-total_files: 5

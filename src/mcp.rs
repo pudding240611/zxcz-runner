@@ -2,9 +2,7 @@ mod cli;
 #[cfg(test)]
 pub(crate) use cli::parse_call_line_for_test;
 mod discovery;
-mod execution_control;
 mod http_metadata;
-mod presentation;
 mod protocol;
 mod request_policy;
 mod resources;
@@ -27,31 +25,16 @@ use crate::tool_runtime::model_ergonomics_telemetry::{
     ModelErgonomicsRecord, ModelErgonomicsTimer,
 };
 #[cfg(test)]
-use crate::tool_runtime::registered_tool_specs;
-#[cfg(test)]
 use crate::tool_runtime::ToolResult;
 use crate::tool_runtime::ToolRuntime;
-use http_metadata::{request_header, validate_http_protocol, MCP_PROTOCOL_VERSION_HEADER};
+use http_metadata::validate_http_protocol;
 #[cfg(test)]
-use http_metadata::{
-    MCP_HEADER_MISMATCH, MCP_METHOD_HEADER, MCP_NAME_HEADER, MCP_UNSUPPORTED_PROTOCOL_VERSION,
-};
-#[cfg(test)]
-use protocol::{
-    inferred_protocol_era, request_protocol_version, MCP_CHATGPT_PROTOCOL_VERSION,
-    MCP_SUPPORTED_PROTOCOL_VERSIONS,
-};
-use protocol::{
-    JsonRpcRequest, McpProtocolEra, MCP_INFO_METHODS, MCP_PROTOCOL_VERSION,
-    MCP_STATELESS_PROTOCOL_VERSION,
-};
+use http_metadata::{MCP_PROTOCOL_VERSION_HEADER, MCP_UNSUPPORTED_PROTOCOL_VERSION};
+use protocol::{JsonRpcRequest, MCP_INFO_METHODS, MCP_PROTOCOL_VERSION};
 use response::{rpc_error, rpc_result};
 use salvo::prelude::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-#[cfg(test)]
-use tools::{mcp_tools_list_payload_with_compact, mcp_tools_list_payload_with_features_for_auth};
 
 /// Hard upper bound on a single MCP JSON-RPC dispatch, applied in `mcp_post`.
 ///
@@ -62,16 +45,10 @@ use tools::{mcp_tools_list_payload_with_compact, mcp_tools_list_payload_with_fea
 /// error the client can surface.
 const MCP_DISPATCH_HARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
 
+const SURFACE_LABEL_ZXCZ_V1: &str = "zxcz-v1";
+
 fn runtime(depot: &Depot) -> Option<Arc<ToolRuntime>> {
     depot.obtain::<Arc<ToolRuntime>>().ok().cloned()
-}
-
-fn surface_label(surface: request_policy::McpSurface) -> &'static str {
-    match surface {
-        request_policy::McpSurface::Adaptive => "adaptive",
-        request_policy::McpSurface::Cli => "cli",
-        request_policy::McpSurface::ZxczV1 => "zxcz-v1",
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -88,11 +65,9 @@ fn finalize_mcp_tool_observability(
     streaming: bool,
     continuity_eligible: bool,
     outcome_class: &'static str,
-    surface: request_policy::McpSurface,
     metric_client_id: Option<&str>,
 ) {
     let finalize_started = std::time::Instant::now();
-    let surface_name = surface_label(surface);
     let meaningful = audit_event
         .as_ref()
         .is_some_and(|(event, _)| event.window_meaningful);
@@ -102,7 +77,7 @@ fn finalize_mcp_tool_observability(
             runtime.metrics.as_ref(),
             record,
             crate::tool_runtime::runtime_metrics::ToolCallMetricContext {
-                surface: surface_name,
+                surface: SURFACE_LABEL_ZXCZ_V1,
                 client_id: metric_client_id,
             },
         );
@@ -112,7 +87,7 @@ fn finalize_mcp_tool_observability(
             runtime.metrics.as_ref(),
             crate::tool_runtime::runtime_metrics::McpCallMetricObservation {
                 elapsed_ms: timing.elapsed_ms,
-                surface: surface_name,
+                surface: SURFACE_LABEL_ZXCZ_V1,
                 client_id: metric_client_id.map(str::to_string),
                 outcome_class,
                 meaningful,
@@ -146,8 +121,6 @@ enum McpOutcome {
     Ok(Value),
     /// A JSON-RPC protocol error. HTTP 400 with the error body.
     BadRequest(Value),
-    /// A modern MCP method is not implemented. HTTP 404 with JSON-RPC -32601.
-    NotFound(Value),
     /// A JSON-RPC notification (request without an `id` member). Per the
     /// JSON-RPC 2.0 and MCP specs the server MUST NOT reply with a
     /// JSON-RPC response body. The HTTP wrapper acknowledges with 202 and
@@ -163,11 +136,7 @@ enum McpOutcome {
 
 /// Payload-free measurements of the final MCP tool result, after surface
 /// projection. UTF-8 text bytes and JSON bytes are proxies, never Host tokens.
-/// The existing model_ergonomics metric continues to measure structured results.
-fn mcp_tool_response_audit_summary(
-    result: &Value,
-    surface: request_policy::McpSurface,
-) -> Option<Value> {
+fn mcp_tool_response_audit_summary(result: &Value) -> Option<Value> {
     let content = result.get("content")?.as_array()?;
     let mut text_utf8_bytes = 0_u64;
     let mut text_blocks = 0_u64;
@@ -188,7 +157,7 @@ fn mcp_tool_response_audit_summary(
         .ok()?;
     Some(json!({
         "schema_version": 1,
-        "surface": surface_label(surface),
+        "surface": SURFACE_LABEL_ZXCZ_V1,
         "result_json_bytes": serialized_json_len(result).ok()?,
         "text_utf8_bytes": text_utf8_bytes,
         "structured_json_bytes": structured_json_bytes,
@@ -197,25 +166,20 @@ fn mcp_tool_response_audit_summary(
     }))
 }
 
-fn mcp_tools_list_audit_summary(
-    result: &Value,
-    protocol_era: McpProtocolEra,
-    compact_schemas: bool,
-) -> Option<Value> {
+fn mcp_tools_list_audit_summary(result: &Value, compact_schemas: bool) -> Option<Value> {
     let tools = result.get("tools")?.as_array()?;
     let serialized_tools_bytes = serialized_json_len(&result["tools"]).ok()? as u64;
     let serialized_result_bytes = serialized_json_len(result).ok()? as u64;
-    let gateway_tool_included = false;
     Some(json!({
         "transport": "mcp",
         "tool_surface": {
             "schema_version": 1,
-            "protocol_era": protocol::era_label(protocol_era),
+            "surface": SURFACE_LABEL_ZXCZ_V1,
             "compact_schemas": compact_schemas,
             "tool_count": tools.len() as u64,
             "serialized_tools_bytes": serialized_tools_bytes,
             "serialized_result_bytes": serialized_result_bytes,
-            "gateway_tool_included": gateway_tool_included
+            "gateway_tool_included": false
         }
     }))
 }
@@ -236,15 +200,12 @@ pub async fn mcp_info(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         res.render(json_error(status, message));
         return;
     }
-    if request_header(req, MCP_PROTOCOL_VERSION_HEADER) == Some(MCP_STATELESS_PROTOCOL_VERSION) {
-        res.status_code(StatusCode::METHOD_NOT_ALLOWED);
-        return;
-    }
     let auth_required = config.is_auth_enabled();
     res.render(Json(json!({
         "name": "webcodex",
         "version": env!("CARGO_PKG_VERSION"),
         "protocol": "mcp",
+        "surface": SURFACE_LABEL_ZXCZ_V1,
         "protocolVersion": MCP_PROTOCOL_VERSION,
         "transport": "streamable-http-jsonrpc",
         "endpoint": "/mcp",
@@ -336,8 +297,6 @@ fn mcp_tool_job_audit_correlation(
         };
     }
 
-    // Reuse the canonical audit predicate, including uncertain promoted Jobs;
-    // presentation outcome alone must not drop the original receipt identity.
     let execution_facts = output.get("execution").map(|execution| {
         json!({
             "job_id": execution.get("job_id"),
@@ -397,7 +356,6 @@ fn mcp_tool_action_audit_ids(
 pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let mut guard = ToolRequestLifecycle::new("mcp", new_trace_id(), "-", "POST /mcp", None);
     guard.received();
-
     let Some(authority_config) = crate::auth::get_config(depot) else {
         let status = StatusCode::INTERNAL_SERVER_ERROR;
         guard.parsed("http_validation_error");
@@ -476,22 +434,19 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         None
     };
     guard.set_tool_name(tool_name.clone());
-    let protocol_era = match validate_http_protocol(req, &request) {
-        Ok(protocol_era) => protocol_era,
-        Err(body) => {
-            guard.parsed("protocol_error");
-            let estimated = estimate_json_bytes(&body);
-            guard.response_serialized(400, estimated, Some(false), None, "protocol_error");
-            res.status_code(StatusCode::BAD_REQUEST);
-            res.render(Json(body));
-            guard.handler_returned(400, estimated, Some(false), None, "protocol_error");
-            return;
-        }
-    };
-    let (policy_selection, surface, default_project) =
+    if let Err(body) = validate_http_protocol(req, &request) {
+        guard.parsed("protocol_error");
+        let estimated = estimate_json_bytes(&body);
+        guard.response_serialized(400, estimated, Some(false), None, "protocol_error");
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(Json(body));
+        guard.handler_returned(400, estimated, Some(false), None, "protocol_error");
+        return;
+    }
+    let (policy_selection, _surface, default_project) =
         match request_policy::resolve(req.headers(), runtime.mcp_host_policy).and_then(|policy| {
             let surface = request_policy::resolve_surface(req.headers())?;
-            let project = request_policy::resolve_default_project(req.headers(), surface)?;
+            let project = request_policy::resolve_default_project(req.headers())?;
             Ok((policy, surface, project))
         }) {
             Ok(selection) => selection,
@@ -512,11 +467,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 return;
             }
         };
-    let text_json_compat = request_policy::text_json_compat(
-        req.headers(),
-        surface,
-        runtime.runtime_info.mcp_text_json_compat_enabled,
-    );
     let policy = policy_selection.effective;
     let runtime = if policy == runtime.mcp_host_policy
         && policy_selection.profile_source == runtime.mcp_host_profile_source
@@ -535,7 +485,7 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         req,
         &request.params,
         auth.as_ref(),
-        protocol_era == McpProtocolEra::Legacy,
+        true,
         request.method == "initialize",
     ) {
         Ok(window) => window,
@@ -619,7 +569,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         None
     };
     let compact_schemas = runtime.runtime_info.mcp_compact_schemas;
-    let server_mcp_apps_enabled = runtime.runtime_info.mcp_apps_enabled;
 
     let request_id = request.id.clone();
     let mut hard_timeout_model_ergonomics = tool_name.as_deref().and_then(|name| {
@@ -633,21 +582,16 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         MCP_DISPATCH_HARD_TIMEOUT,
         scope_active_trace(
             active_trace_id,
-            Box::pin(handle_mcp_request_for_surface_inner(
+            Box::pin(handle_mcp_request_inner(
                 &runtime,
                 request,
                 auth.as_ref(),
-                protocol_era,
                 window.identity.as_ref(),
                 Some(&mut guard),
                 Some(&mut model_ergonomics),
-                compact_schemas,
-                server_mcp_apps_enabled,
                 Some(&mut tool_correlation),
                 Some(&mut canonical_result),
-                surface,
                 default_project.as_deref(),
-                text_json_compat,
             )),
         ),
     )
@@ -693,7 +637,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 false,
                 "unknown",
-                surface,
                 tool_correlation.metric_client_id.as_deref(),
             );
             return;
@@ -725,9 +668,9 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     if let Some(audit) = tools_list_audit.as_ref() {
         match &outcome {
             McpOutcome::Ok(body) => {
-                let summary = body.get("result").and_then(|result| {
-                    mcp_tools_list_audit_summary(result, protocol_era, compact_schemas)
-                });
+                let summary = body
+                    .get("result")
+                    .and_then(|result| mcp_tools_list_audit_summary(result, compact_schemas));
                 let mut event = ActionAuditRecord::new(
                     "mcp_tools_list",
                     summary.is_some(),
@@ -744,10 +687,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
             }
             McpOutcome::BadRequest(_) => audit.record(
                 ActionAuditRecord::new("mcp_tools_list", false, StatusCode::BAD_REQUEST)
-                    .summary(json!({"transport": "mcp"})),
-            ),
-            McpOutcome::NotFound(_) => audit.record(
-                ActionAuditRecord::new("mcp_tools_list", false, StatusCode::NOT_FOUND)
                     .summary(json!({"transport": "mcp"})),
             ),
             McpOutcome::Forbidden { .. } => audit.record(
@@ -786,23 +725,10 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 &tool_correlation,
                 Some(&job_correlation),
             );
-            match surface {
-                request_policy::McpSurface::Cli => {
-                    cli::project_response(tool_name.as_deref(), &mut body);
-                }
-                request_policy::McpSurface::ZxczV1 => {
-                    cli::project_response_for_zxcz_v1(
-                        tool_name.as_deref(),
-                        &mut body,
-                        canonical_result,
-                    );
-                }
-                request_policy::McpSurface::Adaptive => {}
-            }
+            cli::project_response_for_zxcz_v1(tool_name.as_deref(), &mut body, canonical_result);
             if let Some((event, _)) = audit_event.as_mut() {
-                if let Some(measurement) = body
-                    .get("result")
-                    .and_then(|result| mcp_tool_response_audit_summary(result, surface))
+                if let Some(measurement) =
+                    body.get("result").and_then(mcp_tool_response_audit_summary)
                 {
                     event.summary["response_projection"] = measurement;
                 }
@@ -822,7 +748,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 true,
                 if audit_success { "success" } else { "failure" },
-                surface,
                 tool_correlation.metric_client_id.as_deref(),
             );
         }
@@ -851,36 +776,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 true,
                 "failure",
-                surface,
-                tool_correlation.metric_client_id.as_deref(),
-            );
-        }
-        McpOutcome::NotFound(body) => {
-            let audit_event = build_audit_event(
-                false,
-                StatusCode::NOT_FOUND,
-                body["error"]["message"].as_str().map(str::to_string),
-                model_ergonomics.as_ref(),
-                &tool_correlation,
-                None,
-            );
-            guard.capture_payload("final_response", &body);
-            let estimated = estimate_json_bytes(&body);
-            guard.response_serialized(404, estimated, Some(false), None, "not_found");
-            res.status_code(StatusCode::NOT_FOUND);
-            res.render(Json(body));
-            let timing = guard.handler_returned(404, estimated, Some(false), None, "not_found");
-            finalize_mcp_tool_observability(
-                &guard,
-                &runtime,
-                audit.as_ref().map(|(audit, _, _)| audit),
-                audit_event,
-                model_ergonomics.as_ref(),
-                timing,
-                false,
-                true,
-                "failure",
-                surface,
                 tool_correlation.metric_client_id.as_deref(),
             );
         }
@@ -915,7 +810,6 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 false,
                 true,
                 "failure",
-                surface,
                 tool_correlation.metric_client_id.as_deref(),
             );
         }
@@ -934,54 +828,7 @@ async fn handle_mcp_request(
     request: JsonRpcRequest,
     auth: Option<&AuthContext>,
 ) -> McpOutcome {
-    let protocol_era = inferred_protocol_era(&request);
-    let compact_schemas = runtime.runtime_info.mcp_compact_schemas;
-    let server_mcp_apps_enabled = runtime.runtime_info.mcp_apps_enabled;
-    handle_mcp_request_with_lifecycle(
-        runtime,
-        request,
-        auth,
-        protocol_era,
-        None,
-        None,
-        None,
-        compact_schemas,
-        server_mcp_apps_enabled,
-        None,
-    )
-    .await
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-async fn handle_mcp_request_with_lifecycle(
-    runtime: &ToolRuntime,
-    request: JsonRpcRequest,
-    auth: Option<&AuthContext>,
-    protocol_era: McpProtocolEra,
-    window: Option<&crate::client_window::ClientWindow>,
-    lifecycle: Option<&mut ToolRequestLifecycle>,
-    model_ergonomics_out: Option<&mut Option<ModelErgonomicsRecord>>,
-    compact_schemas: bool,
-    server_mcp_apps_enabled: bool,
-    correlation_out: Option<&mut crate::tool_runtime::ToolCallCorrelation>,
-) -> McpOutcome {
-    handle_mcp_request_for_surface(
-        runtime,
-        request,
-        auth,
-        protocol_era,
-        window,
-        lifecycle,
-        model_ergonomics_out,
-        compact_schemas,
-        server_mcp_apps_enabled,
-        correlation_out,
-        request_policy::McpSurface::Adaptive,
-        None,
-        runtime.runtime_info.mcp_text_json_compat_enabled,
-    )
-    .await
+    handle_mcp_request_inner(runtime, request, auth, None, None, None, None, None, None).await
 }
 
 const ZXCZ_V1_PROTOCOL_VERSION: &str = "1.1";
@@ -1076,12 +923,7 @@ async fn attach_zxcz_v1_capabilities(
             default_project.is_none(),
         ),
     };
-    let supported_tools = cli::supported_tool_names_for_surface(
-        auth,
-        default_project.is_some(),
-        exposure,
-        request_policy::McpSurface::ZxczV1,
-    );
+    let supported_tools = cli::supported_tool_names(auth, default_project.is_some(), exposure);
     let sub_repo_git_tools = zxcz_v1_sub_repo_git_tools(
         git_snapshot_supported,
         internal_posix_script_supported,
@@ -1104,7 +946,7 @@ async fn attach_zxcz_v1_capabilities(
         experimental.insert(
             "zxcz".to_string(),
             json!({
-                "surface": "zxcz-v1",
+                "surface": SURFACE_LABEL_ZXCZ_V1,
                 "protocol_version": ZXCZ_V1_PROTOCOL_VERSION,
                 "current_admission_seq": runtime.current_execution_admission_seq(),
                 "metadata_source": metadata_source,
@@ -1121,78 +963,27 @@ async fn attach_zxcz_v1_capabilities(
     }
 }
 
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-async fn handle_mcp_request_for_surface(
+async fn handle_mcp_request_inner(
     runtime: &ToolRuntime,
     request: JsonRpcRequest,
     auth: Option<&AuthContext>,
-    protocol_era: McpProtocolEra,
     window: Option<&crate::client_window::ClientWindow>,
     lifecycle: Option<&mut ToolRequestLifecycle>,
     model_ergonomics_out: Option<&mut Option<ModelErgonomicsRecord>>,
-    compact_schemas: bool,
-    server_mcp_apps_enabled: bool,
-    correlation_out: Option<&mut crate::tool_runtime::ToolCallCorrelation>,
-    surface: request_policy::McpSurface,
-    default_project: Option<&str>,
-    text_json_compat: bool,
-) -> McpOutcome {
-    handle_mcp_request_for_surface_inner(
-        runtime,
-        request,
-        auth,
-        protocol_era,
-        window,
-        lifecycle,
-        model_ergonomics_out,
-        compact_schemas,
-        server_mcp_apps_enabled,
-        correlation_out,
-        None,
-        surface,
-        default_project,
-        text_json_compat,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_mcp_request_for_surface_inner(
-    runtime: &ToolRuntime,
-    request: JsonRpcRequest,
-    auth: Option<&AuthContext>,
-    protocol_era: McpProtocolEra,
-    window: Option<&crate::client_window::ClientWindow>,
-    lifecycle: Option<&mut ToolRequestLifecycle>,
-    model_ergonomics_out: Option<&mut Option<ModelErgonomicsRecord>>,
-    compact_schemas: bool,
-    server_mcp_apps_enabled: bool,
     correlation_out: Option<&mut crate::tool_runtime::ToolCallCorrelation>,
     canonical_result_out: Option<&mut Option<crate::tool_runtime::ToolResult>>,
-    surface: request_policy::McpSurface,
     default_project: Option<&str>,
-    text_json_compat: bool,
 ) -> McpOutcome {
-    let server_mcp_apps_enabled = server_mcp_apps_enabled && !surface.is_cli_like();
-    let exposure = runtime
-        .runtime_info
-        .mcp_tool_exposure
-        .resolve(surface, auth);
-    let stateless_2026 = protocol_era == McpProtocolEra::Stateless2026;
-    let mcp_app_enabled =
-        resources::mcp_app_enabled(server_mcp_apps_enabled, stateless_2026, &request.params);
+    let exposure = runtime.runtime_info.mcp_tool_exposure.resolve(auth);
     let runtime_resource_method =
         matches!(request.method.as_str(), "resources/list" | "resources/read");
 
     if auth.is_some()
-        && (matches!(request.method.as_str(), "server/discover" | "tools/list")
-            || runtime_resource_method
-            || (!stateless_2026
-                && matches!(
-                    request.method.as_str(),
-                    "initialize" | "ping" | "notifications/initialized"
-                )))
+        && (matches!(
+            request.method.as_str(),
+            "initialize" | "ping" | "tools/list" | "notifications/initialized"
+        ) || runtime_resource_method)
     {
         if let Some(outcome) = require_mcp_scope(auth, crate::auth::SCOPE_RUNTIME_READ) {
             return outcome;
@@ -1200,11 +991,9 @@ async fn handle_mcp_request_for_surface_inner(
     }
 
     if auth.is_some_and(|auth| !auth.is_bootstrap())
-        && !stateless_2026
         && !matches!(
             request.method.as_str(),
-            "server/discover"
-                | "initialize"
+            "initialize"
                 | "ping"
                 | "tools/list"
                 | "tools/call"
@@ -1224,103 +1013,45 @@ async fn handle_mcp_request_for_surface_inner(
         return McpOutcome::Notification;
     }
 
-    let jsonrpc_valid = if stateless_2026 {
-        request.jsonrpc.as_deref() == Some("2.0")
-    } else {
-        request.jsonrpc.as_deref().unwrap_or("2.0") == "2.0"
-    };
-    if !jsonrpc_valid {
+    if request.jsonrpc.as_deref().unwrap_or("2.0") != "2.0" {
         return McpOutcome::BadRequest(rpc_error(request.id, -32600, "jsonrpc must be '2.0'"));
     }
 
     let id = request.id.clone();
     let response = match request.method.as_str() {
-        "server/discover" if stateless_2026 => {
-            let mut payload = protocol::server_discover_payload(resources::server_capabilities(
-                server_mcp_apps_enabled,
-            ));
-            if surface.is_cli_like() {
-                payload["instructions"] =
-                    cli::initialize_instructions_for_surface(surface, default_project);
-            }
-            if surface == request_policy::McpSurface::ZxczV1 {
-                attach_zxcz_v1_capabilities(&mut payload, runtime, auth, exposure, default_project)
-                    .await;
-            }
+        "initialize" => {
+            let mut payload = protocol::initialize_payload();
+            payload["instructions"] = cli::initialize_instructions(default_project);
+            attach_zxcz_v1_capabilities(&mut payload, runtime, auth, exposure, default_project)
+                .await;
             rpc_result(id, payload)
         }
-        "initialize" if !stateless_2026 => {
-            let mut payload = protocol::legacy_initialize_payload(&request.params);
-            if surface.is_cli_like() {
-                payload["instructions"] =
-                    cli::initialize_instructions_for_surface(surface, default_project);
-            }
-            if surface == request_policy::McpSurface::ZxczV1 {
-                attach_zxcz_v1_capabilities(&mut payload, runtime, auth, exposure, default_project)
-                    .await;
-            }
-            rpc_result(id, payload)
-        }
-        "ping" if !stateless_2026 => rpc_result(id, json!({})),
+        "ping" => rpc_result(id, json!({})),
         "tools/list" => {
-            if surface.is_cli_like() {
-                let result = cli::tools_list_with_exposure_for_surface(
-                    auth,
-                    default_project.is_some(),
-                    exposure,
-                    surface,
-                );
-                return McpOutcome::Ok(rpc_result(
-                    id,
-                    if stateless_2026 {
-                        response::mcp_stateless_result(result, true)
-                    } else {
-                        result
-                    },
-                ));
-            }
-            return tools::handle_list_with_runtime(
-                runtime,
-                id,
-                auth,
-                stateless_2026,
-                compact_schemas,
-            )
-            .await;
+            let result = cli::tools_list_with_exposure(auth, default_project.is_some(), exposure);
+            return McpOutcome::Ok(rpc_result(id, result));
         }
-        "resources/list" if runtime_resource_method => {
-            return resources::handle_list(id);
-        }
-        "resources/read" if runtime_resource_method => {
-            return resources::handle_read(request.params, id);
-        }
+        "resources/list" => return resources::handle_list(id),
+        "resources/read" => return resources::handle_read(request.params, id),
         "tools/call" => {
             return tools::handle_call(
                 runtime,
                 request.params,
                 id,
                 auth,
-                stateless_2026,
-                mcp_app_enabled,
                 window,
                 lifecycle,
                 model_ergonomics_out,
                 correlation_out,
                 canonical_result_out,
-                surface,
                 default_project,
-                text_json_compat,
             )
             .await;
         }
-        "notifications/initialized" if !stateless_2026 => rpc_result(id, json!({})),
+        "notifications/initialized" => rpc_result(id, json!({})),
         _ => {
             let body = rpc_error(id, -32601, format!("Method not found: {}", request.method));
-            return if stateless_2026 {
-                McpOutcome::NotFound(body)
-            } else {
-                McpOutcome::BadRequest(body)
-            };
+            return McpOutcome::BadRequest(body);
         }
     };
     McpOutcome::Ok(response)
@@ -1354,7 +1085,7 @@ fn scope_forbidden(
 #[path = "mcp_tests.rs"]
 mod tests;
 
-/// Exercise the CLI adapter from the shared local Runner test harness.
+/// Exercise the `zxcz-v1` adapter from the shared local Runner test harness.
 #[cfg(test)]
 pub(crate) async fn cli_call_with_model_for_test(
     runtime: &ToolRuntime,
@@ -1373,27 +1104,24 @@ pub(crate) async fn cli_call_with_model_for_test(
         id: Some(json!(1)),
         params,
     };
-    let outcome = handle_mcp_request_for_surface(
+    let mut canonical_result: Option<ToolResult> = None;
+    let outcome = handle_mcp_request_inner(
         runtime,
         request,
         Some(auth),
-        McpProtocolEra::Legacy,
         None,
         None,
         None,
-        true,
-        true,
         None,
-        request_policy::McpSurface::Cli,
+        Some(&mut canonical_result),
         None,
-        runtime.runtime_info.mcp_text_json_compat_enabled,
     )
     .await;
     let McpOutcome::Ok(mut body) = outcome else {
         panic!("{outcome:?}")
     };
     let model = body["result"]["structuredContent"].clone();
-    cli::project_response(Some(tool), &mut body);
+    cli::project_response_for_zxcz_v1(Some(tool), &mut body, canonical_result);
     (model, body)
 }
 
@@ -1409,13 +1137,12 @@ pub(crate) async fn cli_call_for_test(
         .1
 }
 
-/// Legacy CLI model results already use this surface's recovery routes before
-/// text rendering. Validate them with the same existing Schema route projection.
+/// Model results use this surface's recovery routes before text rendering.
 #[cfg(test)]
 pub(crate) fn cli_model_output_schema_for_test(tool: &str) -> Value {
     let mut schema = crate::tool_runtime::registry::output_schema_for_tool(tool);
     crate::model_surface::project_suggested_tool_call_schema(&mut schema, &|name| {
-        cli::suggested_route(name, false)
+        cli::suggested_route(name)
     });
     schema
 }

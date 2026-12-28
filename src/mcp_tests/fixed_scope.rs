@@ -1,7 +1,6 @@
 //! Real AuthMiddleware and MCP/Runtime HTTP handler fixtures; no listening Server.
 //! These validate protocol framing, authorization and audit facts, not Host token cost.
 use super::*;
-use crate::mcp::request_policy::{McpSurface, SURFACE_HEADER};
 
 struct ScopeFixture {
     _temp: tempfile::TempDir,
@@ -97,8 +96,7 @@ async fn fixed_scope_fixture() -> ScopeFixture {
     let pat = mint_fixed_scope_pat(&db, &user, "runtime:read project:read");
     let project_only_pat = mint_fixed_scope_pat(&db, &user, "project:read");
     let runtime = Arc::new(
-        test_runtime_with_mcp_snapshot(true, true, false)
-            .with_project_reference_database(db.clone()),
+        test_runtime_with_compact_schemas(true).with_project_reference_database(db.clone()),
     );
     scope_fixture_runner(&runtime, "scope-alice", Some("scope-alice-owner"), None).await;
     scope_fixture_runner(&runtime, "scope-bob", Some("scope-bob-owner"), None).await;
@@ -139,34 +137,13 @@ async fn fixed_scope_fixture() -> ScopeFixture {
 async fn fixed_scope_request(
     service: &Service,
     token: &str,
-    route: &str,
-    modern: bool,
-    client_name: &str,
     audit_id: &str,
     mut params: Value,
 ) -> (StatusCode, Value, Option<String>) {
-    if modern {
-        params = mcp_2026_params(params);
-    }
-    params["_meta"]["io.modelcontextprotocol/clientInfo"] =
-        json!({"name":client_name,"version":"1.0"});
     params["_meta"]["openai/session"] = json!("fixed-scope-fixture-window");
-    let mut request = TestClient::post("http://localhost/mcp")
+    let request = TestClient::post("http://localhost/mcp")
         .bearer_auth(token)
         .add_header("x-action-session-id", audit_id, true);
-    if route == "cli" {
-        request = request.add_header(SURFACE_HEADER, "cli", true);
-    }
-    if modern {
-        request = request
-            .add_header(
-                MCP_PROTOCOL_VERSION_HEADER,
-                MCP_STATELESS_PROTOCOL_VERSION,
-                true,
-            )
-            .add_header(MCP_METHOD_HEADER, "tools/call", true)
-            .add_header(MCP_NAME_HEADER, params["name"].as_str().unwrap(), true);
-    }
     let mut response = request
         .json(&json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":params}))
         .send(service)
@@ -188,7 +165,7 @@ fn fixed_scope_params(route: &str, tool: &str, arguments: Value) -> Value {
     }
 }
 
-pub(super) fn assert_fixed_scope_failure(body: &Value, scope: &str, cli: bool, recovery: &str) {
+pub(super) fn assert_fixed_scope_failure(body: &Value, scope: &str, recovery: &str) {
     assert!(body.get("error").is_none(), "{body}");
     let result = &body["result"];
     assert_eq!(result["isError"], true, "{body}");
@@ -208,23 +185,18 @@ pub(super) fn assert_fixed_scope_failure(body: &Value, scope: &str, cli: bool, r
     ] {
         assert!(text.contains(fact), "missing {fact}: {text}");
     }
-    if cli {
-        assert!(result.get("structuredContent").is_none());
-    } else {
-        let canonical = &result["structuredContent"];
-        assert_eq!(canonical["success"], false);
-        assert_eq!(canonical["output"]["error_kind"], "insufficient_scope");
-        assert_eq!(canonical["output"]["missing_scope"], scope);
-        assert_eq!(canonical["output"]["execution_started"], false);
-        assert!(canonical["error"].as_str().unwrap().contains(scope));
-    }
+    let canonical = &result["structuredContent"];
+    assert_eq!(canonical["success"], false);
+    assert_eq!(canonical["output"]["error_kind"], "insufficient_scope");
+    assert_eq!(canonical["output"]["missing_scope"], scope);
+    assert_eq!(canonical["output"]["execution_started"], false);
+    assert!(canonical["error"].as_str().unwrap().contains(scope));
 }
 
 fn assert_fixed_scope_failed_audit(
     fixture: &ScopeFixture,
     audit_id: &str,
     body: &Value,
-    cli: bool,
     canonical: bool,
 ) {
     let events = fixture.db.list_action_events(audit_id, 10).unwrap();
@@ -233,15 +205,7 @@ fn assert_fixed_scope_failed_audit(
     assert_eq!(event.status, "failed");
     assert_eq!(event.http_status, Some(200));
     let summary: Value = serde_json::from_str(&event.summary_json).unwrap();
-    let expected = mcp_tool_response_audit_summary(
-        &body["result"],
-        if cli {
-            McpSurface::Cli
-        } else {
-            McpSurface::Adaptive
-        },
-    )
-    .unwrap();
+    let expected = mcp_tool_response_audit_summary(&body["result"]).unwrap();
     assert_eq!(summary["response_projection"], expected);
     assert_eq!(
         expected["result_json_bytes"],
@@ -277,70 +241,46 @@ async fn fixed_credential_scope_canonical_http_matrix_preserves_failure() {
     env.enable_direct_shared_key();
     let fixture = fixed_scope_fixture().await;
     let (credential, token) = ("pat", fixture.pat.as_str());
-    for modern in [false, true] {
-        for route in ["direct", "gateway", "cli"] {
-            for client in ["generic-test-client", "openai-mcp"] {
-                let mut baseline = None;
-                for (index, project) in [
-                    "agent:scope-alice:repo",
-                    "agent:scope-bob:repo",
-                    "agent:scope-missing:repo",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let audit_id =
-                        format!("fixed-scope-{credential}-{modern}-{route}-{client}-{index}");
-                    let params = fixed_scope_params(
-                        route,
-                        "run_shell",
-                        json!({"project":project,"command":"printf scope-fixture"}),
-                    );
-                    let (status, body, challenge) = fixed_scope_request(
-                        &fixture.service,
-                        token,
-                        route,
-                        modern,
-                        client,
-                        &audit_id,
-                        params,
-                    )
-                    .await;
-                    assert_eq!(status, StatusCode::OK, "{body}");
-                    assert!(challenge.is_none(), "{challenge:?}");
-                    assert_fixed_scope_failure(
-                        &body,
-                        crate::auth::SCOPE_JOB_RUN,
-                        route == "cli",
-                        "fixed token",
-                    );
-                    assert_fixed_scope_failed_audit(
-                        &fixture,
-                        &audit_id,
-                        &body,
-                        route == "cli",
-                        true,
-                    );
-                    let text = body.to_string();
-                    for private in [
-                        "scope-alice",
-                        "scope-bob",
-                        "scope-missing",
-                        "/scope-fixture",
-                        "printf scope-fixture",
-                        token,
-                    ] {
-                        assert!(!text.contains(private), "{text}");
-                    }
-                    if let Some(baseline) = &baseline {
-                        assert_eq!(
-                            &body, baseline,
-                            "scope errors must not disclose target existence"
-                        );
-                    } else {
-                        baseline = Some(body);
-                    }
-                }
+    for route in ["direct", "gateway"] {
+        let mut baseline = None;
+        for (index, project) in [
+            "agent:scope-alice:repo",
+            "agent:scope-bob:repo",
+            "agent:scope-missing:repo",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let audit_id = format!("fixed-scope-{credential}-{route}-{index}");
+            let params = fixed_scope_params(
+                route,
+                "run_shell",
+                json!({"project":project,"command":"printf scope-fixture"}),
+            );
+            let (status, body, challenge) =
+                fixed_scope_request(&fixture.service, token, &audit_id, params).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(challenge.is_none(), "{challenge:?}");
+            assert_fixed_scope_failure(&body, crate::auth::SCOPE_JOB_RUN, "fixed token");
+            assert_fixed_scope_failed_audit(&fixture, &audit_id, &body, true);
+            let text = body.to_string();
+            for private in [
+                "scope-alice",
+                "scope-bob",
+                "scope-missing",
+                "/scope-fixture",
+                "printf scope-fixture",
+                token,
+            ] {
+                assert!(!text.contains(private), "{text}");
+            }
+            if let Some(baseline) = &baseline {
+                assert_eq!(
+                    &body, baseline,
+                    "scope errors must not disclose target existence"
+                );
+            } else {
+                baseline = Some(body);
             }
         }
     }

@@ -2,7 +2,9 @@
 //! This is presentation only: no dispatch, retry, waiting, or authority changes.
 
 use super::{execution_outcome::ExecutionOutcomeFacts, ToolResult};
-use serde_json::{json, Map, Value};
+#[cfg(test)]
+use serde_json::Map;
+use serde_json::{json, Value};
 use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle;
 
 pub(crate) fn supported(tool: &str) -> bool {
@@ -182,6 +184,7 @@ impl ExecutionControlProjection {
 /// Run only after the adapter has projected canonical suggested-call routes.
 /// Keep the flat canonical locations intact until that point, including calls
 /// inside failed observations and log expansion guidance.
+#[cfg(test)]
 pub(crate) fn split_result(result: &mut ToolResult) {
     if result.output.get("execution").is_some() {
         split_output(&mut result.output);
@@ -194,6 +197,7 @@ pub(crate) fn split_result(result: &mut ToolResult) {
     }
 }
 
+#[cfg(test)]
 fn split_output(output: &mut Value) {
     let Some(details) = output.as_object_mut() else {
         return;

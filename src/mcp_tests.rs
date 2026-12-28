@@ -105,26 +105,14 @@ fn test_runtime() -> ToolRuntime {
     ToolRuntime::new_for_tests()
 }
 
-/// Build a runtime with an explicit MCP startup snapshot, so tests assert the
-/// frozen values instead of holding process-global env guards across requests.
-fn test_runtime_with_mcp_snapshot(
-    compact_schemas: bool,
-    apps_enabled: bool,
-    text_json_compat_enabled: bool,
-) -> ToolRuntime {
+fn test_runtime_with_compact_schemas(compact_schemas: bool) -> ToolRuntime {
     ToolRuntime::new(
         std::sync::Arc::new(crate::runner_http::RunnerRegistry::default()),
         std::sync::Arc::new(crate::tool_runtime::RuntimeInfo {
             mcp_compact_schemas: compact_schemas,
-            mcp_apps_enabled: apps_enabled,
-            mcp_text_json_compat_enabled: text_json_compat_enabled,
             ..Default::default()
         }),
     )
-}
-
-fn test_runtime_with_mcp_settings(compact_schemas: bool, apps_enabled: bool) -> ToolRuntime {
-    test_runtime_with_mcp_snapshot(compact_schemas, apps_enabled, false)
 }
 
 fn rpc(method: &str, id: Option<Value>, params: Value) -> JsonRpcRequest {
@@ -143,72 +131,26 @@ fn adaptive_runtime_gateway_params(tool: &str, arguments: Value) -> Value {
     })
 }
 
-fn mcp_2026_params(mut params: Value) -> Value {
-    params
-        .as_object_mut()
-        .expect("MCP params must be an object")
-        .insert(
-            "_meta".to_string(),
-            json!({
-                "io.modelcontextprotocol/protocolVersion": MCP_STATELESS_PROTOCOL_VERSION,
-                "io.modelcontextprotocol/clientCapabilities": {}
-            }),
-        );
-    params
-}
-
-fn mcp_2026_ui_params(mut params: Value) -> Value {
-    params
-        .as_object_mut()
-        .expect("MCP params must be an object")
-        .insert(
-            "_meta".to_string(),
-            json!({
-                "io.modelcontextprotocol/protocolVersion": MCP_STATELESS_PROTOCOL_VERSION,
-                "io.modelcontextprotocol/clientCapabilities": {
-                    "extensions": {
-                        "io.modelcontextprotocol/ui": {
-                            "mimeTypes": ["text/html;profile=mcp-app"]
-                        }
-                    }
-                }
-            }),
-        );
-    params
-}
-
-#[path = "mcp_tests/cli.rs"]
-mod cli;
 #[path = "mcp_tests/conformance.rs"]
 mod conformance;
-#[path = "mcp_tests/execution_control.rs"]
-mod execution_control;
 #[path = "mcp_tests/execution_feedback.rs"]
 mod execution_feedback;
-#[path = "mcp_tests/experience_baseline.rs"]
-mod experience_baseline;
 #[path = "mcp_tests/fixed_scope.rs"]
 mod fixed_scope;
 #[path = "mcp_tests/http_transport.rs"]
 mod http_transport;
 #[path = "mcp_tests/model_ergonomics.rs"]
 mod model_ergonomics;
-#[path = "mcp_tests/model_surface.rs"]
-mod model_surface;
 #[path = "mcp_tests/project_discovery.rs"]
 mod project_discovery;
 #[path = "mcp_tests/protocol.rs"]
 mod protocol;
 #[path = "mcp_tests/request_policy.rs"]
 mod request_policy;
-#[path = "mcp_tests/response.rs"]
-mod response_tests;
 #[path = "mcp_tests/runner_discovery.rs"]
 mod runner_discovery;
 #[path = "mcp_tests/runtime_tools.rs"]
 mod runtime_tools;
-#[path = "mcp_tests/structured_failure.rs"]
-mod structured_failure;
 #[path = "mcp_tests/tool_exposure.rs"]
 mod tool_exposure;
 #[path = "mcp_tests/tools.rs"]

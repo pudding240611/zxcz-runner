@@ -324,7 +324,6 @@ mod tests {
             ("POST", "/api/tools/list", SCOPE_RUNTIME_READ),
             ("POST", "/api/users/me", SCOPE_ACCOUNT_MANAGE),
             ("POST", "/api/tokens/list", SCOPE_ACCOUNT_MANAGE),
-            ("POST", "/api/audit/stats", SCOPE_ACCOUNT_MANAGE),
         ] {
             assert_eq!(
                 oauth_route_scope_policy_for_path_method(method, path),
@@ -432,9 +431,6 @@ mod tests {
             "/api/agent-tokens/list",
             "/api/agent-tokens/revoke",
             "/api/pairing/create",
-            "/api/audit/sessions",
-            "/api/audit/session",
-            "/api/audit/stats",
         ];
 
         for path in paths {

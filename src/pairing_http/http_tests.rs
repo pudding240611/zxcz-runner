@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::AuthContext;
 use salvo::test::{ResponseExt, TestClient};
 
 #[tokio::test]

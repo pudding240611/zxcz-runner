@@ -121,22 +121,4 @@ pub(super) const ROUTES: &[RouteSpec] = &[
         Other,
         AuthMiddleware,
     ),
-    route(
-        RunnerCapabilityAuthorization,
-        Post,
-        "/api/pairing/runner-capabilities/status",
-        Require(webcodex_core::authority::SCOPE_RUNTIME_READ),
-        AccountControl,
-        Other,
-        AuthMiddleware,
-    ),
-    route(
-        PairingRunnerCapabilities,
-        Post,
-        "/api/pairing/runner-capabilities",
-        Require(SCOPE_ACCOUNT_MANAGE),
-        AccountManagement,
-        Other,
-        AuthMiddleware,
-    ),
 ];

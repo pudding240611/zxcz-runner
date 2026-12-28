@@ -175,13 +175,7 @@ pub struct RuntimeInfo {
     /// re-reading process-global environment, so a running Runtime's protocol
     /// surface does not drift when the environment changes after startup.
     pub mcp_compact_schemas: bool,
-    /// Effective MCP App exposure flag captured when this Runtime was built.
-    /// Same startup-snapshot semantics as [`Self::mcp_compact_schemas`].
-    pub mcp_apps_enabled: bool,
     pub(crate) mcp_tool_exposure: crate::mcp::tool_exposure::ToolExposureConfig,
-    /// Deployment-wide MCP text-JSON compatibility override captured at Runtime
-    /// construction. Ordinary tool-result framing must not re-read ambient env.
-    pub mcp_text_json_compat_enabled: bool,
 }
 
 impl RuntimeInfo {
@@ -216,9 +210,7 @@ impl RuntimeInfo {
             mcp_compact_schemas: crate::model_surface::effective_mcp_compact_schemas(
                 crate::config::mcp_compact_schemas_override(),
             ),
-            mcp_apps_enabled: crate::config::mcp_apps_enabled(),
             mcp_tool_exposure: Default::default(),
-            mcp_text_json_compat_enabled: crate::config::mcp_text_json_compat_enabled(),
         }
     }
 }
@@ -1715,13 +1707,8 @@ impl Default for RuntimeInfo {
             quic: Some(std::sync::Arc::new(std::sync::Mutex::new(
                 crate::config::QuicServerConfig::default().runtime_status(),
             ))),
-            // Product defaults without touching process-global environment:
-            // compact schemas and MCP Apps are on by default, while duplicate
-            // text-JSON compatibility remains opt-in.
             mcp_compact_schemas: true,
-            mcp_apps_enabled: true,
             mcp_tool_exposure: Default::default(),
-            mcp_text_json_compat_enabled: false,
         }
     }
 }

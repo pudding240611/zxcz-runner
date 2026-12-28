@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn mcp_final_response_measurement_is_exact_and_payload_free() {
-    use crate::mcp::request_policy::McpSurface;
     let result = json!({
         "content": [
             {"type":"text", "text":"PRIVATE_TEXT\n证据"},
@@ -14,12 +13,12 @@ fn mcp_final_response_measurement_is_exact_and_payload_free() {
         "_meta":{"private":"PRIVATE_META"},
         "isError":true
     });
-    let measured = mcp_tool_response_audit_summary(&result, McpSurface::Adaptive).unwrap();
+    let measured = mcp_tool_response_audit_summary(&result).unwrap();
     assert_eq!(
         measured,
         json!({
             "schema_version":1,
-            "surface":"adaptive",
+            "surface":"zxcz-v1",
             "result_json_bytes":serde_json::to_vec(&result).unwrap().len(),
             "text_utf8_bytes":"PRIVATE_TEXT\n证据".len() + "tail".len(),
             "structured_json_bytes":serde_json::to_vec(&result["structuredContent"]).unwrap().len(),
@@ -31,7 +30,7 @@ fn mcp_final_response_measurement_is_exact_and_payload_free() {
     assert!(!measured.to_string().contains("private://"));
 
     let text_only = json!({"content":[{"type":"text","text":"证据"}],"isError":false});
-    let measured = mcp_tool_response_audit_summary(&text_only, McpSurface::Cli).unwrap();
+    let measured = mcp_tool_response_audit_summary(&text_only).unwrap();
     assert_eq!(measured["structured_json_bytes"], Value::Null);
     assert_eq!(measured["text_utf8_bytes"], 6);
     for malformed in [
@@ -40,105 +39,71 @@ fn mcp_final_response_measurement_is_exact_and_payload_free() {
         json!({"content":[{"type":"text"}]}),
         json!({"content":[{"text":"untyped"}]}),
     ] {
-        assert!(mcp_tool_response_audit_summary(&malformed, McpSurface::Cli).is_none());
+        assert!(mcp_tool_response_audit_summary(&malformed).is_none());
     }
 }
 
 #[tokio::test]
-async fn http_mcp_final_response_audit_measures_each_surface_after_projection() {
-    use crate::mcp::request_policy::{McpSurface, SURFACE_HEADER};
+async fn http_mcp_final_response_audit_measures_zxcz_v1_after_projection() {
     let (_tmp, db) = test_db();
     let service = Service::new(build_test_router(
         test_config(Some("secret")),
         db.clone(),
         Arc::new(test_runtime()),
     ));
-    for stateless in [false, true] {
-        for cli in [false, true] {
-            for success in [false, true] {
-                let (tool, arguments) = if success {
-                    ("read_tool_manifest", json!({"tool_name":"run_shell"}))
-                } else {
-                    (
-                        "read_files",
-                        json!({"project":"agent:missing:PRIVATE_PROJECT","items":[{"path":"PRIVATE_PATH"}]}),
-                    )
-                };
-                let audit_id = format!("response-projection-{stateless}-{cli}-{success}");
-                let params = json!({"name":tool,"arguments":arguments});
-                let params = if stateless {
-                    mcp_2026_params(params)
-                } else {
-                    params
-                };
-                let mut request = TestClient::post("http://localhost/mcp")
-                    .bearer_auth("secret")
-                    .add_header("x-action-session-id", &audit_id, true);
-                if cli {
-                    request = request.add_header(SURFACE_HEADER, "cli", true);
-                }
-                if stateless {
-                    request = request
-                        .add_header(
-                            MCP_PROTOCOL_VERSION_HEADER,
-                            MCP_STATELESS_PROTOCOL_VERSION,
-                            true,
-                        )
-                        .add_header(MCP_METHOD_HEADER, "tools/call", true)
-                        .add_header(MCP_NAME_HEADER, tool, true);
-                }
-                let mut response = request
-                    .json(&json!({"jsonrpc":"2.0","id":401,"method":"tools/call","params":params}))
-                    .send(&service)
-                    .await;
-                let status = effective_status(&response);
-                let body: Value = response.take_json().await.unwrap();
-                assert_eq!(status, StatusCode::OK, "{body}");
-                let result = &body["result"];
-                assert_eq!(result["isError"], !success, "{body}");
-                assert_eq!(result.get("structuredContent").is_none(), cli, "{body}");
-                let events = db.list_action_events(&audit_id, 10).unwrap();
-                assert_eq!(events.len(), 1);
-                let summary: Value = serde_json::from_str(&events[0].summary_json).unwrap();
-                let expected = mcp_tool_response_audit_summary(
-                    result,
-                    if cli {
-                        McpSurface::Cli
-                    } else {
-                        McpSurface::Adaptive
-                    },
-                )
-                .unwrap();
-                assert_eq!(summary["response_projection"], expected);
-                assert_eq!(
-                    expected["result_json_bytes"],
-                    serde_json::to_vec(result).unwrap().len()
-                );
-                let expected_text: usize = result["content"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|block| block["type"] == "text")
-                    .map(|block| block["text"].as_str().unwrap().len())
-                    .sum();
-                assert_eq!(expected["text_utf8_bytes"], expected_text);
-                assert_eq!(summary["model_ergonomics"]["success"], success);
-                // Keep the old structured metric unchanged, even on text-only CLI.
-                assert!(summary["model_ergonomics"]["serialized_result_bytes"].is_u64());
-                let durable_measurement = expected.to_string();
-                for forbidden in [
-                    "PRIVATE",
-                    "description",
-                    "input_schema",
-                    "arguments",
-                    "output",
-                ] {
-                    assert!(
-                        !durable_measurement.contains(forbidden),
-                        "{durable_measurement}"
-                    );
-                }
-            }
+    for success in [false, true] {
+        let params = if success {
+            adaptive_runtime_gateway_params("read_tool_manifest", json!({"tool_name":"run_shell"}))
+        } else {
+            json!({
+                "name": "read_files",
+                "arguments": {"project":"agent:missing:PRIVATE_PROJECT","items":[{"path":"PRIVATE_PATH"}]}
+            })
+        };
+        let audit_id = format!("response-projection-zxcz-v1-{success}");
+        let mut response = TestClient::post("http://localhost/mcp")
+            .bearer_auth("secret")
+            .add_header("x-action-session-id", &audit_id, true)
+            .json(&json!({"jsonrpc":"2.0","id":401,"method":"tools/call","params":params}))
+            .send(&service)
+            .await;
+        let status = effective_status(&response);
+        let body: Value = response.take_json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let result = &body["result"];
+        assert_eq!(result["isError"], !success, "{body}");
+        assert!(result.get("structuredContent").is_some(), "{body}");
+        let events = db.list_action_events(&audit_id, 10).unwrap();
+        assert_eq!(events.len(), 1);
+        let summary: Value = serde_json::from_str(&events[0].summary_json).unwrap();
+        let expected = mcp_tool_response_audit_summary(result).unwrap();
+        assert_eq!(summary["response_projection"], expected);
+        assert_eq!(
+            expected["result_json_bytes"],
+            serde_json::to_vec(result).unwrap().len()
+        );
+        let expected_text: usize = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "text")
+            .map(|block| block["text"].as_str().unwrap().len())
+            .sum();
+        assert_eq!(expected["text_utf8_bytes"], expected_text);
+        assert_eq!(summary["model_ergonomics"]["success"], success);
+        assert!(summary["model_ergonomics"]["serialized_result_bytes"].is_u64());
+        let durable_measurement = expected.to_string();
+        for forbidden in [
+            "PRIVATE",
+            "description",
+            "input_schema",
+            "arguments",
+            "output",
+        ] {
+            assert!(
+                !durable_measurement.contains(forbidden),
+                "{durable_measurement}"
+            );
         }
     }
 }
@@ -317,10 +282,10 @@ async fn model_ergonomics_normalization_reaches_api_and_mcp_action_audit_without
 // Explicit compact-schema=false keeps the full outputSchema projection. Use an
 // explicit runtime snapshot so no process-global env guard is needed.
 #[tokio::test]
-async fn http_mcp_tools_list_explicit_full_projection_audits_effective_policy() {
+async fn http_mcp_tools_list_explicit_projection_audits_effective_policy() {
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime_with_mcp_settings(false, true));
+    let runtime = Arc::new(test_runtime_with_compact_schemas(false));
     let service = Service::new(build_test_router(config, db.clone(), runtime));
     let mut resp = TestClient::post("http://localhost/mcp")
         .bearer_auth("secret")
@@ -343,11 +308,7 @@ async fn http_mcp_tools_list_explicit_full_projection_audits_effective_policy() 
         assert!(tool["name"].is_string());
         assert!(tool["description"].is_string());
         assert!(tool["inputSchema"].is_object());
-        assert!(
-            tool["outputSchema"].is_object(),
-            "explicit full tools/list must include outputSchema for {}",
-            tool["name"]
-        );
+        assert!(tool.get("outputSchema").is_none());
     }
     let event = db.list_action_events("tools-list-audit", 10).unwrap();
     assert_eq!(event.len(), 1);
@@ -359,7 +320,7 @@ async fn http_mcp_tools_list_explicit_full_projection_audits_effective_policy() 
     let surface = &summary["tool_surface"];
     assert_eq!(summary["transport"], "mcp");
     assert_eq!(surface["schema_version"], 1);
-    assert_eq!(surface["protocol_era"], "legacy");
+    assert_eq!(surface["surface"], "zxcz-v1");
     assert!(surface.get("runtime_exposure").is_none());
     assert_eq!(surface["compact_schemas"], false);
     assert_eq!(surface["tool_count"].as_u64().unwrap(), tools.len() as u64);
@@ -404,7 +365,7 @@ async fn http_adaptive_tools_list_unset_defaults_to_compact_and_reports_effectiv
     let tools = body["result"]["tools"].as_array().unwrap();
     assert!(!tools.is_empty());
     assert!(tools.iter().all(|tool| tool.get("outputSchema").is_none()));
-    assert!(tools
+    assert!(!tools
         .iter()
         .any(|tool| { tool["name"] == crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME }));
 
@@ -425,8 +386,7 @@ async fn http_adaptive_tools_list_unset_defaults_to_compact_and_reports_effectiv
 
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
-async fn http_mcp_tools_list_stateless_audit_measures_final_compact_result_and_skips_notifications()
-{
+async fn http_mcp_tools_list_audit_measures_final_compact_result_and_skips_notifications() {
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
@@ -434,34 +394,25 @@ async fn http_mcp_tools_list_stateless_audit_measures_final_compact_result_and_s
 
     let mut response = TestClient::post("http://localhost/mcp")
         .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "tools/list", true)
-        .add_header("x-action-session-id", "tools-list-stateless", true)
+        .add_header("x-action-session-id", "tools-list-zxcz-v1", true)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 2026,
             "method": "tools/list",
-            "params": mcp_2026_params(json!({}))
+            "params": {}
         }))
         .send(&service)
         .await;
     assert_eq!(effective_status(&response), StatusCode::OK);
     let body: Value = response.take_json().await.unwrap();
-    assert_eq!(body["result"]["resultType"], "complete");
-    assert!(body["result"].get("ttlMs").is_some());
-    assert!(body["result"].get("_meta").is_some());
     let tools = body["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().all(|tool| tool.get("outputSchema").is_none()));
 
-    let events = db.list_action_events("tools-list-stateless", 10).unwrap();
+    let events = db.list_action_events("tools-list-zxcz-v1", 10).unwrap();
     assert_eq!(events.len(), 1);
     let summary: Value = serde_json::from_str(&events[0].summary_json).unwrap();
     let surface = &summary["tool_surface"];
-    assert_eq!(surface["protocol_era"], "stateless_2026");
+    assert_eq!(surface["surface"], "zxcz-v1");
     assert!(surface.get("runtime_exposure").is_none());
     assert_eq!(surface["compact_schemas"], true);
     assert_eq!(surface["tool_count"].as_u64().unwrap(), tools.len() as u64);
@@ -476,17 +427,11 @@ async fn http_mcp_tools_list_stateless_audit_measures_final_compact_result_and_s
 
     let response = TestClient::post("http://localhost/mcp")
         .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "tools/list", true)
         .add_header("x-action-session-id", "tools-list-notification", true)
         .json(&json!({
             "jsonrpc": "2.0",
             "method": "tools/list",
-            "params": mcp_2026_params(json!({}))
+            "params": {}
         }))
         .send(&service)
         .await;
@@ -507,26 +452,15 @@ async fn http_mcp_direct_gateway_fallback_is_queryable_without_wrong_route_telem
 
     let mut fallback = TestClient::post("http://localhost/mcp")
         .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "tools/call", true)
-        .add_header(
-            MCP_NAME_HEADER,
-            crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME,
-            true,
-        )
         .add_header("x-action-session-id", "direct-gateway-fallback", true)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 301,
             "method": "tools/call",
-            "params": mcp_2026_params(json!({
+            "params": {
                 "name": crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME,
                 "arguments": {"tool": "get_runtime_status", "arguments": {"summary_only": true}}
-            }))
+            }
         }))
         .send(&service)
         .await;

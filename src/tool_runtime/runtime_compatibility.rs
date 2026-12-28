@@ -122,16 +122,6 @@ const fn build_alignment_for_rank(rank: usize) -> BuildAlignment {
     }
 }
 
-pub(super) fn current_compatibility_facts(clients: &[RunnerView]) -> FleetCompatibilityFacts {
-    let build = crate::build_info::runtime_build_info();
-    compatibility_facts_against(
-        clients,
-        env!("CARGO_PKG_VERSION"),
-        build.git_commit,
-        build.git_dirty,
-    )
-}
-
 pub(super) fn compatibility_facts_against(
     clients: &[RunnerView],
     server_version: &str,

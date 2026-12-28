@@ -1,36 +1,23 @@
-use super::presentation;
-use super::response::{
-    mcp_runtime_tool_result_fallback, mcp_stateless_result, rpc_error, rpc_result,
-    McpToolResultPresentation,
-};
+use super::response::{mcp_runtime_tool_result, rpc_error, rpc_result};
 use super::{scope_forbidden, McpOutcome};
 use crate::auth::AuthContext;
 pub(super) use crate::model_surface::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME;
-use crate::model_surface::{
-    project_suggested_tool_call_schema, project_tool_result_suggested_calls, SuggestedToolCallRoute,
-};
+use crate::model_surface::{project_tool_result_suggested_calls, SuggestedToolCallRoute};
 use crate::tool_request_trace::ToolRequestLifecycle;
 use crate::tool_runtime::kernel::{
-    check_runtime_tool_scope, ToolCallContext, ToolCallErrorStatus,
-    ToolCallRequest as KernelToolCallRequest, ToolInvocationMetadata, ToolProtocolCapabilities,
-    ToolTransport,
+    ToolCallContext, ToolCallErrorStatus, ToolCallRequest as KernelToolCallRequest,
+    ToolInvocationMetadata, ToolProtocolCapabilities, ToolTransport,
 };
 use crate::tool_runtime::model_ergonomics_telemetry::ModelErgonomicsRecord;
-use crate::tool_runtime::tool_definition::{
-    runtime_tool_operator_extension_family, ToolOperatorExtensionFamily,
-};
 use crate::tool_runtime::{ToolResult, ToolRuntime, ToolSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use webcodex_tool_contracts::registry::{self as tool_registry, ToolDescriptor};
+use webcodex_tool_contracts::registry::ToolDescriptor;
 
 mod call;
 pub(super) use call::handle_call;
 mod invocation;
-use invocation::{
-    mcp_invocation_fields_for_surface, validate_mcp_invocation_envelope_for_target,
-    MCP_INVOCATION_ENVELOPE_FIELD,
-};
+use invocation::MCP_INVOCATION_ENVELOPE_FIELD;
 pub(super) use invocation::{parse_mcp_invocation_envelope, McpInvocationEnvelope};
 
 pub(super) fn filter_descriptors_for_oauth(
@@ -43,118 +30,39 @@ pub(super) fn filter_descriptors_for_oauth(
     specs
 }
 
-// Discovery projection only. Canonical operator-extension specs still own
-// direct compatibility, capability-aware manifests, and gateway admission.
-fn stateless_advertised_operator_extension_descriptors_for_auth(
-    stateless_2026: bool,
-    auth: Option<&AuthContext>,
-) -> Vec<ToolDescriptor> {
-    if !stateless_2026 {
-        return Vec::new();
-    }
-    tool_registry::stateless_operator_extension_tool_descriptors()
-        .into_iter()
-        .filter(
-            |spec| match runtime_tool_operator_extension_family(&spec.name) {
-                Some(ToolOperatorExtensionFamily::TraceDiagnostics) => {
-                    check_runtime_tool_scope(auth, &spec.name).is_ok()
-                }
-                _ => false,
-            },
-        )
-        .collect()
-}
-
-pub(super) fn adaptive_runtime_gateway_tool_json(compact: bool) -> Value {
-    mcp_tool_parts_json(
-        ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME.to_string(),
-        "Call one runtime tool admitted by Adaptive Runtime through the generic gateway. Follow the exact tool manifest's allowed route. Operations requiring individual Host review cannot use this gateway even when their callable is unloaded or the Host refuses it; refresh tools/list and retain normal Host review. Ordinary direct tools may fall back here only when their callable is unavailable. Canonical argument validation, scopes, Project authority, permission gates, Runner capability, protocol capability admission, and effects remain enforced.".to_string(),
-        json!({
-            "type": "object",
-            "properties": {
-                "tool": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "description": "Exact admitted runtime tool whose manifest permits gateway execution. Tools requiring individual Host review never allow fallback."
-                },
-                "arguments": {
-                    "type": "object",
-                    "description": "Arguments for the selected runtime tool. Discover its contract before calling when it is not already known.",
-                    "additionalProperties": true
-                }
-            },
-            "required": ["tool", "arguments"],
-            "additionalProperties": false
-        }),
-        (!compact).then(|| json!({
-            "type": "object",
-            "description": "Normal MCP result for the selected runtime tool.",
-            "additionalProperties": true
-        })),
-        json!({
-            "readOnlyHint": false,
-            "destructiveHint": true,
-            "idempotentHint": false,
-            // The gateway also admits open-world native execution targets.
-            // Its descriptor must conservatively cover their possible effects.
-            "openWorldHint": true
-        }),
-    )
-}
-
 #[cfg(test)]
 pub(crate) fn adaptive_runtime_gateway_input_schema_for_test() -> Value {
-    adaptive_runtime_gateway_tool_json(false)["inputSchema"].take()
+    json!({
+        "type": "object",
+        "properties": {
+            "tool": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Exact admitted runtime tool whose manifest permits gateway execution. Tools requiring individual Host review never allow fallback."
+            },
+            "arguments": {
+                "type": "object",
+                "description": "Arguments for the selected runtime tool. Discover its contract before calling when it is not already known.",
+                "additionalProperties": true
+            }
+        },
+        "required": ["tool", "arguments"],
+        "additionalProperties": false
+    })
 }
 
 fn mcp_adaptive_runtime_gateway_target_route(
     target: &str,
-    stateless_2026: bool,
 ) -> crate::model_surface::AdaptiveRuntimeGatewayTargetRoute {
-    use crate::model_surface::AdaptiveRuntimeGatewayTargetRoute;
-
-    if stateless_2026 && runtime_tool_operator_extension_family(target).is_some() {
-        let (availability, gateway_tool) =
-            crate::model_surface::adaptive_runtime_tool_invocation_route_with_operator_extension(
-                target, true,
-            );
-        return match (availability, gateway_tool) {
-            (crate::model_surface::TOOL_SURFACE_AVAILABILITY_DIRECT, None) => {
-                AdaptiveRuntimeGatewayTargetRoute::Direct
-            }
-            (
-                crate::model_surface::TOOL_SURFACE_AVAILABILITY_GATEWAY,
-                Some(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME),
-            ) => AdaptiveRuntimeGatewayTargetRoute::Gateway,
-            _ => AdaptiveRuntimeGatewayTargetRoute::Unknown,
-        };
-    }
     crate::model_surface::adaptive_runtime_gateway_target_route(target)
 }
 
-#[cfg(test)]
-pub(crate) fn adaptive_runtime_gateway_target_admitted_for_test(
-    target: &str,
-    stateless_2026: bool,
-) -> bool {
-    matches!(
-        mcp_adaptive_runtime_gateway_target_route(target, stateless_2026),
-        crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Gateway
-            | crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Direct
-    )
-}
-
-pub(super) fn mcp_suggested_tool_call_route(
-    target: &str,
-    stateless_2026: bool,
-) -> SuggestedToolCallRoute {
+pub(super) fn mcp_suggested_tool_call_route(target: &str) -> SuggestedToolCallRoute {
     if target == ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME {
         return SuggestedToolCallRoute::Unavailable;
     }
-    let operator_extension_admitted =
-        stateless_2026 && runtime_tool_operator_extension_family(target).is_some();
-    crate::model_surface::suggested_tool_call_route(target, operator_extension_admitted)
+    crate::model_surface::suggested_tool_call_route(target, false)
 }
 
 fn unwrap_adaptive_runtime_gateway_arguments(arguments: Value) -> Result<(String, Value), String> {
@@ -178,7 +86,7 @@ fn unwrap_adaptive_runtime_gateway_arguments(arguments: Value) -> Result<(String
     })?;
     if target_object.contains_key(MCP_INVOCATION_ENVELOPE_FIELD) {
         return Err(
-            "adaptive runtime gateway target 'arguments' must contain canonical business arguments only; put invocation metadata in outer '_wc'"
+            "adaptive runtime gateway target 'arguments' must contain canonical business arguments only"
                 .to_string(),
         );
     }
@@ -230,117 +138,6 @@ pub(super) fn project_from_tool_call_params(params: &Value) -> Option<String> {
     params["arguments"]["project"].as_str().map(str::to_string)
 }
 
-/// Test helper for legacy/non-stateless tools/list rendering.
-#[cfg(test)]
-pub(super) fn mcp_tools_list_payload_with_compact(compact: bool) -> Value {
-    mcp_tools_list_payload_with_features_for_auth(compact, false, false, None)
-}
-
-#[cfg(test)]
-pub(super) fn mcp_tools_list_payload_with_features_for_auth(
-    compact: bool,
-    _app_enabled: bool,
-    stateless_2026: bool,
-    auth: Option<&AuthContext>,
-) -> Value {
-    mcp_tools_list_payload_with_exposure(
-        compact,
-        stateless_2026,
-        auth,
-        super::tool_exposure::ToolExposure {
-            goals: true,
-            agent_continuation: true,
-            job_continuation: true,
-        },
-    )
-}
-
-fn mcp_tools_list_payload_with_exposure(
-    compact: bool,
-    stateless_2026: bool,
-    auth: Option<&AuthContext>,
-    exposure: super::tool_exposure::ToolExposure,
-) -> Value {
-    let mut specs = filter_descriptors_for_oauth(
-        crate::model_surface::adaptive_runtime_direct_tool_descriptors(),
-        auth,
-    );
-    specs
-        .extend(stateless_advertised_operator_extension_descriptors_for_auth(stateless_2026, auth));
-    specs.retain(|spec| exposure.allows(&spec.name));
-
-    let mut tools = specs
-        .into_iter()
-        .map(|spec| mcp_tool_descriptor_json(spec, compact, false))
-        .collect::<Vec<_>>();
-    // Project once from canonical schemas. Re-projecting an already wrapped
-    // gateway SuggestedToolCall can mistake the gateway itself for its target.
-    for tool in &mut tools {
-        if let Some(schema) = tool.get_mut("outputSchema") {
-            project_suggested_tool_call_schema(schema, &|name| {
-                exposure.route(
-                    super::request_policy::McpSurface::Adaptive,
-                    name,
-                    stateless_2026,
-                )
-            });
-        }
-    }
-    json!({ "tools": tools })
-}
-
-fn invocation_envelope_schema(tool_name: &str, full: bool) -> Value {
-    let allowed = mcp_invocation_fields_for_surface(tool_name, full);
-    let mut properties = serde_json::Map::new();
-    if allowed.contains(&"compact_execution") {
-        properties.insert("compact_execution".to_string(), json!({
-            "type":"boolean", "default":false,
-            "description":"For run_process, run_shell and observe_jobs only. Opt in to output.execution (or items[].execution) control facts and separate details. Only outcome=passed proves execution success; outer success may mean acceptance. Retains logs. Does not wait, retry or authorize dependent work."
-        }));
-    }
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "description": "Optional untrusted model-supplied WebCodex invocation sidecars. Omit when unused. Never grants authority, changes the business target, or supplies Host/Window trust.",
-        "properties": properties
-    })
-}
-
-pub(super) fn add_invocation_envelope_input_schema(
-    tool_name: &str,
-    input_schema: &mut Value,
-    full: bool,
-) {
-    let envelope = invocation_envelope_schema(tool_name, full);
-    if envelope["properties"]
-        .as_object()
-        .is_none_or(|fields| fields.is_empty())
-    {
-        return;
-    }
-    if let Some(properties) = input_schema
-        .get_mut("properties")
-        .and_then(Value::as_object_mut)
-    {
-        properties.insert(MCP_INVOCATION_ENVELOPE_FIELD.to_string(), envelope);
-    }
-}
-
-pub(super) fn add_stateless_workflow_recorder_metadata(payload: &mut Value) {
-    let Some(tools) = payload.get_mut("tools").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for tool in tools {
-        let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_string) else {
-            continue;
-        };
-        if let Some(input_schema) = tool.get_mut("inputSchema") {
-            add_invocation_envelope_input_schema(&name, input_schema, true);
-        }
-        super::execution_control::add_output_schema(tool, &name);
-    }
-}
-
 fn project_mcp_runtime_status_input_schema(input_schema: &mut Value) {
     let Some(compact) = input_schema
         .pointer_mut("/properties/compact")
@@ -387,7 +184,7 @@ fn project_mcp_model_default_input_schema(tool_name: &str, input_schema: &mut Va
     }
 }
 
-fn project_mcp_model_manifest_defaults(result: &mut ToolResult, _context_sidecars: bool) {
+fn project_mcp_model_manifest_defaults(result: &mut ToolResult) {
     if !result.success {
         return;
     }
@@ -421,11 +218,7 @@ pub(super) fn project_mcp_model_argument_defaults(tool_name: &str, arguments: &m
     }
 }
 
-pub(super) fn mcp_tool_descriptor_json(
-    descriptor: ToolDescriptor,
-    compact: bool,
-    _app_enabled: bool,
-) -> Value {
+pub(super) fn mcp_tool_descriptor_json(descriptor: ToolDescriptor, compact: bool) -> Value {
     if !compact {
         let spec = descriptor.into_spec();
         return mcp_tool_spec_json(spec, false);
@@ -481,74 +274,4 @@ fn mcp_tool_parts_json(
         super::discovery::compact_tool(&mut value);
     }
     value
-}
-
-pub(super) async fn handle_list_with_runtime(
-    runtime: &ToolRuntime,
-    id: Option<Value>,
-    auth: Option<&AuthContext>,
-    stateless_2026: bool,
-    compact_schemas: bool,
-) -> McpOutcome {
-    handle_list_inner(
-        id,
-        auth,
-        stateless_2026,
-        compact_schemas,
-        runtime
-            .runtime_info
-            .mcp_tool_exposure
-            .resolve(super::request_policy::McpSurface::Adaptive, auth),
-    )
-    .await
-}
-
-#[cfg(test)]
-pub(super) async fn handle_list(
-    id: Option<Value>,
-    auth: Option<&AuthContext>,
-    stateless_2026: bool,
-    compact_schemas: bool,
-    _app_enabled: bool,
-) -> McpOutcome {
-    handle_list_inner(
-        id,
-        auth,
-        stateless_2026,
-        compact_schemas,
-        super::tool_exposure::ToolExposure::ALL,
-    )
-    .await
-}
-
-async fn handle_list_inner(
-    id: Option<Value>,
-    auth: Option<&AuthContext>,
-    stateless_2026: bool,
-    compact_schemas: bool,
-    exposure: super::tool_exposure::ToolExposure,
-) -> McpOutcome {
-    let mut result =
-        mcp_tools_list_payload_with_exposure(compact_schemas, stateless_2026, auth, exposure);
-    if let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) {
-        tools.push(adaptive_runtime_gateway_tool_json(compact_schemas));
-    }
-    if stateless_2026 {
-        add_stateless_workflow_recorder_metadata(&mut result);
-    }
-    if compact_schemas {
-        if let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) {
-            for tool in tools {
-                super::discovery::compact_tool(tool);
-            }
-        }
-    }
-    McpOutcome::Ok(rpc_result(
-        id,
-        if stateless_2026 {
-            mcp_stateless_result(result, true)
-        } else {
-            result
-        },
-    ))
 }

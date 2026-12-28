@@ -48,13 +48,15 @@ async fn exercise() {
         ),
     ];
     for (id, (name, arguments, expected)) in cases.into_iter().enumerate() {
-        let (status, body) = stateless_2026_tool_call(
+        let (status, body) = legacy_mcp_jsonrpc(
             &service,
             "ingress-secret-never-copy",
-            101 + id as i64,
-            name,
-            arguments,
-            None,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 101 + id as i64,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            }),
         )
         .await;
         assert_eq!(status, expected, "{name}: {body}");

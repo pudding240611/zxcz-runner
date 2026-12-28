@@ -43,7 +43,6 @@ pub(crate) enum RouteAuth {
 pub(crate) enum RouteSurface {
     Mcp,
     RuntimeApi,
-    Admin,
     Audit,
     AccountManagement,
     AccountControl,
@@ -55,6 +54,7 @@ pub(crate) enum RouteSurface {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
 pub(crate) enum AuditClass {
     Other,
     Edit,
@@ -71,13 +71,6 @@ pub(crate) enum RouteId {
     PairingEnroll,
     McpGet,
     McpPost,
-    AdminDashboard,
-    AdminProjectsRegister,
-    AdminProjectsCreate,
-    AdminProjectsEnable,
-    AdminProjectsDisable,
-    AdminProjectsUnregister,
-    AdminProjectsUpdateAllowPatch,
     ToolsList,
     ToolsCall,
 
@@ -96,17 +89,12 @@ pub(crate) enum RouteId {
     AgentTokensList,
     AgentTokensRevoke,
     PairingCreate,
-    PairingRunnerCapabilities,
-    RunnerCapabilityAuthorization,
     RunnerRegister,
     RunnerOffline,
     RunnerPoll,
     RunnerResult,
     RunnerJobUpdate,
     RunnerWs,
-    AuditSessions,
-    AuditSession,
-    AuditStats,
     Metrics,
     Healthz,
 }
@@ -155,7 +143,6 @@ use RouteSurface::*;
 const ROUTE_GROUPS: &[&[RouteSpec]] = &[
     account::ENROLLMENT_ROUTES,
     mcp::ROUTES,
-    operations::ADMIN_ROUTES,
     runtime::ROUTES,
     account::ROUTES,
     runner_transport::ROUTES,
@@ -203,6 +190,7 @@ pub(crate) fn lookup(method: &str, path: &str) -> Option<&'static RouteSpec> {
 /// allowlist over `Request::uri().path()` or a persisted audit endpoint.
 /// Method-aware scope lookup below intentionally keeps its older benign
 /// normalization; path-only security gates must not gain new aliases here.
+#[cfg(test)]
 pub(crate) fn lookup_path(path: &str) -> Option<&'static RouteSpec> {
     iter_routes().find(|spec| spec.path == path)
 }
@@ -211,6 +199,7 @@ pub(crate) fn path_has_surface(path: &str, surface: RouteSurface) -> bool {
     iter_routes().any(|spec| spec.path == path && spec.surface == surface)
 }
 
+#[cfg(test)]
 pub(crate) fn audit_class_for_path(path: &str) -> Option<AuditClass> {
     lookup_path(path).map(|spec| spec.audit_class)
 }
@@ -218,6 +207,7 @@ pub(crate) fn audit_class_for_path(path: &str) -> Option<AuditClass> {
 /// Project one canonical runtime ToolDefinition into the historical ActionAudit
 /// stats vocabulary. This is observability-only: it grants no authority and
 /// deliberately derives from the runtime tool SSOT instead of transport names.
+#[cfg(test)]
 pub(crate) fn audit_class_for_runtime_tool(tool_name: &str) -> Option<AuditClass> {
     use webcodex_tool_contracts::{
         ToolActivityKind, ToolEffect, ToolExecutionForm, ToolExecutionStart, TOOL_CATEGORY_EDIT,
@@ -278,6 +268,7 @@ pub(crate) fn audit_class_for_runtime_tool(tool_name: &str) -> Option<AuditClass
 
 /// Classify mounted REST routes. Retired endpoint records remain historical
 /// evidence, not current route admission or a tool-name compatibility table.
+#[cfg(test)]
 pub(crate) fn audit_class_for_event(endpoint: &str, operation: Option<&str>) -> Option<AuditClass> {
     if lookup("POST", endpoint).is_some_and(|spec| spec.id == RouteId::ToolsCall) {
         return operation
@@ -312,11 +303,10 @@ mod tests {
         source.split("#[cfg(test)]").next().unwrap_or(source)
     }
 
-    fn mounted_route_sources() -> [&'static str; 3] {
+    fn mounted_route_sources() -> [&'static str; 2] {
         [
             include_str!("lib.rs"),
             production_prefix(include_str!("runner_http/mod.rs")),
-            production_prefix(include_str!("admin_http.rs")),
         ]
     }
 

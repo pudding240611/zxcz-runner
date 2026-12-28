@@ -1,6 +1,5 @@
-//! MCP-only discovery policy. Operator configuration selects optional workflow
-//! surfaces; canonical scopes, ownership, effects and Host review still apply.
-use super::request_policy::McpSurface;
+//! MCP-only discovery policy for `zxcz-v1`. Canonical scopes, ownership,
+//! effects and Host review still apply.
 use crate::auth::AuthContext;
 use crate::model_surface::SuggestedToolCallRoute;
 use serde::{Deserialize, Serialize};
@@ -60,8 +59,6 @@ impl ToolExposureConfig {
         if raw.len() > MAX_CONFIG_BYTES {
             return Err(invalid());
         }
-        // serde structs also accept positional arrays. Configuration deliberately
-        // accepts named objects only; the typed pass below also rejects duplicate keys.
         let shape: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
         let surface_objects = |value: &Value| {
             ["adaptive", "cli"]
@@ -80,7 +77,6 @@ impl ToolExposureConfig {
         {
             return Err(invalid());
         }
-        // Do not include the raw JSON or serde's user-supplied field names in errors.
         let config: Self = serde_json::from_str(raw).map_err(|_| invalid())?;
         let mut clients = std::collections::HashSet::new();
         if config.oauth_clients.len() > MAX_CLIENTS
@@ -100,71 +96,41 @@ impl ToolExposureConfig {
         Ok(config)
     }
 
-    pub(super) fn resolve(&self, surface: McpSurface, _auth: Option<&AuthContext>) -> ToolExposure {
-        match surface {
-            McpSurface::Adaptive => self.adaptive,
-            McpSurface::Cli | McpSurface::ZxczV1 => self.cli,
-        }
+    pub(super) fn resolve(&self, _auth: Option<&AuthContext>) -> ToolExposure {
+        self.cli
     }
 
     pub(crate) fn status(&self) -> Value {
-        // Diagnostics report defaults and the bounded override count, never client ids.
         json!({"adaptive": self.adaptive, "cli": self.cli, "oauth_client_overrides": self.oauth_clients.len()})
     }
 }
 
 impl ToolExposure {
-    #[cfg(test)]
-    pub(super) const ALL: Self = Self {
-        goals: true,
-        agent_continuation: true,
-        job_continuation: true,
-    };
-
     pub(super) fn allows(self, _name: &str) -> bool {
         true
     }
 
-    pub(super) fn route(
-        self,
-        surface: McpSurface,
-        name: &str,
-        stateless: bool,
-    ) -> SuggestedToolCallRoute {
-        if !self.allows(name) || (surface.is_cli_like() && !super::cli::admits(name)) {
+    pub(super) fn route(self, name: &str) -> SuggestedToolCallRoute {
+        if !self.allows(name) || !super::cli::admits(name) {
             return SuggestedToolCallRoute::Unavailable;
         }
-        if surface.is_cli_like() {
-            if super::cli::is_app_tool(name) {
-                SuggestedToolCallRoute::Unavailable
-            } else if crate::model_surface::tool_requires_individual_host_review(name) {
-                // Opted-in reviewed operations need their own CLI callable too.
-                SuggestedToolCallRoute::Direct
-            } else {
-                super::cli::suggested_route_for_surface(surface, name, stateless)
-            }
+        if super::cli::is_app_tool(name) {
+            SuggestedToolCallRoute::Unavailable
+        } else if crate::model_surface::tool_requires_individual_host_review(name) {
+            SuggestedToolCallRoute::Direct
         } else {
-            super::tools::mcp_suggested_tool_call_route(name, stateless)
+            super::cli::suggested_route(name)
         }
     }
 
-    pub(super) fn is_direct(self, surface: McpSurface, name: &str) -> bool {
+    pub(super) fn is_direct(self, name: &str) -> bool {
         self.allows(name)
-            && if surface.is_cli_like() {
-                super::cli::admits(name)
-                    && (super::cli::is_direct_for_surface(surface, name)
-                        || crate::model_surface::tool_requires_individual_host_review(name))
-            } else {
-                crate::tool_runtime::tool_definition::is_adaptive_runtime_direct_tool(name)
-            }
+            && super::cli::admits(name)
+            && (super::cli::is_direct(name)
+                || crate::model_surface::tool_requires_individual_host_review(name))
     }
 
-    pub(super) fn project_manifest(
-        self,
-        result: &mut crate::tool_runtime::ToolResult,
-        surface: McpSurface,
-        stateless: bool,
-    ) {
+    pub(super) fn project_manifest(self, result: &mut crate::tool_runtime::ToolResult) {
         if !result.success {
             return;
         }
@@ -176,7 +142,7 @@ impl ToolExposure {
             else {
                 return;
             };
-            let route = self.route(surface, &name, stateless);
+            let route = self.route(&name);
             if value.get("availability").is_some() {
                 let (availability, gateway) = match route {
                     SuggestedToolCallRoute::Direct => ("direct", None),

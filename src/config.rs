@@ -358,34 +358,6 @@ pub(crate) fn mcp_compact_schemas_override() -> Option<bool> {
     env_flag("WEBCODEX_MCP_COMPACT_SCHEMAS")
 }
 
-/// Deployment-wide override for MCP hosts that expose only text content.
-///
-/// `structuredContent` remains canonical. When enabled, ordinary Runtime tool
-/// results also serialize that same structured value into
-/// `content[0].text`. Otherwise the MCP adapter selects the format per request.
-fn mcp_text_json_compat_enabled_from_flag(flag: Option<bool>) -> bool {
-    flag.unwrap_or(false)
-}
-
-pub(crate) fn mcp_text_json_compat_enabled() -> bool {
-    mcp_text_json_compat_enabled_from_flag(env_flag("WEBCODEX_MCP_TEXT_JSON_COMPAT"))
-}
-
-/// Global Server switch for optional MCP App presentation resources and metadata.
-///
-/// Apps are enabled by default. Setting `WEBCODEX_MCP_APPS_ENABLED=false` keeps
-/// canonical MCP tools/results and non-App resources available while suppressing
-/// App capability advertisement, tool linkage, presentation metadata, and static
-/// App resource reads. Invalid values follow `env_flag` and fall back to the
-/// default enabled behavior.
-fn mcp_apps_enabled_from_flag(flag: Option<bool>) -> bool {
-    flag.unwrap_or(true)
-}
-
-pub(crate) fn mcp_apps_enabled() -> bool {
-    mcp_apps_enabled_from_flag(env_flag("WEBCODEX_MCP_APPS_ENABLED"))
-}
-
 pub(crate) fn load_startup_env_files() -> Result<Vec<EnvFileLoad>, String> {
     scrub_retired_tunnel_env();
     if let Ok(path) = std::env::var("WEBCODEX_ENV_FILE") {
@@ -755,20 +727,6 @@ mod tests {
         // canonical Adaptive Runtime default.
         assert_eq!(mcp_compact_schemas_override(), None);
         env.remove("WEBCODEX_MCP_COMPACT_SCHEMAS");
-    }
-
-    #[test]
-    fn mcp_text_json_compat_defaults_off_and_requires_explicit_enablement() {
-        assert!(!mcp_text_json_compat_enabled_from_flag(None));
-        assert!(!mcp_text_json_compat_enabled_from_flag(Some(false)));
-        assert!(mcp_text_json_compat_enabled_from_flag(Some(true)));
-    }
-
-    #[test]
-    fn mcp_apps_default_on_and_can_be_disabled() {
-        assert!(mcp_apps_enabled_from_flag(None));
-        assert!(mcp_apps_enabled_from_flag(Some(true)));
-        assert!(!mcp_apps_enabled_from_flag(Some(false)));
     }
 
     #[test]

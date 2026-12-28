@@ -1,5 +1,5 @@
-//! Ordered MCP call pipeline: resolve the adapter envelope, route specialized
-//! gateways or admit a runtime call, execute once, then project its response.
+//! Ordered `zxcz-v1` MCP call pipeline: resolve the adapter envelope, admit a
+//! runtime call, execute once, then project its response.
 use super::*;
 
 mod response;
@@ -9,14 +9,10 @@ use surface::RuntimeSurface;
 
 struct CallContext<'a> {
     runtime: &'a ToolRuntime,
-    surface: crate::mcp::request_policy::McpSurface,
     exposure: crate::mcp::tool_exposure::ToolExposure,
     default_project: Option<&'a str>,
-    text_json_compat: bool,
     id: Option<Value>,
     auth: Option<&'a AuthContext>,
-    stateless_2026: bool,
-    app_enabled: bool,
     window: Option<&'a crate::client_window::ClientWindow>,
 }
 
@@ -30,9 +26,7 @@ struct CallDiagnostics<'a> {
 struct ParsedCall {
     params: McpToolCallParams,
     invocation: McpInvocationEnvelope,
-    raw_mcp_arguments: Value,
     via_adaptive_runtime_gateway: bool,
-    result_presentation: McpToolResultPresentation,
 }
 
 /// Frame an already-denied tools/call scope check without dispatching or granting authority.
@@ -83,20 +77,9 @@ fn tool_scope_denied(
         ),
         output,
     );
-    // Keep isError=true even for OpenAI structured-failure compatibility.
-    // Hosts that hide structuredContent on errors still receive every failure fact in text.
-    let result = mcp_runtime_tool_result_fallback(
-        result,
-        context.text_json_compat,
-        McpToolResultPresentation::Standard,
-    );
     McpOutcome::Ok(rpc_result(
         context.id.clone(),
-        if context.stateless_2026 {
-            mcp_stateless_result(result, false)
-        } else {
-            result
-        },
+        mcp_runtime_tool_result(result),
     ))
 }
 
@@ -106,30 +89,19 @@ pub(in crate::mcp) async fn handle_call(
     request_params: Value,
     id: Option<Value>,
     auth: Option<&AuthContext>,
-    stateless_2026: bool,
-    app_enabled: bool,
     window: Option<&crate::client_window::ClientWindow>,
     lifecycle: Option<&mut ToolRequestLifecycle>,
     model_ergonomics_out: Option<&mut Option<ModelErgonomicsRecord>>,
     correlation_out: Option<&mut crate::tool_runtime::ToolCallCorrelation>,
     canonical_result_out: Option<&mut Option<ToolResult>>,
-    surface: crate::mcp::request_policy::McpSurface,
     default_project: Option<&str>,
-    text_json_compat: bool,
 ) -> McpOutcome {
     let context = CallContext {
         runtime,
-        surface,
-        exposure: runtime
-            .runtime_info
-            .mcp_tool_exposure
-            .resolve(surface, auth),
+        exposure: runtime.runtime_info.mcp_tool_exposure.resolve(auth),
         default_project,
-        text_json_compat,
         id,
         auth,
-        stateless_2026,
-        app_enabled,
         window,
     };
     let mut diagnostics = CallDiagnostics {
@@ -155,16 +127,8 @@ impl ParsedCall {
         diagnostics: &mut CallDiagnostics<'_>,
         request_params: Value,
     ) -> Result<Self, McpOutcome> {
-        let stateless_2026 = context.stateless_2026;
-        let app_enabled = context.app_enabled;
         let id = context.id.clone();
         let lifecycle = &mut diagnostics.lifecycle;
-        let cli = context.surface.is_cli_like();
-        let result_presentation = if cli {
-            McpToolResultPresentation::Standard
-        } else {
-            McpToolResultPresentation::from_request_params(&request_params)
-        };
         if let (Some(lc), Some(name), Some(arguments)) = (
             lifecycle.as_deref(),
             request_params.get("name").and_then(Value::as_str),
@@ -184,29 +148,14 @@ impl ParsedCall {
         };
         let raw_mcp_arguments = params.arguments.clone();
         let via_adaptive_runtime_gateway = params.name == ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME;
-        if cli && params.arguments.get("_wc").is_some() {
+        if let Some(key) = crate::mcp::cli::unavailable_argument(&params.name, &params.arguments) {
             return Err(McpOutcome::BadRequest(rpc_error(
                 id,
                 -32602,
-                "Invocation sidecars are unavailable on the execution-only CLI surface",
+                format!("{key} is unavailable on the execution-only zxcz-v1 surface"),
             )));
         }
-        if cli {
-            if let Some(key) =
-                crate::mcp::cli::unavailable_argument(&params.name, &params.arguments)
-            {
-                return Err(McpOutcome::BadRequest(rpc_error(
-                    id,
-                    -32602,
-                    format!("{key} is unavailable on the execution-only CLI surface"),
-                )));
-            }
-        }
-        let invocation = match parse_mcp_invocation_envelope(
-            &params.name,
-            &mut params.arguments,
-            stateless_2026 && !cli,
-        ) {
+        let invocation = match parse_mcp_invocation_envelope(&mut params.arguments) {
             Ok(invocation) => invocation,
             Err(message) => {
                 if let Some(lc) = lifecycle.as_deref() {
@@ -224,42 +173,16 @@ impl ParsedCall {
                         return Err(McpOutcome::BadRequest(rpc_error(id, -32602, message)));
                     }
                 };
-            if !context.exposure.allows(&target) || (cli && !crate::mcp::cli::admits(&target)) {
+            if !context.exposure.allows(&target) || !crate::mcp::cli::admits(&target) {
                 return Err(McpOutcome::BadRequest(rpc_error(
                     id,
                     -32602,
                     "Tool is unavailable on the configured MCP tool surface; refresh tools/list",
                 )));
             }
-            match mcp_adaptive_runtime_gateway_target_route(&target, stateless_2026) {
+            match mcp_adaptive_runtime_gateway_target_route(&target) {
                 crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Gateway
                 | crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Direct => {
-                    if app_enabled && presentation::tool_requires_direct_app_presentation(&target) {
-                        if let Some(lc) = lifecycle.as_deref() {
-                            lc.dispatch_failed("direct_presentation_required");
-                            lc.dispatch_finished(
-                                false,
-                                Some(false),
-                                "direct_presentation_required",
-                            );
-                        }
-                        return Err(McpOutcome::BadRequest(rpc_error(
-                            id,
-                            -32602,
-                            format!(
-                                "call_runtime_tool cannot invoke MCP App presentation tool '{target}' when MCP Apps are enabled; call '{target}' directly so the Host receives the required App resource metadata"
-                            ),
-                        )));
-                    }
-                    if let Err(message) =
-                        validate_mcp_invocation_envelope_for_target(&invocation, &target)
-                    {
-                        if let Some(lc) = lifecycle.as_deref() {
-                            lc.dispatch_failed("invalid_arguments");
-                            lc.dispatch_finished(false, Some(false), "invalid_arguments");
-                        }
-                        return Err(McpOutcome::BadRequest(rpc_error(id, -32602, message)));
-                    }
                     params.name = target;
                     params.arguments = arguments;
                 }
@@ -281,19 +204,9 @@ impl ParsedCall {
                         lc.dispatch_failed("unknown_tool");
                         lc.dispatch_finished(false, Some(false), "unknown_tool");
                     }
-                    let rendered = mcp_runtime_tool_result_fallback(
-                        adaptive_runtime_gateway_unknown_target(&target),
-                        context.text_json_compat,
-                        result_presentation,
-                    );
-                    return Err(McpOutcome::Ok(rpc_result(
-                        id,
-                        if stateless_2026 {
-                            mcp_stateless_result(rendered, false)
-                        } else {
-                            rendered
-                        },
-                    )));
+                    let rendered =
+                        mcp_runtime_tool_result(adaptive_runtime_gateway_unknown_target(&target));
+                    return Err(McpOutcome::Ok(rpc_result(id, rendered)));
                 }
                 crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Recursive => {
                     return Err(McpOutcome::BadRequest(rpc_error(
@@ -304,55 +217,52 @@ impl ParsedCall {
                 }
             }
         }
-        if cli && (!crate::mcp::cli::admits(&params.name) || params.arguments.get("_wc").is_some())
+        if params.arguments.get("_wc").is_some() {
+            return Err(McpOutcome::BadRequest(rpc_error(
+                id,
+                -32602,
+                "Invocation sidecars are unavailable on the execution-only zxcz-v1 surface",
+            )));
+        }
+        if let Some(key) = via_adaptive_runtime_gateway
+            .then(|| crate::mcp::cli::unavailable_argument(&params.name, &params.arguments))
+            .flatten()
         {
             return Err(McpOutcome::BadRequest(rpc_error(
                 id,
                 -32602,
-                "Tool or invocation sidecar is unavailable on the execution-only CLI surface",
+                format!("{key} is unavailable on the execution-only zxcz-v1 surface"),
             )));
         }
-        if cli {
-            if let Some(key) = via_adaptive_runtime_gateway
-                .then(|| crate::mcp::cli::unavailable_argument(&params.name, &params.arguments))
-                .flatten()
-            {
-                return Err(McpOutcome::BadRequest(rpc_error(
-                    id,
-                    -32602,
-                    format!("{key} is unavailable on the execution-only CLI surface"),
-                )));
-            }
-            if params.name == "run_shell" {
-                if let Some(args) = params.arguments.as_object_mut() {
-                    if args.get("timeout_secs").is_none_or(Value::is_null) {
-                        args.insert(
-                            "timeout_secs".into(),
-                            json!(crate::mcp::cli::DEFAULT_COMMAND_TIMEOUT_SECS),
-                        );
-                    }
+        if params.name == "run_shell" {
+            if let Some(args) = params.arguments.as_object_mut() {
+                if args.get("timeout_secs").is_none_or(Value::is_null) {
+                    args.insert(
+                        "timeout_secs".into(),
+                        json!(crate::mcp::cli::DEFAULT_COMMAND_TIMEOUT_SECS),
+                    );
                 }
             }
-            if matches!(params.name.as_str(), "read_files" | "search_project_texts") {
-                if let Some(args) = params.arguments.as_object_mut() {
-                    if args.get("max_result_bytes").is_none_or(Value::is_null) {
-                        args.insert("max_result_bytes".into(), json!(45000));
-                    }
-                }
-            }
-            // Calling the destructive stop tool is explicit cancellation intent.
-            // Client review and canonical Project/Job ownership checks still apply.
-            if params.name == "stop_job" {
-                if let Some(args) = params.arguments.as_object_mut() {
-                    args.entry("confirm").or_insert(json!(true));
-                }
-            }
-            crate::mcp::cli::apply_default_project(
-                &params.name,
-                &mut params.arguments,
-                context.default_project,
-            );
         }
+        if matches!(params.name.as_str(), "read_files" | "search_project_texts") {
+            if let Some(args) = params.arguments.as_object_mut() {
+                if args.get("max_result_bytes").is_none_or(Value::is_null) {
+                    args.insert("max_result_bytes".into(), json!(45000));
+                }
+            }
+        }
+        // Calling the destructive stop tool is explicit cancellation intent.
+        // Client review and canonical Project/Job ownership checks still apply.
+        if params.name == "stop_job" {
+            if let Some(args) = params.arguments.as_object_mut() {
+                args.entry("confirm").or_insert(json!(true));
+            }
+        }
+        crate::mcp::cli::apply_default_project(
+            &params.name,
+            &mut params.arguments,
+            context.default_project,
+        );
         if let Some(lc) = lifecycle.as_deref_mut() {
             lc.set_tool_name(Some(params.name.clone()));
         }
@@ -373,9 +283,7 @@ impl ParsedCall {
         Ok(Self {
             params,
             invocation,
-            raw_mcp_arguments,
             via_adaptive_runtime_gateway,
-            result_presentation,
         })
     }
 }
@@ -395,77 +303,60 @@ impl PreparedRuntimeCall {
         let ParsedCall {
             mut params,
             invocation,
-            raw_mcp_arguments,
             via_adaptive_runtime_gateway,
-            result_presentation,
         } = call;
         let surface =
             RuntimeSurface::admit(context, diagnostics, &params, via_adaptive_runtime_gateway)?;
         let McpInvocationEnvelope { mut metadata } = invocation;
         if params.name == "read_tool_manifest" {
-            if context.surface.is_cli_like() {
-                if params.arguments.is_null() {
-                    params.arguments = json!({});
+            if params.arguments.is_null() {
+                params.arguments = json!({});
+            }
+            if let Some(arguments) = params.arguments.as_object_mut() {
+                if arguments
+                    .get("include_recommended_flows")
+                    .is_some_and(|v| !v.is_null() && v != &json!(false))
+                {
+                    return Err(McpOutcome::BadRequest(rpc_error(
+                        context.id.clone(),
+                        -32602,
+                        "Workflow recipes are unavailable on the execution-only zxcz-v1 surface",
+                    )));
                 }
-                if let Some(arguments) = params.arguments.as_object_mut() {
-                    if arguments
-                        .get("include_recommended_flows")
-                        .is_some_and(|v| !v.is_null() && v != &json!(false))
-                    {
-                        return Err(McpOutcome::BadRequest(rpc_error(
-                            context.id.clone(),
-                            -32602,
-                            "Workflow recipes are unavailable on the execution-only CLI surface",
-                        )));
-                    }
-                    // Workflow recipes belong to the caller, including exact manifests.
-                    arguments.insert("include_recommended_flows".into(), json!(false));
-                    if arguments.get("tool_name").is_none_or(Value::is_null)
-                        && arguments.get("limit").is_none_or(Value::is_null)
-                    {
-                        arguments.insert(
-                            "limit".into(),
-                            json!(crate::mcp::cli::MANIFEST_DEFAULT_LIMIT),
-                        );
-                    }
+                arguments.insert("include_recommended_flows".into(), json!(false));
+                if arguments.get("tool_name").is_none_or(Value::is_null)
+                    && arguments.get("limit").is_none_or(Value::is_null)
+                {
+                    arguments.insert(
+                        "limit".into(),
+                        json!(crate::mcp::cli::MANIFEST_DEFAULT_LIMIT),
+                    );
                 }
             }
             metadata.discovery_tools = Some(
                 webcodex_tool_contracts::tool_definitions()
                     .filter(|definition| {
-                        if context.surface.is_cli_like()
-                            && ["tool_name", "query", "category", "intent"]
-                                .iter()
-                                .all(|key| params.arguments.get(*key).is_none_or(Value::is_null))
+                        if ["tool_name", "query", "category", "intent"]
+                            .iter()
+                            .all(|key| params.arguments.get(*key).is_none_or(Value::is_null))
                             && !crate::mcp::cli::coding_catalog_entry(definition.name)
                         {
                             return false;
                         }
-                        context.exposure.route(
-                            context.surface,
-                            definition.name,
-                            context.stateless_2026,
-                        ) != crate::model_surface::SuggestedToolCallRoute::Unavailable
+                        context.exposure.route(definition.name)
+                            != crate::model_surface::SuggestedToolCallRoute::Unavailable
                     })
                     .map(|definition| definition.name.to_owned())
                     .collect(),
             );
         }
-        if !context.surface.is_cli_like() || params.name != "observe_jobs" {
+        if params.name != "observe_jobs" {
             project_mcp_model_argument_defaults(&params.name, &mut params.arguments);
         }
-        let invocation_facts =
-            crate::tool_runtime::model_ergonomics_telemetry::invocation::InvocationFacts::from_arguments(
-                &raw_mcp_arguments,
-            );
         Ok(Self {
             params,
             metadata,
-            response: RuntimeResponse {
-                surface,
-                result_presentation,
-                invocation_facts,
-            },
+            response: RuntimeResponse { surface },
         })
     }
 
@@ -479,7 +370,6 @@ impl PreparedRuntimeCall {
             metadata,
             response,
         } = self;
-        let compact_execution = metadata.compact_execution;
         if let Some(lc) = diagnostics.lifecycle.as_deref() {
             lc.capture_payload("effective_arguments", &params.arguments);
         }
@@ -497,21 +387,11 @@ impl PreparedRuntimeCall {
                 },
                 metadata,
                 response.surface.capabilities,
-                if context.surface.is_cli_like() {
-                    crate::tool_runtime::return_timing::ToolReturnTimingPolicy::handoff_default_secs(
-                        50,
-                    )
-                } else {
-                    crate::tool_runtime::return_timing::ToolReturnTimingPolicy::unconstrained()
-                },
+                crate::tool_runtime::return_timing::ToolReturnTimingPolicy::handoff_default_secs(
+                    50,
+                ),
             )
             .await;
-        response.finish(
-            context,
-            diagnostics,
-            &params.name,
-            compact_execution,
-            outcome,
-        )
+        response.finish(context, diagnostics, &params.name, outcome)
     }
 }

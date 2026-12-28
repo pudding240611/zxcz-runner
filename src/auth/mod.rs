@@ -75,8 +75,8 @@ pub(crate) use middleware::{
     enforce_token_surface, is_account_control_path, is_runner_transport_path,
 };
 pub(crate) use middleware::{
-    get_config, get_db, json_error, render_scope_forbidden, require_json_same_origin,
-    require_mcp_request_authority, scope_forbidden_body, AuthMiddleware,
+    get_config, get_db, json_error, render_scope_forbidden, require_mcp_request_authority,
+    scope_forbidden_body, AuthMiddleware,
 };
 
 pub(crate) use webcodex_core::authority::validate_username;

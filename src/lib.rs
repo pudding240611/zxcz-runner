@@ -12,9 +12,7 @@ use uuid::Uuid;
 
 mod action_audit;
 mod action_audit_sessions;
-mod admin_http;
 mod admin_project_lifecycle;
-mod audit_http;
 mod auth;
 mod client_window;
 mod config;
@@ -386,7 +384,6 @@ explicitly allow remote shared-key auth."
 
     let authed_api_router = Router::new()
         .hoop(AuthMiddleware)
-        .push(admin_http::routes())
         .push(
             Router::with_path(route_metadata::api_path(RouteId::ToolsList))
                 .post(runtime_http::tools_list),
@@ -476,21 +473,10 @@ explicitly allow remote shared-key auth."
                 .post(pairing_http::pairing_enroll),
         )
         .push(
-            authed_api_router
-                .push(
-                    Router::with_path(route_metadata::api_path(RouteId::PairingCreate))
-                        .post(pairing_http::pairing_create),
-                )
-                .push(
-                    Router::with_path(route_metadata::api_path(
-                        RouteId::RunnerCapabilityAuthorization,
-                    ))
-                    .post(pairing_http::runner_capability_authorization),
-                )
-                .push(
-                    Router::with_path(route_metadata::api_path(RouteId::PairingRunnerCapabilities))
-                        .post(pairing_http::grant_runner_capabilities),
-                ),
+            authed_api_router.push(
+                Router::with_path(route_metadata::api_path(RouteId::PairingCreate))
+                    .post(pairing_http::pairing_create),
+            ),
         );
 
     let health_router = Router::with_path(route_metadata::root_path(RouteId::Healthz)).get(healthz);
@@ -527,28 +513,10 @@ explicitly allow remote shared-key auth."
             .post(mcp::mcp_post),
         );
 
-    // Read-only audit query API. Admin/debug surface only: NOT part of the
-    // model tool registry. All endpoints are POST + Bearer auth.
-    router = router.push(
-        Router::new()
-            .hoop(AuthMiddleware)
-            .push(
-                Router::with_path(route_metadata::root_path(RouteId::AuditSessions))
-                    .post(audit_http::audit_sessions),
-            )
-            .push(
-                Router::with_path(route_metadata::root_path(RouteId::AuditSession))
-                    .post(audit_http::audit_session),
-            )
-            .push(
-                Router::with_path(route_metadata::root_path(RouteId::AuditStats))
-                    .post(audit_http::audit_stats),
-            )
-            .push(
-                Router::with_path(route_metadata::root_path(RouteId::Metrics))
-                    .get(metrics_http::metrics),
-            ),
-    );
+    // Metrics exposition (admin scope only).
+    router = router.push(Router::new().hoop(AuthMiddleware).push(
+        Router::with_path(route_metadata::root_path(RouteId::Metrics)).get(metrics_http::metrics),
+    ));
     tracing::info!("WebCodex Server is running.");
     let port = addr.split(':').next_back().unwrap_or("8080");
     let base = format!("http://localhost:{}", port);
@@ -570,7 +538,6 @@ explicitly allow remote shared-key auth."
     tracing::info!("Runtime status: {}/api/runtime/status", base);
     tracing::info!("Runner WebSocket: {}/api/agents/ws", base);
     tracing::info!("Runner polling (fallback): {}/api/shell/agent/poll", base);
-    tracing::info!("Audit API (read-only): {}/api/audit/sessions", base);
     // Periodic recovery-timeout sweep for disconnected reconciliation-capable
     // runners. A job whose runner disconnected enters `recovering`; if that
     // runner never reconnects and nobody queries the job, the on-demand

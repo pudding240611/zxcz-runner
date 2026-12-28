@@ -1277,8 +1277,8 @@ async fn api_token_without_account_manage_cannot_read_audit_routes() {
             body["error"]
                 .as_str()
                 .unwrap_or("")
-                .contains(SCOPE_ACCOUNT_MANAGE),
-            "path: {path}, body: {body:?}"
+                .contains("no declared scope policy"),
+            "retired audit route must fail closed on {path}, body: {body:?}"
         );
     }
 }

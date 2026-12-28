@@ -159,10 +159,10 @@ impl Fixture {
 }
 
 fn cli_text(body: &Value) -> &str {
-    assert!(body["result"].get("structuredContent").is_none(), "{body}");
+    assert!(body["result"].get("structuredContent").is_some(), "{body}");
     body["result"]["content"][0]["text"]
         .as_str()
-        .expect("CLI text")
+        .expect("zxcz-v1 text")
 }
 
 fn recovery_calls(body: &Value) -> Vec<Value> {

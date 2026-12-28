@@ -3,15 +3,12 @@
 
 #[cfg(test)]
 mod http_tests;
-mod runner_capabilities;
-pub(crate) use runner_capabilities::{grant_runner_capabilities, runner_capability_authorization};
 
 use crate::auth::{
     clean_token_name, generate_agent_token, generate_api_token, hash_token, scopes_to_string,
-    token_prefix, validate_allowed_client_id, validate_username, AuthContext,
+    token_prefix, validate_allowed_client_id, validate_username,
 };
 use crate::db::PairingConsumeResult;
-use crate::json_error;
 use crate::management_http::{auth_context, database, parse_json, JsonApiError, JsonApiResult};
 use crate::models::{
     ApiKeyRecord, PairingCodeRecord, UserRecord, TOKEN_KIND_AGENT, TOKEN_KIND_USER,
@@ -145,8 +142,8 @@ pub(crate) async fn pairing_create(req: &mut Request, depot: &mut Depot) -> Json
             MIN_TTL_SECS, MAX_TTL_SECS
         )));
     }
-    let user_token_name = clean_token_name(body.user_token_name, "chatgpt-action")
-        .map_err(JsonApiError::bad_request)?;
+    let user_token_name =
+        clean_token_name(body.user_token_name, "zxcz-client").map_err(JsonApiError::bad_request)?;
     let agent_token_name = resolve_pairing_agent_token_name(body.agent_token_name, &client_id)
         .map_err(JsonApiError::bad_request)?;
 
@@ -276,7 +273,7 @@ pub(crate) async fn pairing_enroll(req: &mut Request, depot: &mut Depot) -> Json
         name: record
             .user_token_name
             .clone()
-            .unwrap_or_else(|| "chatgpt-action".to_string()),
+            .unwrap_or_else(|| "zxcz-client".to_string()),
         key_prefix: token_prefix(&user_token),
         created_at: now,
         last_used_at: None,

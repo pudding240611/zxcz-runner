@@ -1,5 +1,4 @@
 use super::*;
-use base64::{engine::general_purpose, Engine as _};
 #[path = "http_transport/client_window.rs"]
 mod client_window;
 #[path = "http_transport/metadata_trace.rs"]
@@ -16,85 +15,35 @@ async fn legacy_mcp_jsonrpc(service: &Service, token: &str, body: Value) -> (Sta
     (status, body)
 }
 
-async fn stateless_2026_jsonrpc(
-    service: &Service,
-    token: &str,
-    protocol_header: Option<&str>,
-    method_header: Option<&str>,
-    name_header: Option<&str>,
-    legacy_session_id: Option<&str>,
-    body: Value,
-) -> (StatusCode, Value) {
-    let mut request = TestClient::post("http://localhost/mcp").bearer_auth(token);
-    if let Some(protocol_header) = protocol_header {
-        request = request.add_header(MCP_PROTOCOL_VERSION_HEADER, protocol_header, true);
-    }
-    if let Some(method_header) = method_header {
-        request = request.add_header(MCP_METHOD_HEADER, method_header, true);
-    }
-    if let Some(name_header) = name_header {
-        request = request.add_header(MCP_NAME_HEADER, name_header, true);
-    }
-    if let Some(legacy_session_id) = legacy_session_id {
-        request = request.add_header(
-            crate::client_window::MCP_SESSION_HEADER,
-            legacy_session_id,
-            true,
-        );
-    }
-    let mut response = request.json(&body).send(service).await;
-    assert!(
-        response
-            .headers()
-            .get(crate::client_window::MCP_SESSION_HEADER)
-            .is_none(),
-        "stateless-2026 must never issue a legacy MCP session id"
-    );
-    let status = effective_status(&response);
-    let body = response.take_json::<Value>().await.unwrap();
-    (status, body)
-}
-
 async fn stateless_2026_tool_call(
     service: &Service,
     token: &str,
     id: i64,
     name: &str,
-    mut arguments: Value,
-    legacy_session_id: Option<&str>,
+    arguments: Value,
+    session_id: Option<&str>,
 ) -> (StatusCode, Value) {
-    let invocation_envelope = arguments
-        .as_object_mut()
-        .and_then(|arguments| arguments.remove("_wc"));
-    let (call_name, mut call_params) = if matches!(
-        crate::model_surface::adaptive_runtime_gateway_target_route(name),
-        crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Gateway
-    ) {
-        (
-            crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME,
-            adaptive_runtime_gateway_params(name, arguments),
-        )
+    let call_params = if crate::mcp::cli::is_direct(name) {
+        json!({"name": name, "arguments": arguments})
     } else {
-        (name, json!({"name": name, "arguments": arguments}))
+        adaptive_runtime_gateway_params(name, arguments)
     };
-    if let Some(envelope) = invocation_envelope {
-        call_params["arguments"]["_wc"] = envelope;
+    let mut request = TestClient::post("http://localhost/mcp").bearer_auth(token);
+    if let Some(session_id) = session_id {
+        request = request.add_header(crate::client_window::MCP_SESSION_HEADER, session_id, true);
     }
-    stateless_2026_jsonrpc(
-        service,
-        token,
-        Some(MCP_STATELESS_PROTOCOL_VERSION),
-        Some("tools/call"),
-        Some(call_name),
-        legacy_session_id,
-        json!({
+    let mut response = request
+        .json(&json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": "tools/call",
-            "params": mcp_2026_params(call_params),
-        }),
-    )
-    .await
+            "params": call_params,
+        }))
+        .send(service)
+        .await;
+    let status = effective_status(&response);
+    let body = response.take_json::<Value>().await.unwrap();
+    (status, body)
 }
 
 fn full_trace_dir_with_payload(
@@ -168,7 +117,7 @@ async fn stateless_full_trace_preserves_raw_invocation_and_records_clean_effecti
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
     let service = Service::new(build_test_router(config, db, runtime));
-    let arguments = json!({"project": "agent:missing:demo", "command": "true", "_wc": {"compact_execution": true}});
+    let arguments = json!({"project": "agent:missing:demo", "command": "true"});
     let (status, body) =
         stateless_2026_tool_call(&service, "secret", 41, "run_shell", arguments.clone(), None)
             .await;
@@ -196,8 +145,9 @@ async fn stateless_full_trace_preserves_raw_invocation_and_records_clean_effecti
     };
 
     let raw = read_phase("raw_arguments");
-    assert_eq!(raw["_wc"]["compact_execution"], json!(true));
+    assert_eq!(raw["command"], json!("true"));
     let effective = read_phase("effective_arguments");
+    assert_eq!(effective["timeout_secs"], json!(600));
     assert!(effective.get("_wc").is_none());
     assert!(!effective.to_string().contains("__webcodex_"));
 }
@@ -238,15 +188,11 @@ async fn stateless_full_trace_correlates_only_hashed_openai_window_body() {
     let raw_window = "openai-window-trace-opaque-secret";
 
     for id in [51_i64, 52_i64] {
-        let mut params = mcp_2026_params(json!({"name": "get_runtime_status", "arguments": {}}));
-        params["_meta"]["openai/session"] = json!(raw_window);
-        let (status, body) = stateless_2026_jsonrpc(
+        let mut params = adaptive_runtime_gateway_params("get_runtime_status", json!({}));
+        params["_meta"] = json!({"openai/session": raw_window});
+        let (status, body) = legacy_mcp_jsonrpc(
             &service,
             "secret",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("tools/call"),
-            Some("get_runtime_status"),
-            None,
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -261,15 +207,10 @@ async fn stateless_full_trace_correlates_only_hashed_openai_window_body() {
 
     // tools/list is liveness evidence for the same hashed Window, but it is not
     // meaningful coding work and cannot establish a Workflow Session relation.
-    let mut list_params = mcp_2026_params(json!({}));
-    list_params["_meta"]["openai/session"] = json!(raw_window);
-    let (status, listed) = stateless_2026_jsonrpc(
+    let list_params = json!({"_meta": {"openai/session": raw_window}});
+    let (status, listed) = legacy_mcp_jsonrpc(
         &service,
         "secret",
-        Some(MCP_STATELESS_PROTOCOL_VERSION),
-        Some("tools/list"),
-        None,
-        None,
         json!({
             "jsonrpc": "2.0",
             "id": 53,
@@ -283,15 +224,11 @@ async fn stateless_full_trace_correlates_only_hashed_openai_window_body() {
 
     // A later unrelated request in the same Window: trace persistence is
     // asynchronous, so the tools/list row is not guaranteed to be last.
-    let mut params = mcp_2026_params(json!({"name": "get_runtime_status", "arguments": {}}));
-    params["_meta"]["openai/session"] = json!(raw_window);
-    let (status, body) = stateless_2026_jsonrpc(
+    let mut params = adaptive_runtime_gateway_params("get_runtime_status", json!({}));
+    params["_meta"] = json!({"openai/session": raw_window});
+    let (status, body) = legacy_mcp_jsonrpc(
         &service,
         "secret",
-        Some(MCP_STATELESS_PROTOCOL_VERSION),
-        Some("tools/call"),
-        Some("get_runtime_status"),
-        None,
         json!({
             "jsonrpc": "2.0",
             "id": 54,
@@ -441,7 +378,7 @@ async fn mcp_tools_call_writes_a_summary_action_audit_row() {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "get_runtime_status", "arguments": {"summary_only": true}}
+            "params": adaptive_runtime_gateway_params("get_runtime_status", json!({"summary_only": true}))
         }))
         .send(&service)
         .await;
@@ -702,7 +639,7 @@ async fn mcp_pat_tools_call_persists_user_attribution() {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "get_runtime_status", "arguments": {"summary_only": true}}
+            "params": adaptive_runtime_gateway_params("get_runtime_status", json!({"summary_only": true}))
         }))
         .send(&service)
         .await;
@@ -988,434 +925,51 @@ async fn http_mcp_initialize_success() {
 }
 
 #[tokio::test]
-async fn http_mcp_accepts_chatgpt_2025_11_25_protocol_header() {
+async fn http_mcp_validates_protocol_version_header_and_cross_origin() {
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());
     let service = Service::new(build_test_router(config, db, runtime));
-    let mut response = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_CHATGPT_PROTOCOL_VERSION,
-            true,
-        )
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 199,
-            "method": "tools/list",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": MCP_CHATGPT_PROTOCOL_VERSION
-                }
-            }
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&response), StatusCode::OK);
-    let body: Value = response.take_json().await.unwrap();
-    assert!(body["result"]["tools"].is_array());
-    assert!(body["result"].get("resultType").is_none());
-}
 
-#[tokio::test]
-async fn http_mcp_2026_protocol_error_matrix_and_legacy_session_compatibility() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db, runtime));
-    let params = mcp_2026_params(json!({}));
+    // Supported MCP protocol version headers succeed.
+    for version in [MCP_PROTOCOL_VERSION, "2025-03-26"] {
+        let mut response = TestClient::post("http://localhost/mcp")
+            .bearer_auth("secret")
+            .add_header(MCP_PROTOCOL_VERSION_HEADER, version, true)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 199,
+                "method": "tools/list",
+                "params": {}
+            }))
+            .send(&service)
+            .await;
+        assert_eq!(effective_status(&response), StatusCode::OK);
+        let body: Value = response.take_json().await.unwrap();
+        assert!(body["result"]["tools"].is_array());
+    }
 
-    let cases = vec![
-        (
-            "missing headers",
-            None,
-            None,
-            json!({"jsonrpc": "2.0", "id": 200, "method": "tools/list", "params": params.clone()}),
-            StatusCode::BAD_REQUEST,
-            json!(MCP_HEADER_MISMATCH),
-            200,
-        ),
-        (
-            "method header mismatch",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("ping"),
-            json!({"jsonrpc": "2.0", "id": 202, "method": "tools/list", "params": params.clone()}),
-            StatusCode::BAD_REQUEST,
-            json!(MCP_HEADER_MISMATCH),
-            202,
-        ),
-        (
-            "missing client capabilities",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("tools/list"),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2021,
-                "method": "tools/list",
-                "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": MCP_STATELESS_PROTOCOL_VERSION}}
-            }),
-            StatusCode::BAD_REQUEST,
-            json!(-32602),
-            2021,
-        ),
-        (
-            "protocol header mismatch",
-            Some("2099-01-01"),
-            Some("tools/list"),
-            json!({"jsonrpc": "2.0", "id": 2022, "method": "tools/list", "params": params.clone()}),
-            StatusCode::BAD_REQUEST,
-            json!(MCP_HEADER_MISMATCH),
-            2022,
-        ),
-        (
-            "malformed client info",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("tools/list"),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2023,
-                "method": "tools/list",
-                "params": {"_meta": {
-                    "io.modelcontextprotocol/protocolVersion": MCP_STATELESS_PROTOCOL_VERSION,
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                    "io.modelcontextprotocol/clientInfo": {"name": "missing-version"}
-                }}
-            }),
-            StatusCode::BAD_REQUEST,
-            json!(-32602),
-            2023,
-        ),
-        (
-            "invalid jsonrpc",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("tools/list"),
-            json!({"id": 2024, "method": "tools/list", "params": params.clone()}),
-            StatusCode::BAD_REQUEST,
-            json!(-32600),
-            2024,
-        ),
-        (
-            "unsupported protocol",
-            Some("2099-01-01"),
-            Some("tools/list"),
-            json!({
+    // Unsupported or retired protocol version headers fail closed with -32022.
+    for unsupported in ["2025-11-25", "2026-07-28", "2099-01-01"] {
+        let mut response = TestClient::post("http://localhost/mcp")
+            .bearer_auth("secret")
+            .add_header(MCP_PROTOCOL_VERSION_HEADER, unsupported, true)
+            .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 203,
                 "method": "tools/list",
-                "params": {"_meta": {
-                    "io.modelcontextprotocol/protocolVersion": "2099-01-01",
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }}
-            }),
-            StatusCode::BAD_REQUEST,
-            json!(MCP_UNSUPPORTED_PROTOCOL_VERSION),
-            203,
-        ),
-        (
-            "unknown method",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("prompts/list"),
-            json!({"jsonrpc": "2.0", "id": 206, "method": "prompts/list", "params": params.clone()}),
-            StatusCode::NOT_FOUND,
-            json!(-32601),
-            206,
-        ),
-    ];
-
-    for (label, protocol, method, request, expected_status, expected_code, expected_id) in cases {
-        let (status, body) =
-            stateless_2026_jsonrpc(&service, "secret", protocol, method, None, None, request).await;
-        assert_eq!(status, expected_status, "{label}: {body}");
-        assert_eq!(body["id"], expected_id, "{label}: {body}");
-        assert_eq!(body["error"]["code"], expected_code, "{label}: {body}");
-        if label == "unsupported protocol" {
-            assert_eq!(body["error"]["data"]["requested"], "2099-01-01");
-            assert_eq!(
-                body["error"]["data"]["supported"],
-                json!(MCP_SUPPORTED_PROTOCOL_VERSIONS)
-            );
-        }
+                "params": {}
+            }))
+            .send(&service)
+            .await;
+        assert_eq!(effective_status(&response), StatusCode::BAD_REQUEST);
+        let body: Value = response.take_json().await.unwrap();
+        assert_eq!(body["error"]["code"], MCP_UNSUPPORTED_PROTOCOL_VERSION);
+        assert_eq!(body["error"]["data"]["requested"], unsupported);
     }
 
-    let (status, body) = stateless_2026_jsonrpc(
-        &service,
-        "secret",
-        Some(MCP_STATELESS_PROTOCOL_VERSION),
-        Some("tools/list"),
-        None,
-        Some("legacy-session-must-be-ignored"),
-        json!({"jsonrpc": "2.0", "id": 201, "method": "tools/list", "params": params}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["id"], 201);
-    assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["cacheScope"], "private");
-}
-
-#[tokio::test]
-async fn http_mcp_2026_invalid_request_metadata_maps_to_invalid_params_before_dispatch() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db, runtime));
-
-    for (label, params, id) in [
-        ("missing meta", json!({}), 2100),
-        (
-            "missing protocol version",
-            json!({"_meta": {"io.modelcontextprotocol/clientCapabilities": {}}}),
-            2101,
-        ),
-        (
-            "non-string protocol version",
-            json!({"_meta": {
-                "io.modelcontextprotocol/protocolVersion": 7,
-                "io.modelcontextprotocol/clientCapabilities": {}
-            }}),
-            2102,
-        ),
-    ] {
-        let (status, body) = stateless_2026_jsonrpc(
-            &service,
-            "secret",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("tools/list"),
-            None,
-            None,
-            json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {body}");
-        assert_eq!(body["id"], id, "{label}: {body}");
-        assert_eq!(body["error"]["code"], -32602, "{label}: {body}");
-        assert_ne!(
-            body["error"]["code"], MCP_HEADER_MISMATCH,
-            "{label}: {body}"
-        );
-        assert!(
-            body["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.starts_with("Invalid params:")),
-            "{label}: {body}"
-        );
-        assert!(body.get("result").is_none(), "{label}: {body}");
-    }
-
-    let (status, body) = stateless_2026_jsonrpc(
-        &service,
-        "secret",
-        Some(MCP_STATELESS_PROTOCOL_VERSION),
-        Some("tools/list"),
-        None,
-        None,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2103,
-            "method": "tools/list",
-            "params": mcp_2026_params(json!({}))
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["id"], 2103);
-    assert!(body.get("error").is_none(), "{body}");
-    assert!(body.get("result").is_some(), "{body}");
-}
-
-#[tokio::test]
-async fn http_mcp_2026_tools_call_requires_matching_name_and_accepts_base64_sentinel() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db, runtime));
-    let params = mcp_2026_params(json!({"name": "get_runtime_status", "arguments": {}}));
-
-    for (label, name_header, id) in [
-        ("missing name", None, 204),
-        ("mismatched name", Some("read_files"), 2041),
-    ] {
-        let (status, body) = stateless_2026_jsonrpc(
-            &service,
-            "secret",
-            Some(MCP_STATELESS_PROTOCOL_VERSION),
-            Some("tools/call"),
-            name_header,
-            None,
-            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params.clone()}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {body}");
-        assert_eq!(body["id"], id);
-        assert_eq!(body["error"]["code"], MCP_HEADER_MISMATCH);
-    }
-
-    let encoded = general_purpose::STANDARD.encode("get_runtime_status");
-    let encoded = format!("=?base64?{encoded}?=");
-    let (status, body) = stateless_2026_jsonrpc(
-        &service,
-        "secret",
-        Some(MCP_STATELESS_PROTOCOL_VERSION),
-        Some("tools/call"),
-        Some(&encoded),
-        None,
-        json!({"jsonrpc": "2.0", "id": 205, "method": "tools/call", "params": params}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["id"], 205);
-    assert_eq!(body["result"]["resultType"], "complete");
-}
-
-#[tokio::test]
-async fn http_mcp_2026_bundled_ui_apps_are_empty_and_not_found() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db, runtime));
-
-    let mut listed = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "resources/list", true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2060,
-            "method": "resources/list",
-            "params": mcp_2026_ui_params(json!({}))
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&listed), StatusCode::OK);
-    let list_body: Value = listed.take_json().await.unwrap();
-    assert_eq!(list_body["result"]["resources"], json!([]));
-
-    let uri = "ui://webcodex/computer/v12";
-    let mut read = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "resources/read", true)
-        .add_header(MCP_NAME_HEADER, uri, true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 20601,
-            "method": "resources/read",
-            "params": mcp_2026_ui_params(json!({"uri": uri}))
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&read), StatusCode::BAD_REQUEST);
-    let read_body: Value = read.take_json().await.unwrap();
-    assert_eq!(read_body["error"]["code"], -32602);
-    assert_eq!(read_body["error"]["data"]["uri"], uri);
-}
-
-#[tokio::test]
-async fn http_mcp_2026_validates_resource_name_header_before_resource_contract() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db, runtime));
-    let params = mcp_2026_params(json!({"uri": "file:///demo.txt"}));
-
-    let mut missing_name = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "resources/read", true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2061,
-            "method": "resources/read",
-            "params": params.clone()
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&missing_name), StatusCode::BAD_REQUEST);
-    let missing_body: Value = missing_name.take_json().await.unwrap();
-    assert_eq!(missing_body["error"]["code"], MCP_HEADER_MISMATCH);
-
-    let mut unsupported = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "resources/read", true)
-        .add_header(MCP_NAME_HEADER, "file:///demo.txt", true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2062,
-            "method": "resources/read",
-            "params": params
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&unsupported), StatusCode::BAD_REQUEST);
-    let unsupported_body: Value = unsupported.take_json().await.unwrap();
-    assert_eq!(unsupported_body["error"]["code"], -32602);
-}
-
-#[tokio::test]
-async fn http_mcp_2026_rejects_legacy_lifecycle_and_cross_origin_transport() {
-    let config = test_config(Some("secret"));
-    let (_tmp, db) = test_db();
-    let runtime = Arc::new(test_runtime());
-    let service = Service::new(build_test_router(config, db, runtime));
-
-    let mut initialize = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "initialize", true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 207,
-            "method": "initialize",
-            "params": mcp_2026_params(json!({}))
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&initialize), StatusCode::NOT_FOUND);
-    let initialize_body: Value = initialize.take_json().await.unwrap();
-    assert_eq!(initialize_body["error"]["code"], -32601);
-
-    let cross_origin = TestClient::post("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .add_header(MCP_METHOD_HEADER, "tools/list", true)
-        .add_header("origin", "https://attacker.example", true)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 208,
-            "method": "tools/list",
-            "params": mcp_2026_params(json!({}))
-        }))
-        .send(&service)
-        .await;
-    assert_eq!(effective_status(&cross_origin), StatusCode::FORBIDDEN);
-
-    let legacy_cross_origin = TestClient::post("http://localhost/mcp")
+    // Cross-origin POST and GET are rejected.
+    let cross_origin_post = TestClient::post("http://localhost/mcp")
         .bearer_auth("secret")
         .add_header("origin", "https://attacker.example", true)
         .json(&json!({
@@ -1426,49 +980,35 @@ async fn http_mcp_2026_rejects_legacy_lifecycle_and_cross_origin_transport() {
         }))
         .send(&service)
         .await;
-    assert_eq!(
-        effective_status(&legacy_cross_origin),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(effective_status(&cross_origin_post), StatusCode::FORBIDDEN);
 
-    let legacy_cross_origin_get = TestClient::get("http://localhost/mcp")
+    let cross_origin_get = TestClient::get("http://localhost/mcp")
         .bearer_auth("secret")
         .add_header("origin", "https://attacker.example", true)
         .send(&service)
         .await;
-    assert_eq!(
-        effective_status(&legacy_cross_origin_get),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(effective_status(&cross_origin_get), StatusCode::FORBIDDEN);
 
-    let modern_get = TestClient::get("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .send(&service)
-        .await;
-    assert_eq!(
-        effective_status(&modern_get),
-        StatusCode::METHOD_NOT_ALLOWED
-    );
+    // resources/list is empty and resources/read returns -32602 not found.
+    let (status, list_body) = legacy_mcp_jsonrpc(
+        &service,
+        "secret",
+        json!({"jsonrpc": "2.0", "id": 2060, "method": "resources/list", "params": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list_body["result"]["resources"], json!([]));
 
-    let modern_delete = TestClient::delete("http://localhost/mcp")
-        .bearer_auth("secret")
-        .add_header(
-            MCP_PROTOCOL_VERSION_HEADER,
-            MCP_STATELESS_PROTOCOL_VERSION,
-            true,
-        )
-        .send(&service)
-        .await;
-    assert_eq!(
-        effective_status(&modern_delete),
-        StatusCode::METHOD_NOT_ALLOWED
-    );
+    let (status, read_body) = legacy_mcp_jsonrpc(
+        &service,
+        "secret",
+        json!({"jsonrpc": "2.0", "id": 2061, "method": "resources/read", "params": {"uri": "file:///demo.txt"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(read_body["error"]["code"], -32602);
 }
+
 #[tokio::test]
 async fn http_mcp_tools_call_uses_result_envelope_for_success_and_business_failure() {
     let config = test_config(Some("secret"));
@@ -1476,19 +1016,20 @@ async fn http_mcp_tools_call_uses_result_envelope_for_success_and_business_failu
     let runtime = Arc::new(test_runtime());
     let service = Service::new(build_test_router(config, db, runtime));
 
-    for (id, name, arguments, expected_is_error) in [
+    for (id, params, expected_is_error) in [
         (
             3,
-            "get_runtime_status",
-            json!({"summary_only": true}),
+            adaptive_runtime_gateway_params("get_runtime_status", json!({"summary_only": true})),
             false,
         ),
         (
             31,
-            "read_files",
             json!({
-                "project": "agent:nope:nope",
-                "items": [{"path": "README.md"}]
+                "name": "read_files",
+                "arguments": {
+                    "project": "agent:nope:nope",
+                    "items": [{"path": "README.md"}]
+                }
             }),
             true,
         ),
@@ -1500,11 +1041,11 @@ async fn http_mcp_tools_call_uses_result_envelope_for_success_and_business_failu
                 "jsonrpc": "2.0",
                 "id": id,
                 "method": "tools/call",
-                "params": {"name": name, "arguments": arguments}
+                "params": params
             }),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["id"], id);
         assert_eq!(body["result"]["content"][0]["type"], "text");
         assert!(body["result"]["content"][0]["text"].is_string());
@@ -1515,7 +1056,7 @@ async fn http_mcp_tools_call_uses_result_envelope_for_success_and_business_failu
             body["result"]["structuredContent"]["success"],
             !expected_is_error
         );
-        assert!(body.get("error").is_none(), "{name}: {body}");
+        assert!(body.get("error").is_none(), "{body}");
     }
 }
 

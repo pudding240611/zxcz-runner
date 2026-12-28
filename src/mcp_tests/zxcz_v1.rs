@@ -1,6 +1,8 @@
 use super::*;
 use crate::mcp::request_policy::{
-    resolve_default_project, resolve_surface, McpSurface, PROJECT_HEADER, SURFACE_HEADER,
+    resolve, resolve_default_project, resolve_surface, McpSurface, BUDGET_HEADER,
+    LEGACY_BUDGET_HEADER, LEGACY_PROFILE_HEADER, LEGACY_PROJECT_HEADER, LEGACY_SURFACE_HEADER,
+    PROFILE_HEADER, PROJECT_HEADER, SURFACE_HEADER,
 };
 use crate::runner_protocol::{RunnerResultPayload, ShellCommandExecutionState};
 use salvo::http::{HeaderMap, HeaderValue};
@@ -68,39 +70,137 @@ async fn post_surface(
 
 #[test]
 fn zxcz_v1_surface_header_and_default_project_parsing() {
+    // Omitted surface defaults to zxcz-v1.
+    let empty = HeaderMap::new();
+    assert_eq!(resolve_surface(&empty).unwrap(), McpSurface::ZxczV1);
+
+    // Primary X-Zxcz-MCP-Surface accepts zxcz-v1 and rejects adaptive/cli/unknown.
     let mut headers = HeaderMap::new();
     headers.insert(SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
     assert_eq!(resolve_surface(&headers).unwrap(), McpSurface::ZxczV1);
-    assert!(McpSurface::ZxczV1.is_cli_like());
-    assert!(McpSurface::Cli.is_cli_like());
-    assert!(!McpSurface::Adaptive.is_cli_like());
+    for rejected in ["adaptive", "cli", "unknown", ""] {
+        headers.insert(SURFACE_HEADER, HeaderValue::from_str(rejected).unwrap());
+        assert_eq!(
+            resolve_surface(&headers).unwrap_err(),
+            "X-Zxcz-MCP-Surface must be zxcz-v1",
+            "surface '{rejected}' must be rejected"
+        );
+    }
 
-    headers.insert(SURFACE_HEADER, HeaderValue::from_static("unknown"));
+    // Legacy X-WebCodex-MCP-Surface alias accepts zxcz-v1 and rejects adaptive/cli.
+    let mut legacy_headers = HeaderMap::new();
+    legacy_headers.insert(LEGACY_SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
     assert_eq!(
-        resolve_surface(&headers).unwrap_err(),
-        "X-WebCodex-MCP-Surface must be adaptive, cli, or zxcz-v1"
+        resolve_surface(&legacy_headers).unwrap(),
+        McpSurface::ZxczV1
+    );
+    for rejected in ["adaptive", "cli"] {
+        legacy_headers.insert(
+            LEGACY_SURFACE_HEADER,
+            HeaderValue::from_str(rejected).unwrap(),
+        );
+        assert!(
+            resolve_surface(&legacy_headers).is_err(),
+            "legacy surface '{rejected}' must be rejected"
+        );
+    }
+
+    // Both headers consistent -> accepted; both headers conflicting -> fail-closed.
+    let mut dual = HeaderMap::new();
+    dual.insert(SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
+    dual.insert(LEGACY_SURFACE_HEADER, HeaderValue::from_static("zxcz-v1"));
+    assert_eq!(resolve_surface(&dual).unwrap(), McpSurface::ZxczV1);
+
+    dual.insert(LEGACY_SURFACE_HEADER, HeaderValue::from_static("cli"));
+    assert!(
+        resolve_surface(&dual).unwrap_err().contains("Conflicting"),
+        "conflicting primary and legacy surface headers must fail closed"
     );
 
+    // Dual-stack project header: primary, legacy alias, consistent dual, conflicting dual.
     let mut project_headers = HeaderMap::new();
     project_headers.insert(
         PROJECT_HEADER,
         HeaderValue::from_static("agent:runner-a:repo-b"),
     );
     assert_eq!(
-        resolve_default_project(&project_headers, McpSurface::ZxczV1).unwrap(),
+        resolve_default_project(&project_headers).unwrap(),
         Some("agent:runner-a:repo-b".to_string())
     );
-    assert_eq!(
-        resolve_default_project(&project_headers, McpSurface::Cli).unwrap(),
-        Some("agent:runner-a:repo-b".to_string())
-    );
-    assert!(resolve_default_project(&project_headers, McpSurface::Adaptive).is_err());
-
     project_headers.insert(PROJECT_HEADER, HeaderValue::from_static("~p1"));
     assert_eq!(
-        resolve_default_project(&project_headers, McpSurface::ZxczV1).unwrap(),
+        resolve_default_project(&project_headers).unwrap(),
         Some("~p1".to_string())
     );
+
+    let mut legacy_project = HeaderMap::new();
+    legacy_project.insert(
+        LEGACY_PROJECT_HEADER,
+        HeaderValue::from_static("agent:runner-a:repo-b"),
+    );
+    assert_eq!(
+        resolve_default_project(&legacy_project).unwrap(),
+        Some("agent:runner-a:repo-b".to_string())
+    );
+
+    legacy_project.insert(
+        PROJECT_HEADER,
+        HeaderValue::from_static("agent:runner-a:repo-b"),
+    );
+    assert_eq!(
+        resolve_default_project(&legacy_project).unwrap(),
+        Some("agent:runner-a:repo-b".to_string())
+    );
+
+    legacy_project.insert(
+        PROJECT_HEADER,
+        HeaderValue::from_static("agent:runner-a:repo-other"),
+    );
+    assert!(resolve_default_project(&legacy_project)
+        .unwrap_err()
+        .contains("Conflicting"));
+
+    // Dual-stack profile and budget headers: primary, legacy alias, consistent dual, conflicting dual.
+    let default_policy = crate::mcp_host::McpHostConfig {
+        profile: crate::mcp_host::McpHostProfile::Direct,
+        host_budget_secs: None,
+    }
+    .runtime_policy();
+    let mut policy_headers = HeaderMap::new();
+    policy_headers.insert(PROFILE_HEADER, HeaderValue::from_static("direct"));
+    policy_headers.insert(BUDGET_HEADER, HeaderValue::from_static("15"));
+    assert_eq!(
+        resolve(&policy_headers, default_policy)
+            .unwrap()
+            .requested_budget_secs,
+        Some(15)
+    );
+    let mut legacy_policy = HeaderMap::new();
+    legacy_policy.insert(LEGACY_PROFILE_HEADER, HeaderValue::from_static("direct"));
+    legacy_policy.insert(LEGACY_BUDGET_HEADER, HeaderValue::from_static("12"));
+    assert_eq!(
+        resolve(&legacy_policy, default_policy)
+            .unwrap()
+            .requested_budget_secs,
+        Some(12)
+    );
+    legacy_policy.insert(PROFILE_HEADER, HeaderValue::from_static("direct"));
+    legacy_policy.insert(BUDGET_HEADER, HeaderValue::from_static("12"));
+    assert_eq!(
+        resolve(&legacy_policy, default_policy)
+            .unwrap()
+            .requested_budget_secs,
+        Some(12)
+    );
+    legacy_policy.insert(BUDGET_HEADER, HeaderValue::from_static("20"));
+    assert!(resolve(&legacy_policy, default_policy)
+        .unwrap_err()
+        .contains("Conflicting"));
+    legacy_policy.insert(BUDGET_HEADER, HeaderValue::from_static("12"));
+    legacy_policy.insert(LEGACY_PROFILE_HEADER, HeaderValue::from_static("legacy"));
+    assert!(resolve(&legacy_policy, default_policy)
+        .unwrap_err()
+        .contains("Conflicting"));
 }
 
 #[tokio::test]
@@ -146,24 +246,74 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
     assert!(supported.iter().any(|tool| tool == "list_projects"));
     assert!(init["result"]["instructions"].is_string(), "{init}");
 
-    // Ensure cli and adaptive do not advertise experimental.zxcz.
-    for surface in [Some("cli"), None] {
-        let (status, other) = post_surface(
+    // Omitted surface defaults to zxcz-v1 and emits experimental.zxcz.
+    let (status, omitted) = post_surface(
+        &service,
+        None,
+        None,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{omitted}");
+    assert_eq!(
+        omitted["result"]["capabilities"]["experimental"]["zxcz"]["surface"],
+        "zxcz-v1"
+    );
+
+    // Retired cli and adaptive surfaces fail closed with HTTP 400.
+    for rejected in ["cli", "adaptive"] {
+        let (status, err) = post_surface(
             &service,
-            surface,
+            Some(rejected),
             None,
             "initialize",
             json!({"protocolVersion": "2025-06-18"}),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{other}");
-        assert!(
-            other
-                .pointer("/result/capabilities/experimental/zxcz")
-                .is_none(),
-            "surface={surface:?} must not emit experimental.zxcz: {other}"
-        );
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}: {err}");
+        assert!(err.get("error").is_some(), "{rejected}: {err}");
     }
+
+    // Legacy X-WebCodex-MCP-Surface: zxcz-v1 alias continues to work over HTTP,
+    // and conflicting primary + legacy headers fail closed with HTTP 400.
+    let mut legacy_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth("secret")
+        .add_header(LEGACY_SURFACE_HEADER, "zxcz-v1", true)
+        .add_header(LEGACY_PROFILE_HEADER, "direct", true)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 78,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        }))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&legacy_resp), StatusCode::OK);
+    let legacy_json: Value = legacy_resp.take_json().await.unwrap();
+    assert_eq!(
+        legacy_json["result"]["capabilities"]["experimental"]["zxcz"]["surface"],
+        "zxcz-v1"
+    );
+
+    let mut conflict_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth("secret")
+        .add_header(SURFACE_HEADER, "zxcz-v1", true)
+        .add_header(LEGACY_SURFACE_HEADER, "cli", true)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 79,
+            "method": "initialize",
+            "params": {},
+        }))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&conflict_resp), StatusCode::BAD_REQUEST);
+    let conflict_json: Value = conflict_resp.take_json().await.unwrap();
+    assert!(conflict_json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Conflicting"));
 }
 
 #[tokio::test]
@@ -538,22 +688,11 @@ async fn zxcz_v1_tools_list_exposes_extra_direct_tools_with_project_property() {
         );
     }
 
-    // CLI surface must still keep DIRECT_TOOLS (including read_tool_manifest) and call_runtime_tool unchanged.
-    let (status, cli_listed) =
-        post_surface(&service, Some("cli"), None, "tools/list", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{cli_listed}");
-    let cli_tools = cli_listed["result"]["tools"].as_array().unwrap();
-    for retained in ["call_runtime_tool", "read_tool_manifest"] {
-        assert!(
-            cli_tools.iter().any(|tool| tool["name"] == retained),
-            "cli tools/list must keep transition tool '{retained}'"
-        );
-    }
-    for name in expected_extra {
-        assert!(
-            !cli_tools.iter().any(|tool| tool["name"] == name),
-            "cli tools/list must remain unchanged and not directly expose '{name}'"
-        );
+    // Retired cli and adaptive surfaces must be rejected on tools/list.
+    for rejected in ["cli", "adaptive"] {
+        let (status, err) =
+            post_surface(&service, Some(rejected), None, "tools/list", json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}: {err}");
     }
 }
 
@@ -609,15 +748,6 @@ fn zxcz_v1_response_projection_preserves_canonical_structured_content_while_cli_
     );
     assert_eq!(zxcz_result["structuredContent"]["output"]["terminal"], true);
     assert_eq!(zxcz_result["structuredContent"]["output"]["exit_code"], 0);
-
-    // cli removes structuredContent completely as before.
-    let mut cli_body = projected_body;
-    crate::mcp::cli::project_response(Some("run_shell"), &mut cli_body);
-    assert!(cli_body["result"].get("structuredContent").is_none());
-    assert!(cli_body["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("hello zxcz-v1"));
 }
 
 #[tokio::test]
@@ -767,19 +897,6 @@ async fn zxcz_v1_http_tools_call_retains_pre_sparsification_structured_content_w
     assert!(output.get("permission").is_none());
     assert!(output.get("session_recorded").is_none());
     assert!(output.get("session_event_id").is_none());
-
-    // CLI surface still strips structuredContent for the exact same tool call.
-    let cli_body = run_once("cli").await;
-    let cli_result = &cli_body["result"];
-    assert_eq!(cli_result["isError"], false, "{cli_body}");
-    assert!(
-        cli_result.get("structuredContent").is_none(),
-        "cli must continue removing structuredContent: {cli_body}"
-    );
-    assert!(cli_result["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("hello zxcz-v1"));
 }
 
 #[tokio::test]
@@ -817,29 +934,6 @@ async fn zxcz_v1_failure_retains_structured_content_while_cli_omits_it() {
     assert!(
         structured["error"].as_str().is_some_and(|s| !s.is_empty()),
         "{structured}"
-    );
-
-    // Same failing call on cli surface (via call_runtime_tool since read_git_blob is zxcz-v1 direct) must omit structuredContent.
-    let (cli_status, cli_body) = post_surface(
-        &service,
-        Some("cli"),
-        None,
-        "tools/call",
-        json!({
-            "name": "call_runtime_tool",
-            "arguments": {
-                "tool": "read_git_blob",
-                "arguments": params["arguments"],
-            }
-        }),
-    )
-    .await;
-    assert_eq!(cli_status, StatusCode::OK, "{cli_body}");
-    let cli_result = &cli_body["result"];
-    assert_eq!(cli_result["isError"], true, "{cli_body}");
-    assert!(
-        cli_result.get("structuredContent").is_none(),
-        "cli failure must omit structuredContent: {cli_body}"
     );
 }
 

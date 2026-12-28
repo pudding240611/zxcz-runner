@@ -1,28 +1,47 @@
-use crate::auth::{AuthContext, AuthKind};
+use crate::auth::AuthContext;
+#[cfg(test)]
+use crate::auth::AuthKind;
+#[cfg(test)]
 use crate::db::AdminProjectAudit;
+#[cfg(test)]
 use crate::json_digest::update_sha256_with_json;
 use crate::runner_http::{RunnerFeature, RunnerRegistry};
 use crate::runner_protocol::RunnerProjectSummary;
-use crate::tool_runtime::{ToolResult, ToolRuntime};
+#[cfg(test)]
+use crate::tool_runtime::ToolResult;
+use crate::tool_runtime::ToolRuntime;
+#[cfg(test)]
 use crate::Database;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::OnceLock;
 use std::time::Duration;
+#[cfg(test)]
 use tokio::sync::Mutex;
+#[cfg(test)]
 use webcodex_core::runtime_contract::validate_project_op_path;
 
 const WAIT_SECS: u64 = 30;
+#[cfg(test)]
 pub(crate) const IDEMPOTENCY_KEY_MAX: usize = 128;
+#[cfg(test)]
 type IdempotencyLocks = Mutex<HashMap<String, Arc<Mutex<()>>>>;
+#[cfg(test)]
 static IDEMPOTENCY_LOCKS: OnceLock<IdempotencyLocks> = OnceLock::new();
 
+#[cfg(test)]
 fn idempotency_locks() -> &'static IdempotencyLocks {
     IDEMPOTENCY_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RegisterProjectRequest {
@@ -37,6 +56,7 @@ pub(crate) struct RegisterProjectRequest {
     pub idempotency_key: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateProjectRequest {
@@ -57,6 +77,7 @@ pub(crate) struct CreateProjectRequest {
     pub idempotency_key: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectMutationRequest {
@@ -66,6 +87,7 @@ pub(crate) struct ProjectMutationRequest {
     pub confirm: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateProjectAllowPatchRequest {
@@ -78,6 +100,7 @@ pub(crate) struct UpdateProjectAllowPatchRequest {
 
 // Shared with the HTTP admin guard. Disallowed machine credential kinds
 // cannot gain access even if a malformed identity includes an admin scope.
+#[cfg(test)]
 pub(crate) fn admin_project_mutation_authorized(auth: &AuthContext) -> bool {
     auth.is_admin()
         && !matches!(
@@ -90,6 +113,7 @@ pub(crate) fn admin_project_mutation_authorized(auth: &AuthContext) -> bool {
         )
 }
 
+#[cfg(test)]
 fn default_true() -> bool {
     true
 }
@@ -115,12 +139,14 @@ impl Drop for ProjectUnregisterFence {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct AdminProjectLifecycleService {
     runtime: Arc<ToolRuntime>,
     db: Arc<Database>,
 }
 
+#[cfg(test)]
 impl AdminProjectLifecycleService {
     pub(crate) fn new(runtime: Arc<ToolRuntime>, db: Arc<Database>) -> Self {
         Self { runtime, db }
@@ -293,297 +319,320 @@ impl AdminProjectLifecycleService {
         require_owner_access: bool,
         allow_patch: Option<bool>,
     ) -> Result<ServiceResponse, ServiceResponse> {
-        validate_revision(expected_revision)?;
-        let (client_id, project_id) = parse_runtime_project(target)?;
-        let access = crate::runner_http::runner_access_from_auth(auth);
-        // Authenticated ordinary-runtime callers keep the explicit Runner owner/access
-        // fence used by the HTTP unregister path. `auth=None` is the trusted in-process
-        // / open-runtime path: visibility is intentionally unfiltered there, matching
-        // other ToolRuntime operations, so requiring a user owner would incorrectly
-        // reject otherwise reachable unowned Runners.
-        if require_owner_access && auth.is_some() {
-            runtime
-                .runner_registry
-                .assert_runner_access(access.as_ref(), &client_id)
-                .await
-                .map_err(|_| api_error(503, "agent_unavailable"))?;
-        }
-        let mut client = runtime
+        mutate_authorized_core(
+            runtime,
+            auth,
+            action,
+            target,
+            expected_revision,
+            requester,
+            require_owner_access,
+            allow_patch,
+        )
+        .await
+    }
+}
+
+async fn mutate_authorized_core(
+    runtime: &ToolRuntime,
+    auth: Option<&AuthContext>,
+    action: &'static str,
+    target: &str,
+    expected_revision: &str,
+    requester: &'static str,
+    require_owner_access: bool,
+    allow_patch: Option<bool>,
+) -> Result<ServiceResponse, ServiceResponse> {
+    validate_revision(expected_revision)?;
+    let (client_id, project_id) = parse_runtime_project(target)?;
+    let access = crate::runner_http::runner_access_from_auth(auth);
+    // Authenticated ordinary-runtime callers keep the explicit Runner owner/access
+    // fence used by the HTTP unregister path. `auth=None` is the trusted in-process
+    // / open-runtime path: visibility is intentionally unfiltered there, matching
+    // other ToolRuntime operations, so requiring a user owner would incorrectly
+    // reject otherwise reachable unowned Runners.
+    if require_owner_access && auth.is_some() {
+        runtime
             .runner_registry
-            .get_runner_semantic_view_for_auth(&client_id, access.as_ref())
+            .assert_runner_access(access.as_ref(), &client_id)
             .await
-            .ok_or_else(|| api_error(503, "agent_unavailable"))?;
-        if !client.view.connected || client.view.status != "online" {
-            return Err(api_error(503, "agent_unavailable"));
-        }
-        if !client.supports(RunnerFeature::ProjectLifecycle) {
-            return Err(api_error(409, "unsupported_runner_version"));
-        }
-        if action == "update_allow_patch" && !client.supports(RunnerFeature::ProjectSettingsUpdate)
-        {
-            return Err(api_error(409, "unsupported_runner_version"));
-        }
-        if action == "update_allow_patch" {
-            if let Some(project) = client.view.projects.iter().find(|p| {
-                p.id == project_id && p.deferred_root_path.is_some() && p.root_fingerprint.is_none()
-            }) {
-                if project.revision.as_deref() != Some(expected_revision) {
-                    return Err(api_error(409, "revision_conflict"));
-                }
-                let instance = client.view.runner_instance_id.clone();
-                runtime
-                    .observe_deferred_project_root(&client_id, &instance, project, auth)
-                    .await
-                    .map_err(|_| api_error(409, "project_root_unverified"))?;
-                client = runtime
-                    .runner_registry
-                    .get_runner_semantic_view_for_auth(&client_id, access.as_ref())
-                    .await
-                    .filter(|v| v.view.runner_instance_id == instance && v.view.connected)
-                    .ok_or_else(|| api_error(503, "agent_unavailable"))?;
-            }
-        }
-        let project = client.view.projects.iter().find(|p| p.id == project_id);
-        if action != "unregister" && project.is_none() {
-            return Err(api_error(404, "project_not_found"));
-        }
-        if action == "update_allow_patch" {
-            let Some(project) = project else {
-                return Err(api_error(404, "project_not_found"));
-            };
+            .map_err(|_| api_error(503, "agent_unavailable"))?;
+    }
+    let mut client = runtime
+        .runner_registry
+        .get_runner_semantic_view_for_auth(&client_id, access.as_ref())
+        .await
+        .ok_or_else(|| api_error(503, "agent_unavailable"))?;
+    if !client.view.connected || client.view.status != "online" {
+        return Err(api_error(503, "agent_unavailable"));
+    }
+    if !client.supports(RunnerFeature::ProjectLifecycle) {
+        return Err(api_error(409, "unsupported_runner_version"));
+    }
+    if action == "update_allow_patch" && !client.supports(RunnerFeature::ProjectSettingsUpdate) {
+        return Err(api_error(409, "unsupported_runner_version"));
+    }
+    if action == "update_allow_patch" {
+        if let Some(project) = client.view.projects.iter().find(|p| {
+            p.id == project_id && p.deferred_root_path.is_some() && p.root_fingerprint.is_none()
+        }) {
             if project.revision.as_deref() != Some(expected_revision) {
                 return Err(api_error(409, "revision_conflict"));
             }
-            // Never change permissions on a Project whose current root
-            // identity was not proven by the Runner inventory.
-            if project.root_fingerprint.is_none() {
-                return Err(api_error(409, "project_root_unverified"));
-            }
-        }
-        let (active_jobs, _unregister_fence) = if action == "unregister" {
-            let active = runtime
-                .runner_registry
-                .begin_project_unregister(access.as_ref(), target)
+            let instance = client.view.runner_instance_id.clone();
+            runtime
+                .observe_deferred_project_root(&client_id, &instance, project, auth)
                 .await
-                .map_err(|_| api_error(500, "operation_failed"))?;
-            if active > 0 {
-                return Err(ServiceResponse {
-                    status: 409,
-                    body: json!({"error":{"code":"active_jobs_conflict"},"active_jobs":active}),
-                });
-            }
-            (
-                active,
-                Some(ProjectUnregisterFence {
-                    registry: runtime.runner_registry.clone(),
-                    project: target.to_string(),
-                }),
-            )
-        } else {
-            (
-                runtime
-                    .runner_registry
-                    .count_active_jobs_for_project(access.as_ref(), target)
-                    .await,
-                None,
-            )
-        };
-        let mut payload_value = json!({
-            "project_id": project_id,
-            "expected_revision": expected_revision,
-        });
-        if action == "update_allow_patch" {
-            payload_value["allow_patch"] =
-                json!(allow_patch.ok_or_else(|| api_error(400, "invalid_request"))?);
-            payload_value["expected_root_fingerprint"] = json!(project
-                .and_then(|project| project.root_fingerprint.as_deref())
-                .ok_or_else(|| api_error(409, "project_root_unverified"))?);
+                .map_err(|_| api_error(409, "project_root_unverified"))?;
+            client = runtime
+                .runner_registry
+                .get_runner_semantic_view_for_auth(&client_id, access.as_ref())
+                .await
+                .filter(|v| v.view.runner_instance_id == instance && v.view.connected)
+                .ok_or_else(|| api_error(503, "agent_unavailable"))?;
         }
-        let payload = serde_json::to_string(&payload_value)
-            .map_err(|_| api_error(500, "operation_failed"))?;
-        let kind = if action == "update_allow_patch" {
-            "project_update_allow_patch".to_string()
-        } else {
-            format!("project_lifecycle_{action}")
+    }
+    let project = client.view.projects.iter().find(|p| p.id == project_id);
+    if action != "unregister" && project.is_none() {
+        return Err(api_error(404, "project_not_found"));
+    }
+    if action == "update_allow_patch" {
+        let Some(project) = project else {
+            return Err(api_error(404, "project_not_found"));
         };
-        let (request_id, receiver) = runtime
+        if project.revision.as_deref() != Some(expected_revision) {
+            return Err(api_error(409, "revision_conflict"));
+        }
+        // Never change permissions on a Project whose current root
+        // identity was not proven by the Runner inventory.
+        if project.root_fingerprint.is_none() {
+            return Err(api_error(409, "project_root_unverified"));
+        }
+    }
+    let (active_jobs, _unregister_fence) = if action == "unregister" {
+        let active = runtime
             .runner_registry
-            .enqueue_project_op(client_id.clone(), &kind, payload, requester.to_string())
+            .begin_project_unregister(access.as_ref(), target)
             .await
-            .map_err(|_| api_error(503, "agent_unavailable"))?;
-        let response = match tokio::time::timeout(Duration::from_secs(WAIT_SECS), receiver).await {
-            Ok(Ok(value)) => value,
-            Ok(Err(_)) | Err(_) => {
-                runtime.runner_registry.cancel_request(&request_id).await;
-                return Err(api_error(503, "operation_indeterminate"));
-            }
+            .map_err(|_| api_error(500, "operation_failed"))?;
+        if active > 0 {
+            return Err(ServiceResponse {
+                status: 409,
+                body: json!({"error":{"code":"active_jobs_conflict"},"active_jobs":active}),
+            });
+        }
+        (
+            active,
+            Some(ProjectUnregisterFence {
+                registry: runtime.runner_registry.clone(),
+                project: target.to_string(),
+            }),
+        )
+    } else {
+        (
+            runtime
+                .runner_registry
+                .count_active_jobs_for_project(access.as_ref(), target)
+                .await,
+            None,
+        )
+    };
+    let mut payload_value = json!({
+        "project_id": project_id,
+        "expected_revision": expected_revision,
+    });
+    if action == "update_allow_patch" {
+        payload_value["allow_patch"] =
+            json!(allow_patch.ok_or_else(|| api_error(400, "invalid_request"))?);
+        payload_value["expected_root_fingerprint"] = json!(project
+            .and_then(|project| project.root_fingerprint.as_deref())
+            .ok_or_else(|| api_error(409, "project_root_unverified"))?);
+    }
+    let payload =
+        serde_json::to_string(&payload_value).map_err(|_| api_error(500, "operation_failed"))?;
+    let kind = if action == "update_allow_patch" {
+        "project_update_allow_patch".to_string()
+    } else {
+        format!("project_lifecycle_{action}")
+    };
+    let (request_id, receiver) = runtime
+        .runner_registry
+        .enqueue_project_op(client_id.clone(), &kind, payload, requester.to_string())
+        .await
+        .map_err(|_| api_error(503, "agent_unavailable"))?;
+    let response = match tokio::time::timeout(Duration::from_secs(WAIT_SECS), receiver).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(_)) | Err(_) => {
+            runtime.runner_registry.cancel_request(&request_id).await;
+            return Err(api_error(503, "operation_indeterminate"));
+        }
+    };
+    if let Some(error) = response.error.as_deref() {
+        return Err(map_agent_error(error));
+    }
+    let output: Value = serde_json::from_str(response.stdout.as_deref().unwrap_or(""))
+        .map_err(|_| api_error(502, "operation_failed"))?;
+    if let Some(code) = output.get("error_code").and_then(Value::as_str) {
+        return Err(map_agent_error(code));
+    }
+    if response.exit_code != Some(0) {
+        return Err(api_error(500, "operation_failed"));
+    }
+    if action == "update_allow_patch"
+        && output.get("allow_patch").and_then(Value::as_bool) != allow_patch
+    {
+        return Err(api_error(502, "operation_failed"));
+    }
+    let outcome = output
+        .get("outcome")
+        .and_then(Value::as_str)
+        .ok_or_else(|| api_error(502, "operation_failed"))?;
+    let changed = output
+        .get("changed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let revision = output.get("revision").cloned().unwrap_or(Value::Null);
+    if action == "update_allow_patch" {
+        let expected_outcome = if changed {
+            "allow_patch_updated"
+        } else {
+            "already_updated"
         };
-        if let Some(error) = response.error.as_deref() {
-            return Err(map_agent_error(error));
-        }
-        let output: Value = serde_json::from_str(response.stdout.as_deref().unwrap_or(""))
-            .map_err(|_| api_error(502, "operation_failed"))?;
-        if let Some(code) = output.get("error_code").and_then(Value::as_str) {
-            return Err(map_agent_error(code));
-        }
-        if response.exit_code != Some(0) {
-            return Err(api_error(500, "operation_failed"));
-        }
-        if action == "update_allow_patch"
-            && output.get("allow_patch").and_then(Value::as_bool) != allow_patch
+        let next_revision = revision
+            .as_str()
+            .ok_or_else(|| api_error(502, "operation_failed"))?;
+        validate_revision(next_revision).map_err(|_| api_error(502, "operation_failed"))?;
+        if outcome != expected_outcome
+            || output.get("changed").and_then(Value::as_bool) != Some(changed)
+            || (next_revision != expected_revision) != changed
+            || output.get("previous_revision").and_then(Value::as_str) != Some(expected_revision)
+            || output.get("agent_project_id").and_then(Value::as_str) != Some(project_id.as_str())
+            || output
+                .get("registration_incarnation")
+                .and_then(Value::as_str)
+                != project.and_then(|p| p.registration_incarnation.as_deref())
         {
             return Err(api_error(502, "operation_failed"));
         }
-        let outcome = output
-            .get("outcome")
-            .and_then(Value::as_str)
-            .ok_or_else(|| api_error(502, "operation_failed"))?;
-        let changed = output
-            .get("changed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let revision = output.get("revision").cloned().unwrap_or(Value::Null);
-        if action == "update_allow_patch" {
-            let expected_outcome = if changed {
-                "allow_patch_updated"
-            } else {
-                "already_updated"
-            };
-            let next_revision = revision
-                .as_str()
-                .ok_or_else(|| api_error(502, "operation_failed"))?;
-            validate_revision(next_revision).map_err(|_| api_error(502, "operation_failed"))?;
-            if outcome != expected_outcome
-                || output.get("changed").and_then(Value::as_bool) != Some(changed)
-                || (next_revision != expected_revision) != changed
-                || output.get("previous_revision").and_then(Value::as_str)
-                    != Some(expected_revision)
-                || output.get("agent_project_id").and_then(Value::as_str)
-                    != Some(project_id.as_str())
-                || output
-                    .get("registration_incarnation")
-                    .and_then(Value::as_str)
-                    != project.and_then(|p| p.registration_incarnation.as_deref())
-            {
-                return Err(api_error(502, "operation_failed"));
-            }
-        }
-        if action == "unregister" && matches!(outcome, "unregistered" | "already_unregistered") {
-            if runtime
-                .runner_registry
-                .remove_runner_project_for_instance(
-                    &client_id,
-                    &client.view.runner_instance_id,
-                    &project_id,
-                )
-                .await
-                .is_err()
-            {
-                return Err(project_projection_reconcile_response(
-                    target,
-                    outcome,
-                    changed,
-                    revision.clone(),
-                    "server_project_projection_failed",
-                ));
-            }
-        } else if action == "update_allow_patch" {
-            let Some(new_revision) = revision.as_str() else {
-                return Err(project_projection_reconcile_response(
-                    target,
-                    outcome,
-                    changed,
-                    revision.clone(),
-                    "authoritative_revision_missing",
-                ));
-            };
-            let Some(root_fingerprint) = output.get("root_fingerprint").and_then(Value::as_str)
-            else {
-                return Err(project_projection_reconcile_response(
-                    target,
-                    outcome,
-                    changed,
-                    revision.clone(),
-                    "authoritative_root_missing",
-                ));
-            };
-            if runtime
-                .runner_registry
-                .update_runner_project_allow_patch_for_instance(
-                    &client_id,
-                    &client.view.runner_instance_id,
-                    &project_id,
-                    expected_revision,
-                    new_revision,
-                    root_fingerprint,
-                    allow_patch.ok_or_else(|| api_error(400, "invalid_request"))?,
-                )
-                .await
-                .is_err()
-            {
-                return Err(project_projection_reconcile_response(
-                    target,
-                    outcome,
-                    changed,
-                    revision.clone(),
-                    "server_project_projection_failed",
-                ));
-            }
-        } else {
-            let Some(summary) = lifecycle_summary(&output, &project_id) else {
-                return Err(project_projection_reconcile_response(
-                    target,
-                    outcome,
-                    changed,
-                    revision.clone(),
-                    "authoritative_project_summary_missing",
-                ));
-            };
-            if runtime
-                .runner_registry
-                .upsert_runner_project_for_instance(
-                    &client_id,
-                    &client.view.runner_instance_id,
-                    summary,
-                )
-                .await
-                .is_err()
-            {
-                return Err(project_projection_reconcile_response(
-                    target,
-                    outcome,
-                    changed,
-                    revision.clone(),
-                    "server_project_projection_failed",
-                ));
-            }
-        }
-        let warnings = if active_jobs > 0 {
-            json!([{"code":"active_jobs_present","active_jobs":active_jobs}])
-        } else {
-            json!([])
-        };
-        let mut receipt = json!({
-            "operation": action,
-            "project": target,
-            "outcome": outcome,
-            "changed": changed,
-            "revision": revision,
-            "active_jobs": active_jobs,
-            "warnings": warnings
-        });
-        if action == "update_allow_patch" {
-            // Durable, non-sensitive before/after receipt, persisted under the
-            // existing idempotency key. Do not change other lifecycle receipts.
-            receipt["previous_revision"] = json!(expected_revision);
-            receipt["allow_patch"] = json!(allow_patch);
-        }
-        Ok(ServiceResponse {
-            status: 200,
-            body: receipt,
-        })
     }
+    if action == "unregister" && matches!(outcome, "unregistered" | "already_unregistered") {
+        if runtime
+            .runner_registry
+            .remove_runner_project_for_instance(
+                &client_id,
+                &client.view.runner_instance_id,
+                &project_id,
+            )
+            .await
+            .is_err()
+        {
+            return Err(project_projection_reconcile_response(
+                target,
+                outcome,
+                changed,
+                revision.clone(),
+                "server_project_projection_failed",
+            ));
+        }
+    } else if action == "update_allow_patch" {
+        let Some(new_revision) = revision.as_str() else {
+            return Err(project_projection_reconcile_response(
+                target,
+                outcome,
+                changed,
+                revision.clone(),
+                "authoritative_revision_missing",
+            ));
+        };
+        let Some(root_fingerprint) = output.get("root_fingerprint").and_then(Value::as_str) else {
+            return Err(project_projection_reconcile_response(
+                target,
+                outcome,
+                changed,
+                revision.clone(),
+                "authoritative_root_missing",
+            ));
+        };
+        if runtime
+            .runner_registry
+            .update_runner_project_allow_patch_for_instance(
+                &client_id,
+                &client.view.runner_instance_id,
+                &project_id,
+                expected_revision,
+                new_revision,
+                root_fingerprint,
+                allow_patch.ok_or_else(|| api_error(400, "invalid_request"))?,
+            )
+            .await
+            .is_err()
+        {
+            return Err(project_projection_reconcile_response(
+                target,
+                outcome,
+                changed,
+                revision.clone(),
+                "server_project_projection_failed",
+            ));
+        }
+    } else {
+        let Some(summary) = lifecycle_summary(&output, &project_id) else {
+            return Err(project_projection_reconcile_response(
+                target,
+                outcome,
+                changed,
+                revision.clone(),
+                "authoritative_project_summary_missing",
+            ));
+        };
+        if runtime
+            .runner_registry
+            .upsert_runner_project_for_instance(
+                &client_id,
+                &client.view.runner_instance_id,
+                summary,
+            )
+            .await
+            .is_err()
+        {
+            return Err(project_projection_reconcile_response(
+                target,
+                outcome,
+                changed,
+                revision.clone(),
+                "server_project_projection_failed",
+            ));
+        }
+    }
+    let warnings = if active_jobs > 0 {
+        json!([{"code":"active_jobs_present","active_jobs":active_jobs}])
+    } else {
+        json!([])
+    };
+    let mut receipt = json!({
+        "operation": action,
+        "project": target,
+        "outcome": outcome,
+        "changed": changed,
+        "revision": revision,
+        "active_jobs": active_jobs,
+        "warnings": warnings
+    });
+    if action == "update_allow_patch" {
+        // Durable, non-sensitive before/after receipt, persisted under the
+        // existing idempotency key. Do not change other lifecycle receipts.
+        receipt["previous_revision"] = json!(expected_revision);
+        receipt["allow_patch"] = json!(allow_patch);
+    }
+    Ok(ServiceResponse {
+        status: 200,
+        body: receipt,
+    })
+}
 
+#[cfg(test)]
+impl AdminProjectLifecycleService {
+    #[allow(clippy::too_many_arguments)]
     async fn idempotent<T, F, Fut>(
         &self,
         auth: &AuthContext,
@@ -724,7 +773,7 @@ pub(crate) async fn unregister_project_runtime(
     project: &str,
     expected_revision: &str,
 ) -> ServiceResponse {
-    match AdminProjectLifecycleService::mutate_authorized_core(
+    match mutate_authorized_core(
         runtime,
         auth,
         "unregister",
@@ -740,6 +789,7 @@ pub(crate) async fn unregister_project_runtime(
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum StoredIdempotencyAction {
     Conflict,
@@ -747,6 +797,7 @@ enum StoredIdempotencyAction {
     Replay,
 }
 
+#[cfg(test)]
 fn stored_idempotency_action(
     stored_hash: &str,
     request_hash: &str,
@@ -761,6 +812,7 @@ fn stored_idempotency_action(
     }
 }
 
+#[cfg(test)]
 fn is_persistable_terminal(response: &ServiceResponse) -> bool {
     if !(200..300).contains(&response.status) {
         return false;
@@ -782,6 +834,7 @@ fn is_persistable_terminal(response: &ServiceResponse) -> bool {
     )
 }
 
+#[cfg(test)]
 async fn require_online_client(
     runtime: &ToolRuntime,
     auth: &AuthContext,
@@ -799,6 +852,7 @@ async fn require_online_client(
     Ok(())
 }
 
+#[cfg(test)]
 fn map_create_result(
     operation: &str,
     outcome: &str,
@@ -901,6 +955,7 @@ fn lifecycle_summary(output: &Value, id: &str) -> Option<RunnerProjectSummary> {
     })
 }
 
+#[cfg(test)]
 fn validate_common(
     client: &str,
     project: &str,
@@ -958,6 +1013,7 @@ pub(crate) fn parse_runtime_project(value: &str) -> Result<(String, String), Ser
     Ok((client.to_string(), project.to_string()))
 }
 
+#[cfg(test)]
 fn valid_idempotency_key(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= IDEMPOTENCY_KEY_MAX
@@ -965,6 +1021,7 @@ fn valid_idempotency_key(value: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
 }
+#[cfg(test)]
 fn subject_id(auth: &AuthContext) -> String {
     if auth.is_bootstrap() {
         "bootstrap".to_string()
@@ -975,9 +1032,11 @@ fn subject_id(auth: &AuthContext) -> String {
             .unwrap_or_else(|| "admin".to_string())
     }
 }
+#[cfg(test)]
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
+#[cfg(test)]
 fn digest_json_or_empty<T: Serialize + ?Sized>(value: &T) -> String {
     let mut hasher = Sha256::new();
     if update_sha256_with_json(&mut hasher, value).is_err() {

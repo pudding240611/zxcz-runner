@@ -17,9 +17,21 @@
 //! Both match on whole path components and are case-insensitive, so `.ENV` and
 //! `ID_RSA.PEM` cannot slip past on a case-preserving filesystem.
 
-/// Credential trees and Git integrity-sensitive control data.
+/// Credential trees, credential files, and Git integrity-sensitive control data.
 pub const SECRET_COMPONENTS: &[&str] = &[
     ".git",
+    ".git-credentials",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".ssh",
+    ".aws",
+    "id_rsa",
+    "id_ed25519",
+    "id_dsa",
+    "id_ecdsa",
     "secrets",
     "tokens",
     "project-registry",
@@ -46,7 +58,7 @@ pub fn is_public_dotenv_template_component(component: &str) -> bool {
 }
 
 /// Component suffixes that mark key material or a credential backup.
-pub const SECRET_SUFFIXES: &[&str] = &[".pem", ".key", ".env", ".toml.bak"];
+pub const SECRET_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".env", ".toml.bak"];
 
 /// High-volume trees that search and listing skip. Not secret.
 const BULK_COMPONENTS: &[&str] = &["target", "node_modules"];
@@ -146,6 +158,19 @@ mod tests {
             // key material — the edit path used to miss these entirely
             "certs/server.pem",
             "certs/server.key",
+            "certs/client.p12",
+            "certs/client.pfx",
+            // standard credential files and key stores
+            ".netrc",
+            "sub/.NETRC",
+            "_netrc",
+            ".npmrc",
+            ".pypirc",
+            ".pgpass",
+            ".git-credentials",
+            ".ssh/id_rsa",
+            "keys/id_ed25519",
+            ".aws/credentials",
             // credential backups
             "runner.toml.bak",
             "agent.toml.bak",
@@ -254,6 +279,9 @@ mod tests {
             "secrets/**",
             "project-registry/**",
             "projects.d/**",
+            "**/.netrc",
+            ".ssh/**",
+            "*.p12",
             "./**/.env",
         ] {
             assert!(

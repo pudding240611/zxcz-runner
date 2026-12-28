@@ -20,6 +20,9 @@ use webcodex_workspace::file_read_range::{EffectiveRange, FileReadRange, ReadFil
 
 const MAX_SNAPSHOTS: usize = 64;
 const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+// Bound any single retained entry to 25% of the session budget so one
+// heavily-escaped or over-allocated payload cannot evict an entire hot session.
+const MAX_SINGLE_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FLIGHTS: usize = 128;
 const PHYSICAL_READ_GRACE: Duration = Duration::from_secs(2);
 
@@ -137,26 +140,52 @@ fn enforce_expected_sha(result: FileReadOutcome, expected_sha256: Option<&str>) 
     })
 }
 
+fn range_subsumes(superset: &FileReadRange, subset: &FileReadRange) -> bool {
+    if superset.sha256 != subset.sha256 || superset.total_lines != subset.total_lines {
+        return false;
+    }
+    if subset.returned_lines == 0 {
+        return true;
+    }
+    if superset.returned_lines == 0 {
+        return false;
+    }
+    superset.start_line <= subset.start_line && superset.end_line >= subset.end_line
+}
+
 impl ReadCache {
     fn snapshot(&self, key: &ReadKey) -> Option<FileReadRange> {
         if key.snapshot.scope.session.is_none() {
             return None;
         }
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.snapshots.iter().rev().find_map(|entry| {
-            (entry.key == key.snapshot)
-                .then(|| {
-                    slice_read_file_range(
-                        &entry.range,
-                        Some(key.start),
-                        Some(key.limit),
-                        false,
-                        &key.snapshot.target.path,
-                    )
-                    .ok()
-                })
-                .flatten()
-        })
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let found = state
+            .snapshots
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, entry)| {
+                (entry.key == key.snapshot)
+                    .then(|| {
+                        slice_read_file_range(
+                            &entry.range,
+                            Some(key.start),
+                            Some(key.limit),
+                            false,
+                            &key.snapshot.target.path,
+                        )
+                        .ok()
+                        .map(|sliced| (idx, sliced))
+                    })
+                    .flatten()
+            });
+        let (idx, sliced) = found?;
+        if idx + 1 < state.snapshots.len() {
+            if let Some(promoted) = state.snapshots.remove(idx) {
+                state.snapshots.push_back(promoted);
+            }
+        }
+        Some(sliced)
     }
 
     fn invalidate(&self, key: &SnapshotKey) {
@@ -170,16 +199,35 @@ impl ReadCache {
             return;
         }
         let bytes = snapshot_bytes(&key, &range);
-        if bytes > MAX_SNAPSHOT_BYTES {
+        if bytes > MAX_SINGLE_SNAPSHOT_BYTES || bytes > MAX_SNAPSHOT_BYTES {
             return;
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // Keep other ranges only for the same observed full-file snapshot.
+        // If an already-cached range for the exact same file SHA completely
+        // covers this new range, promote the existing superset instead of
+        // storing a redundant subset copy.
+        if let Some(superset_idx) =
+            state
+                .snapshots
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(idx, entry)| {
+                    (entry.key == key && range_subsumes(&entry.range, &range)).then_some(idx)
+                })
+        {
+            if superset_idx + 1 < state.snapshots.len() {
+                if let Some(promoted) = state.snapshots.remove(superset_idx) {
+                    state.snapshots.push_back(promoted);
+                }
+            }
+            return;
+        }
+        // Keep other ranges only for the same observed full-file snapshot,
+        // dropping smaller ranges now subsumed by the new entry.
         state.snapshots.retain(|entry| {
             entry.key != key
-                || (entry.range.sha256 == range.sha256
-                    && (entry.range.start_line != range.start_line
-                        || entry.range.limit != range.limit))
+                || (entry.range.sha256 == range.sha256 && !range_subsumes(&range, &entry.range))
         });
         state.bytes = state.snapshots.iter().map(|entry| entry.bytes).sum();
         while state.snapshots.len() >= MAX_SNAPSHOTS || state.bytes + bytes > MAX_SNAPSHOT_BYTES {
@@ -305,6 +353,17 @@ impl ReadCache {
                 let probe = read(key.start, 1).await;
                 match enforce_expected_sha(probe, key.expected_sha256.as_deref()) {
                     Ok(probe) if probe.sha256 == cached.sha256 => return Ok(cached),
+                    Ok(mut probe)
+                        if key.limit == 1 || (!probe.has_more && probe.returned_lines == 0) =>
+                    {
+                        // The 1-line validation probe already captured the
+                        // complete requested range on the new snapshot; reuse
+                        // it directly instead of issuing a second WAN read.
+                        probe.limit = key.limit;
+                        cache.invalidate(&key.snapshot);
+                        cache.remember(key.snapshot, probe.clone());
+                        return Ok(probe);
+                    }
                     Ok(_) | Err(FileReadFailure::Read(ReadFileReason::RangeTooLarge)) => {}
                     Err(failure) => {
                         cache.invalidate(&key.snapshot);

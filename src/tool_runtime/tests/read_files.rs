@@ -1951,3 +1951,48 @@ async fn read_files_complete_item_projection_byte_regression() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn read_files_session_cache_reuses_single_line_probe_on_external_change() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = ToolRuntime::new_for_tests();
+    let client = "read-cache-probe-reuse";
+    register_runner_project_at_path(&runtime, client, "demo", root.path()).await;
+    let instance = runtime
+        .runner_registry
+        .get_runner_view(client)
+        .await
+        .unwrap()
+        .runner_instance_id;
+    let scope = super::super::read_cache::ReadScope::new(None, Some("session-probe"));
+
+    // Seed cache with a single-line read.
+    let first = scoped_read(
+        &runtime,
+        scope.clone(),
+        vec![item("a.rs", Some(1), Some(1))],
+    );
+    tokio::pin!(first);
+    assert!(futures_util::poll!(&mut first).is_pending());
+    let req1 = next_read_request(&runtime, client).await;
+    complete_read(&runtime, client, &req1, "old-line\nsecond\n").await;
+    let first_rev = first.await.output["items"][0]["output"]["read_revision"]
+        .as_u64()
+        .unwrap();
+
+    // External change: the 1-line validation probe already satisfies (start=1, limit=1),
+    // so no second WAN read should be enqueued.
+    let refreshed = scoped_read(&runtime, scope, vec![item("a.rs", Some(1), Some(1))]);
+    tokio::pin!(refreshed);
+    assert!(futures_util::poll!(&mut refreshed).is_pending());
+    let probe = next_read_request(&runtime, client).await;
+    assert_eq!((probe.start_line, probe.end_line), (Some(1), Some(1)));
+    complete_read(&runtime, client, &probe, "new-line\nsecond\n").await;
+    let result = refreshed.await;
+    assert_no_pending_read(&runtime, client, &instance).await;
+    assert_eq!(result.output["items"][0]["output"]["text"], "new-line");
+    assert_ne!(
+        result.output["items"][0]["output"]["read_revision"],
+        first_rev
+    );
+}

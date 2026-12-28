@@ -266,6 +266,55 @@ fn runner_file_read_rejects_alias_to_secret_inside_project() {
 
 #[cfg(unix)]
 #[test]
+fn runner_file_read_rejects_canonical_symlink_aliases_to_netrc_and_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join(".netrc"), "machine example login u password p\n").unwrap();
+    std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::create_dir_all(root.join(".ssh")).unwrap();
+    std::fs::write(root.join(".ssh/id_rsa"), "PRIVATE KEY\n").unwrap();
+    std::fs::create_dir_all(root.join(".aws")).unwrap();
+    std::fs::write(root.join(".aws/credentials"), "aws_secret_access_key=x\n").unwrap();
+    std::fs::create_dir_all(root.join("certs")).unwrap();
+    std::fs::write(root.join("certs/client.p12"), "pkcs12\n").unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+
+    // Direct, relative, chained, public-template, and directory symlink aliases
+    // must all fail closed after canonical target resolution.
+    std::os::unix::fs::symlink(".netrc", root.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink("../.netrc", root.join("sub/readme.md")).unwrap();
+    std::os::unix::fs::symlink("notes.txt", root.join("chained.txt")).unwrap();
+    std::os::unix::fs::symlink(".env", root.join(".env.example")).unwrap();
+    std::os::unix::fs::symlink(".ssh", root.join("docs")).unwrap();
+    std::os::unix::fs::symlink(".aws", root.join("cfg")).unwrap();
+    std::os::unix::fs::symlink("certs/client.p12", root.join("cert-alias.txt")).unwrap();
+
+    let policy = project_policy(root);
+    for path in [
+        ".netrc",
+        "notes.txt",
+        "sub/readme.md",
+        "chained.txt",
+        ".env.example",
+        "docs/id_rsa",
+        "cfg/credentials",
+        "cert-alias.txt",
+    ] {
+        let out = handle_file_request(
+            &policy,
+            &file_read_request(root, path, Some(1), Some(1), Some(1024)),
+        );
+        assert_eq!(
+            out.error.as_deref(),
+            Some("read_file failed: sensitive_path"),
+            "canonical sensitive target must be rejected for {path}: {out:?}"
+        );
+        assert!(out.stdout.is_none(), "secret leaked for {path}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn runner_file_read_rejects_leaf_replaced_with_outside_symlink_before_open() {
     let project = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

@@ -641,27 +641,41 @@ fn projected_batch_serialized_len(output: &Value, projection: &ReadModelProjecti
     bytes
 }
 
-fn projected_read_item_len(item: &Value) -> usize {
-    let mut projected = item.clone();
-    if projected["success"].as_bool() == Some(true) {
-        let outer_path = projected
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if let (Some(outer_path), Some(output)) = (
-            outer_path,
-            projected.get_mut("output").and_then(Value::as_object_mut),
-        ) {
-            super::result_projection::sparsify_complete_file_read_output(output, Some(&outer_path));
-            if output
-                .get("read_revision")
-                .and_then(Value::as_u64)
-                .is_some()
-            {
-                output.remove("sha256");
-            }
+fn sparsify_read_item_for_measurement(projected: &mut Value) {
+    let outer_path = projected
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let (Some(outer_path), Some(output)) = (
+        outer_path,
+        projected.get_mut("output").and_then(Value::as_object_mut),
+    ) {
+        super::result_projection::sparsify_complete_file_read_output(output, Some(&outer_path));
+        if output
+            .get("read_revision")
+            .and_then(Value::as_u64)
+            .is_some()
+        {
+            output.remove("sha256");
         }
     }
+}
+
+fn projected_read_item_len(item: &Value) -> usize {
+    if item["success"].as_bool() != Some(true) {
+        return serialized_value_len(item);
+    }
+    if let Some((mut projected, text)) = cloned_read_item_without_text(item) {
+        sparsify_read_item_for_measurement(&mut projected);
+        if projected["output"]["text"].as_str() == Some("") {
+            let Some(encoded_text) = serialized_read_text_len(text) else {
+                return usize::MAX;
+            };
+            return serialized_value_len(&projected).saturating_add(encoded_text.saturating_sub(2));
+        }
+    }
+    let mut projected = item.clone();
+    sparsify_read_item_for_measurement(&mut projected);
     serialized_value_len(&projected)
 }
 
@@ -697,6 +711,26 @@ fn set_truncated_read_metadata(
     );
 }
 
+fn prefix_end_for_lines(text: &str, keep_lines: usize, returned_lines: usize) -> Option<usize> {
+    if keep_lines == 0 || keep_lines >= returned_lines {
+        return None;
+    }
+    let mut newline_count = 0usize;
+    let mut prefix_end = None;
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            newline_count += 1;
+            if newline_count == keep_lines {
+                prefix_end = Some(idx);
+            }
+        }
+    }
+    if newline_count.saturating_add(1) != returned_lines {
+        return None;
+    }
+    prefix_end
+}
+
 fn truncate_read_item(item: &Value, keep_lines: usize) -> Option<Value> {
     if item["success"].as_bool() != Some(true) || keep_lines == 0 {
         return None;
@@ -707,19 +741,17 @@ fn truncate_read_item(item: &Value, keep_lines: usize) -> Option<Value> {
         return None;
     }
     let start_line = output.get("start_line")?.as_u64()? as usize;
-    let text = output.get("text")?.as_str()?;
-    let lines = text.split('\n').collect::<Vec<_>>();
-    if lines.len() != returned_lines {
-        return None;
-    }
-
     let existing_budget_next_limit = output
         .get("budget_next_limit")
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
-    let mut projected = item.clone();
+    let (mut projected, text) = cloned_read_item_without_text(item)?;
+    let prefix_end = prefix_end_for_lines(text, keep_lines, returned_lines)?;
     let projected_output = projected.get_mut("output")?.as_object_mut()?;
-    projected_output.insert("text".to_string(), json!(lines[..keep_lines].join("\n")));
+    projected_output.insert(
+        "text".to_string(),
+        Value::String(text[..prefix_end].to_owned()),
+    );
     set_truncated_read_metadata(
         projected_output,
         keep_lines,
@@ -824,6 +856,74 @@ fn sync_truncated_batch_counts(output: &mut Value, next_index: Option<usize>) {
     output["next_index"] = json!(next_index);
 }
 
+// Binary-search the largest whole-line prefix of `candidate` that fits inside
+// `max_bytes` once placed at the end of `output["items"]`, without cloning or
+// re-allocating candidate text on each probe.
+fn find_best_retained_lines_in_batch(
+    output: &mut Value,
+    candidate: &Value,
+    max_bytes: usize,
+    projection: &ReadModelProjection,
+    mut sync_metadata: impl FnMut(&mut Value),
+) -> Option<usize> {
+    if candidate["success"].as_bool() != Some(true) {
+        return None;
+    }
+    let candidate_output = candidate.get("output")?.as_object()?;
+    let returned_lines = candidate_output.get("returned_lines")?.as_u64()? as usize;
+    if returned_lines <= 1 {
+        return None;
+    }
+    let start_line = candidate_output.get("start_line")?.as_u64()? as usize;
+    let existing_budget_next_limit = candidate_output
+        .get("budget_next_limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let (probe, text) = cloned_read_item_without_text(candidate)?;
+    let prefixes = read_prefix_lengths(text, returned_lines)?;
+
+    output["items"]
+        .as_array_mut()
+        .expect("validated canonical batch")
+        .push(probe);
+
+    let mut low = 1usize;
+    let mut high = returned_lines - 1;
+    let mut best_keep = None;
+    while low <= high {
+        let keep = low + (high - low) / 2;
+        if let Some(metadata) = output["items"]
+            .as_array_mut()
+            .and_then(|items| items.last_mut())
+            .and_then(|item| item.get_mut("output"))
+            .and_then(Value::as_object_mut)
+        {
+            set_truncated_read_metadata(
+                metadata,
+                keep,
+                returned_lines,
+                start_line,
+                existing_budget_next_limit,
+            );
+        }
+        sync_metadata(output);
+        let candidate_bytes =
+            projected_batch_serialized_len(output, projection).saturating_add(prefixes[keep - 1]);
+        if candidate_bytes <= max_bytes {
+            best_keep = Some(keep);
+            low = keep.saturating_add(1);
+        } else {
+            high = keep.saturating_sub(1);
+        }
+    }
+
+    output["items"]
+        .as_array_mut()
+        .expect("validated canonical batch")
+        .pop();
+    best_keep
+}
+
 fn fit_truncated_batch_to_budget(
     mut output: Value,
     payload_budget: usize,
@@ -840,47 +940,24 @@ fn fit_truncated_batch_to_budget(
         retention.item_count -= 1;
         retention.last_item_lines = None;
         let next_index = removed["index"].as_u64().map(|index| index as usize);
-        let mut low = 1usize;
-        let mut high = removed["output"]["returned_lines"]
-            .as_u64()
-            .unwrap_or(0)
-            .saturating_sub(1) as usize;
-        let mut best = None;
 
-        while low <= high {
-            let keep = low + (high - low) / 2;
-            let Some(partial) = truncate_read_item(&removed, keep) else {
-                break;
-            };
-            output["items"]
-                .as_array_mut()
-                .expect("validated canonical batch")
-                .push(partial);
-            sync_truncated_batch_counts(&mut output, next_index);
-            let fits = projected_batch_serialized_len(&output, projection) <= payload_budget;
-            // Retain only the candidate item. The accepted prefix stays in
-            // the original batch throughout the binary search.
-            let candidate = output["items"]
-                .as_array_mut()
-                .expect("validated canonical batch")
-                .pop()
-                .expect("candidate was just appended");
-            if fits {
-                best = Some((candidate, keep));
-                low = keep + 1;
-            } else {
-                high = keep.saturating_sub(1);
+        if let Some(keep) = find_best_retained_lines_in_batch(
+            &mut output,
+            &removed,
+            payload_budget,
+            projection,
+            |batch| sync_truncated_batch_counts(batch, next_index),
+        ) {
+            if let Some(partial) = truncate_read_item(&removed, keep) {
+                output["items"]
+                    .as_array_mut()
+                    .expect("validated canonical batch")
+                    .push(partial);
+                sync_truncated_batch_counts(&mut output, next_index);
+                retention.item_count += 1;
+                retention.last_item_lines = Some(keep);
+                return BudgetedReadBatch { output, retention };
             }
-        }
-        if let Some((partial, keep)) = best {
-            output["items"]
-                .as_array_mut()
-                .expect("validated canonical batch")
-                .push(partial);
-            sync_truncated_batch_counts(&mut output, next_index);
-            retention.item_count += 1;
-            retention.last_item_lines = Some(keep);
-            return BudgetedReadBatch { output, retention };
         }
         sync_truncated_batch_counts(&mut output, next_index);
     }
@@ -1144,53 +1221,24 @@ pub(crate) fn enforce_final_model_facing_hard_cap(
 
         // Preserve as many whole source lines as possible from the last success
         // item. Measuring the complete decorated ToolResult makes this exact and
-        // naturally accounts for recovery/handoff/attention bytes.
-        if last["success"].as_bool() == Some(true) {
-            let returned_lines = last
-                .get("output")
-                .and_then(|output| output.get("returned_lines"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            if returned_lines > 1 {
-                let mut low = 1usize;
-                let mut high = returned_lines - 1;
-                let mut best = None;
-                while low <= high {
-                    let keep = low + (high - low) / 2;
-                    let Some(partial) = truncate_read_item(&last, keep) else {
-                        break;
-                    };
-                    result.output["items"]
-                        .as_array_mut()
-                        .expect("validated read batch")
-                        .push(partial);
-                    mark_final_hard_cap_truncation(&mut result.output, index);
-                    let fits = final_model_result_len(&result.output, projection)
-                        <= MAX_SERIALIZED_OUTPUT_BYTES;
-                    // Take only the candidate back out; the accepted prefix
-                    // and unrelated result metadata remain in the same object.
-                    let candidate = result.output["items"]
-                        .as_array_mut()
-                        .expect("validated read batch")
-                        .pop()
-                        .expect("just appended candidate");
-                    if fits {
-                        best = Some((candidate, keep));
-                        low = keep.saturating_add(1);
-                    } else {
-                        high = keep.saturating_sub(1);
-                    }
-                }
-                if let Some((best, keep)) = best {
-                    result.output["items"]
-                        .as_array_mut()
-                        .expect("validated read batch")
-                        .push(best);
-                    mark_final_hard_cap_truncation(&mut result.output, index);
-                    retention.item_count += 1;
-                    retention.last_item_lines = Some(keep);
-                    return ReadOutputRetention(Some(retention));
-                }
+        // naturally accounts for recovery/handoff/attention bytes without
+        // copying candidate text on each binary-search probe.
+        if let Some(keep) = find_best_retained_lines_in_batch(
+            &mut result.output,
+            &last,
+            MAX_SERIALIZED_OUTPUT_BYTES,
+            projection,
+            |batch| mark_final_hard_cap_truncation(batch, index),
+        ) {
+            if let Some(best) = truncate_read_item(&last, keep) {
+                result.output["items"]
+                    .as_array_mut()
+                    .expect("validated read batch")
+                    .push(best);
+                mark_final_hard_cap_truncation(&mut result.output, index);
+                retention.item_count += 1;
+                retention.last_item_lines = Some(keep);
+                return ReadOutputRetention(Some(retention));
             }
         }
 

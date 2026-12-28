@@ -439,6 +439,41 @@ struct FileReadRangeEnvelope<'a> {
     limit: usize,
 }
 
+struct BoundedJsonVecWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl std::io::Write for BoundedJsonVecWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        match self.buf.len().checked_add(data.len()) {
+            Some(next) if next <= self.limit => {
+                if next > self.buf.capacity() {
+                    let target = self
+                        .buf
+                        .capacity()
+                        .saturating_mul(2)
+                        .max(next)
+                        .min(self.limit);
+                    self.buf
+                        .reserve_exact(target.saturating_sub(self.buf.len()));
+                }
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            _ => {
+                self.exceeded = true;
+                Err(std::io::Error::from(std::io::ErrorKind::WriteZero))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn handle_file_read_range_request(
     file: std::fs::File,
     start_line: usize,
@@ -473,31 +508,33 @@ fn handle_file_read_range_request(
                 start_line: result.start_line,
                 limit: result.limit,
             };
-            let serialized = match serde_json::to_vec(&envelope) {
-                Ok(serialized) => serialized,
-                Err(_) => {
+            let output_cap = max.min(file_read_range::MAX_SERIALIZED_OUTPUT_BYTES);
+            let mut writer = BoundedJsonVecWriter {
+                buf: Vec::with_capacity(result.content.len().saturating_add(256).min(output_cap)),
+                limit: output_cap,
+                exceeded: false,
+            };
+            if serde_json::to_writer(&mut writer, &envelope).is_err() {
+                if writer.exceeded {
                     return CommandResult {
                         exit_code: None,
                         stdout: None,
                         stderr: None,
                         duration_ms: Some(start.elapsed().as_millis() as u64),
-                        error: Some(read_file_reason_message(ReadFileReason::IoError)),
-                    }
+                        error: Some("range output too large".to_string()),
+                    };
                 }
-            };
-            let output_cap = max.min(file_read_range::MAX_SERIALIZED_OUTPUT_BYTES);
-            if serialized.len() > output_cap {
                 return CommandResult {
                     exit_code: None,
                     stdout: None,
                     stderr: None,
                     duration_ms: Some(start.elapsed().as_millis() as u64),
-                    error: Some("range output too large".to_string()),
+                    error: Some(read_file_reason_message(ReadFileReason::IoError)),
                 };
             }
             CommandResult {
                 exit_code: Some(0),
-                stdout: Some(String::from_utf8(serialized).expect("JSON serialization is UTF-8")),
+                stdout: Some(String::from_utf8(writer.buf).expect("JSON serialization is UTF-8")),
                 stderr: Some(String::new()),
                 duration_ms: Some(start.elapsed().as_millis() as u64),
                 error: None,

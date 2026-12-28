@@ -367,3 +367,54 @@ fn sync_shell_redacts_900_byte_proxy_credential_straddling_raw_pipe_boundary() {
         "900-byte proxy credential fragment leaked across raw pipe boundary: {stdout}"
     );
 }
+
+#[test]
+fn sync_shell_redacts_left_truncated_900_byte_credential_after_shrinkage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut policy = unrestricted_test_policy();
+    policy.max_output_bytes = 120;
+    let long_secret = format!("shrinkuser:{}", "Q".repeat(900));
+    let proxy_url = format!("http://{long_secret}@shrinkproxy.example:8080");
+    let mut shell = ShellConfig::default();
+    shell
+        .env
+        .insert("HTTP_PROXY".to_string(), proxy_url.clone());
+    shell.host_privacy = HostPrivacyConfig::default();
+    crate::zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
+
+    let overlap = crate::zxcz_runner::host_privacy::redaction_capture_overlap_bytes();
+    let capture_total = policy.max_output_bytes + overlap + 4;
+    // Construct output so the raw left-truncation cut lands squarely in the
+    // middle of the first 900B credential, followed by a second full 900B
+    // credential that shrinks dramatically on redaction (exposing index 0).
+    let tail_after_first_half = format!(" {} done\n", proxy_url);
+    let prefix_len = capture_total + 400;
+    let script = format!(
+        "printf '%s%s%s' \"$(printf 'p%.0s' $(seq 1 {prefix_len}))\" '{proxy_url}' '{tail_after_first_half}'"
+    );
+
+    let cache = PreparedShellProfileCache::default();
+    let stop = AtomicBool::new(false);
+    let result = (ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &shell,
+        project_registry_dir: tmp.path(),
+        cache: &cache,
+        cwd: Some(tmp.path().to_str().unwrap()),
+        timeout_secs: 10,
+        stop_requested: Some(&stop),
+    })
+    .run_shell(&script, None, false, None);
+
+    assert_eq!(result.result.exit_code, Some(0));
+    assert!(result.stdout_truncated);
+    let stdout = result.result.stdout.unwrap_or_default();
+    assert!(stdout.len() <= 120, "stdout len={} > 120", stdout.len());
+    assert!(
+        !stdout.contains("shrinkuser")
+            && !stdout.contains("QQQQQQ")
+            && !stdout.contains("shrinkproxy"),
+        "left-truncated credential suffix leaked after redaction shrinkage: {stdout}"
+    );
+}

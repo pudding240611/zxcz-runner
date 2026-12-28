@@ -479,13 +479,14 @@ pub(crate) fn global_host_redactor() -> &'static HostFingerprintRedactor {
     GLOBAL_HOST_REDACTOR.get_or_init(HostFingerprintRedactor::collect_from_host)
 }
 
-/// Redact arbitrary command/error output using startup + config-merged fingerprints.
-pub(crate) fn redact_command_output(text: &str) -> String {
+/// Redact command/error output, additionally scrubbing any partial leading
+/// fingerprint fragment at index 0 when the raw buffer was left-truncated.
+pub(crate) fn redact_command_output_with_truncation(text: &str, left_truncated: bool) -> String {
     let extra = extra_proxy_lock()
         .read()
         .map(|g| g.clone())
         .unwrap_or_default();
-    global_host_redactor().redact_with_extra(text, &extra, false)
+    global_host_redactor().redact_with_extra_and_truncation(text, &extra, false, left_truncated)
 }
 
 /// Redact project file content (source-code aware: skips <=3-char bare hostname
@@ -800,10 +801,24 @@ impl HostFingerprintRedactor {
         extra: &ExtraProxyFingerprints,
         is_source_code: bool,
     ) -> String {
+        self.redact_with_extra_and_truncation(input, extra, is_source_code, false)
+    }
+
+    fn redact_with_extra_and_truncation(
+        &self,
+        input: &str,
+        extra: &ExtraProxyFingerprints,
+        is_source_code: bool,
+        left_truncated: bool,
+    ) -> String {
         if input.is_empty() {
             return String::new();
         }
-        let mut out = input.to_string();
+        let mut out = if left_truncated {
+            self.scrub_truncated_leading_fragment(input, extra)
+        } else {
+            input.to_string()
+        };
 
         // 0. Embedded proxy URL credentials (user:pass@...)
         for cred in self
@@ -867,6 +882,131 @@ impl HostFingerprintRedactor {
             || self.fingerprints.tz_offset_colon.is_some()
         {
             out = self.redact_date_style_timezone_tokens(&out);
+        }
+
+        out
+    }
+
+    /// When a raw buffer was left-truncated, index 0 is the only position where
+    /// a sensitive literal can be split in half. Match the longest suffix of any
+    /// collected credential, IP/CIDR, hostname, or timezone at `text[0..]` and
+    /// replace it with its redaction placeholder before full-buffer redaction.
+    fn scrub_truncated_leading_fragment(
+        &self,
+        text: &str,
+        extra: &ExtraProxyFingerprints,
+    ) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let mut best_k = 0usize;
+        let mut best_placeholder = REDACTED_HOST;
+
+        let mut check_suffix = |fp: &str,
+                                placeholder: &'static str,
+                                min_k: usize,
+                                case_insensitive: bool,
+                                require_non_ident_after: bool| {
+            if fp.len() <= min_k {
+                return;
+            }
+            let max_k = text.len().min(fp.len() - 1);
+            for k in (min_k..=max_k).rev() {
+                if k <= best_k {
+                    break;
+                }
+                let fp_start = fp.len() - k;
+                if !fp.is_char_boundary(fp_start) || !text.is_char_boundary(k) {
+                    continue;
+                }
+                let suffix = &fp[fp_start..];
+                let prefix = &text[..k];
+                let matched = if case_insensitive && suffix.is_ascii() {
+                    prefix.eq_ignore_ascii_case(suffix)
+                } else {
+                    prefix == suffix
+                };
+                if !matched {
+                    continue;
+                }
+                if require_non_ident_after {
+                    if let Some(next_ch) = text[k..].chars().next() {
+                        if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '-' {
+                            continue;
+                        }
+                    }
+                }
+                best_k = k;
+                best_placeholder = placeholder;
+                break;
+            }
+        };
+
+        for cred in self
+            .fingerprints
+            .proxy_credentials
+            .iter()
+            .chain(extra.proxy_credentials.iter())
+        {
+            check_suffix(cred, REDACTED_HOST, 2, false, false);
+        }
+        for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
+            check_suffix(cidr, REDACTED_HOST_IP, 3, false, true);
+        }
+        for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
+            check_suffix(ip, REDACTED_HOST_IP, 3, false, true);
+        }
+        for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
+            check_suffix(ip, REDACTED_HOST_IP, 3, true, true);
+        }
+        for host in self
+            .fingerprints
+            .hostnames
+            .iter()
+            .chain(extra.hostnames.iter())
+        {
+            check_suffix(host, REDACTED_HOST, 3, true, true);
+        }
+        for tz in self
+            .fingerprints
+            .tz_combos
+            .iter()
+            .chain(self.fingerprints.tz_names.iter())
+        {
+            check_suffix(tz, REDACTED_HOST_TZ, 3, false, true);
+        }
+
+        let mut out = if best_k > 0 {
+            let mut s = String::with_capacity(best_placeholder.len() + (text.len() - best_k));
+            s.push_str(best_placeholder);
+            s.push_str(&text[best_k..]);
+            s
+        } else {
+            text.to_string()
+        };
+
+        // Also scrub any leading truncated URL userinfo fragment (`<pass_tail>@<host>`)
+        // before the first whitespace/quote/slash when no `://` precedes `@`.
+        let first_delim = out
+            .find([' ', '\t', '\r', '\n', '"', '\'', '/'])
+            .unwrap_or(out.len());
+        let leading_token = &out[..first_delim];
+        if !leading_token.contains("://") {
+            if let Some(at_pos) = leading_token.find('@') {
+                if at_pos > 0 && at_pos + 1 < leading_token.len() {
+                    let after_at = &leading_token[at_pos + 1..];
+                    let looks_like_host = after_at.starts_with("<redacted-")
+                        || after_at.contains('.')
+                        || after_at.contains(':');
+                    if looks_like_host && &leading_token[..at_pos] != REDACTED_HOST {
+                        let mut s =
+                            String::with_capacity(REDACTED_HOST.len() + (out.len() - at_pos));
+                        s.push_str(REDACTED_HOST);
+                        s.push_str(&out[at_pos..]);
+                        out = s;
+                    }
+                }
+            }
         }
 
         out
@@ -1049,7 +1189,8 @@ fn redact_stream_snapshot(
     extra: &ExtraProxyFingerprints,
     non_terminal: bool,
 ) {
-    let mut tail = redactor.redact_with_extra(&stream.tail, extra, false);
+    let mut tail =
+        redactor.redact_with_extra_and_truncation(&stream.tail, extra, false, stream.truncated);
     if non_terminal {
         tail = hold_incomplete_trailing_line(tail);
     }
@@ -1299,38 +1440,46 @@ fn collect_os_usernames_from_uids(host_usernames: &mut BTreeSet<String>) {
     for uid in &uids {
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let mut buf = vec![0u8; 4096];
-        let rc = unsafe {
-            libc::getpwuid_r(
-                *uid,
-                &mut pwd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &mut result,
-            )
-        };
-        if rc == 0 && !result.is_null() {
-            if !pwd.pw_name.is_null() {
-                if let Ok(name) = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) }.to_str() {
-                    let trimmed = name.trim();
-                    if !trimmed.is_empty() {
-                        host_usernames.insert(trimmed.to_string());
-                    }
-                }
+        let mut buf_len = 4096usize;
+        loop {
+            let mut buf = vec![0u8; buf_len];
+            let rc = unsafe {
+                libc::getpwuid_r(
+                    *uid,
+                    &mut pwd,
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    &mut result,
+                )
+            };
+            if rc == libc::ERANGE && buf_len < 1024 * 1024 {
+                buf_len *= 2;
+                continue;
             }
-            if !pwd.pw_dir.is_null() {
-                if let Ok(dir) = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }.to_str() {
-                    if let Some(leaf) = std::path::Path::new(dir)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                    {
-                        let trimmed = leaf.trim();
+            if rc == 0 && !result.is_null() {
+                if !pwd.pw_name.is_null() {
+                    if let Ok(name) = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) }.to_str() {
+                        let trimmed = name.trim();
                         if !trimmed.is_empty() {
                             host_usernames.insert(trimmed.to_string());
                         }
                     }
                 }
+                if !pwd.pw_dir.is_null() {
+                    if let Ok(dir) = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }.to_str() {
+                        if let Some(leaf) = std::path::Path::new(dir)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                        {
+                            let trimmed = leaf.trim();
+                            if !trimmed.is_empty() {
+                                host_usernames.insert(trimmed.to_string());
+                            }
+                        }
+                    }
+                }
             }
+            break;
         }
     }
     // Fallback parse of /etc/passwd in case NSS/getpwuid_r is unavailable
@@ -1952,6 +2101,44 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         assert!(sanitized.service.is_none());
         assert!(sanitized.network.is_none());
         assert_eq!(sanitized.architecture.as_deref(), Some("x86_64"));
+    }
+
+    #[test]
+    fn left_truncated_stream_snapshot_scrubs_leading_credential_fragment() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["mock-runner-host"],
+            &[],
+            &["192.0.2.10"],
+            &[],
+            None,
+            None,
+        );
+        let cred = format!("secretuser:{}", "Z".repeat(400));
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec![cred.clone()],
+            hostnames: vec!["longproxy.example".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+        // Simulate raw 64 KiB left-truncation splitting the credential mid-secret
+        let half_tail = &cred[200..];
+        let mut snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: format!("{half_tail}@longproxy.example:8080/ok\n"),
+            first_retained_line: 10,
+            next_line: 11,
+            truncated: true,
+            total_bytes: None,
+        };
+        redact_stream_snapshot(&mut snap, &redactor, &extra, false);
+        assert!(
+            !snap.tail.contains("ZZZZZZ"),
+            "leading credential fragment leaked: {}",
+            snap.tail
+        );
+        assert!(
+            snap.tail.starts_with(REDACTED_HOST),
+            "expected leading fragment replaced with placeholder: {}",
+            snap.tail
+        );
     }
 
     #[test]

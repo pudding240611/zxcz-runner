@@ -69,7 +69,10 @@ pub(crate) fn normalize_captured_output_text_with_truncation(
         DecodePolicy::Utf8Lossy => String::from_utf8_lossy(bytes).into_owned(),
     };
     if crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
-        decoded = crate::zxcz_runner::host_privacy::redact_command_output(&decoded);
+        decoded = crate::zxcz_runner::host_privacy::redact_command_output_with_truncation(
+            &decoded,
+            raw_truncated,
+        );
     }
     let presentation_truncated = decoded.len() > max_output_bytes;
     (
@@ -88,7 +91,10 @@ fn normalize_output_text_with_policy(
         DecodePolicy::Utf8Lossy => String::from_utf8_lossy(bytes).into_owned(),
     };
     if crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
-        decoded = crate::zxcz_runner::host_privacy::redact_command_output(&decoded);
+        decoded = crate::zxcz_runner::host_privacy::redact_command_output_with_truncation(
+            &decoded,
+            raw_truncated,
+        );
     }
     bound_presented_text(&decoded, max_output_bytes, raw_truncated)
 }

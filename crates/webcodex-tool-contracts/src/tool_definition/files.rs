@@ -26,7 +26,7 @@ pub(super) const SEARCH_DEFINITIONS: &[ToolDefinition] = &[
             NoPath,
             super::ToolSessionEvidencePolicy::NONE.review(super::ToolReviewEvidence::ReadOnlyInspection),
         ),
-        "List one live Project directory, including named generated/non-Git directories. Returns sorted project-relative paths and file/dir kinds. Follow next_call for another page; offsets are not snapshots, so concurrent directory changes can shift entries. Current Runners bound pages before transport; older Runners require a complete source or fail closed. Use search_project_texts for content, and read_files for a known file. Do not enumerate directories merely to confirm a known path.",
+        "List one live Project directory, including named generated/non-Git directories. Returns sorted project-relative paths and file/dir kinds. Follow next_call for another page; offsets are not snapshots, so concurrent directory changes can shift entries. Both transport and response byte budgets may shorten a page. Older Runners require a complete listing source or fail closed. Use search_project_texts for content, and read_files for a known file. Do not enumerate directories merely to confirm a known path.",
     ).with_discovery_keywords(&["list", "directory", "folder", "entries", "files", "列出", "目录", "文件夹", "文件"]),
     adaptive_runtime_direct(
         model_spec(

@@ -30,7 +30,10 @@ fn include_glob_diagnostic_query(
     }
     let mut diagnostic = query.clone();
     diagnostic.include_globs = None;
-    diagnostic.result_mode = Some(super::SearchResultMode::Matches);
+    // A hit only proves that the include filter affected the result. Asking
+    // for filenames lets the backend stop at the first hit in each file and
+    // avoids shipping match lines that would be discarded by the server.
+    diagnostic.result_mode = Some(super::SearchResultMode::FilesWithMatches);
     diagnostic.context_before = Some(0);
     diagnostic.context_after = Some(0);
     diagnostic.limit = Some(1);
@@ -909,7 +912,9 @@ impl ToolRuntime {
                     if let Ok(success) = &mut result {
                         if success.is_complete_and_empty() {
                             if let Some(diagnostic_query) = diagnostic_query {
-                                if let Ok(options) = SearchOptions::normalize(diagnostic_query) {
+                                if let Ok(options) = SearchOptions::normalize(diagnostic_query)
+                                    .map(SearchOptions::with_nul_delimited_file_paths)
+                                {
                                     let diagnostic = self
                                         .search_one_resolved_project_text_outcome(
                                             project,
@@ -917,9 +922,8 @@ impl ToolRuntime {
                                             Some(deadline),
                                         )
                                         .await;
-                                    if diagnostic.as_ref().is_ok_and(|result| {
-                                        result.matches().is_some_and(|matches| !matches.is_empty())
-                                    }) {
+                                    if diagnostic.as_ref().is_ok_and(|result| result.has_records())
+                                    {
                                         success.mark_include_globs_excluded_matches();
                                     }
                                 }

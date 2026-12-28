@@ -456,7 +456,7 @@ fn parse_runner_file_read_range(
 /// Build the project-relative path for a single entry returned by a Runner
 /// `file_list` op. `rel_path` is the project-relative directory the caller
 /// requested (`"."` for the project root); `name` is the bare entry name.
-pub(crate) fn relative_entry_path(rel_path: &str, name: &str) -> String {
+fn relative_entry_path(rel_path: &str, name: &str) -> String {
     let trimmed = rel_path.trim_end_matches('/');
     if trimmed.is_empty() || trimmed == "." {
         name.to_string()
@@ -468,9 +468,8 @@ pub(crate) fn relative_entry_path(rel_path: &str, name: &str) -> String {
 /// Native pages encode leaf names as JSON, not newline-delimited pseudo paths.
 fn parse_directory_page(
     stdout: &str,
-    rel_path: &str,
     request: &webcodex_core::directory_page::DirectoryPageRequest,
-) -> Result<(Vec<Value>, usize, Option<usize>), String> {
+) -> Result<webcodex_core::directory_page::DirectoryPage, String> {
     use webcodex_core::directory_page::{DirectoryPage, MAX_PAGE_BYTES};
     if stdout.len() > MAX_PAGE_BYTES {
         return Err("directory page exceeds byte bound".into());
@@ -478,60 +477,109 @@ fn parse_directory_page(
     let page: DirectoryPage =
         serde_json::from_str(stdout).map_err(|_| "malformed directory page")?;
     page.validate(request)?;
-    let entries = page
-        .entries
-        .into_iter()
-        .map(|entry| {
-            json!({
-                "path": relative_entry_path(rel_path, &entry.name),
-                "kind": if entry.directory { "dir" } else { "file" },
-            })
+    Ok(page)
+}
+
+/// Legacy responses must be complete. Sort borrowed leaf names so that even a
+/// deep directory prefix is only expanded for entries in the selected page.
+pub(crate) fn parse_file_list_entries(stdout: &str) -> Vec<(&str, bool)> {
+    let mut entries: Vec<_> = stdout
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_end_matches('\r');
+            let (name, directory) = line
+                .strip_suffix('/')
+                .map_or((line, false), |name| (name, true));
+            (!name.is_empty()).then_some((name, directory))
         })
         .collect();
-    Ok((entries, page.total_entries, page.next_offset))
+    entries.sort_by(|left, right| left.0.cmp(right.0));
+    entries
 }
 
-/// Compatibility for deployed Runners without native directory pages. Only a
-/// complete, non-truncated source may be sliced; never page a retained tail.
-pub(crate) fn parse_file_list_entries(stdout: &str, rel_path: &str) -> Vec<Value> {
-    let mut all: Vec<Value> = Vec::new();
-    for line in stdout.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.is_empty() {
-            continue;
+const LIST_PROJECT_FILES_RESULT_BYTES: usize = 64 * 1024;
+
+fn directory_page_wire_limit(rel_path: &str, limit: usize) -> usize {
+    use crate::json_measurement::serialized_json_len;
+    use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
+
+    // Each projected entry repeats the prefix. Prefetch at most the number
+    // of entries that could fit even with short leaf names. The final budget
+    // still measures the actual entries, including their JSON escaping.
+    let prefix_bytes = serialized_json_len(&rel_path).unwrap_or(LIST_PROJECT_FILES_RESULT_BYTES);
+    let entry_bytes = prefix_bytes.saturating_add(r#"{"path":"","kind":"dir"},"#.len());
+    let envelope_bytes =
+        MODEL_RESULT_ENVELOPE_RESERVE_BYTES.saturating_add(prefix_bytes.saturating_mul(2));
+    let estimated_limit =
+        LIST_PROJECT_FILES_RESULT_BYTES.saturating_sub(envelope_bytes) / entry_bytes;
+    limit.min(estimated_limit.max(1))
+}
+
+pub(crate) fn list_project_files_page_result<'a>(
+    project: &str,
+    rel_path: &str,
+    request: &webcodex_core::directory_page::DirectoryPageRequest,
+    total: usize,
+    names: impl Iterator<Item = (&'a str, bool)>,
+) -> ToolResult {
+    use crate::json_measurement::serialized_json_len;
+    use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
+
+    let start = request.offset.min(total);
+    let mut result = ToolResult::ok(json!({
+        "project": project,
+        "path": rel_path,
+        "entries": [],
+        "returned": request.limit,
+        "total_entries": total,
+        "offset": request.offset,
+        "next_offset": total,
+        "truncated": false,
+        "next_call": super::super::SuggestedToolCall::mechanically_followable(
+            "list_project_files", json!({"project": project, "path": rel_path, "limit": request.limit, "offset": total}),
+        ).to_value(),
+    }));
+    // Measure the envelope once with the largest possible continuation and
+    // reserve room for transport metadata. Each accepted entry is charged once.
+    let mut bytes = serialized_json_len(&result)
+        .unwrap_or(LIST_PROJECT_FILES_RESULT_BYTES)
+        .saturating_add(MODEL_RESULT_ENVELOPE_RESERVE_BYTES);
+    let mut entries = Vec::new();
+    for (name, directory) in names.take(request.limit) {
+        let entry = json!({
+            "path": relative_entry_path(rel_path, name),
+            "kind": if directory { "dir" } else { "file" },
+        });
+        let entry_bytes = serialized_json_len(&entry).unwrap_or(LIST_PROJECT_FILES_RESULT_BYTES);
+        bytes = bytes.saturating_add(entry_bytes + usize::from(!entries.is_empty()));
+        if bytes > LIST_PROJECT_FILES_RESULT_BYTES {
+            break;
         }
-        let (name, is_dir) = if let Some(stripped) = line.strip_suffix('/') {
-            (stripped.to_string(), true)
-        } else {
-            (line.to_string(), false)
-        };
-        if name.is_empty() {
-            continue;
-        }
-        all.push(json!({
-            "path": relative_entry_path(rel_path, &name),
-            "kind": if is_dir { "dir" } else { "file" },
-        }));
+        entries.push(entry);
     }
-    all.sort_by(|a, b| {
-        a["path"]
-            .as_str()
-            .unwrap_or("")
-            .cmp(b["path"].as_str().unwrap_or(""))
-    });
-    all
-}
-
-pub(crate) fn page_file_list_entries(
-    all: &[Value],
-    offset: usize,
-    max_entries: usize,
-) -> (Vec<Value>, Option<usize>) {
-    let start = offset.min(all.len());
-    let end = start.saturating_add(max_entries).min(all.len());
-    let page = all[start..end].to_vec();
-    let next_offset = (end < all.len()).then_some(end);
-    (page, next_offset)
+    let returned = entries.len();
+    let next = start + returned;
+    if returned == 0 && next < total {
+        return ToolResult::err_with_output(
+            "Runner directory entry exceeds the listing result budget",
+            json!({"error_kind": "source_incomplete", "reason_code": "directory_entry_too_large", "state_changed": false}),
+        );
+    }
+    result.output["entries"] = Value::Array(entries);
+    result.output["returned"] = json!(returned);
+    if next < total {
+        result.output["next_offset"] = json!(next);
+        result.output["truncated"] = json!(true);
+        result.output["next_call"]["arguments"]["offset"] = json!(next);
+    } else {
+        result.output["next_offset"] = Value::Null;
+        result
+            .output
+            .as_object_mut()
+            .expect("directory result is an object")
+            .remove("next_call");
+    }
+    result
 }
 
 fn has_leading_runner_result_retention_truncation_marker(value: &str) -> bool {
@@ -846,6 +894,10 @@ impl ToolRuntime {
             offset,
             limit: max_entries,
         };
+        let wire_request = webcodex_core::directory_page::DirectoryPageRequest {
+            limit: directory_page_wire_limit(&rel_path, max_entries),
+            ..page_request
+        };
         let (request_id, rx) = match self
             .runner_registry
             .enqueue_file_op(
@@ -855,7 +907,7 @@ impl ToolRuntime {
                     path: rel_path.clone(),
                     cwd: Some(proj.path.clone()),
                     content: native_page.then(|| {
-                        serde_json::to_string(&page_request)
+                        serde_json::to_string(&wire_request)
                             .expect("bounded page request serializes")
                     }),
                     max_bytes: None,
@@ -900,37 +952,32 @@ impl ToolRuntime {
                         }),
                     );
                 }
-                let (entries, total_entries, next_offset) = if native_page {
-                    match parse_directory_page(&stdout, &rel_path, &page_request) {
-                        Ok(page) => page,
-                        Err(error) => {
-                            return ToolResult::err_with_output(
-                                error,
-                                json!({"error_kind":"source_incomplete", "reason_code":"invalid_directory_page", "state_changed":false}),
-                            )
-                        }
+                if native_page {
+                    match parse_directory_page(&stdout, &wire_request) {
+                        Ok(page) => list_project_files_page_result(
+                            &project,
+                            &rel_path,
+                            &page_request,
+                            page.total_entries,
+                            page.entries
+                                .iter()
+                                .map(|entry| (entry.name.as_str(), entry.directory)),
+                        ),
+                        Err(error) => ToolResult::err_with_output(
+                            error,
+                            json!({"error_kind":"source_incomplete", "reason_code":"invalid_directory_page", "state_changed":false}),
+                        ),
                     }
                 } else {
-                    let all = parse_file_list_entries(&stdout, &rel_path);
-                    let (entries, next) = page_file_list_entries(&all, offset, max_entries);
-                    (entries, all.len(), next)
-                };
-                let returned = entries.len();
-                let mut result = ToolResult::ok(json!({
-                    "project": project,
-                    "path": rel_path,
-                    "entries": entries,
-                    "returned": returned,
-                    "total_entries": total_entries,
-                    "offset": offset,
-                    "next_offset": next_offset,
-                    "truncated": next_offset.is_some(),
-                }));
-                if let Some(next) = next_offset {
-                    result.output["next_call"] = super::super::SuggestedToolCall::mechanically_followable(
-                        "list_project_files", json!({"project":project, "path":rel_path, "limit":max_entries, "offset":next})).to_value();
+                    let entries = parse_file_list_entries(&stdout);
+                    list_project_files_page_result(
+                        &project,
+                        &rel_path,
+                        &page_request,
+                        entries.len(),
+                        entries.iter().copied().skip(offset),
+                    )
                 }
-                result
             }
             Ok(Ok(resp)) => ToolResult::err(
                 resp.error

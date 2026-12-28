@@ -51,6 +51,34 @@ pub const PROJECT_TEXT_SEARCH_EXCLUDE_GLOBS: &[&str] = &[
 ];
 
 pub const PROJECT_TEXT_SEARCH_SECRET_IGLOBS: &[&str] = &[
+    "!.ssh",
+    "!**/.ssh",
+    "!.ssh/**",
+    "!**/.ssh/**",
+    "!.aws",
+    "!**/.aws",
+    "!.aws/**",
+    "!**/.aws/**",
+    "!.git-credentials",
+    "!**/.git-credentials",
+    "!.netrc",
+    "!**/.netrc",
+    "!_netrc",
+    "!**/_netrc",
+    "!.npmrc",
+    "!**/.npmrc",
+    "!.pypirc",
+    "!**/.pypirc",
+    "!.pgpass",
+    "!**/.pgpass",
+    "!id_rsa",
+    "!**/id_rsa",
+    "!id_ed25519",
+    "!**/id_ed25519",
+    "!id_dsa",
+    "!**/id_dsa",
+    "!id_ecdsa",
+    "!**/id_ecdsa",
     "!secrets/**",
     "!**/secrets/**",
     "!tokens/**",
@@ -63,23 +91,61 @@ pub const PROJECT_TEXT_SEARCH_SECRET_IGLOBS: &[&str] = &[
     "!**/.env",
     "!.env.*",
     "!**/.env.*",
+    "!.env*",
+    "!**/.env*",
     "!*.env",
     "!**/*.env",
     "!runner.toml",
     "!**/runner.toml",
+    "!runner.toml*",
+    "!**/runner.toml*",
     "!agent.toml",
     "!**/agent.toml",
+    "!agent.toml*",
+    "!**/agent.toml*",
     "!webcodex.env",
     "!**/webcodex.env",
+    "!webcodex.env*",
+    "!**/webcodex.env*",
     "!*.toml.bak",
     "!**/*.toml.bak",
     "!*.pem",
     "!**/*.pem",
     "!*.key",
     "!**/*.key",
+    "!*.p12",
+    "!**/*.p12",
+    "!*.pfx",
+    "!**/*.pfx",
 ];
 
 pub const PROJECT_TEXT_SEARCH_OUTPUT_BYTE_BUDGET: usize = 32 * 1024;
+
+/// Search-side credential/key matcher aligned with `PROJECT_TEXT_SEARCH_SECRET_IGLOBS`
+/// so explicit search targets, include globs, and parsed results agree.
+pub fn is_project_text_search_secret_path(path: &str) -> bool {
+    const COMPONENTS: &[&str] = &[
+        ".ssh",
+        ".aws",
+        ".git-credentials",
+        ".netrc",
+        "_netrc",
+        ".npmrc",
+        ".pypirc",
+        ".pgpass",
+        "id_rsa",
+        "id_ed25519",
+        "id_dsa",
+        "id_ecdsa",
+    ];
+    const SUFFIXES: &[&str] = &[".p12", ".pfx"];
+    path.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .any(|part| {
+            let lower = part.to_ascii_lowercase();
+            COMPONENTS.contains(&lower.as_str()) || SUFFIXES.iter().any(|s| lower.ends_with(s))
+        })
+}
 
 /// Backend options shared by generated POSIX commands and native Runner search.
 /// User globs precede mandatory exclusions because the last matching rg glob wins.
@@ -94,7 +160,7 @@ pub fn project_text_search_rg_options(
 ) -> Option<Vec<String>> {
     let mode_args: &[&str] = match result_mode {
         "matches" => &["--with-filename", "--null", "--line-number", "--no-heading"],
-        "files_with_matches" => &["--files-with-matches"],
+        "files_with_matches" => &["--files-with-matches", "--null"],
         "count" => &["--with-filename", "--count", "--null"],
         _ => return None,
     };

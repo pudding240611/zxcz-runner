@@ -20,13 +20,46 @@ const SEARCH_PROJECT_TEXT_EXCLUDES: &[&str] = &[
     "--exclude-dir=.next",
     "--exclude-dir=secrets",
     "--exclude-dir=tokens",
+    "--exclude-dir=project-registry",
+    "--exclude-dir=projects.d",
     "--exclude=.env",
     "--exclude=.env.*",
+    "--exclude=*.env",
+    "--exclude=*.toml.bak",
     "--exclude=runner.toml",
     "--exclude=agent.toml",
     "--exclude=webcodex.env",
     "--exclude=*.pem",
     "--exclude=*.key",
+];
+
+const SEARCH_GREP_SECRET_PATTERNS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    "secrets",
+    "tokens",
+    "project-registry",
+    "projects.d",
+    ".git-credentials",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    "id_rsa",
+    "id_ed25519",
+    "id_dsa",
+    "id_ecdsa",
+    ".env*",
+    "*.env",
+    "runner.toml*",
+    "agent.toml*",
+    "webcodex.env*",
+    "*.toml.bak",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
 ];
 
 use webcodex_core::project_search::{
@@ -92,6 +125,7 @@ pub(crate) struct SearchOptions {
     pub(crate) exclude_globs: Vec<String>,
     pub(crate) result_mode: SearchResultMode,
     pub(crate) timeout_secs: u64,
+    pub(crate) nul_delimited_file_paths: bool,
 }
 
 impl SearchOptions {
@@ -153,13 +187,20 @@ impl SearchOptions {
             exclude_globs,
             result_mode,
             timeout_secs,
+            nul_delimited_file_paths: false,
         })
+    }
+
+    pub(crate) fn with_nul_delimited_file_paths(mut self) -> Self {
+        self.nul_delimited_file_paths = true;
+        self
     }
 
     pub(crate) fn requires_ripgrep(&self) -> bool {
         !self.include_globs.is_empty()
             || !self.exclude_globs.is_empty()
             || self.result_mode == SearchResultMode::Count
+            || self.nul_delimited_file_paths
     }
 }
 
@@ -237,11 +278,43 @@ fn validate_search_globs(
 }
 
 fn include_glob_explicitly_targets_protected_path(glob: &str) -> bool {
+    let lower = glob.trim_start_matches("./").to_ascii_lowercase();
+    let last = lower.rsplit('/').next().unwrap_or(&lower);
     crate::sensitive_paths::glob_targets_protected_path(glob)
+        || last.ends_with(".p12")
+        || last.ends_with(".pfx")
+        || lower
+            .split('/')
+            .filter(|part| !part.contains(['*', '?', '[', ']']))
+            .any(webcodex_core::project_search::is_project_text_search_secret_path)
+}
+
+fn grep_case_insensitive_glob(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() * 2);
+    for ch in pattern.chars() {
+        if ch.is_ascii_alphabetic() {
+            out.push('[');
+            out.push(ch.to_ascii_lowercase());
+            out.push(ch.to_ascii_uppercase());
+            out.push(']');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn search_project_text_exclude_args() -> String {
-    SEARCH_PROJECT_TEXT_EXCLUDES.join(" ")
+    let mut args: Vec<String> = SEARCH_PROJECT_TEXT_EXCLUDES
+        .iter()
+        .map(|arg| shell_escape_simple(arg))
+        .collect();
+    for pattern in SEARCH_GREP_SECRET_PATTERNS {
+        let ci = grep_case_insensitive_glob(pattern);
+        args.push(shell_escape_simple(&format!("--exclude={ci}")));
+        args.push(shell_escape_simple(&format!("--exclude-dir={ci}")));
+    }
+    args.join(" ")
 }
 
 fn search_project_text_marker_command(backend: &str, feature_unavailable: bool) -> String {
@@ -397,9 +470,17 @@ fn wrap_search_project_text_backend_command(
     backend_cmd: &str,
     head_lines: usize,
     head_bytes: usize,
+    nul_delimited_records: bool,
 ) -> String {
     let head_probe_bytes = head_bytes.saturating_add(1);
     let marker = search_project_text_marker_command(backend, false);
+    let record_bound = if nul_delimited_records {
+        format!(
+            " | if \"$head_cmd\" -z -n 1 </dev/null >/dev/null 2>&1; then \"$head_cmd\" -z -n {head_lines}; else \"$head_cmd\" -c {head_probe_bytes}; fi"
+        )
+    } else {
+        format!(" | \"$head_cmd\" -n {head_lines}")
+    };
     format!(
         r#"{marker}
 {tmpdir}
@@ -426,7 +507,7 @@ done
 {{
   {backend_cmd}
   echo $? > "$status_file"
-}} | "$head_cmd" -n {head_lines} | "$head_cmd" -c {head_probe_bytes}
+}}{record_bound} | "$head_cmd" -c {head_probe_bytes}
 head_status=$?
 status=2
 # read is a shell builtin so this works even when PATH lacks coreutils.
@@ -447,7 +528,7 @@ exit "$status""#,
         marker = marker,
         tmpdir = search_status_tmpdir_shell(),
         backend_cmd = backend_cmd,
-        head_lines = head_lines,
+        record_bound = record_bound,
         head_probe_bytes = head_probe_bytes,
     )
 }
@@ -587,6 +668,7 @@ pub(crate) fn search_project_text_command_with_head_fallbacks(
         &ripgrep_search_command(options),
         head,
         head_bytes,
+        options.result_mode == SearchResultMode::FilesWithMatches,
     );
     let fallback = if options.requires_ripgrep() {
         search_project_text_marker_command("grep", true)
@@ -596,6 +678,7 @@ pub(crate) fn search_project_text_command_with_head_fallbacks(
             &grep_search_command(options),
             head,
             head_bytes,
+            false,
         )
     };
     format!(
@@ -859,6 +942,7 @@ fn is_search_project_text_excluded_path(path: &str) -> bool {
     // contains ignored nested worktrees/stale checkout copies, while explicit
     // tracked-file discovery must remain governed by Git's index.
     crate::sensitive_paths::is_bulk_skipped_path(path)
+        || webcodex_core::project_search::is_project_text_search_secret_path(path)
         || path
             .split(['/', '\\'])
             .any(|component| component.eq_ignore_ascii_case(".claude"))
@@ -1015,11 +1099,8 @@ impl SearchSuccess {
         }
     }
 
-    pub(crate) fn matches(&self) -> Option<&[SearchMatch]> {
-        match &self.result.data {
-            SearchResultData::Matches(matches) => Some(matches),
-            _ => None,
-        }
+    pub(crate) fn has_records(&self) -> bool {
+        search_result_has_records(&self.result)
     }
 
     pub(crate) fn is_complete_and_empty(&self) -> bool {
@@ -1174,7 +1255,7 @@ fn external_provider_error(stdout: &str, options: &SearchOptions) -> Option<Sear
 /// surfaced to the model.
 fn is_trusted_search_record_path(path: &str) -> bool {
     let path = path.strip_prefix("./").unwrap_or(path);
-    if path.is_empty() {
+    if path.is_empty() || path.chars().any(char::is_control) {
         return false;
     }
     let p = Path::new(path);
@@ -1244,13 +1325,13 @@ fn bounded_search_stdout(stdout: &str) -> (&str, bool) {
     let payload_start = search_payload_start(stdout);
     let payload = &stdout[payload_start..];
     if payload.len() <= SEARCH_OUTPUT_BYTE_BUDGET {
-        return (stdout, false);
+        return (payload, false);
     }
     let mut payload_end = SEARCH_OUTPUT_BYTE_BUDGET;
     while payload_end > 0 && !payload.is_char_boundary(payload_end) {
         payload_end -= 1;
     }
-    (&stdout[..payload_start + payload_end], true)
+    (&payload[..payload_end], true)
 }
 
 /// Split stdout into its complete newline-terminated lines plus a flag that is
@@ -1359,15 +1440,46 @@ fn search_matches_from_records(
     (matches, truncated)
 }
 
-fn parse_file_paths(stdout: &str, limit: usize) -> (Vec<SearchFile>, bool, bool) {
-    let (lines, bytes_truncated) = split_complete_search_lines(stdout);
+fn split_complete_search_nul_records(stdout: &str) -> (Vec<&str>, bool) {
+    let (payload, byte_cap_hit) = bounded_search_stdout(stdout);
+    let unterminated = !payload.is_empty() && !payload.ends_with('\0');
+    let cut = if unterminated {
+        payload.rfind('\0').map(|index| index + 1).unwrap_or(0)
+    } else {
+        payload.len()
+    };
+    let records = payload[..cut]
+        .strip_suffix('\0')
+        .map(|complete| complete.split('\0').collect())
+        .unwrap_or_default();
+    (records, byte_cap_hit || unterminated)
+}
+
+fn parse_file_paths(
+    stdout: &str,
+    limit: usize,
+    require_nul: bool,
+) -> (Vec<SearchFile>, bool, bool) {
+    let (payload, _) = bounded_search_stdout(stdout);
+    let nul_delimited = require_nul || payload.contains('\0');
+    let (records, bytes_truncated) = if nul_delimited {
+        split_complete_search_nul_records(stdout)
+    } else {
+        split_complete_search_lines(stdout)
+    };
     let mut paths = Vec::<String>::new();
-    for line in lines {
-        if serde_json::from_str::<Value>(line).is_ok() {
+    let mut dropped_records = 0usize;
+    for record in records {
+        let path = if nul_delimited {
+            record
+        } else {
+            record.trim_end_matches('\r')
+        };
+        if path.is_empty() {
             continue;
         }
-        let path = line.trim_end_matches('\r');
         let Some(path) = normalize_search_record_path(path) else {
+            dropped_records = dropped_records.saturating_add(1);
             continue;
         };
         if paths.iter().any(|existing| existing == &path) {
@@ -1375,7 +1487,7 @@ fn parse_file_paths(stdout: &str, limit: usize) -> (Vec<SearchFile>, bool, bool)
         }
         paths.push(path);
     }
-    let limit_truncated = paths.len() > limit;
+    let limit_truncated = paths.len().saturating_add(dropped_records) > limit;
     paths.truncate(limit);
     (
         paths.into_iter().map(|path| SearchFile { path }).collect(),
@@ -1389,9 +1501,6 @@ fn parse_file_counts(stdout: &str, limit: usize) -> ParsedFileCounts {
     let mut counts = Vec::<(String, u64)>::new();
     let mut evidence = CountParseEvidence::default();
     for line in lines {
-        if serde_json::from_str::<Value>(line).is_ok() {
-            continue;
-        }
         evidence.data_record_seen = true;
         let parsed = line
             .split_once('\0')
@@ -1448,7 +1557,8 @@ fn parse_search_result(stdout: &str, options: &SearchOptions, backend: String) -
             )
         }
         SearchResultMode::FilesWithMatches => {
-            let (files, limit_truncated, bytes_truncated) = parse_file_paths(stdout, options.limit);
+            let (files, limit_truncated, bytes_truncated) =
+                parse_file_paths(stdout, options.limit, options.nul_delimited_file_paths);
             (
                 SearchResultData::FilesWithMatches(files),
                 limit_truncated,
@@ -1662,18 +1772,25 @@ fn search_timeout_outcome_with_records(
 }
 
 fn empty_search_project_text_outcome(options: &SearchOptions) -> SearchOutcome {
-    // Preserve the existing excluded-path observation, including the
-    // unterminated synthetic marker's output-bytes truncation semantics.
-    let marker = json!({
-        "webcodex_search": {
-            "backend": "native",
-            "feature_unavailable": false,
-        }
-    })
-    .to_string();
+    // Explicitly preserve the excluded-path truncated empty observation so
+    // excluded/protected scopes are never reported as complete zero-match runs.
+    let data = match options.result_mode {
+        SearchResultMode::Matches => SearchResultData::Matches(Vec::new()),
+        SearchResultMode::FilesWithMatches => SearchResultData::FilesWithMatches(Vec::new()),
+        SearchResultMode::Count => SearchResultData::Count {
+            files: Vec::new(),
+            returned_match_count: 0,
+            count_complete: false,
+            evidence: CountParseEvidence::default(),
+        },
+    };
     Ok(SearchSuccess::new(
         options,
-        parse_search_result(&marker, options, "native".to_string()),
+        SearchResult {
+            backend: "native".to_string(),
+            data,
+            truncation_reason: Some(SearchTruncation::OutputBytes),
+        },
         Some(1),
     ))
 }
@@ -1847,6 +1964,36 @@ mod tests {
 
     #[test]
     fn excluded_path_retains_legacy_empty_result_truncation() {
+        for path in [".git", ".netrc", ".ssh/id_rsa", ".aws", "certs/app.P12"] {
+            assert!(is_search_project_text_excluded_path(path), "{path}");
+            assert!(!is_trusted_search_record_path(path), "{path}");
+        }
+        for glob in ["**/.netrc", "**/.ssh/**", "**/*.p12", "**/*.PFX"] {
+            assert!(
+                include_glob_explicitly_targets_protected_path(glob),
+                "{glob}"
+            );
+        }
+        let fwm_cmd = search_project_text_command(
+            &SearchOptions::normalize(SearchProjectTextsQuery {
+                pattern: "needle".into(),
+                result_mode: Some(SearchResultMode::FilesWithMatches),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let (rg_branch, grep_branch) = fwm_cmd.split_once("\nelse\n").unwrap();
+        assert!(rg_branch.contains("--files-with-matches --null"));
+        assert!(rg_branch.contains("\"$head_cmd\" -z -n 51"));
+        assert!(grep_branch.contains("\"$head_cmd\" -n 51"));
+        assert!(!grep_branch.contains("-z -n"));
+        let (kept, limit_truncated, bytes_truncated) = parse_file_paths(
+            "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/a.rs\0bad\npath\0",
+            1,
+            true,
+        );
+        assert_eq!(kept.len(), 1);
+        assert!(limit_truncated && !bytes_truncated);
         for result_mode in [
             SearchResultMode::Matches,
             SearchResultMode::FilesWithMatches,

@@ -3947,3 +3947,533 @@ index 1111111..2222222 100644
     assert!(truncated);
     assert_eq!(files[0]["hunks"][0]["truncated"], true);
 }
+
+fn spawn_git_tool_json(
+    runtime: &ToolRuntime,
+    tool_name: &'static str,
+    arguments: Value,
+) -> tokio::task::JoinHandle<ToolResult> {
+    let runtime = runtime.clone();
+    tokio::spawn(async move {
+        let call = ToolCall::from_tool_name(tool_name, arguments)
+            .expect("valid git tool JSON arguments");
+        let bootstrap = auth_context(None, true);
+        runtime.dispatch_with_auth(call, Some(&bootstrap)).await
+    })
+}
+
+#[tokio::test]
+async fn read_git_log_rejects_malicious_head_commits_handles_unborn_and_paginates_stable_snapshot()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+    let runtime = test_runtime();
+    let client = "git-log-boundaries";
+    let project = register_structured_git_agent_at_path(&runtime, client, "repo", tmp.path()).await;
+
+    // 1. Malicious, option-injected, control-char, and non-40-hex head_commit values fail closed
+    // before any Runner request is enqueued.
+    for bad in [
+        "--exec=id",
+        "--output=/tmp/pwn",
+        "--pretty=format:evil",
+        "--all",
+        "--git-dir=/tmp",
+        "-p",
+        "-n1",
+        "HEAD;id",
+        "main\n--all",
+        "000000000000000000000000000000000000000",
+        "00000000000000000000000000000000000000000",
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    ] {
+        let call = ToolCall::from_tool_name(
+            "read_git_log",
+            json!({ "project": project, "head_commit": bad }),
+        )
+        .expect("read_git_log parses string head_commit");
+        let bootstrap = auth_context(None, true);
+        let res = runtime.dispatch_with_auth(call, Some(&bootstrap)).await;
+        assert!(!res.success, "expected rejection for head_commit={bad:?}");
+        assert_eq!(res.output["error_kind"], "invalid_commit_id");
+        assert!(
+            probe_patch_agent_request(&runtime, client).await.is_none(),
+            "rejected head_commit={bad:?} must never dispatch to Runner"
+        );
+    }
+
+    // 2. Unborn repo (0 commits) succeeds cleanly with head_commit=null and empty commits.
+    let unborn = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(&runtime, "read_git_log", json!({ "project": project })),
+    )
+    .await;
+    assert!(unborn.success, "unborn read_git_log failed: {unborn:?}");
+    assert!(unborn.output["head_commit"].is_null());
+    assert_eq!(unborn.output["commits"], json!([]));
+    assert_eq!(unborn.output["truncated"], false);
+    assert!(unborn.output.get("suggested_call").is_none());
+
+    // 3. Multi-commit history with a merge commit: paginate with first_parent=true and verify
+    // page 2 stays pinned to page 1's head_commit even after HEAD advances.
+    commit_file(tmp.path(), "c1.txt", "1\n", "commit-1");
+    git_test_command_ok(tmp.path(), "git checkout -b side");
+    commit_file(tmp.path(), "side.txt", "side\n", "side-only");
+    git_test_command_ok(tmp.path(), "git checkout -");
+    commit_file(tmp.path(), "c2.txt", "2\n", "commit-2");
+    git_test_command_ok(tmp.path(), "git merge --no-ff -m 'merge-3' side");
+    commit_file(tmp.path(), "c4.txt", "4\n", "commit-4");
+
+    let page1 = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(
+            &runtime,
+            "read_git_log",
+            json!({ "project": project, "limit": 2, "first_parent": true }),
+        ),
+    )
+    .await;
+    assert!(page1.success, "{page1:?}");
+    assert_eq!(page1.output["truncated"], true);
+    let pinned_head = page1.output["head_commit"]
+        .as_str()
+        .expect("page1 head_commit")
+        .to_string();
+    let page1_subjects: Vec<&str> = page1.output["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["subject"].as_str())
+        .collect();
+    assert_eq!(page1_subjects, vec!["commit-4", "merge-3"]);
+
+    // Advance HEAD AFTER page 1; following suggested_call must NOT observe commit-5.
+    commit_file(tmp.path(), "c5.txt", "5\n", "commit-5-after-page1");
+    let suggested_args = page1.output["suggested_call"]["arguments"].clone();
+    assert_eq!(suggested_args["head_commit"], pinned_head);
+    assert_eq!(suggested_args["first_parent"], true);
+
+    let page2 = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(&runtime, "read_git_log", suggested_args),
+    )
+    .await;
+    assert!(page2.success, "{page2:?}");
+    assert_eq!(page2.output["head_commit"], pinned_head);
+    let page2_subjects: Vec<&str> = page2.output["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["subject"].as_str())
+        .collect();
+    assert_eq!(page2_subjects, vec!["commit-2", "commit-1"]);
+    assert!(!page2_subjects.contains(&"side-only"));
+    assert!(!page2_subjects.contains(&"commit-5-after-page1"));
+
+    // 4. Unknown 40-hex head_commit fails closed with snapshot_unavailable.
+    let missing_head = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(
+            &runtime,
+            "read_git_log",
+            json!({
+                "project": project,
+                "head_commit": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+            }),
+        ),
+    )
+    .await;
+    assert!(!missing_head.success, "{missing_head:?}");
+    assert_eq!(missing_head.output["error_kind"], "snapshot_unavailable");
+}
+
+#[tokio::test]
+async fn read_git_blob_enforces_path_commit_symlink_binary_oversize_and_presliced_utf8_boundaries()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::write(tmp.path().join("src/ok.rs"), "pub fn ok() -> u8 { 1 }\n").unwrap();
+    fs::write(tmp.path().join(".env.example"), "APP_MODE=demo\n").unwrap();
+    fs::write(tmp.path().join(".env"), "TOP_SECRET=1\n").unwrap();
+    fs::write(tmp.path().join("bin.dat"), b"abc\0def").unwrap();
+    fs::write(tmp.path().join("bad_utf8.dat"), [0xff_u8, 0xfe, 0x0a]).unwrap();
+    fs::write(tmp.path().join("too_large.txt"), "a".repeat(512 * 1024 + 1)).unwrap();
+
+    // 190 KiB text file with a NUL byte near the very end (> 180 KiB -> pre_sliced binary check).
+    let mut late_nul = vec![b'a'; 190 * 1024];
+    late_nul.push(0);
+    late_nul.extend_from_slice(b"tail\n");
+    fs::write(tmp.path().join("late_nul_large.dat"), &late_nul).unwrap();
+
+    // 200 KiB multi-line text file (> 180 KiB transport threshold -> pre_sliced=1 path).
+    let presliced_multiline: String = (1..=4500)
+        .map(|i| format!("line-{i:04}: {}\n", "x".repeat(36)))
+        .collect();
+    assert!(presliced_multiline.len() > 180 * 1024 && presliced_multiline.len() < 512 * 1024);
+    fs::write(tmp.path().join("large_text.txt"), &presliced_multiline).unwrap();
+
+    // 205 KiB multi-line multi-byte UTF-8 file (> 180 KiB -> pre_sliced=1 UTF-8 line range).
+    let presliced_utf8_multiline: String = (1..=3200)
+        .map(|i| format!("第{i:04}行：你好世界🚀 {}\n", "字".repeat(12)))
+        .collect();
+    assert!(
+        presliced_utf8_multiline.len() > 180 * 1024 && presliced_utf8_multiline.len() < 512 * 1024
+    );
+    fs::write(
+        tmp.path().join("large_utf8_multiline.txt"),
+        &presliced_utf8_multiline,
+    )
+    .unwrap();
+
+    // 210 KiB single-line multi-byte UTF-8 file (> 180 KiB -> pre_sliced=1 + single_line_cut=1).
+    let presliced_utf8_single = "中".repeat(70_000);
+    assert!(presliced_utf8_single.len() > 180 * 1024 && presliced_utf8_single.len() < 512 * 1024);
+    fs::write(
+        tmp.path().join("large_utf8_single.txt"),
+        &presliced_utf8_single,
+    )
+    .unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("src/ok.rs", tmp.path().join("link_to_ok.rs")).unwrap();
+
+    git_test_command_ok(tmp.path(), "git add -A && git commit -m blob-fixtures");
+
+    let runtime = test_runtime();
+    let client = "git-blob-boundaries";
+    let project = register_structured_git_agent_at_path(&runtime, client, "repo", tmp.path()).await;
+
+    // 1. Malicious commits and paths fail closed BEFORE Runner dispatch.
+    for bad_commit in ["--textconv", "HEAD:../etc/passwd", "main", "abc123", "HEAD\n"] {
+        let call = ToolCall::from_tool_name(
+            "read_git_blob",
+            json!({ "project": project, "commit": bad_commit, "path": "src/ok.rs" }),
+        )
+        .expect("parse read_git_blob");
+        let bootstrap = auth_context(None, true);
+        let res = runtime.dispatch_with_auth(call, Some(&bootstrap)).await;
+        assert!(!res.success, "expected rejection for commit={bad_commit:?}");
+        assert_eq!(res.output["error_kind"], "invalid_commit_id");
+        assert!(probe_patch_agent_request(&runtime, client).await.is_none());
+    }
+    for (bad_path, expected_kind) in [
+        ("/etc/passwd", "invalid_path"),
+        ("../escape.txt", "invalid_path"),
+        ("src/../ok.rs", "invalid_path"),
+        (r"src\ok.rs", "invalid_path"),
+        ("bad\npath.rs", "invalid_path"),
+        (".env", "sensitive_path"),
+        (".env.local", "sensitive_path"),
+        (".git/config", "sensitive_path"),
+        ("secrets/token.txt", "sensitive_path"),
+        ("certs/server.pem", "sensitive_path"),
+    ] {
+        let call = ToolCall::from_tool_name(
+            "read_git_blob",
+            json!({ "project": project, "commit": "HEAD", "path": bad_path }),
+        )
+        .expect("parse read_git_blob");
+        let bootstrap = auth_context(None, true);
+        let res = runtime.dispatch_with_auth(call, Some(&bootstrap)).await;
+        assert!(!res.success, "expected rejection for path={bad_path:?}");
+        assert_eq!(res.output["error_kind"], expected_kind);
+        assert!(probe_patch_agent_request(&runtime, client).await.is_none());
+    }
+
+    // 2. Public dotenv template `.env.example` remains readable.
+    let template = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(
+            &runtime,
+            "read_git_blob",
+            json!({ "project": project, "commit": "HEAD", "path": ".env.example" }),
+        ),
+    )
+    .await;
+    assert!(template.success, "{template:?}");
+    assert_eq!(template.output["text"], "APP_MODE=demo\n");
+
+    // 3. Committed symlink, directory, binary (small + >180 KiB late-NUL), invalid UTF-8,
+    // and exact 512 KiB + 1 oversize blobs fail closed.
+    let mut runner_rejections = vec![
+        ("src", "path_not_a_blob"),
+        ("bin.dat", "binary_blob"),
+        ("late_nul_large.dat", "binary_blob"),
+        ("bad_utf8.dat", "invalid_utf8"),
+        ("too_large.txt", "blob_too_large"),
+    ];
+    #[cfg(unix)]
+    runner_rejections.push(("link_to_ok.rs", "symlink_not_supported"));
+
+    for (path, expected_kind) in runner_rejections {
+        let res = collect_review_task(
+            &runtime,
+            client,
+            spawn_git_tool_json(
+                &runtime,
+                "read_git_blob",
+                json!({ "project": project, "commit": "HEAD", "path": path }),
+            ),
+        )
+        .await;
+        assert!(!res.success, "expected failure for {path}: {res:?}");
+        assert_eq!(res.output["error_kind"], expected_kind, "path={path}");
+    }
+
+    // 4. Pre-sliced (>180 KiB) multi-line text blob slices exact line window cleanly.
+    let sliced = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(
+            &runtime,
+            "read_git_blob",
+            json!({
+                "project": project,
+                "commit": "HEAD",
+                "path": "large_text.txt",
+                "start_line": 100,
+                "end_line": 102,
+            }),
+        ),
+    )
+    .await;
+    assert!(sliced.success, "{sliced:?}");
+    assert_eq!(sliced.output["start_line"], 100);
+    assert_eq!(sliced.output["end_line"], 102);
+    assert_eq!(sliced.output["total_lines"], 4500);
+    assert_eq!(sliced.output["truncated"], true);
+    let sliced_text = sliced.output["text"].as_str().unwrap();
+    let expected_ascii_slice: String = (100..=102)
+        .map(|i| format!("line-{i:04}: {}\n", "x".repeat(36)))
+        .collect();
+    assert_eq!(sliced_text, expected_ascii_slice);
+
+    // 4b. Pre-sliced (>180 KiB) multi-line multi-byte UTF-8 blob slices exact line range.
+    let utf8_sliced = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(
+            &runtime,
+            "read_git_blob",
+            json!({
+                "project": project,
+                "commit": "HEAD",
+                "path": "large_utf8_multiline.txt",
+                "start_line": 1200,
+                "end_line": 1202,
+            }),
+        ),
+    )
+    .await;
+    assert!(utf8_sliced.success, "{utf8_sliced:?}");
+    assert_eq!(utf8_sliced.output["start_line"], 1200);
+    assert_eq!(utf8_sliced.output["end_line"], 1202);
+    assert_eq!(utf8_sliced.output["total_lines"], 3200);
+    assert_eq!(utf8_sliced.output["truncated"], true);
+    let utf8_sliced_text = utf8_sliced.output["text"].as_str().unwrap();
+    let expected_utf8_slice: String = (1200..=1202)
+        .map(|i| format!("第{i:04}行：你好世界🚀 {}\n", "字".repeat(12)))
+        .collect();
+    assert_eq!(utf8_sliced_text, expected_utf8_slice);
+
+    // 4c. Inverted or zero line ranges fail closed before Runner dispatch.
+    for bad_range in [
+        json!({ "project": project, "commit": "HEAD", "path": "src/ok.rs", "start_line": 0 }),
+        json!({ "project": project, "commit": "HEAD", "path": "src/ok.rs", "start_line": 5, "end_line": 2 }),
+    ] {
+        let call = ToolCall::from_tool_name("read_git_blob", bad_range).expect("parse range");
+        let bootstrap = auth_context(None, true);
+        let res = runtime.dispatch_with_auth(call, Some(&bootstrap)).await;
+        assert!(!res.success);
+        assert_eq!(res.output["error_kind"], "invalid_line_range");
+        assert!(probe_patch_agent_request(&runtime, client).await.is_none());
+    }
+
+    // 5. Pre-sliced (>180 KiB) single-line multi-byte UTF-8 blob trims cleanly on char boundary.
+    let utf8_cut = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(
+            &runtime,
+            "read_git_blob",
+            json!({
+                "project": project,
+                "commit": "HEAD",
+                "path": "large_utf8_single.txt",
+                "max_result_bytes": 100,
+            }),
+        ),
+    )
+    .await;
+    assert!(utf8_cut.success, "{utf8_cut:?}");
+    assert_eq!(utf8_cut.output["truncated"], true);
+    assert_eq!(utf8_cut.output["start_line"], 1);
+    assert_eq!(utf8_cut.output["end_line"], 1);
+    let cut_text = utf8_cut.output["text"].as_str().unwrap();
+    assert_eq!(cut_text.len(), 99, "100-byte cut of 3-byte UTF-8 trims to 99");
+    assert!(cut_text.chars().all(|c| c == '中'));
+}
+
+#[tokio::test]
+async fn read_git_diff_hunks_rejects_tampered_cross_project_and_mode_mismatched_cursors() {
+    let repo_a = tempfile::tempdir().unwrap();
+    let repo_b = tempfile::tempdir().unwrap();
+    for repo in [repo_a.path(), repo_b.path()] {
+        init_git_repo(repo);
+        let original = (0..500).map(|i| format!("line-{i:03}\n")).collect::<String>();
+        commit_file(repo, "a.txt", &original, "base");
+        let changed = (0..500)
+            .map(|i| {
+                if matches!(i, 10 | 210 | 410) {
+                    format!("changed-{i:03}\n")
+                } else {
+                    format!("line-{i:03}\n")
+                }
+            })
+            .collect::<String>();
+        fs::write(repo.join("a.txt"), changed).unwrap();
+    }
+
+    let runtime = test_runtime();
+    let client_a = "diff-hunks-cursor-a";
+    let client_b = "diff-hunks-cursor-b";
+    let project_a = register_runner_project_at_path(&runtime, client_a, "repo", repo_a.path()).await;
+    let project_b = register_runner_project_at_path(&runtime, client_b, "repo", repo_b.path()).await;
+
+    let (page, _, _) = run_runner_git_diff_hunks_page(
+        &runtime,
+        client_a,
+        &project_a,
+        repo_a.path(),
+        None,
+        1,
+        40,
+        false,
+        None,
+    )
+    .await;
+    assert!(page.success, "{:?}", page.error);
+    let token = page.output["recovery"]["later_hunks"]["next_call"]["arguments"]["continuation"]
+        .as_str()
+        .expect("continuation token")
+        .to_string();
+
+    // 1. Flipping the last character (MAC/payload tamper) fails closed before Runner dispatch.
+    let mut tampered = token.clone();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    let tamper_res = runtime
+        .git_diff_hunks_continued(project_a.clone(), None, Some(1), Some(40), Some(false), Some(tampered))
+        .await;
+    assert!(!tamper_res.success);
+    assert_eq!(tamper_res.output["reason_code"], "invalid_continuation");
+    assert!(probe_patch_agent_request(&runtime, client_a).await.is_none());
+
+    // 2. Replaying project_a's valid token against project_b fails closed before Runner dispatch.
+    let cross_proj = runtime
+        .git_diff_hunks_continued(project_b, None, Some(1), Some(40), Some(false), Some(token.clone()))
+        .await;
+    assert!(!cross_proj.success);
+    assert_eq!(cross_proj.output["reason_code"], "continuation_mismatch");
+    assert!(probe_patch_agent_request(&runtime, client_b).await.is_none());
+
+    // 3. Replaying an unstaged (cached=false) token with cached=true fails closed before Runner dispatch.
+    let mode_mismatch = runtime
+        .git_diff_hunks_continued(project_a, None, Some(1), Some(40), Some(true), Some(token))
+        .await;
+    assert!(!mode_mismatch.success);
+    assert_eq!(mode_mismatch.output["reason_code"], "continuation_mismatch");
+    assert!(probe_patch_agent_request(&runtime, client_a).await.is_none());
+}
+
+#[tokio::test]
+async fn read_git_log_handles_long_commit_subject_and_truncated_capture_buffer_structurally() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+
+    // Create 20 commits with large subjects (~15 KiB each -> >300 KiB total stdout)
+    // plus a multi-paragraph body on the latest commit.
+    let body_tail = format!("body-paragraph-{}", "b".repeat(4096));
+    let mut latest_subject = String::new();
+    for i in 0..20 {
+        let file = format!("commit_{i:02}.txt");
+        fs::write(tmp.path().join(&file), format!("v{i}\n")).unwrap();
+        let subject = format!("long-subject-{i:02}-{}", "s".repeat(15 * 1024));
+        let msg = if i == 19 {
+            latest_subject = subject.clone();
+            format!("{subject}\n\n{body_tail}\n")
+        } else {
+            subject
+        };
+        let msg_path = tmp.path().join(".git/tmp_commit_msg.txt");
+        fs::write(&msg_path, &msg).unwrap();
+        git_test_command_ok(tmp.path(), &format!("git add {file}"));
+        git_test_command_ok(
+            tmp.path(),
+            &format!(
+                "git commit -F {}",
+                shell_single_quote(msg_path.to_str().unwrap())
+            ),
+        );
+        let _ = fs::remove_file(&msg_path);
+    }
+
+    let runtime = test_runtime();
+    let client = "git-log-long-capture";
+    let project = register_structured_git_agent_at_path(&runtime, client, "repo", tmp.path()).await;
+
+    // 1. Small page (`limit: 2`) preserves the full 15 KiB subject without leaking commit body.
+    let small = collect_review_task(
+        &runtime,
+        client,
+        spawn_git_tool_json(
+            &runtime,
+            "read_git_log",
+            json!({ "project": project, "limit": 2 }),
+        ),
+    )
+    .await;
+    assert!(small.success, "small page failed: {small:?}");
+    assert_eq!(small.output["count"], 2);
+    assert_eq!(small.output["truncated"], true);
+    let first_subject = small.output["commits"][0]["subject"].as_str().unwrap();
+    assert_eq!(first_subject, latest_subject);
+    assert!(!first_subject.contains("body-paragraph-"));
+
+    // 2. When Runner's 256 KiB retained stdout cap truncates a large page (`limit: 20`),
+    // read_git_log fails closed with `source_incomplete` rather than emitting corrupted records.
+    let task = spawn_git_tool_json(
+        &runtime,
+        "read_git_log",
+        json!({ "project": project, "limit": 20 }),
+    );
+    let req = wait_for_patch_agent_request(&runtime, client).await;
+    let cmd = if let Some(script) = req.script.as_ref() {
+        script.script.as_str()
+    } else {
+        req.command.as_str()
+    };
+    let (exit, full_stdout, stderr) = run_command_full_capture(cmd, tmp.path(), 30);
+    assert_eq!(exit, 0, "git log command failed: {stderr}");
+    assert!(
+        full_stdout.len() > ORDINARY_RUNNER_RESULT_RETENTION_COMPAT_BYTES,
+        "expected stdout > 256 KiB, got {}",
+        full_stdout.len()
+    );
+    let truncated_tail = simulate_runner_result_retention_tail(
+        &full_stdout,
+        ORDINARY_RUNNER_RESULT_RETENTION_COMPAT_BYTES,
+    );
+    complete_patch_agent_request(&runtime, client, &req.request_id, exit, &truncated_tail, &stderr)
+        .await;
+    let overflow = task.await.unwrap();
+    assert!(!overflow.success, "truncated stdout must fail closed: {overflow:?}");
+    assert_eq!(overflow.output["error_kind"], "source_incomplete");
+    assert_eq!(overflow.output["state_changed"], false);
+}

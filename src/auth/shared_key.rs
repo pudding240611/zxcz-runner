@@ -14,16 +14,16 @@ use super::scopes::{
 /// open group. Default false — the server never offers anonymous service unless
 /// the operator explicitly opts in.
 pub(crate) fn allow_anonymous_enabled() -> bool {
-    crate::config::env_flag("WEBCODEX_ALLOW_ANONYMOUS").unwrap_or(false)
+    crate::config::env_flag("ZXCZ_ALLOW_ANONYMOUS").unwrap_or(false)
 }
 
 /// Read the shared-key quick-start flag from the environment. When true,
-/// unknown bearer tokens that do not look like WebCodex managed credentials
+/// unknown bearer tokens that do not look like managed credentials
 /// (`wc_*`) are accepted as lightweight shared keys instead of being rejected.
 /// Default false — the server rejects unknown tokens unless the operator
 /// explicitly enables quick-start mode (e.g. via `server init`).
 pub(crate) fn shared_key_enabled() -> bool {
-    crate::config::env_flag("WEBCODEX_SHARED_KEY_ENABLED").unwrap_or(false)
+    crate::config::env_flag("ZXCZ_SHARED_KEY_ENABLED").unwrap_or(false)
 }
 
 /// True when `token` uses a WebCodex managed-credential prefix. Tokens with
@@ -36,16 +36,16 @@ pub(crate) fn is_managed_token_prefix(token: &str) -> bool {
 /// Read the remote shared-key opt-in flag from the environment. When true,
 /// direct shared-key authentication is allowed across a remote boundary
 /// (HTTP bind, public URL, or enabled non-loopback QUIC listener). The flag alone
-/// is inert: it must be combined with `WEBCODEX_SHARED_KEY_ENABLED`.
+/// is inert: it must be combined with `ZXCZ_SHARED_KEY_ENABLED`.
 pub(crate) fn shared_key_remote_enabled() -> bool {
-    crate::config::env_flag("WEBCODEX_SHARED_KEY_REMOTE_ENABLED").unwrap_or(false)
+    crate::config::env_flag("ZXCZ_SHARED_KEY_REMOTE_ENABLED").unwrap_or(false)
 }
 
-/// True when `WEBCODEX_PUBLIC_URL` is non-empty and points at a non-loopback
+/// True when `ZXCZ_PUBLIC_URL` is non-empty and points at a non-loopback
 /// host. Absent or empty values are local; unparseable values and hosts that
 /// cannot be verified as loopback fail closed as remote.
 pub(crate) fn configured_public_url_is_non_loopback() -> bool {
-    match std::env::var("WEBCODEX_PUBLIC_URL") {
+    match std::env::var("ZXCZ_PUBLIC_URL") {
         Ok(raw) if !raw.trim().is_empty() => match url::Url::parse(raw.trim()) {
             Ok(parsed) => match parsed.host_str() {
                 Some(host) => {
@@ -96,7 +96,7 @@ pub(crate) fn shared_key_requires_remote_opt_in(config: &crate::Config) -> bool 
 /// shared by the HTTP middleware and the QUIC/Runner transport. Local-only
 /// deployments keep the quick-start default; any remotely exposed direct
 /// shared-key surface requires the explicit
-/// `WEBCODEX_SHARED_KEY_REMOTE_ENABLED=true` opt-in.
+/// `ZXCZ_SHARED_KEY_REMOTE_ENABLED=true` opt-in.
 pub(crate) fn direct_shared_key_enabled_with_quic(
     config: &crate::Config,
     quic: &crate::config::QuicServerConfig,
@@ -125,7 +125,7 @@ pub(crate) fn shared_key_hash_of(token: &str) -> String {
 /// Model-facing authority of a direct hosted shared key. The OAuth shared-key
 /// bridge uses this exact closed set, so browser OAuth never inherits Agent
 /// transport scopes or unrelated future OAuth permissions.
-pub(crate) use webcodex_core::authority::profiles::SHARED_KEY_MODEL as DIRECT_SHARED_KEY_MODEL_SCOPES;
+pub(crate) use zxcz_core::authority::profiles::SHARED_KEY_MODEL as DIRECT_SHARED_KEY_MODEL_SCOPES;
 /// Scopes granted to interactive shared-key callers. These include the Agent
 /// transport needed by a local Runner, but remain intentionally below account
 /// management and admin. The transport surface still admits only direct

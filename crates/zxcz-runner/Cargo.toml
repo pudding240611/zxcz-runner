@@ -1,0 +1,42 @@
+[package]
+name = "zxcz-runner"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+zxcz-build-info = { path = "../zxcz-build-info" }
+zxcz-runner-config = { path = "../zxcz-runner-config" }
+zxcz-core = { path = "../zxcz-core" }
+zxcz-environment = { path = "../zxcz-environment" }
+zxcz-process = { path = "../zxcz-process" }
+zxcz-workspace = { path = "../zxcz-workspace" }
+base64 = "0.22"
+chrono = "0.4"
+futures-util = "0.3"
+fs2 = "0.4"
+flate2 = "1"
+quinn = "0.11"
+# Polling HTTP clients must retain system proxies in an isolated Runner build.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "system-proxy"] }
+rustls = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.29", features = ["connect", "rustls-tls-webpki-roots"] }
+toml = "0.8"
+toml_edit = "0.25"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+xml = "1"
+webpki-roots = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+rcgen = "0.13"

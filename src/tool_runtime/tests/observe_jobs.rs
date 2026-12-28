@@ -51,14 +51,14 @@ async fn register_and_start_agent_job(
     let job = runtime
         .runner_registry
         .start_job(
-            webcodex_runner_registry::JobStartRequest {
+            zxcz_runner_registry::JobStartRequest {
                 timeout_secs: 60,
-                context: webcodex_runner_registry::JobStartContext {
+                context: zxcz_runner_registry::JobStartContext {
                     project_id: Some(agent_test_project_id(client_id)),
                     purpose: Some("diagnostic".into()),
                     ..Default::default()
                 },
-                ..webcodex_runner_registry::JobStartRequest::shell(
+                ..zxcz_runner_registry::JobStartRequest::shell(
                     client_id,
                     format!("echo {client_id}"),
                 )
@@ -111,14 +111,14 @@ async fn register_and_start_sequenced_agent_job(
     let job = runtime
         .runner_registry
         .start_job(
-            webcodex_runner_registry::JobStartRequest {
+            zxcz_runner_registry::JobStartRequest {
                 timeout_secs: 60,
-                context: webcodex_runner_registry::JobStartContext {
+                context: zxcz_runner_registry::JobStartContext {
                     project_id: Some(agent_test_project_id(client_id)),
                     purpose: Some("diagnostic".into()),
                     ..Default::default()
                 },
-                ..webcodex_runner_registry::JobStartRequest::shell(
+                ..zxcz_runner_registry::JobStartRequest::shell(
                     client_id,
                     format!("echo {client_id}"),
                 )
@@ -348,13 +348,13 @@ async fn start_owned_agent_job(
     let job = runtime
         .runner_registry
         .start_job(
-            webcodex_runner_registry::JobStartRequest {
+            zxcz_runner_registry::JobStartRequest {
                 timeout_secs: 60,
-                context: webcodex_runner_registry::JobStartContext {
+                context: zxcz_runner_registry::JobStartContext {
                     project_id: Some(format!("agent:{client_id}:{project_id}")),
                     ..Default::default()
                 },
-                ..webcodex_runner_registry::JobStartRequest::shell(
+                ..zxcz_runner_registry::JobStartRequest::shell(
                     client_id,
                     format!("echo {client_id}"),
                 )
@@ -1786,14 +1786,14 @@ async fn ordinary_receipts_production_sqlite_dual_restart_observe_and_list_filte
     let job = runtime
         .runner_registry
         .start_job(
-            webcodex_runner_registry::JobStartRequest {
+            zxcz_runner_registry::JobStartRequest {
                 timeout_secs: 60,
-                context: webcodex_runner_registry::JobStartContext {
+                context: zxcz_runner_registry::JobStartContext {
                     project_id: Some(project.clone()),
                     purpose: Some("diagnostic".into()),
                     ..Default::default()
                 },
-                ..webcodex_runner_registry::JobStartRequest::shell(client, "echo receipt")
+                ..zxcz_runner_registry::JobStartRequest::shell(client, "echo receipt")
             },
             "observe-test".into(),
             None,
@@ -1919,7 +1919,7 @@ async fn ordinary_receipts_production_sqlite_dual_restart_observe_and_list_filte
 
 #[tokio::test(start_paused = true)]
 async fn observe_jobs_stale_epoch_refreshes_before_wait_for_every_policy() {
-    use webcodex_core::job_observation::JobObservationToken;
+    use zxcz_core::job_observation::JobObservationToken;
 
     assert_eq!(ObserveJobsWakeOn::default(), ObserveJobsWakeOn::Terminal);
     for policy in [
@@ -2235,9 +2235,7 @@ fn observe_jobs_canonical_continuation_is_parser_ready_with_or_without_baseline(
         assert!(matches!(
             parsed,
             ToolCall::ObserveJobs {
-                wait_secs: Some(
-                    webcodex_core::runtime_contract::DEFAULT_JOB_CONTINUATION_WAIT_SECS
-                ),
+                wait_secs: Some(zxcz_core::runtime_contract::DEFAULT_JOB_CONTINUATION_WAIT_SECS),
                 wake_on: ObserveJobsWakeOn::Terminal,
 
                 summary_only: false,

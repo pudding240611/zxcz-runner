@@ -1,5 +1,5 @@
 fn sensitive_path_warning(path: &str) -> Option<String> {
-    if webcodex_core::sensitive_paths::is_secret_path(path) {
+    if zxcz_core::sensitive_paths::is_secret_path(path) {
         return Some(format!("unified diff touches sensitive path: {path}"));
     }
     for component in path.split(['/', '\\']) {

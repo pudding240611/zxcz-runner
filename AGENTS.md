@@ -4,7 +4,7 @@ Standalone A+ remote workspace Runner & `zxcz-v1` MCP Gateway companion to `pudd
 
 ## 1. Product and authority invariants
 
-- **Slim A+ execution plane**: `zxcz-runner` is a zero-AI-account remote execution plane (`webcodex`, `webcodex-server`, `webcodex-runner`; 14 workspace packages, 34 retained canonical runtime tools). Planning, multi-agent orchestration, workflow sessions, goals, memory, skills, and model providers belong in `zxcz-code`, never in this repository.
+- **Slim A+ execution plane**: `zxcz-runner` is a zero-AI-account remote execution plane (`zxcz`, `zxcz-server`, `zxcz-runner`; 14 workspace packages, 34 retained canonical runtime tools). Planning, multi-agent orchestration, workflow sessions, goals, memory, skills, and model providers belong in `zxcz-code`, never in this repository.
 - Protect real authority boundaries: credentials, public entry points, destructive actions, execution targets, process ownership, history, and published artifacts. Model new credential audiences, scopes, identities, leases, and replaceable targets explicitly; stale requests must not retarget or gain authority.
 - Never print, commit, or expose credentials, authorization headers, private keys, tokens, secret files, or sensitive command output.
 - Structured execution lifecycle state owns retry safety. Preserve orthogonal `lifecycle`, `terminal`, and `server_recovery_state` fields and durable `wc_execution_admissions` / `fence_execution_requests` tombstone fencing (`current_admission_seq` on every execution and fence response). Semantic ambiguity, authority changes, stale fences, replay uncertainty, and uncertain effects fail closed; presentation or model ergonomics never override execution authority.

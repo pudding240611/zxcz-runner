@@ -8,7 +8,7 @@ use crate::tool_runtime::ToolCall;
 
 pub(super) struct PreparedInvocation {
     pub call: ToolCall,
-    pub input_normalization: Option<webcodex_tool_contracts::ToolInputNormalizationCode>,
+    pub input_normalization: Option<zxcz_tool_contracts::ToolInputNormalizationCode>,
     pub expectation: crate::tool_runtime::process::RunProcessExpectation,
 }
 

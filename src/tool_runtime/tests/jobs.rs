@@ -37,7 +37,7 @@ where
 
 pub(super) fn compact_validation_job(
     project: &str,
-    source_fence: Option<webcodex_core::validation_source::ValidationSourceFence>,
+    source_fence: Option<zxcz_core::validation_source::ValidationSourceFence>,
 ) -> crate::runner_protocol::ShellJobInfo {
     serde_json::from_value(json!({
         "job_id": "wc_job_compact-validation",
@@ -1188,14 +1188,14 @@ pub(super) async fn start_agent_runtime_job_in_session(
     let job = runtime
         .runner_registry
         .start_job(
-            webcodex_runner_registry::JobStartRequest {
+            zxcz_runner_registry::JobStartRequest {
                 timeout_secs: 60,
-                context: webcodex_runner_registry::JobStartContext {
+                context: zxcz_runner_registry::JobStartContext {
                     project_id: Some(format!("agent:{client_id}:{project_id}")),
                     session_id: session_id.map(str::to_string),
                     ..Default::default()
                 },
-                ..webcodex_runner_registry::JobStartRequest::shell(
+                ..zxcz_runner_registry::JobStartRequest::shell(
                     client_id,
                     format!("echo {client_id}"),
                 )
@@ -1251,7 +1251,7 @@ fn assert_unknown_job(result: ToolResult) {
         json!({"follow_up_kind": "fallback_recovery", "tool": "list_jobs", "arguments": {}})
     );
     let suggested = &result.output["suggested_call"];
-    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(suggested)
+    zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(suggested)
         .expect("unknown Job recovery must pass list_jobs registered inputSchema");
     let parsed = ToolCall::from_tool_name(
         suggested["tool"].as_str().unwrap(),
@@ -1937,7 +1937,7 @@ async fn job_log_wait_accepts_canonical_max_before_job_lookup() {
             None,
             None,
             None,
-            Some(webcodex_core::runtime_contract::MAX_JOB_OBSERVATION_WAIT_SECS),
+            Some(zxcz_core::runtime_contract::MAX_JOB_OBSERVATION_WAIT_SECS),
         )
         .await;
     assert!(!result.success);
@@ -2092,7 +2092,7 @@ fn run_shell_recovered_terminal_snapshot_stays_rich_after_projection() {
 async fn concurrent_same_client_request_id_and_fence_preserve_original_job() {
     use std::sync::Arc;
     use std::time::Duration;
-    use webcodex_tool_contracts::tool_call::ExecutionFenceItem;
+    use zxcz_tool_contracts::tool_call::ExecutionFenceItem;
 
     let (_tmp, db) = crate::test_support::test_db();
     let registry = Arc::new(crate::runner_http::RunnerRegistry::default());

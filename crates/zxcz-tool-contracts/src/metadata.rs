@@ -1,0 +1,299 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolRisk {
+    /// Data exposure / observation risk. This says nothing about whether the
+    /// tool has side effects; `ToolEffect` is authoritative for that question.
+    Read,
+    ProjectWrite,
+    RunControl,
+    JobRun,
+    Unknown,
+}
+
+impl ToolRisk {
+    pub fn session_risk_class(self) -> &'static str {
+        match self {
+            // Preserve the existing external risk label while separating
+            // read-only effect semantics from risk classification internally.
+            ToolRisk::Read => "read_only",
+            ToolRisk::ProjectWrite => "project_write",
+            ToolRisk::RunControl => "run_control",
+            ToolRisk::JobRun => "job_run",
+            ToolRisk::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolEffect {
+    Observe,
+    Mutate,
+    Execute,
+    Unknown,
+}
+
+impl ToolEffect {
+    pub const fn read_only_hint(self) -> bool {
+        matches!(self, Self::Observe)
+    }
+
+    pub const fn manifest_label(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Mutate => "mutate",
+            Self::Execute => "execute",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolApprovalPolicy {
+    None,
+    Standard,
+    InheritFromStart,
+    Unknown,
+}
+
+impl ToolApprovalPolicy {
+    pub const fn requires_permission(self) -> bool {
+        matches!(self, Self::Standard | Self::Unknown)
+    }
+
+    pub const fn manifest_label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Standard => "standard",
+            Self::InheritFromStart => "inherit_from_start",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolIdempotency {
+    PureRead,
+    DesiredState,
+    Keyed,
+    FencedReplay,
+    NonIdempotent,
+    Unknown,
+}
+
+impl ToolIdempotency {
+    pub const fn mcp_hint(self) -> bool {
+        matches!(
+            self,
+            Self::PureRead | Self::DesiredState | Self::Keyed | Self::FencedReplay
+        )
+    }
+
+    pub const fn manifest_label(self) -> &'static str {
+        match self {
+            Self::PureRead => "pure_read",
+            Self::DesiredState => "desired_state",
+            Self::Keyed => "keyed",
+            Self::FencedReplay => "fenced_replay",
+            Self::NonIdempotent => "non_idempotent",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolSemanticContract {
+    pub effect: ToolEffect,
+    pub risk: ToolRisk,
+    pub approval: ToolApprovalPolicy,
+    pub idempotency: ToolIdempotency,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolPathHint {
+    None,
+    SinglePath,
+    PathList,
+    Patch,
+    Artifact,
+}
+
+impl ToolPathHint {
+    pub fn manifest_label(self) -> &'static str {
+        match self {
+            ToolPathHint::None => "none",
+            ToolPathHint::SinglePath => "single_path",
+            ToolPathHint::PathList => "path_list",
+            ToolPathHint::Patch => "patch",
+            ToolPathHint::Artifact => "artifact",
+        }
+    }
+}
+
+pub use zxcz_core::authority::ToolAuthorityPolicy;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolMetadata {
+    pub name: &'static str,
+    pub provider_id: &'static str,
+    pub effect: ToolEffect,
+    pub risk: ToolRisk,
+    pub approval: ToolApprovalPolicy,
+    pub idempotency: ToolIdempotency,
+    /// Canonical credential authority for this runtime tool. Discovery and
+    /// execution must both derive from this policy rather than tool-name switches.
+    pub authority: ToolAuthorityPolicy,
+    pub requires_project: bool,
+    pub path_hint: ToolPathHint,
+    pub destructive: bool,
+    pub shell_like: bool,
+}
+
+pub const RUNTIME_READ: &str = zxcz_core::authority::SCOPE_RUNTIME_READ;
+pub const RUNNER_MANAGE: &str = zxcz_core::authority::SCOPE_RUNNER_MANAGE;
+pub const PROJECT_READ: &str = zxcz_core::authority::SCOPE_PROJECT_READ;
+pub const PROJECT_WRITE: &str = zxcz_core::authority::SCOPE_PROJECT_WRITE;
+pub const ADMIN: &str = zxcz_core::authority::SCOPE_ADMIN;
+pub const JOB_RUN: &str = zxcz_core::authority::SCOPE_JOB_RUN;
+
+/// Canonical Rust name for tools executed by a Runner. The serialized
+/// provider_id remains the historical `"agent"` compatibility value.
+pub const TOOL_PROVIDER_RUNNER: &str = "agent";
+pub const TOOL_PROVIDER_CONTROL: &str = "control";
+pub const TOOL_PROVIDER_NATIVE: &str = "native";
+pub const TOOL_PROVIDER_UNKNOWN: &str = "unknown";
+
+pub const fn metadata(
+    name: &'static str,
+    provider_id: &'static str,
+    semantic: ToolSemanticContract,
+    required_scope: Option<&'static str>,
+    requires_project: bool,
+    path_hint: ToolPathHint,
+    destructive: bool,
+    shell_like: bool,
+) -> ToolMetadata {
+    ToolMetadata {
+        name,
+        provider_id,
+        effect: semantic.effect,
+        risk: semantic.risk,
+        approval: semantic.approval,
+        idempotency: semantic.idempotency,
+        authority: match required_scope {
+            Some(scope) => ToolAuthorityPolicy::Require(scope),
+            None => ToolAuthorityPolicy::Unknown,
+        },
+        requires_project,
+        path_hint,
+        destructive,
+        shell_like,
+    }
+}
+
+pub fn lookup_tool_metadata(name: &str) -> Option<&'static ToolMetadata> {
+    super::tool_definition::lookup_tool_definition(name).map(|definition| &definition.metadata)
+}
+
+#[cfg(any(test, feature = "root-test-support"))]
+pub fn iter_tool_metadata() -> impl Iterator<Item = ToolMetadata> {
+    super::tool_definition::tool_definitions().map(|definition| definition.metadata())
+}
+
+pub fn tool_metadata(name: &str) -> ToolMetadata {
+    lookup_tool_metadata(name).copied().unwrap_or(ToolMetadata {
+        name: "<unknown>",
+        provider_id: TOOL_PROVIDER_UNKNOWN,
+        effect: ToolEffect::Unknown,
+        risk: ToolRisk::Unknown,
+        approval: ToolApprovalPolicy::Unknown,
+        idempotency: ToolIdempotency::Unknown,
+        authority: ToolAuthorityPolicy::Unknown,
+        requires_project: false,
+        path_hint: ToolPathHint::None,
+        destructive: false,
+        shell_like: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::known_tool_names;
+    use zxcz_core::authority::{SCOPE_JOB_RUN, SCOPE_PROJECT_WRITE};
+
+    #[test]
+    fn tool_metadata_covers_all_known_tools() {
+        for name in known_tool_names() {
+            assert!(
+                lookup_tool_metadata(name).is_some(),
+                "{name} missing tool metadata"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_metadata_unknown_is_safe() {
+        assert!(lookup_tool_metadata("not_a_tool").is_none());
+        let metadata = tool_metadata("not_a_tool");
+        assert_eq!(metadata.effect, ToolEffect::Unknown);
+        assert_eq!(metadata.risk, ToolRisk::Unknown);
+        assert_eq!(metadata.approval, ToolApprovalPolicy::Unknown);
+        assert_eq!(metadata.idempotency, ToolIdempotency::Unknown);
+        assert_eq!(metadata.authority, ToolAuthorityPolicy::Unknown);
+        assert!(!metadata.destructive);
+        assert!(!metadata.shell_like);
+    }
+
+    #[test]
+    fn tool_metadata_show_changes_is_project_read_observation() {
+        let metadata = lookup_tool_metadata("read_workspace_changes").unwrap();
+        assert_eq!(metadata.provider_id, TOOL_PROVIDER_RUNNER);
+        assert_eq!(metadata.effect, ToolEffect::Observe);
+        assert_eq!(metadata.risk, ToolRisk::Read);
+        assert_eq!(metadata.approval, ToolApprovalPolicy::None);
+        assert_eq!(metadata.idempotency, ToolIdempotency::PureRead);
+        assert_eq!(
+            metadata.authority,
+            ToolAuthorityPolicy::Require(PROJECT_READ)
+        );
+        assert!(metadata.requires_project);
+        assert!(!metadata.destructive);
+    }
+
+    #[test]
+    fn tool_metadata_write_tools_are_project_write() {
+        for name in [
+            "write_project_file",
+            "edit_project_files",
+            "apply_patch",
+            "delete_project_files",
+            "restore_git_paths",
+            "discard_untracked",
+            "register_project",
+            "unregister_project",
+            "unregister_projects",
+            "create_project",
+        ] {
+            let metadata = lookup_tool_metadata(name).unwrap();
+            assert_eq!(metadata.risk, ToolRisk::ProjectWrite, "{name}");
+            assert_eq!(
+                metadata.authority,
+                ToolAuthorityPolicy::Require(SCOPE_PROJECT_WRITE),
+                "{name}"
+            );
+            assert_eq!(metadata.effect, ToolEffect::Mutate, "{name}");
+        }
+    }
+
+    #[test]
+    fn tool_metadata_job_tools_are_job_run() {
+        for name in ["run_shell", "run_process", "stop_job"] {
+            let metadata = lookup_tool_metadata(name).unwrap();
+            assert_eq!(metadata.risk, ToolRisk::JobRun, "{name}");
+            assert_eq!(
+                metadata.authority,
+                ToolAuthorityPolicy::Require(SCOPE_JOB_RUN),
+                "{name}"
+            );
+        }
+    }
+}

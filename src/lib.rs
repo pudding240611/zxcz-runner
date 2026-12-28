@@ -18,7 +18,7 @@ mod client_window;
 mod config;
 
 mod db;
-pub(crate) use webcodex_core::job_observation;
+pub(crate) use zxcz_core::job_observation;
 mod job_receipts;
 mod json_digest;
 mod json_measurement;
@@ -27,7 +27,7 @@ mod mcp;
 mod mcp_host;
 mod metrics_http;
 mod model_surface;
-pub(crate) use webcodex_store::models;
+pub(crate) use zxcz_store::models;
 
 mod projects;
 mod route_metadata;
@@ -39,7 +39,7 @@ mod runner_ws;
 mod runtime_http;
 mod upgrade_http;
 mod upgrade_maintenance_store;
-pub(crate) use webcodex_store::ServerInstanceGuard;
+pub(crate) use zxcz_store::ServerInstanceGuard;
 mod server_listener;
 mod server_shutdown;
 #[cfg(test)]
@@ -50,12 +50,12 @@ mod users_http;
 mod workspace_activity_store;
 
 #[cfg(test)]
-pub(crate) use webcodex_admin as admin_cli;
-pub(crate) use webcodex_build_info as build_info;
-pub(crate) use webcodex_core::{
+pub(crate) use zxcz_admin as admin_cli;
+pub(crate) use zxcz_build_info as build_info;
+pub(crate) use zxcz_core::{
     apply_edits_shared, apply_patch_shared, runner_protocol, sensitive_paths,
 };
-pub(crate) use webcodex_workspace::project_overview;
+pub(crate) use zxcz_workspace::project_overview;
 
 pub(crate) use auth::{get_db, json_error, AuthMiddleware};
 pub(crate) use config::load_startup_env_files;
@@ -66,7 +66,7 @@ pub use db::Database;
 
 #[cfg(test)]
 pub(crate) use runner_http::RunnerRegistry;
-pub use webcodex_store::models::{ActionEventRecord, ActionSessionRecord};
+pub use zxcz_store::models::{ActionEventRecord, ActionSessionRecord};
 
 #[handler]
 async fn healthz(res: &mut Response) {
@@ -120,22 +120,22 @@ where
         },
         [arg] if matches!(arg.as_str(), "--help" | "-h") => ServerBinaryAction::Exit {
             code: 0,
-            stdout: "Usage: webcodex-server [OPTIONS]\n\nRun the WebCodex server runtime.\n\nOptions:\n      --env-file PATH     Load the selected private Server environment\n      --stop-on-stdin-eof  Stop when the invoking parent closes stdin\n  -h, --help               Print help and exit\n  -V, --version            Print version and exit\n".to_string(),
+            stdout: "Usage: zxcz-server [OPTIONS]\n\nRun the zxcz server runtime.\n\nOptions:\n      --env-file PATH     Load the selected private Server environment\n      --stop-on-stdin-eof  Stop when the invoking parent closes stdin\n  -h, --help               Print help and exit\n  -V, --version            Print version and exit\n".to_string(),
             stderr: String::new(),
         },
         [arg] if arg == "--build-info-json" => ServerBinaryAction::Exit {
-            code: 0, stdout: build_info::build_info_json("webcodex-server"), stderr: String::new(),
+            code: 0, stdout: build_info::build_info_json("zxcz-server"), stderr: String::new(),
         },
         [arg] if matches!(arg.as_str(), "--version" | "-V") => ServerBinaryAction::Exit {
             code: 0,
-            stdout: build_info::version_output("webcodex-server"),
+            stdout: build_info::version_output("zxcz-server"),
             stderr: String::new(),
         },
         _ => ServerBinaryAction::Exit {
             code: 2,
             stdout: String::new(),
             stderr: format!(
-                "unknown argument(s): {}\nRun `webcodex-server --help` for usage.\n",
+                "unknown argument(s): {}\nRun `zxcz-server --help` for usage.\n",
                 args.join(" ")
             ),
         },
@@ -206,7 +206,7 @@ pub fn prepare_server_process_environment() -> Result<(), String> {
 /// Loads one validated service-owned environment at process startup. Tunnel
 /// services use this on platforms that do not support EnvironmentFile.
 pub fn load_service_environment_file(path: &std::path::Path) -> Result<(), String> {
-    webcodex_environment::runtime_entry::validate_service_env_file(path)?;
+    zxcz_environment::runtime_entry::validate_service_env_file(path)?;
     config::load_env_file(path).map(|_| ())
 }
 
@@ -227,8 +227,8 @@ pub async fn run_server_with_shutdown(
     service_stop: impl std::future::Future<Output = ()> + Send,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
-    let mut service_log = webcodex_environment::service::ServiceLogGuard::from_managed_env(
-        webcodex_environment::service::Component::Server,
+    let mut service_log = zxcz_environment::service::ServiceLogGuard::from_managed_env(
+        zxcz_environment::service::Component::Server,
     )
     .map_err(std::io::Error::other)?;
     config::scrub_retired_tunnel_env();
@@ -264,14 +264,14 @@ pub async fn run_server_with_shutdown(
         if auth::shared_key_remote_enabled() {
             tracing::warn!(
                 "Direct shared-key auth is exposed to remote callers: the server bind or \
-WEBCODEX_PUBLIC_URL crosses a remote boundary and WEBCODEX_SHARED_KEY_REMOTE_ENABLED=true is set. \
+ZXCZ_PUBLIC_URL crosses a remote boundary and ZXCZ_SHARED_KEY_REMOTE_ENABLED=true is set. \
 Anyone holding the shared key gets full shared-key access from the network."
             );
         } else {
             tracing::warn!(
-                "Direct shared-key auth is configured (WEBCODEX_SHARED_KEY_ENABLED=true) but \
-DISABLED: the server bind or WEBCODEX_PUBLIC_URL crosses a remote boundary and \
-WEBCODEX_SHARED_KEY_REMOTE_ENABLED is not set. Set WEBCODEX_SHARED_KEY_REMOTE_ENABLED=true to \
+                "Direct shared-key auth is configured (ZXCZ_SHARED_KEY_ENABLED=true) but \
+DISABLED: the server bind or ZXCZ_PUBLIC_URL crosses a remote boundary and \
+ZXCZ_SHARED_KEY_REMOTE_ENABLED is not set. Set ZXCZ_SHARED_KEY_REMOTE_ENABLED=true to \
 explicitly allow remote shared-key auth."
             );
         }
@@ -335,7 +335,7 @@ explicitly allow remote shared-key auth."
     );
 
     // Custom QUIC Runner transport. Default disabled;
-    // only starts when WEBCODEX_QUIC_ENABLED=true. Runs a separate quinn UDP
+    // only starts when ZXCZ_QUIC_ENABLED=true. Runs a separate quinn UDP
     // listener in parallel with the HTTP server. HTTP/WebSocket/polling and
     // the MCP / Nginx path are completely unaffected. This is NOT
     // HTTP/3 and Nginx does not terminate QUIC.
@@ -348,7 +348,7 @@ explicitly allow remote shared-key auth."
                     .mark_error(&e);
             }
             tracing::error!(
-                "QUIC listener disabled due to config error: {}; check WEBCODEX_QUIC_LISTEN/CERT/KEY/ALPN",
+                "QUIC listener disabled due to config error: {}; check ZXCZ_QUIC_LISTEN/CERT/KEY/ALPN",
                 e
             );
         } else {
@@ -663,10 +663,10 @@ mod tests {
 
     #[test]
     fn test_parse_env_file_line_basic() {
-        let parsed = parse_env_file_line("WEBCODEX_ADDR=127.0.0.1:8080")
+        let parsed = parse_env_file_line("ZXCZ_ADDR=127.0.0.1:8080")
             .unwrap()
             .unwrap();
-        assert_eq!(parsed.0, "WEBCODEX_ADDR");
+        assert_eq!(parsed.0, "ZXCZ_ADDR");
         assert_eq!(parsed.1, "127.0.0.1:8080");
     }
 
@@ -709,14 +709,16 @@ mod tests {
     #[test]
     fn test_config_from_env_defaults() {
         let mut env = crate::test_support::TestEnvGuard::new();
+        let empty_home = tempfile::tempdir().unwrap();
+        env.set("HOME", empty_home.path());
         // Clear env vars to test defaults; Drop restores the process environment.
-        env.remove("WEBCODEX_ADDR");
-        env.remove("WEBCODEX_DATA");
-        env.set("WEBCODEX_TOKEN", "test-bootstrap");
+        env.remove("ZXCZ_ADDR");
+        env.remove("ZXCZ_DATA");
+        env.set("ZXCZ_TOKEN", "test-bootstrap");
 
         let config = Config::from_env().unwrap();
         assert_eq!(config.addr, "127.0.0.1:8080");
-        assert_eq!(config.data_dir, PathBuf::from("./data"));
+        assert_eq!(config.data_dir, empty_home.path().join(".zxcz-server"));
         assert!(config.is_auth_enabled());
         assert_eq!(config.max_text_size, 2 * 1024 * 1024);
     }

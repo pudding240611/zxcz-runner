@@ -20,7 +20,7 @@ use serde_json::Value;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
-use webcodex_tool_contracts::ToolInputNormalizationCode;
+use zxcz_tool_contracts::ToolInputNormalizationCode;
 
 const MAX_STRUCTURED_KIND_BYTES: usize = 64;
 

@@ -24,7 +24,7 @@ fn key() -> ReadKey {
 }
 
 fn range(content: &str) -> FileReadRange {
-    webcodex_workspace::file_read_range::read_range_from(
+    zxcz_workspace::file_read_range::read_range_from(
         content.as_bytes(),
         EffectiveRange::new(Some(1), Some(3)),
     )
@@ -299,12 +299,12 @@ fn snapshot_hit_promotes_lru_and_superset_subsumes_smaller_ranges() {
     // storing a wider range drops the subsumed narrower entry.
     let sub_cache = ReadCache::default();
     let body = "l1\nl2\nl3\nl4\nl5\n";
-    let narrow = webcodex_workspace::file_read_range::read_range_from(
+    let narrow = zxcz_workspace::file_read_range::read_range_from(
         body.as_bytes(),
         EffectiveRange::new(Some(2), Some(2)),
     )
     .unwrap();
-    let wide = webcodex_workspace::file_read_range::read_range_from(
+    let wide = zxcz_workspace::file_read_range::read_range_from(
         body.as_bytes(),
         EffectiveRange::new(Some(1), Some(5)),
     )

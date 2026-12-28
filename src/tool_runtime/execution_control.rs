@@ -5,7 +5,7 @@ use super::{execution_outcome::ExecutionOutcomeFacts, ToolResult};
 #[cfg(test)]
 use serde_json::Map;
 use serde_json::{json, Value};
-use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle;
+use zxcz_core::runner_job_lifecycle::RunnerJobLifecycle;
 
 pub(crate) fn supported(tool: &str) -> bool {
     matches!(

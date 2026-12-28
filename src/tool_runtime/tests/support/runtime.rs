@@ -15,7 +15,7 @@ pub(in crate::tool_runtime::tests) fn registered_tool_names() -> Vec<String> {
         .collect()
 }
 
-pub(in crate::tool_runtime::tests) use webcodex_tool_contracts::test_support::{
+pub(in crate::tool_runtime::tests) use zxcz_tool_contracts::test_support::{
     sample_tool_args, sample_tool_args_for_spec,
 };
 

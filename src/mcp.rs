@@ -229,7 +229,7 @@ fn safe_audit_job_id(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|job_id| webcodex_core::workflow_session_contract::is_safe_job_id(job_id))
+        .filter(|job_id| zxcz_core::workflow_session_contract::is_safe_job_id(job_id))
         .map(str::to_string)
 }
 
@@ -544,8 +544,7 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 .error(error)
                 .summary(summary)
                 .meaningful(
-                    webcodex_tool_contracts::runtime_tool_activity_interaction(tool)
-                        .is_meaningful(),
+                    zxcz_tool_contracts::runtime_tool_activity_interaction(tool).is_meaningful(),
                 );
             if let Some(ids) = mcp_tool_action_audit_ids(success, correlation, jobs) {
                 event = event.ids(ids);

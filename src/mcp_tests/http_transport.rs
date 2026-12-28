@@ -106,12 +106,12 @@ async fn stateless_full_trace_preserves_raw_invocation_and_records_clean_effecti
 {
     let trace_root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         trace_root.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
 
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
@@ -174,12 +174,12 @@ async fn stateless_full_trace_correlates_only_hashed_openai_window_body() {
 
     let trace_root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         trace_root.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
 
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
@@ -734,7 +734,7 @@ async fn http_mcp_accepts_loopback_authorities_without_requiring_origin() {
 #[tokio::test]
 async fn http_mcp_accepts_configured_public_authority_and_matching_origin() {
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_PUBLIC_URL", "https://mcp.example.test");
+    env.set("ZXCZ_PUBLIC_URL", "https://mcp.example.test");
     let config = test_config(Some("secret"));
     let (_tmp, db) = test_db();
     let runtime = Arc::new(test_runtime());

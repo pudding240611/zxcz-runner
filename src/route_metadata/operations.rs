@@ -2,7 +2,7 @@ use super::RouteAuth::AuthMiddleware;
 use super::{
     route, AuditClass::*, RouteAuth, RouteId::*, RouteMethod::*, RouteSpec, RouteSurface::*,
 };
-use webcodex_core::authority::{OAuthRouteScopePolicy::*, SCOPE_ADMIN};
+use zxcz_core::authority::{OAuthRouteScopePolicy::*, SCOPE_ADMIN};
 
 pub(super) const PUBLIC_WEB_ROUTES: &[RouteSpec] = &[route(
     Healthz,

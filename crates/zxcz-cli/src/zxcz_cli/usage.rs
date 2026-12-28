@@ -1,0 +1,379 @@
+pub(crate) fn usage() -> &'static str {
+    "Usage: webcodex [COMMAND]\n\n\
+Unified command-line interface for WebCodex.\n\n\
+Daily self-hosted setup:\n\
+  environment configure         Create or join an environment; optionally select local projects\n\
+  environment add-project       Add a project using this machine's existing Runner identity\n\
+  environment status|doctor     View the authorized fleet and diagnose this machine\n\
+  See `webcodex environment --help` for services, invitations, recovery and upgrades.\n\n\
+Advanced component commands:\n\
+  server                        Configure and operate the Server\n\
+  controller                    CLI/TUI management for Server and Runner\n\
+  project register              Add an existing project for a stopped/legacy Runner\n\
+  project activate              Activate an existing project on the current Runner\n\
+  runner                        Configure and operate the Runner\n\
+  See `webcodex server --help` and `webcodex runner --help` for full lifecycle commands.\n\n\
+Account:\n\
+  auth status                   Show login status\n\
+  logout                        Remove this device's credentials\n\n\
+Advanced / operator:\n\
+  ops                           Read-only operator workflow checks\n\
+  users                         Manage users\n\
+  tokens                        Manage personal API credentials\n\
+  runner-tokens                 Manage Runner transport credentials\n\n\
+Options:\n\
+  -h, --help                    Print help and exit\n\
+  -V, --version                 Print version and exit\n"
+}
+
+pub(crate) fn controller_usage() -> &'static str {
+    "Usage: webcodex controller <COMMAND> [OPTIONS]\n\n\
+CLI management tool for a local or remote WebCodex Server and local Runner on Linux/Unix.\n\n\
+Commands:\n\
+  init       Create controller.toml with local defaults\n\
+  run        Run the Controller in the foreground and own child processes\n\
+  install    Install and optionally start the systemd user service\n\
+  start      Start the installed systemd user service\n\
+  status     Show live runtime state or installed systemd user-service state\n\
+  doctor     Validate topology, config, binaries, and Runner target\n\
+  stop       Stop a foreground Controller or installed systemd user service\n\
+  restart    Restart the systemd Controller/foreground runtime, or one managed component\n\
+  logs       Read live in-memory logs, falling back to the systemd user journal\n\
+  tui        Open a read-only overview of status, projects, and live logs\n\
+  uninstall  Stop/disable/remove only the Controller systemd user service (--confirm)\n\
+  project    List, register, or unregister projects through an online Runner\n\n\
+Project commands: project list | project register PATH | project remove ID-OR-PATH\n\
+  --user-token-file PATH   User API credential [default: runner.user_token_file, matching enrollment, then Runner sibling]\n\
+  All project commands require the configured Runner online; no local registry fallback.\n\n\
+Common options:\n\
+  --config PATH   Controller config [default: ~/.config/webcodex/controller.toml]\n\
+  --service-file PATH      systemd user unit [default: ~/.config/systemd/user/webcodex-controller.service]\n\
+  --environment-file PATH  optional service environment file [default: ~/.config/webcodex/controller.env]\n\
+  --overwrite     Replace an existing managed Controller unit during install\n\
+  --no-start      Install/enable the unit without starting it\n\
+  --confirm       Required by controller uninstall\n\
+  --json          Machine-readable output for status/doctor/project\n\
+  --lines N       Recent log lines [default: 100]\n\
+  -f, --follow    Keep reading new logs until Ctrl+C (logs only)\n\
+  -h, --help      Print help and exit\n\n\
+TUI: tui [--config PATH] [--service-file PATH] [--user-token-file PATH]\n\
+  Tab switches project/log focus; arrows/PageUp/PageDown scroll; Space toggles log following; r refreshes; q/Ctrl+C exits.\n\
+Controller provides CLI and TUI management only and uses existing Server and Runner process contracts.\n"
+}
+
+pub(crate) fn project_register_usage() -> &'static str {
+    "Usage: webcodex project register --config PATH <PROJECT> [OPTIONS]\n\n\
+Add one existing project to a Runner configuration.\n\
+A newly added project is loaded after that Runner restarts; adding the same project again is idempotent.\n\
+Advanced: project_registry_dir is the Runner project registry directory, not a workspace root; allowed_roots remains the filesystem authority boundary.\n\n\
+Options:\n\
+  --config PATH              Runner configuration created by login/init\n\
+  --json                     Print machine-readable output\n\
+  -h, --help                 Print help and exit\n"
+}
+
+pub(crate) fn project_activate_usage() -> &'static str {
+    "Usage: webcodex project activate --config PATH --user-token-file PATH <PROJECT> [OPTIONS]\n\n\
+Activate one explicitly selected local project on the existing Runner.\n\
+The command preserves Runner identity, reuses existing allowed_roots when they already cover the Project, otherwise grants only the canonical exact project root, hot-reloads policy with generation CAS, and asks that Runner to resolve/register the Project.\n\n\
+Options:\n\
+  --config PATH              Active Runner configuration created by login/init\n\
+  --user-token-file PATH     Existing user API token for operator Server calls\n\
+  --json                     Print machine-readable output\n\
+  -h, --help                 Print help and exit\n"
+}
+
+pub(crate) fn ops_usage() -> &'static str {
+    "Usage: webcodex ops <COMMAND>\n\n\
+     Read-only operator workflow checks for WebCodex.\n\n\
+     Commands:\n\
+       status                  Summarize runtime, tools, jobs, Runners, and projects\n\
+       runners                 Show compact Runner fleet status\n\
+       runner                  Show one exact Runner registration/build identity\n\
+       projects                Show compact project inventory and smoke suitability\n\
+       windows                 Show observed ChatGPT Window activity for one project\n\
+       smoke-preflight         Check a project before deploy smoke validation\n\n\
+     Common flags:\n\
+       --server-url URL        WebCodex server URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy       Ignore proxy environment and connect directly\n\
+       --env-file PATH         Read user/API credential from WEBCODEX_TOKEN, then WEBCODEX_PAT\n\
+       --token-file PATH       Read bearer token from file\n\
+       --token TOKEN           Bearer token input; never printed\n\
+       --json                  Print machine-readable output\n\
+       -h, --help              Print help and exit\n\n\
+     User/API credential precedence: --token, --token-file, selected --env-file\n\
+     WEBCODEX_TOKEN then WEBCODEX_PAT, process WEBCODEX_TOKEN then WEBCODEX_PAT.\n\n\
+     These commands are read-only. They do not run jobs, start shell commands,\n\
+     create sessions, write files, or print token/env values.\n"
+}
+
+pub(crate) fn ops_status_usage() -> &'static str {
+    "Usage: webcodex ops status [OPTIONS]\n\n\
+     Summarize runtime, tools, jobs, Runners, and project health.\n\n\
+     Options:\n\
+       --server-url URL        WebCodex server URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy       Ignore proxy environment and connect directly\n\
+       --env-file PATH         Read user/API credential from WEBCODEX_TOKEN, then WEBCODEX_PAT\n\
+       --token-file PATH       Read bearer token from file\n\
+       --token TOKEN           Bearer token input; never printed\n\
+       --json                  Print machine-readable output\n\
+       --strict                Exit 2 when the ops report status is FAIL\n\
+       -h, --help              Print help and exit\n"
+}
+
+pub(crate) fn ops_runners_usage() -> &'static str {
+    "Usage: webcodex ops runners [OPTIONS]\n\n\
+     Show compact read-only Runner fleet status.\n\n\
+     Options:\n\
+       --server-url URL        WebCodex server URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy       Ignore proxy environment and connect directly\n\
+       --env-file PATH         Read user/API credential from WEBCODEX_TOKEN, then WEBCODEX_PAT\n\
+       --token-file PATH       Read bearer token from file\n\
+       --token TOKEN           Bearer token input; never printed\n\
+       --json                  Print machine-readable output\n\
+       --strict                Exit 2 when the ops report status is FAIL\n\
+       -h, --help              Print help and exit\n"
+}
+
+pub(crate) fn ops_runner_usage() -> &'static str {
+    "Usage: webcodex ops runner --client-id CLIENT_ID [OPTIONS]\n\n\
+     Show one exact caller-visible Runner registration and build identity.\n\n\
+     Options:\n\
+       --client-id CLIENT_ID   Exact Runner client_id (required)\n\
+       --request-timeout-ms MS Bound one Server observation [default: 5000; max: 30000]\n\
+       --server-url URL        WebCodex server URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy       Ignore proxy environment and connect directly\n\
+       --env-file PATH         Read user/API credential from WEBCODEX_TOKEN, then WEBCODEX_PAT\n\
+       --token-file PATH       Read bearer token from file\n\
+       --token TOKEN           Bearer token input; never printed\n\
+       --json                  Print machine-readable output\n\
+       --strict                Exit 2 when the ops report status is FAIL\n\
+       -h, --help              Print help and exit\n\n\
+     This command is read-only and projects only bounded runtime identity fields.\n"
+}
+
+pub(crate) fn ops_projects_usage() -> &'static str {
+    "Usage: webcodex ops projects [OPTIONS]\n\n\
+     Show compact read-only project inventory and smoke suitability.\n\n\
+     Options:\n\
+       --server-url URL        WebCodex server URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy       Ignore proxy environment and connect directly\n\
+       --env-file PATH         Read user/API credential from WEBCODEX_TOKEN, then WEBCODEX_PAT\n\
+       --token-file PATH       Read bearer token from file\n\
+       --token TOKEN           Bearer token input; never printed\n\
+       --json                  Print machine-readable output\n\
+       --strict                Exit 2 when the ops report status is FAIL\n\
+       -h, --help              Print help and exit\n"
+}
+
+pub(crate) fn ops_windows_usage() -> &'static str {
+    "Usage: webcodex ops windows --project PROJECT_ID [OPTIONS]\n\n\
+     Show caller-visible ChatGPT Window activity for one exact project.\n\n\
+     Options:\n\
+       --project PROJECT_ID    Runtime project id to observe (required)\n\
+       --limit COUNT           Maximum Window rows [default: 64; max: 64]\n\
+       --server-url URL        WebCodex server URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy       Ignore proxy environment and connect directly\n\
+       --env-file PATH         Read user/API credential from WEBCODEX_TOKEN, then WEBCODEX_PAT\n\
+       --token-file PATH       Read bearer token from file\n\
+       --token TOKEN           Bearer token input; never printed\n\
+       --json                  Print machine-readable output\n\
+       --strict                Exit 2 when the ops report status is FAIL\n\
+       -h, --help              Print help and exit\n"
+}
+
+pub(crate) fn ops_smoke_preflight_usage() -> &'static str {
+    "Usage: webcodex ops smoke-preflight --project PROJECT_ID [OPTIONS]\n\n\
+     Read-only deploy smoke preflight for one project.\n\n\
+     Options:\n\
+       --project PROJECT_ID    Runtime project id to check\n\
+       --server-url URL        WebCodex server URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy       Ignore proxy environment and connect directly\n\
+       --env-file PATH         Read user/API credential from WEBCODEX_TOKEN, then WEBCODEX_PAT\n\
+       --token-file PATH       Read bearer token from file\n\
+       --token TOKEN           Bearer token input; never printed\n\
+       --json                  Print machine-readable output\n\
+       --strict                Exit 2 when the ops report status is FAIL\n\
+       -h, --help              Print help and exit\n\n\
+     This command calls only read-only status/project/workspace inspection APIs.\n"
+}
+
+pub(crate) fn server_usage() -> &'static str {
+    "Usage: webcodex server <COMMAND>\n\n\
+The Server is the first part of the full daily WebCodex setup.\n\n\
+Commands:\n\
+  init        Initialize or update Server configuration\n\
+  install     Install, enable, and start the Linux systemd socket/service pair\n\
+  run         Run webcodex-server directly in the foreground\n\
+  start       Start the Linux listener socket, then the Server service\n\
+  stop        Stop Linux socket activation and the Server service\n\
+  restart     Restart only the Linux Server service while the socket stays active\n\
+  status      Check socket/service state, HTTP reachability, and build revisions\n\
+  logs        Read bounded Linux Server service journal logs or explicitly follow them\n\
+  uninstall   Remove only the Linux systemd socket/service pair; requires --confirm\n\n\
+For start/stop/restart/logs/uninstall, --service-file PATH targets a custom managed service unit and derives its sibling .socket.\n"
+}
+
+pub(crate) fn server_init_usage() -> &'static str {
+    "Usage: webcodex server init [OPTIONS]\n\n\
+Options:\n\
+  --listen ADDR          Listen address [default: 127.0.0.1:8080]\n\
+  --data-dir PATH        Data directory\n\
+  --env-file PATH        Server env file\n\
+  --public-url URL       Optional public URL\n\
+  --open                 Allow anonymous access for trusted demos\n\
+  --allow-remote-shared-key\n\
+                         Explicitly allow remote shared-key auth across a non-loopback/public boundary\n\
+  --overwrite            Update an existing env file while preserving its token\n\
+  --json                 Print a summary without the full token\n\
+  -h, --help             Print help and exit\n\n\
+The full bootstrap token is saved only in the env file. Shared-key quick start is enabled for loopback-only setups.\n\
+Any non-loopback HTTP/QUIC listener or public URL requires --allow-remote-shared-key.\n"
+}
+
+pub(crate) fn server_install_service_usage() -> &'static str {
+    "Usage: webcodex server install [OPTIONS]\n\n\
+Options:\n\
+  --env-file PATH             EnvironmentFile= path\n\
+  --bin PATH                  webcodex-server path; sibling then absolute PATH by default\n\
+  --service-file PATH         Service unit path; sibling .socket is derived [default: /etc/systemd/system/webcodex.service]\n\
+  --user USER                 Optional systemd User=\n\
+  --group GROUP               Optional systemd Group=\n\
+  --working-directory PATH    WorkingDirectory=\n\
+  --overwrite                 Replace an existing managed socket/service pair\n\
+  --no-start                  Enable both units without starting immediately\n\
+  --dry-run                   Render only; never call systemctl\n\
+  --output -                  Render only; never call systemctl\n\
+  --json                      Print machine-readable output\n\
+  -h, --help                  Print help and exit\n\n\
+Normal execution installs both units coherently, runs daemon-reload, enables both, then starts the socket before the service unless --no-start is used. Tokens are never inlined.\n"
+}
+
+pub(crate) fn server_status_usage() -> &'static str {
+    "Usage: webcodex server status [OPTIONS]\n\n\
+     Options:\n\
+       --url URL              Runtime URL [default: http://127.0.0.1:8080]\n\
+       --proxy http://HOST:PORT Explicit proxy override for Server requests\n\
+       --no-system-proxy      Ignore proxy environment and connect directly\n\
+       --env-file PATH        Read ZXCZ_TOKEN from env file [default: root /etc/zxcz/zxcz.env; user ~/.config/zxcz/zxcz.env]\n\
+       --token-file PATH      Read bearer token from file\n\
+       --service-file PATH    Managed service unit path; sibling .socket is derived [default: /etc/systemd/system/webcodex.service]\n\
+       --json                 Print a machine-readable summary\n\
+       -h, --help             Print help and exit\n\n\
+     Token priority: --token-file, ZXCZ_TOKEN from --env-file, process\n\
+     ZXCZ_TOKEN, then no token for auth-disabled servers.\n"
+}
+
+pub(crate) fn runner_usage() -> &'static str {
+    "Usage: webcodex runner <COMMAND>\n\n\
+The Runner is the machine that executes project work for the full daily setup.\n\n\
+Commands:\n\
+  init        Generate a Runner config (`runner.toml`)\n\
+  install     Install, enable, and start the Linux systemd Runner service\n\
+  run         Run zxcz-runner directly in the foreground (all supported platforms). Without --profile or --config, the Runner resolves its own config, including ZXCZ_RUNNER_CONFIG.\n\
+  start       Start the installed Linux Runner service\n\
+  stop        Stop the installed Linux Runner service\n\
+  restart     Restart the installed Linux Runner service\n\
+  status      Check Runner lifecycle, safe config metadata, and connectivity\n\
+  logs        Read the installed Linux service journal\n\
+  uninstall   Remove only the Linux systemd unit; requires --confirm\n\n\
+Linux systemd service commands accept --scope user|system. Non-root users default to user; root defaults to system.\n"
+}
+pub(crate) fn runner_init_usage() -> &'static str {
+    "Usage: webcodex runner init --server-url URL [--token TOKEN|--token-file PATH] --client-id ID --owner USER [OPTIONS]\n\n\
+     Options:\n\
+       --server-url URL           WebCodex server URL\n\
+       --token TOKEN              Runner transport token for generated config\n\
+       --token-file PATH          Read Runner transport token from file\n\
+       --client-id ID             Stable Runner client id\n\
+       --profile NAME             Client config profile [default: client-id when deriving defaults]\n\
+       --owner USER               Owner username\n\
+       --display-name NAME        Human-readable Runner name\n\
+       --transport NAME           websocket (default), polling, quic, or auto\n\
+       --poll-interval-ms N       Minimum idle polling interval; default 1000, max 30000 for polling/auto\n\
+       --project-registry-dir PATH  Runner project registry directory [default: profile project-registry]\n\
+       --allowed-root PATH        Allowed project/root path; repeatable\n\
+       --allow-cwd-anywhere BOOL  Allow cwd outside allowed_roots; default false\n\
+       --output PATH|-            Output config path, or '-' for stdout [default: profile runner.toml]\n\
+       --overwrite                Replace an existing output file\n\
+       -h, --help                 Print help and exit\n\n\
+     With --profile, missing output/project-registry paths are derived under\n\
+     /etc/zxcz-runner/clients/<profile> for root or\n\
+     ~/.config/zxcz-runner/clients/<profile> for non-root users. Explicit path\n\
+     flags override profile-derived defaults.\n"
+}
+
+pub(crate) fn runner_install_service_usage() -> &'static str {
+    "Usage: webcodex runner install [--profile NAME] [--config PATH] [OPTIONS]\n\n\
+Options:\n\
+  --profile NAME             Profile for config and unit defaults\n\
+  --scope user|system        Service manager scope [default: user for non-root; system for root]\n\
+  --config PATH              Runner config path\n\
+  --bin PATH                 webcodex-runner path; sibling then absolute PATH by default\n\
+  --service-file PATH        Unit path [default: webcodex-runner[-<profile>].service]\n\
+  --working-directory PATH   WorkingDirectory= [default: selected user's home]\n\
+  --user USER                Required non-root system service user\n\
+  --group GROUP              Optional system service Group=\n\
+  --allow-root-runner        Explicitly allow project commands to run as root\n\
+  --overwrite                Replace an existing unit\n\
+  --no-start                 Enable without starting immediately\n\
+  --dry-run                  Render only; never call systemctl\n\
+  --output -                 Render only; never call systemctl\n\
+  --json                     Print machine-readable output\n\
+  -h, --help                 Print help and exit\n\n\
+User scope uses systemctl --user, the XDG user unit directory, default.target,\n\
+and never writes User= or Group=. System scope uses /etc/systemd/system,\n\
+multi-user.target, and requires --user unless --allow-root-runner is explicit.\n\
+The unit runs webcodex-runner --config <config>. Tokens are never inlined.\n"
+}
+pub(crate) fn runner_status_usage() -> &'static str {
+    "Usage: webcodex runner status [OPTIONS]\n\n\
+     Options:\n\
+       --profile NAME             Client config profile for config/token defaults\n\
+       --scope user|system        Service manager scope [default: user for non-root; system for root]\n\
+       --config PATH              Runner config path [default: scope-specific runner.toml]\n\
+       --service-file PATH        Override the scope-specific systemd unit path\n\
+       --server-url URL           Override server URL for runtime checks\n\
+       --proxy http://HOST:PORT  Explicit proxy override for Server checks\n\
+       --no-system-proxy         Ignore proxy environment and connect directly\n\
+       --user-token-file PATH     Read user API token for /api/runtime/status\n\
+       --runner-token-file PATH   Read Runner transport token for boundary check\n\
+       --json                     Print a machine-readable summary\n\
+       -h, --help                 Print help and exit\n\n\
+     User scope derives config under $XDG_CONFIG_HOME/zxcz-runner (or\n\
+     $HOME/.config/zxcz-runner) and units under $XDG_CONFIG_HOME/systemd/user\n\
+     (or $HOME/.config/systemd/user). System scope uses /etc/zxcz-runner and\n\
+     /etc/systemd/system. Explicit path flags override profile-derived defaults.\n\
+     Status prints safe metadata only:\n\
+     no tokens, Authorization headers, full Runner config, env files, or secrets.\n"
+}
+
+pub(crate) fn logout_usage() -> &'static str {
+    "Usage: webcodex logout <SERVER-URL> [OPTIONS]\n\n\
+     Remove this device's stored credentials for a server.\n\n\
+     Options:\n\
+     \x20\x20--user NAME    Log out one saved user\n\
+     \x20\x20--all          Log out every saved user on this server (mutually exclusive with --user)\n\
+     \x20\x20--dir PATH     Where enrollments are stored [default: ~/.config/webcodex]\n\
+     \x20\x20-y, --yes      Confirm removal\n\
+     \x20\x20--json         Print machine-readable output\n\
+     \x20\x20-h, --help     Print help and exit\n\n\
+     With one saved user, no selector is needed. With several saved users, choose\n\
+     --user NAME or --all. Without --yes this only reports what would be removed.\n"
+}
+
+pub(crate) fn status_usage() -> &'static str {
+    "Usage: webcodex auth status [OPTIONS]\n\n\
+     Show which servers this device is logged in to.\n\n\
+     Options:\n\
+     \x20\x20--dir PATH     Where enrollments are stored [default: ~/.config/webcodex]\n\
+     \x20\x20--json         Print machine-readable output\n\
+     \x20\x20-h, --help     Print help and exit\n"
+}

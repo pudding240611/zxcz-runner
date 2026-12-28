@@ -36,9 +36,9 @@ pub(super) fn resolve_default_project(headers: &HeaderMap) -> Result<Option<Stri
     // runtime ID has exactly the same resolver semantics as an explicit tool
     // argument. Never accept short names or infer a target from discovery.
     let reference = matches!(
-        webcodex_core::model_reference::parse_model_reference(
+        zxcz_core::model_reference::parse_model_reference(
             value,
-            webcodex_core::model_reference::ModelReferenceKind::Project,
+            zxcz_core::model_reference::ModelReferenceKind::Project,
         ),
         Some(Ok(_))
     );

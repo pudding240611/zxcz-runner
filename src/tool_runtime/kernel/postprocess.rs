@@ -119,9 +119,9 @@ impl PostRecordResponse<'_> {
 }
 
 fn canonical_audit_output(tool_name: &str, output: &Value) -> Option<Value> {
-    use webcodex_tool_contracts::{ToolAuditExecutionDetail, ToolAuditResultPolicy};
+    use zxcz_tool_contracts::{ToolAuditExecutionDetail, ToolAuditResultPolicy};
 
-    let policy = webcodex_tool_contracts::lookup_tool_definition(tool_name)?.audit_policy();
+    let policy = zxcz_tool_contracts::lookup_tool_definition(tool_name)?.audit_policy();
     match policy.result {
         ToolAuditResultPolicy::Fields(_) | ToolAuditResultPolicy::Semantic(_) => {
             Some(session_log_result_for_tool(tool_name, output))

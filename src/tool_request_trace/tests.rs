@@ -141,17 +141,17 @@ fn estimate_json_bytes_is_none_when_trace_disabled() {
         value: json!({"escaped": "line\n\"quoted\"", "unicode": "你好"}),
     };
 
-    env.remove("WEBCODEX_TOOL_REQUEST_TRACE");
+    env.remove("ZXCZ_TOOL_REQUEST_TRACE");
     assert!(estimate_json_bytes(&measured).is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "true");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "true");
     assert_eq!(
         estimate_json_bytes(&measured),
         Some(serde_json::to_vec(&measured.value).unwrap().len())
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    env.remove("WEBCODEX_TOOL_REQUEST_TRACE");
+    env.remove("ZXCZ_TOOL_REQUEST_TRACE");
 }
 
 #[test]
@@ -177,9 +177,9 @@ fn job_terminal_app_tools_suppress_full_payload_capture() {
 fn metadata_mode_never_creates_raw_payload_store() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "true");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "true");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
     let guard = ToolRequestLifecycle::new(
@@ -198,7 +198,7 @@ fn lazy_payload_capture_only_materializes_unsuppressed_full_payloads() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
 
-    env.remove("WEBCODEX_TOOL_REQUEST_TRACE");
+    env.remove("ZXCZ_TOOL_REQUEST_TRACE");
     let off_calls = AtomicUsize::new(0);
     let off = ToolRequestLifecycle::new(
         "mcp",
@@ -214,7 +214,7 @@ fn lazy_payload_capture_only_materializes_unsuppressed_full_payloads() {
     assert_eq!(off_calls.load(Ordering::SeqCst), 0);
     drop(off);
 
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "true");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "true");
     let metadata_calls = AtomicUsize::new(0);
     let metadata = ToolRequestLifecycle::new(
         "mcp",
@@ -230,12 +230,12 @@ fn lazy_payload_capture_only_materializes_unsuppressed_full_payloads() {
     assert_eq!(metadata_calls.load(Ordering::SeqCst), 0);
     drop(metadata);
 
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let full_calls = AtomicUsize::new(0);
@@ -285,12 +285,12 @@ fn lazy_payload_capture_only_materializes_unsuppressed_full_payloads() {
 fn full_mode_lifecycle_persists_only_hashed_client_window_metadata() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let raw_window = "chatgpt-window-opaque-secret";
@@ -349,12 +349,12 @@ fn full_mode_lifecycle_persists_only_hashed_client_window_metadata() {
 fn full_mode_persists_complete_compressed_payload() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     let guard = ToolRequestLifecycle::new(
         "mcp",
         "trace-full".into(),
@@ -383,12 +383,12 @@ fn full_mode_persists_complete_compressed_payload() {
 fn full_mode_trace_reader_lists_then_reads_verified_payload_without_native_paths() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let trace_id = Uuid::new_v4().to_string();
@@ -422,12 +422,12 @@ fn full_mode_trace_reader_lists_then_reads_verified_payload_without_native_paths
 fn full_mode_trace_reader_rejects_unsafe_refs_and_never_returns_oversize_payload() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let unsafe_ref = read_full_trace("../etc/passwd", None, None, None).unwrap_err();
@@ -454,12 +454,12 @@ fn full_mode_trace_reader_rejects_unsafe_refs_and_never_returns_oversize_payload
 fn read_tool_trace_lifecycle_never_recursively_captures_payloads() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let trace_id = Uuid::new_v4().to_string();
@@ -487,12 +487,12 @@ fn read_tool_trace_lifecycle_never_recursively_captures_payloads() {
 fn agent_continuation_app_lifecycle_never_captures_host_binding_or_resume_secrets() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     for tool_name in [
@@ -543,12 +543,12 @@ fn agent_continuation_app_lifecycle_never_captures_host_binding_or_resume_secret
 fn full_mode_capture_does_not_wait_for_trace_io_lock() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let io_guard = trace_io_state().lock().unwrap();
@@ -585,9 +585,9 @@ fn full_mode_disk_failure_is_fail_open() {
     let not_a_directory = temp.path().join("trace-file");
     fs::write(&not_a_directory, b"occupied").unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         not_a_directory.to_string_lossy().as_ref(),
     );
     let guard = ToolRequestLifecycle::new(
@@ -607,12 +607,12 @@ fn full_mode_disk_failure_is_fail_open() {
 fn full_mode_omits_payload_that_cannot_fit_disk_budget() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "1");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "1");
     let guard = ToolRequestLifecycle::new(
         "mcp",
         "trace-budget".into(),
@@ -630,12 +630,12 @@ fn full_mode_omits_payload_that_cannot_fit_disk_budget() {
 fn full_mode_accounting_tracks_writes_without_rescanning_hot_path() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let trace_id = "trace-accounting-hot-path";
@@ -664,10 +664,10 @@ fn full_mode_accounting_rebuilds_when_trace_root_changes() {
     let first_root = tempfile::tempdir().unwrap();
     let second_root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         first_root.path().to_string_lossy().as_ref(),
     );
     reset_trace_store_accounting();
@@ -675,7 +675,7 @@ fn full_mode_accounting_rebuilds_when_trace_root_changes() {
     let first_scans = accounting_snapshot().3;
 
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         second_root.path().to_string_lossy().as_ref(),
     );
     assert!(persist_metadata_event("trace-second-root", json!({"event": "second"})).unwrap());
@@ -693,19 +693,19 @@ fn full_mode_accounting_rebuilds_when_trace_root_changes() {
 fn full_mode_accounting_rebuilds_when_same_root_config_changes() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_RETENTION_HOURS", "2");
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_RETENTION_HOURS", "2");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
     assert!(persist_metadata_event("trace-config", json!({"event": "first"})).unwrap());
     let first_scans = accounting_snapshot().3;
 
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_RETENTION_HOURS", "3");
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "16777216");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_RETENTION_HOURS", "3");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "16777216");
     assert!(persist_metadata_event("trace-config", json!({"event": "second"})).unwrap());
     let accounting = trace_io_state().lock().unwrap();
     assert_eq!(accounting.filesystem_scans, first_scans + 1);
@@ -720,12 +720,12 @@ fn full_mode_accounting_rebuilds_when_same_root_config_changes() {
 fn full_mode_due_maintenance_reconciles_external_owned_drift() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
     assert!(persist_metadata_event("trace-known", json!({"event": "first"})).unwrap());
     let first_scans = accounting_snapshot().3;
@@ -750,12 +750,12 @@ fn full_mode_due_maintenance_reconciles_external_owned_drift() {
 fn full_mode_invalidated_accounting_rebuilds_on_next_write() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
     let trace_id = "trace-rebuild-invalidated";
     assert!(persist_metadata_event(trace_id, json!({"event": "first"})).unwrap());
@@ -777,13 +777,13 @@ fn full_mode_budget_eviction_updates_cached_total_without_rescan() {
     let event = json!({"event": "budget", "padding": "x".repeat(128)});
     let line_len = event_line_len(&event);
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES",
+        "ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES",
         (line_len * 2).to_string(),
     );
     reset_trace_store_accounting();
@@ -815,13 +815,13 @@ fn full_mode_active_trace_is_not_evicted_for_its_own_write() {
     let event = json!({"event": "active", "padding": "x".repeat(64)});
     let line_len = event_line_len(&event);
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES",
+        "ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES",
         line_len.to_string(),
     );
     reset_trace_store_accounting();
@@ -839,13 +839,13 @@ fn full_mode_cached_trace_losing_owner_marker_is_never_evicted() {
     let event = json!({"event": "ownership", "padding": "x".repeat(64)});
     let line_len = event_line_len(&event);
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES",
+        "ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES",
         line_len.to_string(),
     );
     reset_trace_store_accounting();
@@ -867,13 +867,13 @@ fn full_mode_cached_trace_losing_owner_marker_is_never_evicted() {
 fn full_mode_retention_prunes_owned_non_active_cached_trace() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_RETENTION_HOURS", "1");
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_RETENTION_HOURS", "1");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
     assert!(persist_metadata_event("trace-expired", json!({"event": "old"})).unwrap());
 
@@ -895,12 +895,12 @@ fn full_mode_fresh_accounting_rebuild_counts_existing_owned_trace() {
     ensure_trace_owner_marker(&existing).unwrap();
     fs::write(existing.join("events.jsonl"), vec![b'x'; 257]).unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
 
     let event = json!({"event": "after-restart"});
@@ -921,12 +921,12 @@ fn full_mode_pruning_never_deletes_unowned_sibling_directories() {
     fs::write(unrelated.join("keep.bin"), vec![b'x'; 16 * 1024]).unwrap();
 
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8192");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8192");
     let trace_id = new_trace_id();
     let guard = ToolRequestLifecycle::new(
         "mcp",
@@ -948,12 +948,12 @@ fn full_mode_pruning_never_deletes_unowned_sibling_directories() {
 fn full_mode_trace_storage_is_private_on_unix() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     let trace_id = new_trace_id();
     let guard = ToolRequestLifecycle::new(
         "mcp",
@@ -987,7 +987,7 @@ async fn runner_payload_serialization_is_full_trace_only() {
     let metadata_request_id = format!("request-metadata-{}", Uuid::new_v4());
     let metadata_job_id = format!("job-metadata-{}", Uuid::new_v4());
 
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "true");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "true");
     let metadata_guard = ToolRequestLifecycle::new(
         "mcp",
         metadata_trace_id,
@@ -1028,12 +1028,12 @@ async fn runner_payload_serialization_is_full_trace_only() {
     finalize_runner_job_correlation(Some(&metadata_request_id), &metadata_job_id);
     drop(metadata_guard);
 
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES", "8388608");
     reset_trace_store_accounting();
     let full_trace_id = format!("trace-runner-full-{}", Uuid::new_v4());
     let full_request_id = format!("request-full-{}", Uuid::new_v4());
@@ -1096,9 +1096,9 @@ async fn runner_payload_serialization_is_full_trace_only() {
 async fn runner_correlation_survives_original_dispatch_scope() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "full");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "full");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         temp.path().to_string_lossy().as_ref(),
     );
     let guard = ToolRequestLifecycle::new(
@@ -1157,11 +1157,8 @@ async fn runner_correlation_survives_original_dispatch_scope() {
 async fn metadata_runner_queue_stages_keep_exact_correlation_without_payloads() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        temp.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", temp.path().to_str().unwrap());
     let trace_id = new_trace_id();
     let guard = ToolRequestLifecycle::new(
         "mcp",
@@ -1192,7 +1189,7 @@ async fn metadata_runner_queue_stages_keep_exact_correlation_without_payloads() 
         record_runner_request_cancelled(
             "queue-abandoned",
             false,
-            webcodex_runner_registry::RunnerRequestCancellationReason::WaiterClosed,
+            zxcz_runner_registry::RunnerRequestCancellationReason::WaiterClosed,
         );
         finalize_runner_result_correlation("queue-abandoned");
         record_runner_request_dequeued("queue-live", Duration::from_micros(1250));
@@ -1200,7 +1197,7 @@ async fn metadata_runner_queue_stages_keep_exact_correlation_without_payloads() 
         record_runner_request_cancelled(
             "unknown-request",
             false,
-            webcodex_runner_registry::RunnerRequestCancellationReason::WaiterClosed,
+            zxcz_runner_registry::RunnerRequestCancellationReason::WaiterClosed,
         );
     })
     .await;
@@ -1262,7 +1259,7 @@ fn ssh_resource_runner_result_trace_never_persists_result_bodies() {
 #[test]
 fn incomplete_drop_is_safe_when_disabled() {
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.remove("WEBCODEX_TOOL_REQUEST_TRACE");
+    env.remove("ZXCZ_TOOL_REQUEST_TRACE");
     let guard = ToolRequestLifecycle::new(
         "mcp",
         "trace-test".into(),
@@ -1279,11 +1276,8 @@ fn incomplete_drop_is_safe_when_disabled() {
 fn completed_drop_records_distinct_handler_finish() {
     let root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        root.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", root.path().to_str().unwrap());
     let id = new_trace_id();
     let guard = ToolRequestLifecycle::new("api", id.clone(), "-", "POST /api/tools/call", None);
     guard.handler_returned(200, Some(12), Some(true), Some(true), "ok");
@@ -1299,11 +1293,8 @@ fn completed_drop_records_distinct_handler_finish() {
 async fn cancelled_and_timed_out_trace_scopes_never_claim_handler_finish() {
     let root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        root.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", root.path().to_str().unwrap());
     for timed_out in [false, true] {
         let id = new_trace_id();
         let mut request = Box::pin(async {
@@ -1341,7 +1332,7 @@ async fn cancelled_and_timed_out_trace_scopes_never_claim_handler_finish() {
 #[test]
 fn completion_timing_preserves_subsecond_monotonic_precision() {
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.remove("WEBCODEX_TOOL_REQUEST_TRACE");
+    env.remove("ZXCZ_TOOL_REQUEST_TRACE");
     let guard = ToolRequestLifecycle::new(
         "mcp",
         "trace-precise".into(),

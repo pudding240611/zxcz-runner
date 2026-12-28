@@ -12,7 +12,7 @@ use crate::tool_runtime::{ToolCall, ToolRuntime};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::Notify;
-use webcodex_runner_registry::JobStartRequest;
+use zxcz_runner_registry::JobStartRequest;
 
 fn register_request(
     client_id: &str,
@@ -355,7 +355,7 @@ async fn version_compatibility_reports_stable_mismatch_facts() {
     // Same package version + supported protocol remains compatible even when
     // exact source differs. Source alignment is a separate diagnostic axis.
     let server_build = crate::build_info::runtime_build_info();
-    let expected_old_build_alignment = webcodex_core::desktop_runtime_contract::build_alignment(
+    let expected_old_build_alignment = zxcz_core::desktop_runtime_contract::build_alignment(
         Some("0.0.1"),
         None,
         None,

@@ -113,7 +113,7 @@ async fn registry_filters_lightweight_clients_by_auth_group() {
     assert_eq!(visible_to_open, vec!["open"]);
     assert_eq!(
         open_access.group,
-        Some(webcodex_runner_registry::RunnerAccessGroup::OpenAnonymous)
+        Some(zxcz_runner_registry::RunnerAccessGroup::OpenAnonymous)
     );
     for managed_auth in [&managed_pat_access] {
         let visible: Vec<String> = registry

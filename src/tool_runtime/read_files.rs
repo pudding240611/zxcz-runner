@@ -11,9 +11,9 @@ use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
-use webcodex_core::runtime_contract::MODEL_INSPECTION_MAX_RESULT_BYTES as MAX_SERIALIZED_OUTPUT_BYTES;
-use webcodex_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
-use webcodex_workspace::file_read_range::{FileReadRange, ReadFileReason};
+use zxcz_core::runtime_contract::MODEL_INSPECTION_MAX_RESULT_BYTES as MAX_SERIALIZED_OUTPUT_BYTES;
+use zxcz_workspace::file_read_normalize::MODEL_RESULT_ENVELOPE_RESERVE_BYTES;
+use zxcz_workspace::file_read_range::{FileReadRange, ReadFileReason};
 
 pub(crate) const MAX_READ_FILES_ITEMS: usize = 8;
 // A max-size read batch may issue all eight independent read-only requests in
@@ -23,7 +23,7 @@ pub(crate) const MAX_READ_FILES_CONCURRENCY: usize = 8;
 pub(crate) const DEFAULT_READ_FILES_DEADLINE: Duration = Duration::from_secs(30);
 const READ_FILES_MERGE_GAP_LINES: usize = 20;
 const READ_FILES_MAX_MERGED_LINES: usize = 400;
-pub(crate) use webcodex_core::runtime_contract::{
+pub(crate) use zxcz_core::runtime_contract::{
     DEFAULT_READ_FILES_RESULT_BYTES, MIN_READ_FILES_RESULT_BYTES,
 };
 
@@ -303,7 +303,7 @@ impl ReadModelProjection {
             } => Self::Batch {
                 project: project.clone(),
                 sub_repo: sub_repo.as_deref().map(|raw| {
-                    webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw)
+                    zxcz_core::git_snapshot::validate_sub_repo_relative_path(raw)
                         .unwrap_or_else(|_| raw.to_string())
                 }),
                 items: items.clone(),
@@ -439,7 +439,7 @@ pub(crate) fn add_actionable_read_continuations(
             let mut next = read_range_next_item(item)?;
             let original = original_items.get(item["index"].as_u64()? as usize)?;
             if original.limit.is_some() {
-                let end = webcodex_workspace::file_read_range::EffectiveRange::new(
+                let end = zxcz_workspace::file_read_range::EffectiveRange::new(
                     original.start_line,
                     original.limit,
                 )
@@ -1661,9 +1661,9 @@ mod tests {
     use super::*;
 
     fn typed_member(index: usize, content: &str) -> CompletedReadMember {
-        let range = webcodex_workspace::file_read_range::read_range_from(
+        let range = zxcz_workspace::file_read_range::read_range_from(
             content.as_bytes(),
-            webcodex_workspace::file_read_range::EffectiveRange::new(None, None),
+            zxcz_workspace::file_read_range::EffectiveRange::new(None, None),
         )
         .unwrap();
         CompletedReadMember::new(
@@ -1837,8 +1837,7 @@ mod tests {
 
     fn default_complete_item(index: usize, lines: &[String]) -> Value {
         let returned_lines = lines.len();
-        let default_limit =
-            webcodex_workspace::file_read_range::EffectiveRange::new(None, None).limit;
+        let default_limit = zxcz_workspace::file_read_range::EffectiveRange::new(None, None).limit;
         json!({
             "index": index,
             "path": format!("src/{index}.rs"),
@@ -3236,11 +3235,11 @@ mod tests {
     fn inspection_ceiling_is_independent_from_single_file_read_cap() {
         assert_eq!(MAX_SERIALIZED_OUTPUT_BYTES, 512 * 1024);
         assert_eq!(
-            webcodex_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES,
+            zxcz_workspace::file_read_range::MAX_SERIALIZED_OUTPUT_BYTES,
             256 * 1024
         );
         assert_eq!(
-            webcodex_workspace::file_read_range::MAX_RANGE_CONTENT_BYTES,
+            zxcz_workspace::file_read_range::MAX_RANGE_CONTENT_BYTES,
             192 * 1024
         );
     }

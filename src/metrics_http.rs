@@ -71,7 +71,7 @@ mod tests {
     #[tokio::test]
     async fn metrics_endpoint_enforces_admin_only_authorization_across_credential_classes() {
         let mut env = TestEnvGuard::new();
-        env.set("WEBCODEX_SHARED_KEY_ENABLED", "true");
+        env.set("ZXCZ_SHARED_KEY_ENABLED", "true");
         let (_tmp, db) = test_db();
         let runtime = Arc::new(ToolRuntime::new(
             Arc::new(crate::runner_http::RunnerRegistry::default()),
@@ -98,10 +98,10 @@ mod tests {
             std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600)).unwrap();
             std::fs::set_permissions(&agent_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        env.set("WEBCODEX_PROJECT_GRANT_ID", "wc_pgrant_0123456789abcdef");
-        env.set("WEBCODEX_PROJECT_CREDENTIAL_FILE", &cred_file);
-        env.set("WEBCODEX_PROJECT_AGENT_TOKEN_FILE", &agent_file);
-        env.set("WEBCODEX_PROJECT_RUNNER_CLIENT_ID", "seattle-stage");
+        env.set("ZXCZ_PROJECT_GRANT_ID", "wc_pgrant_0123456789abcdef");
+        env.set("ZXCZ_PROJECT_CREDENTIAL_FILE", &cred_file);
+        env.set("ZXCZ_PROJECT_AGENT_TOKEN_FILE", &agent_file);
+        env.set("ZXCZ_PROJECT_RUNNER_CLIENT_ID", "seattle-stage");
         let project_auth = Arc::new(ProjectAuthState::from_env().unwrap());
 
         let service = Service::new(build_metrics_router(

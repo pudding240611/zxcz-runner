@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Value};
-use webcodex_core::git_snapshot::MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES;
+use zxcz_core::git_snapshot::MIN_GIT_SNAPSHOT_MAX_OUTPUT_BYTES;
 
 use super::super::helpers::{
     decode_git_quoted_path, shell_escape_simple, validate_project_relative_path,
@@ -329,7 +329,7 @@ fn non_git_show_changes_payload_with_observation(
 /// Project the canonical component rules into the POSIX producer. Git quotes
 /// control characters and backslashes; decode those before applying the policy.
 fn diff_path_policy_function() -> String {
-    use webcodex_core::sensitive_paths::{
+    use zxcz_core::sensitive_paths::{
         PUBLIC_DOTENV_TEMPLATE_COMPONENTS, SECRET_COMPONENTS, SECRET_PREFIXES, SECRET_SUFFIXES,
     };
     let patterns = SECRET_COMPONENTS
@@ -1750,7 +1750,7 @@ fn untracked_preview_path_is_invalid(path: &str) -> bool {
 }
 
 fn untracked_preview_path_is_sensitive(path: &str) -> bool {
-    webcodex_core::sensitive_paths::is_secret_path(path)
+    zxcz_core::sensitive_paths::is_secret_path(path)
         || path
             .replace('\\', "/")
             .split('/')
@@ -2418,7 +2418,7 @@ fn push_unique_reason(reasons: &mut Vec<&'static str>, reason: &'static str) {
 }
 
 pub(crate) fn validate_sub_repo_for_git_target(raw: &str) -> Result<String, GitTargetError> {
-    let norm = webcodex_core::git_snapshot::validate_sub_repo_relative_path(raw)
+    let norm = zxcz_core::git_snapshot::validate_sub_repo_relative_path(raw)
         .map_err(|err| GitTargetError::InvalidSubRepo(err.to_string()))?;
     // Check both `norm` and directory-position `"{norm}/x"` so public dotenv
     // template names (e.g. `.env.example`) cannot be used as a `sub_repo`
@@ -2426,8 +2426,8 @@ pub(crate) fn validate_sub_repo_for_git_target(raw: &str) -> Result<String, GitT
     let as_dir = format!("{norm}/x");
     if crate::sensitive_paths::is_secret_path(&norm)
         || crate::sensitive_paths::is_secret_path(&as_dir)
-        || webcodex_workspace::path_policy::project_overview_protected_path(&norm)
-        || webcodex_workspace::path_policy::project_overview_protected_path(&as_dir)
+        || zxcz_workspace::path_policy::project_overview_protected_path(&norm)
+        || zxcz_workspace::path_policy::project_overview_protected_path(&as_dir)
     {
         return Err(GitTargetError::InvalidSubRepo(
             "invalid_sub_repo: target path is protected by sensitive-path policy".to_string(),
@@ -2677,8 +2677,8 @@ impl ToolRuntime {
         proj: &crate::projects::ProjectConfig,
         sub_repo: Option<String>,
         max_output_bytes: Option<usize>,
-    ) -> Result<webcodex_core::git_snapshot::GitSnapshotResponse, String> {
-        let req = webcodex_core::git_snapshot::GitSnapshotRequest {
+    ) -> Result<zxcz_core::git_snapshot::GitSnapshotResponse, String> {
+        let req = zxcz_core::git_snapshot::GitSnapshotRequest {
             project_path: proj.path.clone(),
             sub_repo,
             max_output_bytes,
@@ -2697,10 +2697,8 @@ impl ToolRuntime {
             Ok(Ok(resp)) => {
                 if resp.exit_code == Some(0) {
                     let stdout = resp.stdout.unwrap_or_default();
-                    serde_json::from_str::<webcodex_core::git_snapshot::GitSnapshotResponse>(
-                        &stdout,
-                    )
-                    .map_err(|e| format!("invalid git snapshot response from runner: {e}"))
+                    serde_json::from_str::<zxcz_core::git_snapshot::GitSnapshotResponse>(&stdout)
+                        .map_err(|e| format!("invalid git snapshot response from runner: {e}"))
                 } else {
                     let code = resp
                         .stdout

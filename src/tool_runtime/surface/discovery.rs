@@ -1,6 +1,6 @@
 //! Deterministic lexical retrieval over already-admitted canonical descriptors.
 //! This is selection metadata only: no aliases, schema expansion, or authority.
-use webcodex_tool_contracts::registry::ToolDescriptor;
+use zxcz_tool_contracts::registry::ToolDescriptor;
 
 #[cfg(test)]
 const TASK_QUERY_MAX_CHARS: usize = 2048;

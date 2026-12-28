@@ -110,9 +110,9 @@ consent or a process ID as general Browser authority.
 
 | Owner | Responsibility and source |
 |---|---|
-| Tool contracts | Closed action enums in [input_types.rs](../../crates/webcodex-tool-contracts/src/tool_call/input_types.rs), with scopes/effect metadata in `crates/webcodex-tool-contracts/src/tool_definition/browser.rs` (removed in Phase 3) |
+| Tool contracts | Closed action enums in [input_types.rs](../../crates/zxcz-tool-contracts/src/tool_call/input_types.rs), with scopes/effect metadata in `crates/zxcz-tool-contracts/src/tool_definition/browser.rs` (removed in Phase 3) |
 | Server | `src/tool_runtime/browser_tools.rs` (removed in Phase 3) resolves the exact action's authority, Runner capabilities and authorized upload Projects before dispatch |
-| Runner adapter | `crates/webcodex-runner/src/webcodex_runner/browser.rs` (removed in Phase 3) validates wire payloads and upload paths; translates to native Browser operations |
+| Runner adapter | `crates/zxcz-runner/src/zxcz_runner/browser.rs` (removed in Phase 3) validates wire payloads and upload paths; translates to native Browser operations |
 | Supervisor | `crates/webcodex-browser/src/supervisor.rs` (removed in Phase 3) owns Browser/page/element registries, operation serialization, snapshot generations, handoff and cleanup |
 | Backend | `crates/webcodex-browser/src/cdp.rs`, `crates/webcodex-browser/src/profiles.rs`, and `crates/webcodex-browser/src/bridge.rs` (removed in Phase 3) separate protocol transport, managed profile leases and external consent |
 
@@ -525,7 +525,7 @@ Deterministic backend fixtures cover batch progress and fail-stop behavior (`cra
 semantic query bounds (`crates/webcodex-browser/src/supervisor/tests/query.rs`),
 frame fences (`crates/webcodex-browser/src/supervisor/tests/frames.rs`), and
 handoff recovery (`crates/webcodex-browser/src/supervisor/tests/user_handoff.rs`) (removed in Phase 3).
-Registry tests (`crates/webcodex-runner-registry/src/tests/browser.rs`, removed in Phase 3) cover
+Registry tests (`crates/zxcz-runner-registry/src/tests/browser.rs`, removed in Phase 3) cover
 capability and Runner admission. Ordinary fixtures need no installed browser;
 ignored Chromium fixtures exercise the native backend on an explicitly selected host.
 Source/test coverage does not establish that a particular current machine has

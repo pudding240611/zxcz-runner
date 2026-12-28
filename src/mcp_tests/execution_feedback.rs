@@ -44,8 +44,8 @@ fn mcp_observation_summary_defaults_preserve_explicit_values_and_api_default() {
         }
     ));
     assert_eq!(
-        webcodex_tool_contracts::input_schema_for_tool("observe_jobs")["properties"]
-            ["summary_only"]["default"],
+        zxcz_tool_contracts::input_schema_for_tool("observe_jobs")["properties"]["summary_only"]
+            ["default"],
         false
     );
 }
@@ -99,7 +99,7 @@ fn mcp_observation_wake_defaults_preserve_explicit_values_and_api_default() {
         panic!("observe_jobs");
     };
     assert_eq!(serde_json::to_value(wake_on).unwrap(), "terminal");
-    let schema = webcodex_tool_contracts::input_schema_for_tool("observe_jobs");
+    let schema = zxcz_tool_contracts::input_schema_for_tool("observe_jobs");
     assert_eq!(schema["properties"]["wake_on"]["default"], "terminal");
     assert!(schema["properties"]["wake_on"]["description"]
         .as_str()
@@ -163,7 +163,7 @@ async fn mcp_observation_defaults_are_published_by_direct_gateway_and_cli() {
 async fn mcp_observation_wake_default_ignores_heartbeats_on_direct_gateway_and_cli() {
     use crate::runner_protocol::RunnerJobUpdateRequest;
     use std::time::Duration;
-    use webcodex_runner_registry::JobStartRequest;
+    use zxcz_runner_registry::JobStartRequest;
 
     const RUNNER_FAILURE: &str = "runner fixture: command exited with failure";
 

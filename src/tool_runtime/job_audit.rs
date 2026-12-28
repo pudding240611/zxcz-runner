@@ -7,9 +7,9 @@ use super::{ToolCallCorrelation, ToolResult, ToolRuntime};
 use crate::auth::AuthContext;
 use serde::Serialize;
 use serde_json::{json, Value};
-use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle;
-use webcodex_core::runner_protocol::{ShellJobActivity, ShellJobInfo};
-use webcodex_core::workflow_session_contract::ExecutionPurpose;
+use zxcz_core::runner_job_lifecycle::RunnerJobLifecycle;
+use zxcz_core::runner_protocol::{ShellJobActivity, ShellJobInfo};
+use zxcz_core::workflow_session_contract::ExecutionPurpose;
 
 pub(crate) const MAX_JOB_AUDIT_ITEMS: usize = 8;
 const MAX_JOB_AUDIT_ELAPSED_SECS: u64 = 7 * 24 * 60 * 60;
@@ -154,7 +154,7 @@ fn safe_job_id(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|job_id| webcodex_core::workflow_session_contract::is_safe_job_id(job_id))
+        .filter(|job_id| zxcz_core::workflow_session_contract::is_safe_job_id(job_id))
         .map(str::to_string)
 }
 

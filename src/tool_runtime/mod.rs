@@ -68,14 +68,14 @@ pub(crate) use project_resolution::{
 };
 pub(crate) use tool_audit::session_log_result_for_tool as audit_safe_result_for_tool;
 #[cfg(test)]
-pub(crate) use webcodex_core::project_listing as file_listing;
+pub(crate) use zxcz_core::project_listing as file_listing;
 #[cfg(test)]
-pub(crate) use webcodex_tool_contracts::tool_catalog;
-pub(crate) use webcodex_tool_contracts::{metadata, registry, tool_definition, tool_inputs};
-pub(crate) use webcodex_tool_runtime_contracts::{tool_audit, tool_result};
+pub(crate) use zxcz_tool_contracts::tool_catalog;
+pub(crate) use zxcz_tool_contracts::{metadata, registry, tool_definition, tool_inputs};
+pub(crate) use zxcz_tool_runtime_contracts::{tool_audit, tool_result};
 
 #[cfg(test)]
-pub(crate) use webcodex_tool_contracts::MODEL_TOOL_DESCRIPTION_MAX_CHARS;
+pub(crate) use zxcz_tool_contracts::MODEL_TOOL_DESCRIPTION_MAX_CHARS;
 
 #[cfg(test)]
 pub(crate) use runner_authorization::required_runner_capability;
@@ -87,21 +87,19 @@ pub use tool_definition::is_known_tool_name;
 pub(crate) use tool_definition::{
     known_tool_names, runtime_tool_category as tool_manifest_category,
 };
-pub use webcodex_tool_contracts::tool_call::{
+pub use zxcz_tool_contracts::tool_call::{
     ObserveJobsItem, ObserveJobsWakeOn, ReadFilesItem, SearchPatternMode, SearchProjectTextsQuery,
     SearchResultMode, ToolCall,
 };
-pub(crate) use webcodex_tool_contracts::tool_call::{TOOL_CALL_PARAMS_FIELD, TOOL_CALL_TOOL_FIELD};
+pub(crate) use zxcz_tool_contracts::tool_call::{TOOL_CALL_PARAMS_FIELD, TOOL_CALL_TOOL_FIELD};
 #[cfg(test)]
-pub use webcodex_tool_contracts::tool_inputs::{
+pub use zxcz_tool_contracts::tool_inputs::{
     ApplyFileChangeInput, ApplyFileChangeKind, ApplyTextEditInput, ApplyTextEditKind,
 };
-pub use webcodex_tool_contracts::tool_inputs::{
-    ExecutionPurpose, ExecutionShell, ListToolsOptions,
-};
-pub use webcodex_tool_contracts::ToolSpec;
-pub use webcodex_tool_runtime_contracts::tool_result::ToolResult;
-pub(crate) use webcodex_tool_runtime_contracts::tool_result::{
+pub use zxcz_tool_contracts::tool_inputs::{ExecutionPurpose, ExecutionShell, ListToolsOptions};
+pub use zxcz_tool_contracts::ToolSpec;
+pub use zxcz_tool_runtime_contracts::tool_result::ToolResult;
+pub(crate) use zxcz_tool_runtime_contracts::tool_result::{
     ContinuationCarrier, ContinuationKind, ContinuationSemantics, RecoveryKind, SuggestedToolCall,
     RECOVERY_KIND_VALUES,
 };

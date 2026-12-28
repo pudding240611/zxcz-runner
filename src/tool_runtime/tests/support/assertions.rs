@@ -96,7 +96,7 @@ pub(in crate::tool_runtime::tests) fn assert_observe_job_continuation(output: &V
     let hint = &output["continuation"];
     assert_eq!(hint["tool"], "observe_jobs");
     assert_eq!(hint["follow_up_kind"], "fallback_recovery");
-    webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(hint)
+    zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(hint)
         .expect("Job continuation must pass the registered observe_jobs inputSchema");
     let continuation_job_id = observe_job_continuation_job_id(output);
     if let Some(job_id) = output.get("job_id").and_then(Value::as_str) {
@@ -118,13 +118,13 @@ pub(in crate::tool_runtime::tests) fn assert_observe_job_continuation(output: &V
     assert!(matches!(
         call,
         ToolCall::ObserveJobs {
-            wait_secs: Some(webcodex_core::runtime_contract::DEFAULT_JOB_CONTINUATION_WAIT_SECS),
+            wait_secs: Some(zxcz_core::runtime_contract::DEFAULT_JOB_CONTINUATION_WAIT_SECS),
             wake_on: ObserveJobsWakeOn::Terminal,
             ..
         }
     ));
     assert!(
-        webcodex_core::runtime_contract::DEFAULT_JOB_CONTINUATION_WAIT_SECS
-            <= webcodex_core::runtime_contract::MAX_JOB_OBSERVATION_WAIT_SECS
+        zxcz_core::runtime_contract::DEFAULT_JOB_CONTINUATION_WAIT_SECS
+            <= zxcz_core::runtime_contract::MAX_JOB_OBSERVATION_WAIT_SECS
     );
 }

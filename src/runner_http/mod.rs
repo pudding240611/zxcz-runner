@@ -17,7 +17,7 @@ pub(crate) use telemetry::{
     observe_server_stream_ingress_processing, observe_server_stream_outgoing_channel,
     observe_server_stream_writer_send, tool_request_trace_telemetry, RunnerStreamMetricOutcome,
 };
-pub(crate) use webcodex_runner_registry::{
+pub(crate) use zxcz_runner_registry::{
     command_preview, process_preview, recovery_timeout_sweep, JobShellTarget, JobStartContext,
     JobStartExecution, JobStartRequest, JobValidationCorrelation, RunnerFeature, RunnerRegistry,
     RunnerSemanticView, RunnerTransport, ShellJobVisibility, RECOVERY_SWEEP_INTERVAL_SECS,
@@ -42,7 +42,7 @@ fn get_registry(depot: &Depot) -> Option<Arc<RunnerRegistry>> {
 }
 
 #[cfg(test)]
-pub(crate) use webcodex_runner_registry::{TRANSPORT_POLLING, TRANSPORT_WEBSOCKET};
+pub(crate) use zxcz_runner_registry::{TRANSPORT_POLLING, TRANSPORT_WEBSOCKET};
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]

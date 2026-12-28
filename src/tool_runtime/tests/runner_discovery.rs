@@ -269,7 +269,7 @@ async fn runner_discovery_offset_is_a_fresh_inventory_not_a_snapshot_lease() {
 
 #[test]
 fn runner_discovery_schema_parser_and_audit_agree_on_defaults_and_offset() {
-    let schema = webcodex_tool_contracts::input_schema_for_tool("list_runners");
+    let schema = zxcz_tool_contracts::input_schema_for_tool("list_runners");
     assert_eq!(schema["properties"]["summary_only"]["default"], true);
     assert_eq!(schema["properties"]["offset"]["type"], "integer");
     assert_eq!(schema["properties"]["projects_offset"]["type"], "integer");

@@ -19,9 +19,9 @@ impl std::io::Write for Log {
 fn audit_lock_wait_extends_handler_finish_preserves_handoff_and_exact_trace_at_info() {
     let root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         root.path().join("trace").to_str().unwrap(),
     );
     let db = Arc::new(crate::Database::open(&root.path().join("state.db")).unwrap());
@@ -138,9 +138,9 @@ fn audit_lock_wait_extends_handler_finish_preserves_handoff_and_exact_trace_at_i
 fn audit_failure_preserves_tool_success_and_records_failed_finalize() {
     let root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
     env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
+        "ZXCZ_TOOL_REQUEST_TRACE_DIR",
         root.path().join("trace").to_str().unwrap(),
     );
     let db = Arc::new(crate::Database::open(&root.path().join("state.db")).unwrap());

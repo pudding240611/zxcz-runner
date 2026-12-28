@@ -819,7 +819,7 @@ async fn read_files_returns_ordered_normalized_successes_after_out_of_order_comp
 
 #[tokio::test]
 async fn read_files_coalescing_falls_back_when_merged_range_crosses_byte_ceiling() {
-    use webcodex_workspace::file_read_range::{read_range_from, EffectiveRange, ReadFileReason};
+    use zxcz_workspace::file_read_range::{read_range_from, EffectiveRange, ReadFileReason};
 
     let line = format!("{}\n", "x".repeat(600));
     let content = line.repeat(360);
@@ -838,8 +838,8 @@ async fn read_files_coalescing_falls_back_when_merged_range_crosses_byte_ceiling
 
 #[tokio::test]
 async fn read_files_coalescing_falls_back_when_json_escaping_crosses_byte_ceiling() {
-    use webcodex_workspace::file_read_normalize::{serialized_fits, success_output};
-    use webcodex_workspace::file_read_range::{read_range_from, EffectiveRange};
+    use zxcz_workspace::file_read_normalize::{serialized_fits, success_output};
+    use zxcz_workspace::file_read_range::{read_range_from, EffectiveRange};
     let content = format!("{}\n", "\"".repeat(400)).repeat(360);
     let merged =
         read_range_from(content.as_bytes(), EffectiveRange::new(Some(1), Some(360))).unwrap();
@@ -914,7 +914,7 @@ async fn assert_merged_byte_fallback(content: String) {
 
 #[tokio::test]
 async fn read_files_coalesced_numbering_overflow_keeps_members_without_rereading() {
-    use webcodex_workspace::file_read_range::{read_range_from, EffectiveRange};
+    use zxcz_workspace::file_read_range::{read_range_from, EffectiveRange};
     let content = format!("{}\n", "\"".repeat(356)).repeat(360);
     let range =
         read_range_from(content.as_bytes(), EffectiveRange::new(Some(1), Some(360))).unwrap();
@@ -926,7 +926,7 @@ async fn read_files_coalesced_numbering_overflow_keeps_members_without_rereading
     assert_eq!(
         numbered.unwrap_err(),
         super::super::files::FileReadFailure::Read(
-            webcodex_workspace::file_read_range::ReadFileReason::RangeTooLarge,
+            zxcz_workspace::file_read_range::ReadFileReason::RangeTooLarge,
         )
     );
 

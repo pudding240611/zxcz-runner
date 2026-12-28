@@ -50,7 +50,7 @@ pub struct ToolRuntime {
     /// restart intentionally invalidates old committed continuations fail-closed.
     pub(crate) git_diff_hunks_continuation_mac_key: Arc<[u8; 32]>,
     /// Authoritative permission evaluator for this runtime instance.
-    /// Resolved once at construction (`WEBCODEX_AUTHORITY_MODE`); dispatch
+    /// Resolved once at construction (`ZXCZ_AUTHORITY_MODE`); dispatch
     /// evaluates once per tool request before mutation.
     pub(crate) permission_evaluator: PermissionEvaluator,
     /// Sink for the workspace activity ledger (mutating tool executions).
@@ -69,8 +69,7 @@ pub struct ToolRuntime {
     /// Each ref pins one exact (job_id, observation_token) pair for a specific
     /// principal. Intentionally empty after server restart — the model falls back
     /// to raw job_id + after_observation_token on unknown refs.
-    pub(crate) observation_ref_registry:
-        Arc<webcodex_core::job_observation::ObservationRefRegistry>,
+    pub(crate) observation_ref_registry: Arc<zxcz_core::job_observation::ObservationRefRegistry>,
     /// Process-local salt for content-free Job ergonomics correlation.
     pub(crate) job_ergonomics_salt: Arc<[u8; 16]>,
     /// Fallback execution-admission store used only when `project_reference_db` is absent
@@ -102,7 +101,7 @@ impl ToolRuntime {
             metrics: Arc::new(super::runtime_metrics::PrometheusRuntimeMetrics::default()),
             project_reference_db: None,
             observation_ref_registry: Arc::new(
-                webcodex_core::job_observation::ObservationRefRegistry::default(),
+                zxcz_core::job_observation::ObservationRefRegistry::default(),
             ),
             job_ergonomics_salt: Arc::new(*uuid::Uuid::new_v4().as_bytes()),
             execution_admissions_fallback: Arc::new(

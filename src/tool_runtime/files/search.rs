@@ -62,11 +62,9 @@ const SEARCH_GREP_SECRET_PATTERNS: &[&str] = &[
     "*.pfx",
 ];
 
-use webcodex_core::project_search::{
-    project_text_search_line_budget, project_text_search_rg_options,
-};
+use zxcz_core::project_search::{project_text_search_line_budget, project_text_search_rg_options};
 
-pub(crate) use webcodex_tool_contracts::MAX_SEARCH_CONTEXT_LINES;
+pub(crate) use zxcz_tool_contracts::MAX_SEARCH_CONTEXT_LINES;
 pub(crate) const MAX_SEARCH_GLOBS: usize = 32;
 pub(crate) const MAX_SEARCH_GLOB_BYTES: usize = 256;
 pub(crate) const DEFAULT_SEARCH_TIMEOUT_SECS: u64 = 30;
@@ -286,7 +284,7 @@ fn include_glob_explicitly_targets_protected_path(glob: &str) -> bool {
         || lower
             .split('/')
             .filter(|part| !part.contains(['*', '?', '[', ']']))
-            .any(webcodex_core::project_search::is_project_text_search_secret_path)
+            .any(zxcz_core::project_search::is_project_text_search_secret_path)
 }
 
 fn grep_case_insensitive_glob(pattern: &str) -> String {
@@ -546,7 +544,7 @@ exit "$status""#,
 /// result metadata. The test harness drains subprocess pipes concurrently, so
 /// this production budget does not depend on host-specific pipe capacity.
 pub(crate) const SEARCH_OUTPUT_BYTE_BUDGET: usize =
-    webcodex_core::project_search::PROJECT_TEXT_SEARCH_OUTPUT_BYTE_BUDGET;
+    zxcz_core::project_search::PROJECT_TEXT_SEARCH_OUTPUT_BYTE_BUDGET;
 
 fn search_output_line_budget(options: &SearchOptions) -> usize {
     project_text_search_line_budget(
@@ -942,7 +940,7 @@ fn is_search_project_text_excluded_path(path: &str) -> bool {
     // contains ignored nested worktrees/stale checkout copies, while explicit
     // tracked-file discovery must remain governed by Git's index.
     crate::sensitive_paths::is_bulk_skipped_path(path)
-        || webcodex_core::project_search::is_project_text_search_secret_path(path)
+        || zxcz_core::project_search::is_project_text_search_secret_path(path)
         || path
             .split(['/', '\\'])
             .any(|component| component.eq_ignore_ascii_case(".claude"))

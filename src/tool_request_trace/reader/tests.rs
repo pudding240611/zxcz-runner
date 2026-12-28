@@ -4,11 +4,8 @@ use super::*;
 fn metadata_index_is_readable_without_raw_payloads_and_after_capture_is_disabled() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        temp.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", temp.path().to_str().unwrap());
     let id = new_trace_id();
     let guard = ToolRequestLifecycle::new(
         "mcp",
@@ -34,7 +31,7 @@ fn metadata_index_is_readable_without_raw_payloads_and_after_capture_is_disabled
     assert_eq!(first["returned_count"], 2);
     assert_eq!(first["payload_count"], 0);
     let next = first["next_offset"].as_u64().unwrap() as usize;
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "off");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "off");
     let page = read_trace(&id, Some(next), Some(64), None).unwrap();
     assert_eq!(page["capture_mode"], "off");
     assert_eq!(page["status"], "available");
@@ -54,11 +51,8 @@ fn metadata_index_is_readable_without_raw_payloads_and_after_capture_is_disabled
 fn metadata_reader_rejects_cross_trace_event_identity() {
     let temp = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_TOOL_REQUEST_TRACE", "metadata");
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        temp.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE", "metadata");
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", temp.path().to_str().unwrap());
     let id = new_trace_id();
     let event = base_event(&new_trace_id(), "wrong_trace");
     assert!(persist_metadata_event(&id, event).unwrap());

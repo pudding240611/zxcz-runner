@@ -145,7 +145,7 @@ fn workspace_hygiene_check_is_known_and_in_specs() {
 #[test]
 fn workspace_hygiene_check_stays_long_tail() {
     assert_eq!(
-        webcodex_tool_contracts::runtime_tool_adaptive_direct_rank("check_workspace_hygiene"),
+        zxcz_tool_contracts::runtime_tool_adaptive_direct_rank("check_workspace_hygiene"),
         None
     );
 }

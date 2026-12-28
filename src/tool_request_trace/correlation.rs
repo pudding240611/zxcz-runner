@@ -160,7 +160,7 @@ pub(crate) fn record_runner_request_dequeued(request_id: &str, queue_wait: Durat
 pub(crate) fn record_runner_request_cancelled(
     request_id: &str,
     dispatched: bool,
-    reason: webcodex_runner_registry::RunnerRequestCancellationReason,
+    reason: zxcz_runner_registry::RunnerRequestCancellationReason,
 ) {
     record_runner_queue_stage(
         request_id,

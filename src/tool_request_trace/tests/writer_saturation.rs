@@ -4,10 +4,7 @@ use super::*;
 fn saturated_writer_drops_without_waiting_and_persists_bounded_loss_evidence() {
     let root = tempfile::tempdir().unwrap();
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set(
-        "WEBCODEX_TOOL_REQUEST_TRACE_DIR",
-        root.path().to_str().unwrap(),
-    );
+    env.set("ZXCZ_TOOL_REQUEST_TRACE_DIR", root.path().to_str().unwrap());
     let config = TraceStoreConfig {
         root: root.path().to_owned(),
         retention: Duration::from_secs(3600),

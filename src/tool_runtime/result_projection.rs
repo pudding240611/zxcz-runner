@@ -736,7 +736,7 @@ pub(crate) fn sparsify_complete_file_read_output(
         return false;
     };
     let default_limit =
-        webcodex_workspace::file_read_range::EffectiveRange::new(None, None).limit as u64;
+        zxcz_workspace::file_read_range::EffectiveRange::new(None, None).limit as u64;
     let end_line_matches = if total_lines == 0 {
         output.get("end_line").is_some_and(Value::is_null)
     } else {
@@ -1142,8 +1142,7 @@ mod sparse_read_projection_tests {
     use serde_json::json;
 
     fn complete_batch_item(outer_path: Option<&str>, inner_path: &str) -> Value {
-        let default_limit =
-            webcodex_workspace::file_read_range::EffectiveRange::new(None, None).limit;
+        let default_limit = zxcz_workspace::file_read_range::EffectiveRange::new(None, None).limit;
         let mut item = json!({
             "index": 0,
             "success": true,

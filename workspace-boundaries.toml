@@ -11,45 +11,17 @@ entrypoint = 5
 [root_test_support]
 feature = "root-test-support"
 providers = [
-    "webcodex-runner-registry",
-    "webcodex-store",
-    "webcodex-tool-contracts",
+    "zxcz-runner-registry",
+    "zxcz-store",
+    "zxcz-tool-contracts",
 ]
 
 [forbidden_external_dependencies]
-webcodex-cli = ["quinn", "rusqlite", "salvo"]
-webcodex-core = ["quinn", "rusqlite", "salvo"]
-webcodex-runner = ["rusqlite", "salvo"]
+zxcz-cli = ["quinn", "rusqlite", "salvo"]
+zxcz-core = ["quinn", "rusqlite", "salvo"]
+zxcz-runner = ["rusqlite", "salvo"]
 
-[packages.webcodex]
-layer = "composition"
-role = "Server composition and protocol adapters."
-normal = [
-    "webcodex-admin",
-    "webcodex-build-info",
-    "webcodex-core",
-    "webcodex-environment",
-    "webcodex-process",
-    "webcodex-runner-config",
-    "webcodex-runner-registry",
-    "webcodex-store",
-    "webcodex-tool-contracts",
-    "webcodex-tool-runtime-contracts",
-    "webcodex-workspace",
-]
-dev = [
-    "webcodex-runner-registry",
-    "webcodex-store",
-    "webcodex-tool-contracts",
-]
-build = []
-test_support = [
-    "webcodex-runner-registry",
-    "webcodex-store",
-    "webcodex-tool-contracts",
-]
-
-[packages.webcodex-admin]
+[packages.zxcz-admin]
 layer = "leaf"
 role = "Standalone operator/admin HTTP client support."
 normal = []
@@ -57,31 +29,31 @@ dev = []
 build = []
 test_support = []
 
-[packages.webcodex-build-info]
+[packages.zxcz-build-info]
 layer = "runtime"
 role = "Checkout-dependent build identity for executable composition; core/domain crates must not depend on this package."
-normal = ["webcodex-core"]
+normal = ["zxcz-core"]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-cli]
+[packages.zxcz-cli]
 layer = "entrypoint"
 role = "User-facing CLI entrypoint over server composition and shared setup helpers."
 normal = [
-    "webcodex",
-    "webcodex-admin",
-    "webcodex-build-info",
-    "webcodex-core",
-    "webcodex-environment",
-    "webcodex-process",
-    "webcodex-runner-config",
+    "zxcz-admin",
+    "zxcz-build-info",
+    "zxcz-core",
+    "zxcz-environment",
+    "zxcz-process",
+    "zxcz-runner-config",
+    "zxcz-server",
 ]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-core]
+[packages.zxcz-core]
 layer = "leaf"
 role = "Shared contracts and low-level helpers with no workspace dependencies."
 normal = []
@@ -89,18 +61,18 @@ dev = []
 build = []
 test_support = []
 
-[packages.webcodex-environment]
+[packages.zxcz-environment]
 layer = "runtime"
 role = "Shared environment setup, recovery, and persistent service lifecycle."
 normal = [
-    "webcodex-core",
-    "webcodex-runner-config",
+    "zxcz-core",
+    "zxcz-runner-config",
 ]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-process]
+[packages.zxcz-process]
 layer = "leaf"
 role = "OS process-tree ownership and lifecycle primitives."
 normal = []
@@ -108,68 +80,96 @@ dev = []
 build = []
 test_support = []
 
-[packages.webcodex-runner]
+[packages.zxcz-runner]
 layer = "runtime"
 role = "Runner executable/runtime composition for local project execution."
 normal = [
-    "webcodex-build-info",
-    "webcodex-core",
-    "webcodex-environment",
-    "webcodex-process",
-    "webcodex-runner-config",
-    "webcodex-workspace",
+    "zxcz-build-info",
+    "zxcz-core",
+    "zxcz-environment",
+    "zxcz-process",
+    "zxcz-runner-config",
+    "zxcz-workspace",
 ]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-runner-config]
+[packages.zxcz-runner-config]
 layer = "domain"
 role = "Runner configuration contracts and parsing."
-normal = ["webcodex-core"]
+normal = ["zxcz-core"]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-runner-registry]
+[packages.zxcz-runner-registry]
 layer = "domain"
 role = "Server-side Runner registry, connection lease, queue, and reconciliation domain."
-normal = ["webcodex-core"]
+normal = ["zxcz-core"]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-store]
+[packages.zxcz-server]
+layer = "composition"
+role = "Server composition and protocol adapters."
+normal = [
+    "zxcz-admin",
+    "zxcz-build-info",
+    "zxcz-core",
+    "zxcz-environment",
+    "zxcz-process",
+    "zxcz-runner-config",
+    "zxcz-runner-registry",
+    "zxcz-store",
+    "zxcz-tool-contracts",
+    "zxcz-tool-runtime-contracts",
+    "zxcz-workspace",
+]
+dev = [
+    "zxcz-runner-registry",
+    "zxcz-store",
+    "zxcz-tool-contracts",
+]
+build = []
+test_support = [
+    "zxcz-runner-registry",
+    "zxcz-store",
+    "zxcz-tool-contracts",
+]
+
+[packages.zxcz-store]
 layer = "domain"
 role = "Durable SQLite-backed persistence ownership."
-normal = ["webcodex-core"]
+normal = ["zxcz-core"]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-tool-contracts]
+[packages.zxcz-tool-contracts]
 layer = "domain"
 role = "Protocol-neutral tool schemas and parsing contracts."
-normal = ["webcodex-core"]
+normal = ["zxcz-core"]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-tool-runtime-contracts]
+[packages.zxcz-tool-runtime-contracts]
 layer = "runtime"
 role = "Tool runtime result and audit contracts."
 normal = [
-    "webcodex-core",
-    "webcodex-tool-contracts",
+    "zxcz-core",
+    "zxcz-tool-contracts",
 ]
 dev = []
 build = []
 test_support = []
 
-[packages.webcodex-workspace]
+[packages.zxcz-workspace]
 layer = "domain"
 role = "Registered project/workspace path and metadata contracts."
-normal = ["webcodex-core"]
+normal = ["zxcz-core"]
 dev = []
 build = []
 test_support = []

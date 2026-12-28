@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 /// This projection is deliberately separate from synchronous execution/handoff:
 /// the latter may replace an entire pending output with an observation call.
 pub(super) fn sparsify_started_job_output(output: &mut Value) {
-    use webcodex_core::runtime_contract::{
+    use zxcz_core::runtime_contract::{
         ContinuationCarrier, ContinuationKind, ContinuationSemantics,
     };
 

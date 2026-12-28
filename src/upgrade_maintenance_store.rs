@@ -6,7 +6,7 @@ use std::fs::File;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use webcodex_runner_registry::{MaintenanceStore, SavedMaintenanceLease};
+use zxcz_runner_registry::{MaintenanceStore, SavedMaintenanceLease};
 
 const FILE: &str = "upgrade-maintenance.secret";
 const MAX_BYTES: usize = 4096;
@@ -157,7 +157,7 @@ impl MaintenanceStore for FileMaintenanceStore {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use webcodex_runner_registry::{MaintenanceScope, RunnerAccess, RunnerRegistry};
+    use zxcz_runner_registry::{MaintenanceScope, RunnerAccess, RunnerRegistry};
 
     #[tokio::test]
     async fn restart_restores_gate_until_original_token_ends_it() {

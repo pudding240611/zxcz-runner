@@ -1,10 +1,8 @@
 //! Bounded read-only Git ref listing (`read_git_refs`) for root and `sub_repo` targets.
 
 use serde_json::{json, Map, Value};
-use webcodex_tool_contracts::GitRefKind;
-use webcodex_workspace::file_read_normalize::{
-    json_value_fits, MODEL_RESULT_ENVELOPE_RESERVE_BYTES,
-};
+use zxcz_tool_contracts::GitRefKind;
+use zxcz_workspace::file_read_normalize::{json_value_fits, MODEL_RESULT_ENVELOPE_RESERVE_BYTES};
 
 use super::super::helpers::shell_escape_simple;
 use super::super::tool_result::ToolResult;

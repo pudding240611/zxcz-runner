@@ -7,7 +7,7 @@ use crate::tool_runtime::{ToolResult, ToolRuntime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-const MAX_EVENTS: usize = webcodex_runner_registry::MAX_JOB_TELEMETRY_SNAPSHOTS;
+const MAX_EVENTS: usize = zxcz_runner_registry::MAX_JOB_TELEMETRY_SNAPSHOTS;
 const MAX_CODE_MODE_RECEIPT_CHILDREN: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -84,7 +84,7 @@ impl ToolRuntime {
         let mut selected = Vec::new();
         let mut observation_complete = tool != "observe_jobs";
         let passive_eligible =
-            webcodex_tool_contracts::runtime_tool_supports_passive_job_attention(tool);
+            zxcz_tool_contracts::runtime_tool_supports_passive_job_attention(tool);
         if matches!(
             tool,
             "execute_effectful_code_mode" | "execute_mutating_code_mode"

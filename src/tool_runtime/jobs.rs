@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
-use webcodex_core::runner_job_lifecycle::RunnerJobLifecycle;
-use webcodex_core::runtime_contract::{
+use zxcz_core::runner_job_lifecycle::RunnerJobLifecycle;
+use zxcz_core::runtime_contract::{
     DEFAULT_JOB_CONTINUATION_WAIT_SECS, MAX_JOB_OBSERVATION_WAIT_SECS,
 };
 
@@ -14,7 +14,7 @@ use crate::runner_protocol::{
 };
 
 pub(crate) fn is_blocking_active_job_status(status: &str) -> bool {
-    webcodex_runner_registry::job_status_is_active(status) && !is_stop_pending_job_status(status)
+    zxcz_runner_registry::job_status_is_active(status) && !is_stop_pending_job_status(status)
 }
 
 pub(crate) fn is_stop_pending_job_status(status: &str) -> bool {
@@ -426,7 +426,7 @@ pub(crate) fn observe_job_log_page(job: &ShellJobInfo, rewind: bool) -> Value {
     let token = job
         .observation_token
         .as_deref()
-        .and_then(|raw| webcodex_core::job_observation::JobObservationToken::parse(raw).ok())
+        .and_then(|raw| zxcz_core::job_observation::JobObservationToken::parse(raw).ok())
         .map(|mut token| {
             if rewind {
                 token.stdout_cursor = Some(job.stdout_retained_from_line.unwrap_or(1) as u64);
@@ -1170,7 +1170,7 @@ impl ToolRuntime {
                 warnings,
             ));
         }
-        if !webcodex_runner_registry::job_status_is_active(&status_before) {
+        if !zxcz_runner_registry::job_status_is_active(&status_before) {
             return ToolResult::ok(stop_job_output(
                 &request_project,
                 &job_id,
@@ -1192,7 +1192,7 @@ impl ToolRuntime {
             .await
         {
             Ok(job) => job,
-            Err(webcodex_runner_registry::StopJobError::Recovering(_)) => {
+            Err(zxcz_runner_registry::StopJobError::Recovering(_)) => {
                 let recovering = self
                     .runner_registry
                     .get_job_for_auth(
@@ -1203,7 +1203,7 @@ impl ToolRuntime {
                     .unwrap_or(job);
                 return job_recovering_stop_result(&request_project, &recovering);
             }
-            Err(webcodex_runner_registry::StopJobError::RunnerUnavailable(reason)) => {
+            Err(zxcz_runner_registry::StopJobError::RunnerUnavailable(reason)) => {
                 let latest = self
                     .runner_registry
                     .get_job_for_auth(
@@ -1219,10 +1219,10 @@ impl ToolRuntime {
                     &reason,
                 );
             }
-            Err(webcodex_runner_registry::StopJobError::NotFound(_)) => {
+            Err(zxcz_runner_registry::StopJobError::NotFound(_)) => {
                 return job_not_found_result(&request_project, &job_id);
             }
-            Err(webcodex_runner_registry::StopJobError::Invalid(reason)) => {
+            Err(zxcz_runner_registry::StopJobError::Invalid(reason)) => {
                 return ToolResult::err(reason);
             }
         };
@@ -1344,7 +1344,7 @@ mod recovery_projection_tests {
             json!({"follow_up_kind": "fallback_recovery", "tool": "list_jobs", "arguments": {"project": "agent:special:demo"}})
         );
         let suggested = &missing.output["suggested_call"];
-        webcodex_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(suggested)
+        zxcz_tool_contracts::test_support::validate_generated_tool_call_against_registered_input_schema(suggested)
             .expect("stop_job identity recovery must pass list_jobs registered inputSchema");
         let parsed = crate::tool_runtime::ToolCall::from_tool_name(
             suggested["tool"].as_str().unwrap(),
@@ -1524,8 +1524,8 @@ mod recovery_projection_tests {
         assert_eq!(res.output["server_recovery_state"], "recovering");
         assert_eq!(res.output["terminal"], false);
         assert_eq!(res.output["stop_effect"], "runner_unavailable");
-        let schema = webcodex_tool_contracts::output_schema_for_tool("stop_job");
-        webcodex_tool_contracts::test_support::validate_schema_instance(
+        let schema = zxcz_tool_contracts::output_schema_for_tool("stop_job");
+        zxcz_tool_contracts::test_support::validate_schema_instance(
             &serde_json::to_value(&res).unwrap(),
             &schema,
         )
@@ -1541,7 +1541,7 @@ mod recovery_projection_tests {
         );
         assert_eq!(res2.output["lifecycle"], "running");
         assert_eq!(res2.output["server_recovery_state"], "none");
-        webcodex_tool_contracts::test_support::validate_schema_instance(
+        zxcz_tool_contracts::test_support::validate_schema_instance(
             &serde_json::to_value(&res2).unwrap(),
             &schema,
         )

@@ -18,7 +18,7 @@ use crate::tool_runtime::ToolCall;
 use serde_json::json;
 use std::path::Path;
 use std::process::Command;
-use webcodex_tool_contracts::tool_call::{ExecutionFenceItem, GitReviewScopeInput};
+use zxcz_tool_contracts::tool_call::{ExecutionFenceItem, GitReviewScopeInput};
 
 #[tokio::test]
 async fn list_jobs_active_filter_exceeds_legacy_20_limit_and_reports_truncation() {
@@ -141,7 +141,7 @@ async fn recovering_job_preserves_underlying_lifecycle_in_list_jobs_and_observe_
             }],
             20,
             None,
-            webcodex_tool_contracts::ObserveJobsWakeOn::default(),
+            zxcz_tool_contracts::ObserveJobsWakeOn::default(),
             Some(&auth),
         )
         .await;
@@ -476,7 +476,7 @@ async fn runtime_evicted_client_request_window_and_future_seq_fail_closed() {
         let path = dir.path().join("admissions.db");
         (dir, path)
     };
-    let db = std::sync::Arc::new(webcodex_store::Database::open(&db_path).unwrap());
+    let db = std::sync::Arc::new(zxcz_store::Database::open(&db_path).unwrap());
     let mut runtime = test_runtime();
     runtime.project_reference_db = Some(db.clone());
     let auth = shared_key_auth_context("phase2b-evicted-window");
@@ -1295,7 +1295,7 @@ fn in_memory_admission_capacity_exhausted_does_not_evict_or_advance_watermark() 
         .expect_err("must reject when unresolved >= max_retained");
     assert_eq!(
         err,
-        webcodex_store::AdmitExecutionRejection::CapacityExhausted {
+        zxcz_store::AdmitExecutionRejection::CapacityExhausted {
             max_retained: 2,
             current_admission_seq: 3,
         }
@@ -1686,7 +1686,7 @@ async fn concurrent_duplicate_run_shell_and_fence_never_double_dispatches() {
     };
     let mut runtime = test_runtime();
     runtime.project_reference_db = Some(std::sync::Arc::new(
-        webcodex_store::Database::open(&db_path).unwrap(),
+        zxcz_store::Database::open(&db_path).unwrap(),
     ));
     runtime.structured_execution_sync_wait = Duration::from_secs(5);
     let runtime = std::sync::Arc::new(runtime);

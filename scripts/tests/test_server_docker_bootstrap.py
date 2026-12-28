@@ -41,7 +41,7 @@ class DeploymentAssetTests(unittest.TestCase):
             self.assertNotIn(f"{assets.SERVER_IMAGE}:latest", generated)
             self.assertIn(f"compose_target={assets.MATERIALIZED_COMPOSE}", generated)
             self.assertIn("cmp -s", generated)
-            self.assertIn("WEBCODEX_RELEASE_BOOTSTRAP=true", generated)
+            self.assertIn("ZXCZ_RELEASE_BOOTSTRAP=true", generated)
             self.assertNotIn("release_public_url=", generated)
             self.assertEqual(generated.count("validate_public_url()"), 1)
             self.assertEqual(
@@ -79,14 +79,14 @@ class BootstrapTests(unittest.TestCase):
             'case "$args" in\n'
             '  *" config --images"*) printf "%s\\n" "$FAKE_PINNED_IMAGE"; exit 0 ;;\n'
             '  *" config"*) exit 0 ;;\n'
-            '  *" pull webcodex"*) exit "${FAKE_PULL_EXIT:-0}" ;;\n'
-            '  *" ps -aq webcodex"*|*" ps -q webcodex"*)\n'
+            '  *" pull zxcz"*) exit "${FAKE_PULL_EXIT:-0}" ;;\n'
+            '  *" ps -aq zxcz"*|*" ps -q zxcz"*)\n'
             '    if [ -f "$FAKE_CONTAINER_STATE" ]; then printf "fake-container\\n"; fi; exit 0 ;;\n'
             '  *" up "*)\n'
             '    if [ "${FAKE_UP_LEAVES_CONTAINER:-0}" = 1 ]; then : > "$FAKE_CONTAINER_STATE"; fi\n'
             '    if [ "${FAKE_UP_EXIT:-0}" != 0 ]; then exit "$FAKE_UP_EXIT"; fi\n'
             '    : > "$FAKE_CONTAINER_STATE"; exit 0 ;;\n'
-            '  *" exec -T webcodex curl "*) exit "${FAKE_RUNTIME_EXIT:-0}" ;;\n'
+            '  *" exec -T zxcz curl "*) exit "${FAKE_RUNTIME_EXIT:-0}" ;;\n'
             '  *" exec -T webcodex sh -lc "*)\n'
             '    if [ "${FAKE_PAIRING_EXIT:-0}" != 0 ]; then exit "$FAKE_PAIRING_EXIT"; fi\n'
             '    printf "wc_pair_test_123\\n"; exit 0 ;;\n'
@@ -139,12 +139,12 @@ class BootstrapTests(unittest.TestCase):
                 "FAKE_CONTAINER_STATE": str(state),
                 "FAKE_PINNED_IMAGE": PINNED_IMAGE,
                 "FAKE_TOKEN_COUNT": str(token_count),
-                "WEBCODEX_BOOTSTRAP_HEALTH_WAIT_SECS": "2",
+                "ZXCZ_BOOTSTRAP_HEALTH_WAIT_SECS": "2",
             }
         )
         env.pop("COMPOSE_FILE", None)
-        env.pop("WEBCODEX_SERVER_IMAGE", None)
-        env.pop("WEBCODEX_RELEASE_BOOTSTRAP", None)
+        env.pop("ZXCZ_SERVER_IMAGE", None)
+        env.pop("ZXCZ_RELEASE_BOOTSTRAP", None)
         return env
 
     def _generated_workspace(self) -> tuple[Path, dict[str, str], str]:
@@ -213,7 +213,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
         text = env_file.read_text(encoding="utf-8")
         self.assertIn(f"COMPOSE_FILE={assets.MATERIALIZED_COMPOSE}\n", text)
-        self.assertIn(f"WEBCODEX_SERVER_IMAGE={PINNED_IMAGE}\n", text)
+        self.assertIn(f"ZXCZ_SERVER_IMAGE={PINNED_IMAGE}\n", text)
 
         receipt = self._receipt(root)
         self.assertEqual(receipt["phase"], "ServerHealthy")
@@ -229,7 +229,7 @@ class BootstrapTests(unittest.TestCase):
 
         calls = self._docker_log(root)
         self.assertIn(f"compose -f {assets.MATERIALIZED_COMPOSE} config --images", calls)
-        self.assertIn(f"compose -f {assets.MATERIALIZED_COMPOSE} pull webcodex", calls)
+        self.assertIn(f"compose -f {assets.MATERIALIZED_COMPOSE} pull zxcz", calls)
         self.assertIn(
             f"compose -f {assets.MATERIALIZED_COMPOSE} up -d --no-build --pull never", calls
         )
@@ -273,7 +273,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(receipt["mode"], "source")
         self.assertEqual(receipt["phase"], "ServerHealthy")
         self.assertNotEqual(receipt["overlay_sha256"], "-")
-        self.assertNotIn("WEBCODEX_SERVER_IMAGE=", (root / ".env").read_text(encoding="utf-8"))
+        self.assertNotIn("ZXCZ_SERVER_IMAGE=", (root / ".env").read_text(encoding="utf-8"))
         self.assertIn("-f compose.build.yaml up -d --build", self._docker_log(root))
 
     def test_up_failure_preserves_secret_and_resume_reuses_it(self) -> None:
@@ -444,7 +444,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("already listening", result.stderr)
         self.assertFalse((root / RECEIPT).exists())
         self.assertFalse((root / ".env").exists())
-        self.assertNotIn("pull webcodex", self._docker_log(root))
+        self.assertNotIn("pull zxcz", self._docker_log(root))
 
     def test_public_url_accepts_only_strict_https_origins(self) -> None:
         invalid = [
@@ -498,13 +498,13 @@ class BootstrapTests(unittest.TestCase):
 
     def test_unmanaged_env_is_never_overwritten_or_rolled_back(self) -> None:
         root, env, script = self._generated_workspace()
-        (root / ".env").write_text("WEBCODEX_TOKEN=keep-me\n", encoding="utf-8")
+        (root / ".env").write_text("ZXCZ_TOKEN=keep-me\n", encoding="utf-8")
         install = self._run(root, env, script)
         self.assertNotEqual(install.returncode, 0)
         self.assertIn("without an installation receipt", install.stderr)
         rollback = self._run(root, env, script, "rollback")
         self.assertNotEqual(rollback.returncode, 0)
-        self.assertEqual((root / ".env").read_text(encoding="utf-8"), "WEBCODEX_TOKEN=keep-me\n")
+        self.assertEqual((root / ".env").read_text(encoding="utf-8"), "ZXCZ_TOKEN=keep-me\n")
 
 
 if __name__ == "__main__":

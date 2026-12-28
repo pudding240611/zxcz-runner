@@ -7,10 +7,10 @@ ROOT = Path(__file__).resolve().parents[2]
 RUST_PROJECTIONS = (
     "src/tool_runtime/runtime_info.rs",
     "src/tool_runtime/projects.rs",
-    "crates/webcodex-tool-contracts/src/registry/output_schemas/discovery.rs",
-    "crates/webcodex-cli/src/webcodex_cli/ops.rs",
-    "crates/webcodex-cli/src/webcodex_cli/server.rs",
-    "crates/webcodex-cli/src/webcodex_cli/runner_service.rs",
+    "crates/zxcz-tool-contracts/src/registry/output_schemas/discovery.rs",
+    "crates/zxcz-cli/src/zxcz_cli/ops.rs",
+    "crates/zxcz-cli/src/zxcz_cli/server.rs",
+    "crates/zxcz-cli/src/zxcz_cli/runner_service.rs",
 )
 SCRIPTS = (
     "e2e_job_reconciliation_ws.sh", "e2e_job_recovery_failures_ws.sh",

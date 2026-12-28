@@ -252,17 +252,15 @@ impl ToolRuntime {
                 .expect("recovery helper validated canonical run_shell");
             *result_projection = ModelFacingProjectionPlan::capture(&call);
             shell_normalization = Some(if login {
-                webcodex_tool_contracts::ToolInputNormalizationCode::RunProcessBashLcToLoginRunShell
+                zxcz_tool_contracts::ToolInputNormalizationCode::RunProcessBashLcToLoginRunShell
             } else {
                 match &call {
                     ToolCall::RunShell {
                         shell: Some(shell), ..
                     } if shell.as_str() == "sh" => {
-                        webcodex_tool_contracts::ToolInputNormalizationCode::RunProcessShCToRunShell
+                        zxcz_tool_contracts::ToolInputNormalizationCode::RunProcessShCToRunShell
                     }
-                    _ => {
-                        webcodex_tool_contracts::ToolInputNormalizationCode::RunProcessBashCToRunShell
-                    }
+                    _ => zxcz_tool_contracts::ToolInputNormalizationCode::RunProcessBashCToRunShell,
                 }
             });
         }

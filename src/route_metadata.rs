@@ -10,7 +10,7 @@ mod operations;
 mod runner_transport;
 mod runtime;
 
-use webcodex_core::authority::OAuthRouteScopePolicy;
+use zxcz_core::authority::OAuthRouteScopePolicy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RouteMethod {
@@ -202,13 +202,13 @@ pub(crate) fn audit_class_for_path(path: &str) -> Option<AuditClass> {
 /// deliberately derives from the runtime tool SSOT instead of transport names.
 #[cfg(test)]
 pub(crate) fn audit_class_for_runtime_tool(tool_name: &str) -> Option<AuditClass> {
-    use webcodex_tool_contracts::{
+    use zxcz_tool_contracts::{
         ToolActivityKind, ToolEffect, ToolExecutionForm, ToolExecutionStart, TOOL_CATEGORY_EDIT,
         TOOL_CATEGORY_EXECUTION, TOOL_CATEGORY_GIT, TOOL_CATEGORY_JOB, TOOL_CATEGORY_PATCH,
         TOOL_CATEGORY_RUNTIME,
     };
 
-    let definition = webcodex_tool_contracts::lookup_tool_definition(tool_name)?;
+    let definition = zxcz_tool_contracts::lookup_tool_definition(tool_name)?;
     let activity = definition.activity_semantics();
 
     if definition.is_git_like() || definition.category == TOOL_CATEGORY_GIT {
@@ -358,8 +358,8 @@ mod tests {
         let activate = spec(RouteId::ProjectsResolveOrRegister);
         assert_eq!(
             activate.scope_policy,
-            webcodex_core::authority::OAuthRouteScopePolicy::Require(
-                webcodex_core::authority::SCOPE_PROJECT_WRITE,
+            zxcz_core::authority::OAuthRouteScopePolicy::Require(
+                zxcz_core::authority::SCOPE_PROJECT_WRITE,
             )
         );
     }

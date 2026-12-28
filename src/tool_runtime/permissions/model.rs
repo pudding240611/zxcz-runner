@@ -5,7 +5,7 @@
 //! the internal model; string fields on the decision remain the serialized form.
 
 /// Environment variable for the canonical authority mode.
-pub(crate) const AUTHORITY_MODE_ENV: &str = "WEBCODEX_AUTHORITY_MODE";
+pub(crate) const AUTHORITY_MODE_ENV: &str = "ZXCZ_AUTHORITY_MODE";
 
 /// Retired setting detected only to fail closed, never translated or ignored.
 pub(crate) const LEGACY_PERMISSION_MODE_ENV: &str = "WEBCODEX_PERMISSION_MODE";
@@ -77,7 +77,7 @@ impl std::fmt::Display for AuthorityModeParseError {
 
 impl std::error::Error for AuthorityModeParseError {}
 
-pub(crate) use webcodex_core::workflow_session_contract::{PermissionDecision, PermissionOutcome};
+pub(crate) use zxcz_core::workflow_session_contract::{PermissionDecision, PermissionOutcome};
 
 pub(crate) fn new_permission_decision(
     policy: impl Into<String>,
@@ -90,7 +90,7 @@ pub(crate) fn new_permission_decision(
     PermissionDecision {
         required: true,
         policy: policy.into(),
-        request_id: format!("wc_perm_{}", webcodex_core::compact::random_suffix::<12>()),
+        request_id: format!("wc_perm_{}", zxcz_core::compact::random_suffix::<12>()),
         status: outcome.as_str().to_string(),
         reason: reason.into(),
         risk: risk.into(),

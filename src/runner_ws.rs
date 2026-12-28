@@ -327,7 +327,7 @@ mod tests {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
     use tokio_tungstenite::tungstenite::Message as TungsteniteMessage;
-    use webcodex_runner_registry::JobStartRequest;
+    use zxcz_runner_registry::JobStartRequest;
 
     async fn wait_for_ws_client_connected(
         registry: &RunnerRegistry,

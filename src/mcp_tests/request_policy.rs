@@ -61,8 +61,8 @@ fn request_policy_is_explicit_bounded_and_never_sticky() {
 #[test]
 fn request_headers_cannot_escape_explicit_deployment_timing_caps() {
     let mut env = crate::test_support::TestEnvGuard::new();
-    env.set("WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
-    env.set("WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
+    env.set("ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS", "8");
+    env.set("ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS", "12");
     let base = deployment()
         .with_timing_overrides(crate::mcp_host::McpHostTimingOverrides::from_env().unwrap());
     assert_eq!(

@@ -334,7 +334,7 @@ impl PreparedRuntimeCall {
                 }
             }
             metadata.discovery_tools = Some(
-                webcodex_tool_contracts::tool_definitions()
+                zxcz_tool_contracts::tool_definitions()
                     .filter(|definition| {
                         if ["tool_name", "query", "category", "intent"]
                             .iter()

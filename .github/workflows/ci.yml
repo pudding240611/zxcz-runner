@@ -44,4 +44,4 @@ jobs:
       - name: Check production warnings
         run: python3 scripts/check_production_warnings.py --profile dogfood
       - name: Run core crate unit tests
-        run: cargo test --locked -p webcodex-store -p webcodex-tool-contracts -p webcodex-runner-registry --lib
+        run: cargo test --locked -p zxcz-store -p zxcz-tool-contracts -p zxcz-runner-registry --lib

@@ -428,9 +428,9 @@ fn started_job_projection_keeps_ownership_and_exact_recovery_without_sync_handof
             "requested_timeout_secs":7200,"effective_timeout_secs":null,
             "timeout_limit_source":"runner_policy_unknown", "cwd":"subdir", "shell":"bash",
             "observation_token":token, "continuation":continuation,
-            "continuation_semantics":webcodex_core::runtime_contract::ContinuationSemantics::new(
-                webcodex_core::runtime_contract::ContinuationKind::Observe,
-                webcodex_core::runtime_contract::ContinuationCarrier::ObservationToken,
+            "continuation_semantics":zxcz_core::runtime_contract::ContinuationSemantics::new(
+                zxcz_core::runtime_contract::ContinuationKind::Observe,
+                zxcz_core::runtime_contract::ContinuationCarrier::ObservationToken,
             ).to_value(),
             "stdout_tail":"","stdout_lines":0,"ssh_resource":null,
             "execution_source":"run_job","purpose":"other","future_evidence":{"unknown":null}

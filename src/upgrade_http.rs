@@ -6,7 +6,7 @@ use salvo::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
-use webcodex_runner_registry::MaintenanceScope;
+use zxcz_runner_registry::MaintenanceScope;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]

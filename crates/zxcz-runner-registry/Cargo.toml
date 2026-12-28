@@ -1,0 +1,18 @@
+[package]
+name = "zxcz-runner-registry"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[features]
+root-test-support = []
+
+[dependencies]
+zxcz-core = { path = "../zxcz-core" }
+chrono = "0.4"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }

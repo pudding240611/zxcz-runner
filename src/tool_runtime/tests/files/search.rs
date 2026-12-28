@@ -3546,14 +3546,14 @@ async fn assert_max_context_runtime_schema(grep_only_path: Option<&std::path::Pa
         assert!(batch.success, "{:?}", batch.error);
         let schema = crate::tool_runtime::registry::output_schema_for_tool("search_project_texts");
         let instance = serde_json::to_value(&batch).unwrap();
-        webcodex_tool_contracts::test_support::validate_schema_instance(&instance, &schema)
+        zxcz_tool_contracts::test_support::validate_schema_instance(&instance, &schema)
             .unwrap();
         // Prove the published ceiling is enforced, rather than only checking field names.
         for field in ["context_before", "context_after"] {
             let mut invalid = instance.clone();
             invalid["output"]["items"][0]["output"][field] = json!(81);
             assert!(
-                webcodex_tool_contracts::test_support::validate_schema_instance(&invalid, &schema)
+                zxcz_tool_contracts::test_support::validate_schema_instance(&invalid, &schema)
                     .is_err()
             );
         }

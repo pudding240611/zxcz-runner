@@ -1,18 +1,23 @@
 [workspace]
 members = [
-    "crates/webcodex-admin",
-    "crates/webcodex-build-info",
-    "crates/webcodex-runner-config",
-    "crates/webcodex-cli",
-    "crates/webcodex-core",
-    "crates/webcodex-environment",
-    "crates/webcodex-process",
-    "crates/webcodex-runner",
-    "crates/webcodex-runner-registry",
-    "crates/webcodex-store",
-    "crates/webcodex-workspace",
-    "crates/webcodex-tool-contracts",
-    "crates/webcodex-tool-runtime-contracts",
+    "crates/zxcz-admin",
+    "crates/zxcz-build-info",
+    "crates/zxcz-runner-config",
+    "crates/zxcz-cli",
+    "crates/zxcz-core",
+    "crates/zxcz-environment",
+    "crates/zxcz-process",
+    "crates/zxcz-runner",
+    "crates/zxcz-runner-registry",
+    "crates/zxcz-store",
+    "crates/zxcz-workspace",
+    "crates/zxcz-tool-contracts",
+    "crates/zxcz-tool-runtime-contracts",
+]
+default-members = [
+    ".",
+    "crates/zxcz-runner",
+    "crates/zxcz-cli",
 ]
 resolver = "2"
 
@@ -22,7 +27,7 @@ license = "Apache-2.0"
 edition = "2021"
 
 [package]
-name = "webcodex"
+name = "zxcz-server"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -31,21 +36,21 @@ edition.workspace = true
 default = []
 
 [[bin]]
-name = "webcodex-server"
-path = "src/bin/webcodex-server.rs"
+name = "zxcz-server"
+path = "src/bin/zxcz-server.rs"
 
 [dependencies]
-webcodex-admin = { path = "crates/webcodex-admin" }
-webcodex-build-info = { path = "crates/webcodex-build-info" }
-webcodex-runner-config = { path = "crates/webcodex-runner-config" }
-webcodex-runner-registry = { path = "crates/webcodex-runner-registry" }
-webcodex-core = { path = "crates/webcodex-core" }
-webcodex-environment = { path = "crates/webcodex-environment" }
-webcodex-process = { path = "crates/webcodex-process" }
-webcodex-tool-contracts = { path = "crates/webcodex-tool-contracts" }
-webcodex-tool-runtime-contracts = { path = "crates/webcodex-tool-runtime-contracts" }
-webcodex-store = { path = "crates/webcodex-store" }
-webcodex-workspace = { path = "crates/webcodex-workspace" }
+zxcz-admin = { path = "crates/zxcz-admin" }
+zxcz-build-info = { path = "crates/zxcz-build-info" }
+zxcz-runner-config = { path = "crates/zxcz-runner-config" }
+zxcz-runner-registry = { path = "crates/zxcz-runner-registry" }
+zxcz-core = { path = "crates/zxcz-core" }
+zxcz-environment = { path = "crates/zxcz-environment" }
+zxcz-process = { path = "crates/zxcz-process" }
+zxcz-tool-contracts = { path = "crates/zxcz-tool-contracts" }
+zxcz-tool-runtime-contracts = { path = "crates/zxcz-tool-runtime-contracts" }
+zxcz-store = { path = "crates/zxcz-store" }
+zxcz-workspace = { path = "crates/zxcz-workspace" }
 # Keep production HTTP features explicit: Salvo's defaults also enable its test
 # client and compression helpers. Tests opt in separately below.
 salvo = { version = "0.93", default-features = false, features = [
@@ -116,10 +121,10 @@ incremental = true
 # Bounded normalization of Runtime-generated CLI regression snapshots.
 regex = "1"
 tokio = { version = "1", features = ["test-util"] }
-webcodex-runner-registry = { path = "crates/webcodex-runner-registry", features = ["root-test-support"] }
+zxcz-runner-registry = { path = "crates/zxcz-runner-registry", features = ["root-test-support"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
-webcodex-store = { path = "crates/webcodex-store", features = ["root-test-support"] }
-webcodex-tool-contracts = { path = "crates/webcodex-tool-contracts", features = ["root-test-support"] }
+zxcz-store = { path = "crates/zxcz-store", features = ["root-test-support"] }
+zxcz-tool-contracts = { path = "crates/zxcz-tool-contracts", features = ["root-test-support"] }
 salvo = { version = "0.93", default-features = false, features = ["test"] }
 # Self-signed cert generation for QUIC integration tests. Uses the `ring`
 # provider that is already in the dependency tree (via quinn-proto), so it

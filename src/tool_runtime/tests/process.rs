@@ -625,7 +625,7 @@ async fn model_argv_alias_executes_canonical_process_and_returns_success_hint() 
         .unwrap();
     assert_eq!(
         record.input_normalization_code,
-        Some(webcodex_tool_contracts::ToolInputNormalizationCode::ArgvToArgs)
+        Some(zxcz_tool_contracts::ToolInputNormalizationCode::ArgvToArgs)
     );
     let result = outcome.result.unwrap();
     assert!(result.success, "{result:?}");

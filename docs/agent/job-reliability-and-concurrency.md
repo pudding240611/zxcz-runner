@@ -611,12 +611,12 @@ The current contract is implemented and tested primarily in:
 
 | Responsibility | Source and focused evidence |
 | --- | --- |
-| Server Job identity, visibility and observation epoch | [`runner-registry/state.rs`](../../crates/webcodex-runner-registry/src/state.rs), [`tests/job_lifecycle.rs`](../../crates/webcodex-runner-registry/src/tests/job_lifecycle.rs) |
-| Same-instance inventory and replacement fences | [`reconciliation.rs`](../../crates/webcodex-runner-registry/src/reconciliation.rs), [`tests/disconnect_reconciliation.rs`](../../crates/webcodex-runner-registry/src/tests/disconnect_reconciliation.rs), [`tests/instance_lease.rs`](../../crates/webcodex-runner-registry/src/tests/instance_lease.rs) |
-| Bounded observation and readiness joins | [`tool_runtime/observe_jobs.rs`](../../src/tool_runtime/observe_jobs.rs), [`core/job_observation.rs`](../../crates/webcodex-core/src/job_observation.rs), `src/tool_runtime/tests/observe_jobs/readiness.rs` (removed in Phase 3) |
-| Native capacity, queue and process ownership | [`Runner JobManager`](../../crates/webcodex-runner/src/webcodex_runner/job_manager.rs), [`capacity tests`](../../crates/webcodex-runner/src/webcodex_runner/job_manager_tests/capacity.rs) |
-| Terminal receipt retention and restart | [`core/runner_job_receipt.rs`](../../crates/webcodex-core/src/runner_job_receipt.rs), [`store/job_receipts_tests.rs`](../../crates/webcodex-store/src/job_receipts_tests.rs), [`registry receipt tests`](../../crates/webcodex-runner-registry/src/tests/job_receipts.rs) |
-| Detached replacement recovery | `crates/webcodex-runner/src/webcodex_runner/detached_job.rs`, `crates/webcodex-runner/src/webcodex_runner/detached_job/tests.rs` (removed in Phase 3) |
+| Server Job identity, visibility and observation epoch | [`runner-registry/state.rs`](../../crates/zxcz-runner-registry/src/state.rs), [`tests/job_lifecycle.rs`](../../crates/zxcz-runner-registry/src/tests/job_lifecycle.rs) |
+| Same-instance inventory and replacement fences | [`reconciliation.rs`](../../crates/zxcz-runner-registry/src/reconciliation.rs), [`tests/disconnect_reconciliation.rs`](../../crates/zxcz-runner-registry/src/tests/disconnect_reconciliation.rs), [`tests/instance_lease.rs`](../../crates/zxcz-runner-registry/src/tests/instance_lease.rs) |
+| Bounded observation and readiness joins | [`tool_runtime/observe_jobs.rs`](../../src/tool_runtime/observe_jobs.rs), [`core/job_observation.rs`](../../crates/zxcz-core/src/job_observation.rs), `src/tool_runtime/tests/observe_jobs/readiness.rs` (removed in Phase 3) |
+| Native capacity, queue and process ownership | [`Runner JobManager`](../../crates/zxcz-runner/src/zxcz_runner/job_manager.rs), [`capacity tests`](../../crates/zxcz-runner/src/zxcz_runner/job_manager_tests/capacity.rs) |
+| Terminal receipt retention and restart | [`core/runner_job_receipt.rs`](../../crates/zxcz-core/src/runner_job_receipt.rs), [`store/job_receipts_tests.rs`](../../crates/zxcz-store/src/job_receipts_tests.rs), [`registry receipt tests`](../../crates/zxcz-runner-registry/src/tests/job_receipts.rs) |
+| Detached replacement recovery | `crates/zxcz-runner/src/zxcz_runner/detached_job.rs`, `crates/zxcz-runner/src/zxcz_runner/detached_job/tests.rs` (removed in Phase 3) |
 
 The public operational guide is [Runner](../RUNNER.md); real-process acceptance
 commands and their scope remain in [Testing](../TESTING.md).

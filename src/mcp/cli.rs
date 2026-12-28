@@ -55,15 +55,15 @@ pub(super) fn is_direct(name: &str) -> bool {
 }
 
 pub(super) fn is_app_tool(name: &str) -> bool {
-    webcodex_tool_contracts::lookup_tool_definition(name)
+    zxcz_tool_contracts::lookup_tool_definition(name)
         .is_some_and(|definition| definition.presents_app())
 }
 
 /// Execution-only admission is shared by discovery, direct/gateway dispatch and
 /// recovery routes. Categories belong to the canonical registry; no new authority.
 pub(super) fn admits(name: &str) -> bool {
-    use webcodex_tool_contracts::tool_definition::*;
-    let Some(definition) = webcodex_tool_contracts::lookup_tool_definition(name) else {
+    use zxcz_tool_contracts::tool_definition::*;
+    let Some(definition) = zxcz_tool_contracts::lookup_tool_definition(name) else {
         return false;
     };
     if definition.presents_app() || definition.policy.requires_explicit_business_session {
@@ -81,8 +81,8 @@ pub(super) fn admits(name: &str) -> bool {
 /// An unfiltered catalog starts with coding tools. Exact and deliberately
 /// filtered discovery can still reach the full admitted execution surface.
 pub(super) fn coding_catalog_entry(name: &str) -> bool {
-    use webcodex_tool_contracts::tool_definition::*;
-    webcodex_tool_contracts::lookup_tool_definition(name).is_some_and(|d| {
+    use zxcz_tool_contracts::tool_definition::*;
+    zxcz_tool_contracts::lookup_tool_definition(name).is_some_and(|d| {
         matches!(
             d.category,
             TOOL_CATEGORY_FILE
@@ -127,8 +127,8 @@ fn filtered_direct_descriptors(
     auth: Option<&AuthContext>,
     default_project: bool,
     exposure: super::tool_exposure::ToolExposure,
-) -> Vec<webcodex_tool_contracts::registry::ToolDescriptor> {
-    let specs = webcodex_tool_contracts::registry::registered_tool_descriptors()
+) -> Vec<zxcz_tool_contracts::registry::ToolDescriptor> {
+    let specs = zxcz_tool_contracts::registry::registered_tool_descriptors()
         .into_iter()
         .filter(|spec| exposure.is_direct(&spec.name))
         .filter(|spec| !default_project || spec.name != "list_projects")
@@ -195,7 +195,7 @@ pub(super) const MANIFEST_DEFAULT_LIMIT: usize = 20;
 /// These schemas are presentation copies, never input validators.
 fn project_zxcz_schema(name: &str, schema: &mut Value) {
     if name == "observe_jobs" {
-        let canonical = webcodex_tool_contracts::input_schema_for_tool(name);
+        let canonical = zxcz_tool_contracts::input_schema_for_tool(name);
         for key in ["wake_on", "summary_only"] {
             schema["properties"][key] = canonical["properties"][key].clone();
         }
@@ -340,11 +340,11 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
 
 pub(super) fn project_can_default(tool: &str) -> bool {
     if !is_model_visible_tool_name(tool)
-        && !webcodex_tool_contracts::EXACT_MANIFEST_SPECIALIST_TOOL_NAMES.contains(&tool)
+        && !zxcz_tool_contracts::EXACT_MANIFEST_SPECIALIST_TOOL_NAMES.contains(&tool)
     {
         return false;
     }
-    webcodex_tool_contracts::input_schema_for_tool(tool)["required"]
+    zxcz_tool_contracts::input_schema_for_tool(tool)["required"]
         .as_array()
         .is_some_and(|required| required.iter().any(|key| key == "project"))
 }

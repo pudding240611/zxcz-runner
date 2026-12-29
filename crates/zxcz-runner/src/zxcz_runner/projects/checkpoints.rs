@@ -2495,7 +2495,51 @@ pub(crate) fn handle_checkpoint_delete_operation(
                     continue;
                 }
                 let Some(ref refs_fd) = verified.refs_fd else {
-                    kept_count += 1;
+                    // Real `.git/refs/` does not exist: verify via `fstatat`
+                    // under `packed-refs.lock` that `refs` is STILL absent
+                    // (`ENOENT`) so no loose ref can exist, then remove the
+                    // verified OID directly from `packed-refs` without ever
+                    // creating `.git/refs/`.
+                    let mut refs_st: libc::stat = unsafe { std::mem::zeroed() };
+                    let c_refs = CString::new("refs").unwrap();
+                    let stat_rc = unsafe {
+                        libc::fstatat(
+                            verified.common_dir_fd.as_raw_fd(),
+                            c_refs.as_ptr(),
+                            &mut refs_st,
+                            libc::AT_SYMLINK_NOFOLLOW,
+                        )
+                    };
+                    if stat_rc == 0
+                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
+                    {
+                        return structured_project_error_cmd(
+                            start,
+                            "checkpoint_git_failed",
+                            false,
+                            serde_json::json!({}),
+                        );
+                    }
+                    let packed_matches = working_packed_refs
+                        .as_deref()
+                        .is_some_and(|buf| packed_refs_contains_exact(buf, ref_name, oid));
+                    if !packed_matches {
+                        kept_count += 1;
+                        continue;
+                    }
+                    if let Some(ref current_packed) = working_packed_refs {
+                        let (next_packed, removed) =
+                            remove_ref_name_from_packed_refs(current_packed, ref_name);
+                        if removed {
+                            working_packed_refs = Some(next_packed);
+                            packed_refs_changed = true;
+                            packed_target_count += 1;
+                        } else {
+                            kept_count += 1;
+                        }
+                    } else {
+                        kept_count += 1;
+                    }
                     continue;
                 };
                 let Ok(mut lock_guard) =
@@ -2572,6 +2616,36 @@ pub(crate) fn handle_checkpoint_delete_operation(
             }
         }
         if packed_refs_changed {
+            if verified.refs_fd.is_none() {
+                let mut refs_st: libc::stat = unsafe { std::mem::zeroed() };
+                let c_refs = CString::new("refs").unwrap();
+                let stat_rc = unsafe {
+                    libc::fstatat(
+                        verified.common_dir_fd.as_raw_fd(),
+                        c_refs.as_ptr(),
+                        &mut refs_st,
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    )
+                };
+                if stat_rc == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
+                {
+                    return structured_project_error_cmd(
+                        start,
+                        "checkpoint_git_failed",
+                        any_loose_unlinked,
+                        serde_json::json!({ "deleted_count": only_loose_deleted }),
+                    );
+                }
+            }
+            if let Err(code) = verified.verify_dir_identities() {
+                return structured_project_error_cmd(
+                    start,
+                    code,
+                    any_loose_unlinked,
+                    serde_json::json!({ "deleted_count": only_loose_deleted }),
+                );
+            }
             if let Some(new_bytes) = working_packed_refs.take() {
                 if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
                     return structured_project_error_cmd(
@@ -3124,9 +3198,117 @@ mod tests {
             ),
         );
         assert_ne!(missing_res.exit_code, Some(0));
+        let missing_json: serde_json::Value =
+            serde_json::from_str(missing_res.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(missing_json["error_code"], "checkpoint_not_found");
+        assert_eq!(missing_json["state_changed"], false);
         assert!(
             !repo.join(".git").join("refs").exists(),
             "read-only restore pre-check must not create missing .git/refs directory"
+        );
+    }
+
+    #[test]
+    fn native_checkpoints_delete_expired_packed_refs_when_refs_dir_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo-packed-only");
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        git_ok(&repo, &["init"]);
+        git_ok(&repo, &["config", "user.email", "t@example.com"]);
+        git_ok(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
+        git_ok(&repo, &["add", "a.txt"]);
+        git_ok(&repo, &["commit", "-m", "init"]);
+
+        let inc = "88888888-8888-4888-8888-888888888888";
+        write_project_record(&registry, "packonly", &repo, inc);
+        let fp = project_root_fingerprint(&repo.canonicalize().unwrap());
+        let policy = policy_no_raw_shell(tmp.path());
+
+        let cap_old = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({
+                    "project_id": "packonly",
+                    "turn_id": "turn-old",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(cap_old.exit_code, Some(0));
+
+        // Sleep 2s so `turn-new` has a strictly newer commit timestamp than `turn-old`.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let cutoff_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+
+        std::fs::write(repo.join("a.txt"), "v2\n").unwrap();
+        let cap_new = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({
+                    "project_id": "packonly",
+                    "turn_id": "turn-new",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(cap_new.exit_code, Some(0));
+
+        // Pack all refs and remove `.git/refs/` completely.
+        git_ok(&repo, &["pack-refs", "--all"]);
+        std::fs::remove_dir_all(repo.join(".git").join("refs")).unwrap();
+        assert!(!repo.join(".git").join("refs").exists());
+
+        let del = handle_checkpoint_delete_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointDelete,
+                serde_json::json!({
+                    "project_id": "packonly",
+                    "keep_newer_than_unix": cutoff_unix,
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(
+            del.exit_code,
+            Some(0),
+            "delete packed-only: {:?}",
+            del.stdout
+        );
+        let del_json: serde_json::Value =
+            serde_json::from_str(del.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(del_json["deleted_count"], 1);
+        assert_eq!(del_json["kept_count"], 1);
+        assert!(
+            !repo.join(".git").join("refs").exists(),
+            "delete_checkpoints must not create missing .git/refs directory"
+        );
+        let packed_after = std::fs::read_to_string(repo.join(".git").join("packed-refs")).unwrap();
+        assert!(
+            !packed_after.contains("refs/zxcz/checkpoints/packonly/turn-old"),
+            "expired packed checkpoint must be removed from packed-refs"
+        );
+        assert!(
+            packed_after.contains("refs/zxcz/checkpoints/packonly/turn-new"),
+            "non-expired packed checkpoint must remain in packed-refs"
         );
     }
 

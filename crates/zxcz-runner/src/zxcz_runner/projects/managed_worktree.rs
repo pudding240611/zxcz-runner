@@ -89,6 +89,123 @@ fn managed_worktree_error(
     )
 }
 
+/// Run a Git command with isolated global/system config, disabled hooks and
+/// fsmonitor, isolated `core.attributesFile` (`* -filter -diff -merge -text
+/// -working-tree-encoding`), AND explicit CLI overrides clearing every
+/// `filter.<name>.{clean,smudge,process,required}` entry present in the
+/// repository config so neither checkout nor `git status` can execute custom
+/// repository filters (including in linked worktrees where `info/attributes`
+/// lives in shared `commondir`).
+fn run_managed_worktree_git_isolated(
+    cwd: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, &'static str> {
+    let temp = tempfile::Builder::new()
+        .prefix("zxcz-wt-git-")
+        .tempdir()
+        .map_err(|_| "worktree_git_failed")?;
+    let attrs_path = temp.path().join("attributes");
+    std::fs::write(
+        &attrs_path,
+        "* -filter -diff -merge -text -working-tree-encoding\n",
+    )
+    .map_err(|_| "worktree_git_failed")?;
+    let gitconfig_path = temp.path().join("gitconfig");
+    std::fs::write(
+        &gitconfig_path,
+        format!(
+            "[core]\n\tfsmonitor = false\n\thooksPath = /dev/null\n\tattributesFile = {}\n",
+            attrs_path.to_string_lossy().replace('\\', "\\\\")
+        ),
+    )
+    .map_err(|_| "worktree_git_failed")?;
+
+    // Enumerate any repo-configured `filter.<driver>.*` keys via pure config
+    // read (never executes filters) so we can neutralize every driver via CLI
+    // `-c` overrides (higher precedence than `.git/config`).
+    let mut filter_overrides: Vec<String> = Vec::new();
+    let mut cfg_cmd = std::process::Command::new("git");
+    zxcz_core::server_environment::scrub_sensitive_child_command_env(&mut cfg_cmd);
+    let cfg_out = cfg_cmd
+        .current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &gitconfig_path)
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "config",
+            "--name-only",
+            "--get-regexp",
+            "^filter\\.",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|_| "worktree_git_failed")?;
+    if cfg_out.status.success() {
+        let mut drivers = std::collections::BTreeSet::new();
+        for line in String::from_utf8_lossy(&cfg_out.stdout).lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("filter.") {
+                if let Some((driver, _key)) = rest.rsplit_once('.') {
+                    if !driver.is_empty() {
+                        drivers.insert(driver.to_string());
+                    }
+                }
+            }
+        }
+        for driver in drivers {
+            filter_overrides.push(format!("filter.{driver}.clean="));
+            filter_overrides.push(format!("filter.{driver}.smudge="));
+            filter_overrides.push(format!("filter.{driver}.process="));
+            filter_overrides.push(format!("filter.{driver}.required=false"));
+        }
+    } else if cfg_out.status.code() != Some(1) {
+        // `git config --get-regexp` exits 1 when no keys match; any other error fails closed.
+        return Err("worktree_git_failed");
+    }
+
+    let mut cmd = std::process::Command::new("git");
+    zxcz_core::server_environment::scrub_sensitive_child_command_env(&mut cmd);
+    cmd.current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &gitconfig_path)
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .arg("-c")
+        .arg(format!("core.attributesFile={}", attrs_path.display()));
+    for ov in &filter_overrides {
+        cmd.arg("-c").arg(ov);
+    }
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    cmd.output().map_err(|_| "worktree_git_failed")
+}
+
+fn managed_worktree_git_text_isolated(path: &Path, args: &[&str]) -> Result<String, &'static str> {
+    let output = run_managed_worktree_git_isolated(path, args)?;
+    if !output.status.success() {
+        return Err("worktree_git_failed");
+    }
+    String::from_utf8(output.stdout)
+        .map(|value| value.trim().to_string())
+        .map_err(|_| "worktree_git_failed")
+}
+
 fn managed_worktree_git_text(path: &Path, args: &[&str]) -> Result<String, &'static str> {
     let mut safe_args = Vec::with_capacity(args.len() + 4);
     safe_args.extend_from_slice(&[
@@ -782,19 +899,20 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             )
         }
     };
-    let source_dirty = match managed_worktree_git_text(&source_root, &["status", "--porcelain"]) {
-        Ok(status) => !status.is_empty(),
-        Err(_) => {
-            return managed_worktree_error(
-                start,
-                "source_git_status_failed",
-                false,
-                Some(&base_ref),
-                None,
-                None,
-            )
-        }
-    };
+    let source_dirty =
+        match managed_worktree_git_text_isolated(&source_root, &["status", "--porcelain"]) {
+            Ok(status) => !status.is_empty(),
+            Err(_) => {
+                return managed_worktree_error(
+                    start,
+                    "source_git_status_failed",
+                    false,
+                    Some(&base_ref),
+                    None,
+                    None,
+                )
+            }
+        };
     let source_projects = match load_project_files_for_path_resolution(project_registry_dir) {
         Ok(projects) => projects,
         Err(error) => {
@@ -968,15 +1086,10 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             }
         }
         let destination_string = managed_worktree_git_cli_path(&destination);
-        // Step 1: create worktree metadata without checking out any files so
-        // repo-configured custom smudge/process filters cannot execute.
-        let add_result = run_git_bounded(
+        // Step 1: create worktree metadata without checking out any files.
+        let add_result = run_managed_worktree_git_isolated(
             &source_root,
             &[
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
                 "worktree",
                 "add",
                 "--no-checkout",
@@ -984,49 +1097,14 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
                 destination_string.as_str(),
                 base_sha.as_str(),
             ],
-            MANAGED_WORKTREE_GIT_TIMEOUT,
-            None,
         );
-        // Step 2: materialize files with highest-precedence `$GIT_DIR/info/attributes`
-        // disabling all custom clean/smudge/process filters (`* -filter`).
+        // Step 2: materialize files using isolated global config + attributes
+        // + CLI filter overrides (never mutating shared `commondir/info/attributes`).
         let add_result = match add_result {
-            Ok(output) if output.status.success() => {
-                let wt_git_dir =
-                    managed_worktree_git_text(&destination, &["rev-parse", "--absolute-git-dir"]);
-                if let Ok(gd) = wt_git_dir {
-                    let info_dir = PathBuf::from(&gd).join("info");
-                    let _ = std::fs::create_dir_all(&info_dir);
-                    let attrs_path = info_dir.join("attributes");
-                    let prior_attrs = std::fs::read(&attrs_path).ok();
-                    let _ = std::fs::write(&attrs_path, "* -filter -diff -merge -text\n");
-                    let co_res = run_git_bounded(
-                        &destination,
-                        &[
-                            "-c",
-                            "core.fsmonitor=false",
-                            "-c",
-                            "core.hooksPath=/dev/null",
-                            "checkout",
-                            "--force",
-                            "--quiet",
-                            "HEAD",
-                        ],
-                        MANAGED_WORKTREE_GIT_TIMEOUT,
-                        None,
-                    );
-                    match prior_attrs {
-                        Some(bytes) => {
-                            let _ = std::fs::write(&attrs_path, bytes);
-                        }
-                        None => {
-                            let _ = std::fs::remove_file(&attrs_path);
-                        }
-                    }
-                    co_res
-                } else {
-                    Ok(output)
-                }
-            }
+            Ok(output) if output.status.success() => run_managed_worktree_git_isolated(
+                &destination,
+                &["checkout", "--force", "--quiet", "HEAD"],
+            ),
             other => other,
         };
         match &add_result {
@@ -1366,6 +1444,31 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
         false
     };
 
+    let parse_proc_stat = |proc_dir: &Path| -> Option<(char, u64)> {
+        let stat_text = std::fs::read_to_string(proc_dir.join("stat")).ok()?;
+        let rparen = stat_text.rfind(')')?;
+        let rest = stat_text.get(rparen + 1..)?.trim_start();
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.chars().next()?;
+        // Field 3 is `state` (index 0 in `rest`); field 22 is `starttime` (index 19 in `rest`).
+        let starttime = fields.nth(18)?.parse::<u64>().ok()?;
+        Some((state, starttime))
+    };
+    let self_starttime = parse_proc_stat(Path::new("/proc/self")).map(|(_, st)| st);
+    let proc_is_exited_or_zombie = |proc_dir: &Path| -> bool {
+        if !proc_dir.exists() {
+            return true;
+        }
+        match std::fs::read_to_string(proc_dir.join("stat")) {
+            Ok(stat_text) => stat_text
+                .rfind(')')
+                .and_then(|idx| stat_text.get(idx + 1..))
+                .and_then(|rest| rest.trim_start().chars().next())
+                .is_some_and(|state| matches!(state, 'Z' | 'X' | 'x')),
+            Err(err) => matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)),
+        }
+    };
+
     for (pid, proc_dir) in pids {
         if pid == self_pid {
             continue;
@@ -1383,14 +1486,17 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
                 }
             }
             Err(err) if matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)) => {
-                // A live process whose cwd was unlinked also yields ENOENT on
-                // `/proc/<pid>/cwd`. Skip ONLY if `/proc/<pid>` itself is gone
-                // (confirming the process actually exited); otherwise fail closed.
-                if proc_dir.exists() {
+                // Skip ONLY if the process is confirmed exited or a dead/zombie
+                // (`Z`/`X`) entry; a live process whose cwd was unlinked still
+                // yields ENOENT on `/proc/<pid>/cwd` and must fail closed.
+                if !proc_is_exited_or_zombie(&proc_dir) {
                     return LiveProcessCwdCheck::ScanFailed;
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                if proc_is_exited_or_zombie(&proc_dir) {
+                    continue;
+                }
                 // Fail closed on ANY descendant (any depth) or same-session/pgid
                 // process whose cwd cannot be inspected.
                 let pid_i32 = pid as libc::pid_t;
@@ -1404,9 +1510,18 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
                     Ok(meta) if meta.uid() != self_uid => {
                         // Process owned by another OS user (e.g. root PID 1).
                     }
-                    Ok(_) if ppid_map.contains_key(&pid) => {
-                        // Unrelated same-UID non-dumpable daemon in a distinct
-                        // session/pgid (e.g. gpg-agent / systemd --user).
+                    Ok(_) => {
+                        // For same-UID non-dumpable processes in a distinct
+                        // session/pgid, allow skipping ONLY pre-existing host
+                        // daemons (such as systemd --user / gpg-agent) that
+                        // started strictly before this Runner process; any
+                        // concurrent/newer unreadable live process fails closed.
+                        match (self_starttime, parse_proc_stat(&proc_dir)) {
+                            (Some(runner_start), Some((state, proc_start)))
+                                if !matches!(state, 'Z' | 'X' | 'x')
+                                    && proc_start < runner_start => {}
+                            _ => return LiveProcessCwdCheck::ScanFailed,
+                        }
                     }
                     Err(meta_err)
                         if matches!(
@@ -1697,7 +1812,7 @@ pub(crate) fn handle_remove_managed_worktree_operation(
     //    and ensure HEAD has no unreferenced commits on a detached HEAD before mutating.
     //    Force status.showUntrackedFiles=all so repo-local config cannot hide untracked files.
     if worktree_exists && !force {
-        match managed_worktree_git_text(
+        match managed_worktree_git_text_isolated(
             &worktree_canonical,
             &[
                 "-c",

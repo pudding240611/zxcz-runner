@@ -204,7 +204,7 @@ impl SafeGitDir {
         }
         std::fs::write(
             info_dir.join("attributes"),
-            "* -filter -diff -merge -text\n",
+            "* -filter -diff -merge -text -working-tree-encoding\n",
         )
         .map_err(|_| "checkpoint_git_failed")?;
 
@@ -252,8 +252,9 @@ fn safe_git_command(work_tree: &Path) -> Command {
     cmd
 }
 
-/// Run a bounded Git command with timeout and stdout size cap so slow or
-/// runaway Git processes can never hang the Runner or exhaust memory.
+/// Run a bounded Git command with a SINGLE unified deadline covering stdin
+/// writing, stdout reading, and child exit, plus a stdout size cap so slow or
+/// stalled Git pipes can never hang the Runner or exhaust memory.
 fn run_git_bytes_bounded(
     work_tree: &Path,
     extra_envs: &[(&str, &OsStr)],
@@ -269,15 +270,19 @@ fn run_git_bytes_bounded(
         cmd.stdin(Stdio::piped());
     }
     let mut child = cmd.spawn().map_err(|_| "checkpoint_git_failed")?;
-    if let Some(input) = stdin_bytes {
-        if let Some(mut stdin) = child.stdin.take() {
-            if stdin.write_all(input).is_err() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("checkpoint_git_failed");
-            }
-        }
-    }
+    let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
+
+    let writer_handle = if let Some(input) = stdin_bytes {
+        let mut stdin = child.stdin.take().ok_or("checkpoint_git_failed")?;
+        let owned_input = input.to_vec();
+        Some(std::thread::spawn(move || -> Result<(), &'static str> {
+            stdin
+                .write_all(&owned_input)
+                .map_err(|_| "checkpoint_git_failed")
+        }))
+    } else {
+        None
+    };
 
     let stdout_pipe = child.stdout.take().ok_or("checkpoint_git_failed")?;
     let reader_handle = std::thread::spawn(move || -> Result<Vec<u8>, &'static str> {
@@ -292,7 +297,6 @@ fn run_git_bytes_bounded(
         Ok(buf)
     });
 
-    let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -300,6 +304,9 @@ fn run_git_bytes_bounded(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(wh) = writer_handle {
+                        let _ = wh.join();
+                    }
                     let _ = reader_handle.join();
                     return Err("checkpoint_git_timeout");
                 }
@@ -308,11 +315,17 @@ fn run_git_bytes_bounded(
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(wh) = writer_handle {
+                    let _ = wh.join();
+                }
                 let _ = reader_handle.join();
                 return Err("checkpoint_git_failed");
             }
         }
     };
+    if let Some(wh) = writer_handle {
+        wh.join().map_err(|_| "checkpoint_git_failed")??;
+    }
     let stdout = reader_handle
         .join()
         .map_err(|_| "checkpoint_git_failed")??;
@@ -335,7 +348,8 @@ fn run_git_text_bounded(
 }
 
 /// Stream a Git blob directly from `git cat-file blob <oid>` into `dest_file`
-/// with a bounded size cap and timeout (no full-blob RAM buffering).
+/// under a SINGLE unified deadline covering both streaming I/O and child exit,
+/// with a bounded size cap (no full-blob RAM buffering).
 fn stream_git_blob_to_file(
     safe: &SafeGitDir,
     oid: &str,
@@ -347,21 +361,19 @@ fn stream_git_blob_to_file(
     }
     cmd.args(["cat-file", "blob", oid]);
     let mut child = cmd.spawn().map_err(|_| "checkpoint_git_failed")?;
-    let mut stdout = child.stdout.take().ok_or("checkpoint_git_failed")?;
+    let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
 
-    let mut limited = (&mut stdout).take(MAX_ALLOWED_NEW_FILE_SIZE_BYTES + 1);
-    let copied = std::io::copy(&mut limited, dest_file).map_err(|_| {
+    let stdout = child.stdout.take().ok_or("checkpoint_git_failed")?;
+    let mut dest_clone = dest_file.try_clone().map_err(|_| {
         let _ = child.kill();
         let _ = child.wait();
         "checkpoint_restore_failed"
     })?;
-    if copied > MAX_ALLOWED_NEW_FILE_SIZE_BYTES {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("checkpoint_blob_too_large");
-    }
+    let copy_handle = std::thread::spawn(move || -> Result<u64, &'static str> {
+        let mut limited = stdout.take(MAX_ALLOWED_NEW_FILE_SIZE_BYTES + 1);
+        std::io::copy(&mut limited, &mut dest_clone).map_err(|_| "checkpoint_restore_failed")
+    });
 
-    let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -369,6 +381,7 @@ fn stream_git_blob_to_file(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = copy_handle.join();
                     return Err("checkpoint_git_timeout");
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -376,10 +389,17 @@ fn stream_git_blob_to_file(
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = copy_handle.join();
                 return Err("checkpoint_git_failed");
             }
         }
     };
+    let copied = copy_handle
+        .join()
+        .map_err(|_| "checkpoint_restore_failed")??;
+    if copied > MAX_ALLOWED_NEW_FILE_SIZE_BYTES {
+        return Err("checkpoint_blob_too_large");
+    }
     if !status.success() {
         return Err("checkpoint_git_failed");
     }
@@ -461,7 +481,7 @@ fn verify_checkpoint_project(
     }
 
     // Pin the verified project root via O_NOFOLLOW | O_DIRECTORY and verify
-    // (st_dev, st_ino) against the canonical path.
+    // (st_dev, st_ino) against the canonical path (cross-platform cast for macOS i32 st_dev).
     let root_fd = open_root_dir_fd_nofollow(&project_root)?;
     let path_meta =
         std::fs::symlink_metadata(&project_root).map_err(|_| "project_path_not_found")?;
@@ -469,7 +489,8 @@ fn verify_checkpoint_project(
     if unsafe { libc::fstat(root_fd.as_raw_fd(), &mut fd_stat) } != 0 {
         return Err("project_path_not_found");
     }
-    if fd_stat.st_dev != path_meta.dev() || fd_stat.st_ino != path_meta.ino() {
+    #[allow(clippy::unnecessary_cast)]
+    if (fd_stat.st_dev as u64) != path_meta.dev() || (fd_stat.st_ino as u64) != path_meta.ino() {
         return Err("checkpoint_project_identity_changed");
     }
 
@@ -516,6 +537,50 @@ fn verify_checkpoint_project(
         let resolved_gd =
             canonicalize_existing(&target_path).map_err(|_| "git_dir_outside_project")?;
         if !path_is_within(&resolved_gd, &expected_common.join("worktrees")) {
+            return Err("git_dir_outside_project");
+        }
+        // Verify reciprocal linked-worktree pointers so a malicious `.git`
+        // file cannot point to a sibling worktree's gitdir:
+        // 1) `<gitdir>/gitdir` must resolve back to THIS worktree's `.git`
+        // 2) `<gitdir>/commondir` must resolve to `expected_common`
+        let back_ptr_path = resolved_gd.join("gitdir");
+        let back_ptr_meta =
+            std::fs::symlink_metadata(&back_ptr_path).map_err(|_| "git_dir_outside_project")?;
+        if back_ptr_meta.file_type().is_symlink() || !back_ptr_meta.is_file() {
+            return Err("git_dir_outside_project");
+        }
+        let back_ptr_raw =
+            std::fs::read_to_string(&back_ptr_path).map_err(|_| "git_dir_outside_project")?;
+        let back_ptr_trimmed = back_ptr_raw.trim();
+        let back_ptr_target = if Path::new(back_ptr_trimmed).is_absolute() {
+            PathBuf::from(back_ptr_trimmed)
+        } else {
+            resolved_gd.join(back_ptr_trimmed)
+        };
+        let resolved_back_ptr =
+            canonicalize_existing(&back_ptr_target).map_err(|_| "git_dir_outside_project")?;
+        let canonical_dot_git =
+            canonicalize_existing(&dot_git).map_err(|_| "git_dir_outside_project")?;
+        if resolved_back_ptr != canonical_dot_git {
+            return Err("git_dir_outside_project");
+        }
+        let common_ptr_path = resolved_gd.join("commondir");
+        let common_ptr_meta =
+            std::fs::symlink_metadata(&common_ptr_path).map_err(|_| "git_dir_outside_project")?;
+        if common_ptr_meta.file_type().is_symlink() || !common_ptr_meta.is_file() {
+            return Err("git_dir_outside_project");
+        }
+        let common_ptr_raw =
+            std::fs::read_to_string(&common_ptr_path).map_err(|_| "git_dir_outside_project")?;
+        let common_ptr_trimmed = common_ptr_raw.trim();
+        let common_ptr_target = if Path::new(common_ptr_trimmed).is_absolute() {
+            PathBuf::from(common_ptr_trimmed)
+        } else {
+            resolved_gd.join(common_ptr_trimmed)
+        };
+        let resolved_common_ptr =
+            canonicalize_existing(&common_ptr_target).map_err(|_| "git_dir_outside_project")?;
+        if resolved_common_ptr != expected_common {
             return Err("git_dir_outside_project");
         }
         (resolved_gd, expected_common)
@@ -731,6 +796,71 @@ fn walk_parent_dirs_nofollow(
     Ok(Some(owned))
 }
 
+/// Pre-check parent directory walk for restore (`A`/`M`/`T` entries): if an
+/// ancestor component is currently a non-directory (`ENOTDIR`), allow it ONLY
+/// when that exact ancestor relative path is scheduled for deletion (`D`) in
+/// Pass 1 (supporting legitimate tracked file -> directory swaps such as
+/// `p` -> `p/file`). Symlinks (`ELOOP`) and non-scheduled files still fail closed.
+fn walk_parent_dirs_precheck_nofollow(
+    root_fd: &OwnedFd,
+    dirs: &[CString],
+    scheduled_deletes: &HashSet<Vec<u8>>,
+) -> Result<Option<OwnedFd>, &'static str> {
+    let mut current_fd = unsafe { libc::fcntl(root_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if current_fd < 0 {
+        return Err("checkpoint_restore_failed");
+    }
+    let mut owned = unsafe { OwnedFd::from_raw_fd(current_fd) };
+    let mut prefix: Vec<u8> = Vec::new();
+    for comp in dirs {
+        if !prefix.is_empty() {
+            prefix.push(b'/');
+        }
+        prefix.extend_from_slice(comp.as_bytes());
+
+        let next = unsafe {
+            libc::openat(
+                owned.as_raw_fd(),
+                comp.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next < 0 {
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::ENOENT) => return Ok(None),
+                Some(libc::ENOTDIR) => {
+                    if scheduled_deletes.contains(&prefix) {
+                        return Ok(None);
+                    }
+                    return Err("restore_path_type_conflict");
+                }
+                Some(libc::ELOOP) => return Err("restore_path_type_conflict"),
+                _ => return Err("checkpoint_restore_failed"),
+            }
+        }
+        current_fd = next;
+        owned = unsafe { OwnedFd::from_raw_fd(current_fd) };
+    }
+    Ok(Some(owned))
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn clear_thread_errno() {
+    *libc::__errno_location() = 0;
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+unsafe fn clear_thread_errno() {
+    *libc::__error() = 0;
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[inline]
+unsafe fn clear_thread_errno() {}
+
 /// Recursively inspect a directory under `root_fd` and return `Ok(())` ONLY if
 /// every file inside it is present in `scheduled_deletes` (so Pass 1 will empty
 /// it cleanly). Fails closed on any non-scheduled file (including `.gitignored`
@@ -752,10 +882,10 @@ fn verify_dir_emptied_by_scheduled_deletes(
 
     let result = (|| -> Result<(), &'static str> {
         loop {
-            unsafe { *libc::__errno_location() = 0 };
+            unsafe { clear_thread_errno() };
             let entry = unsafe { libc::readdir(dirp) };
             if entry.is_null() {
-                if unsafe { *libc::__errno_location() } != 0 {
+                if std::io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
                     return Err("checkpoint_restore_failed");
                 }
                 break;
@@ -1066,7 +1196,16 @@ pub(crate) fn handle_checkpoint_capture_operation(
     if run_git_text_bounded(
         &verified.project_root,
         &[("GIT_DIR", verified.common_dir.as_os_str())],
-        &["update-ref", "--no-deref", &ref_name, &commit_oid],
+        &[
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "core.logAllRefUpdates=false",
+            "update-ref",
+            "--no-deref",
+            &ref_name,
+            &commit_oid,
+        ],
     )
     .is_err()
     {
@@ -1231,7 +1370,11 @@ pub(crate) fn handle_checkpoint_restore_operation(
                     return structured_project_error_cmd(start, code, false, serde_json::json!({}));
                 }
             };
-            let parent_opt = match walk_parent_dirs_nofollow(&verified.root_fd, &parents, false) {
+            let parent_opt = match walk_parent_dirs_precheck_nofollow(
+                &verified.root_fd,
+                &parents,
+                &scheduled_deletes,
+            ) {
                 Ok(opt) => opt,
                 Err(code) => {
                     return structured_project_error_cmd(start, code, false, serde_json::json!({}));
@@ -1403,7 +1546,17 @@ pub(crate) fn handle_checkpoint_delete_operation(
             if run_git_text_bounded(
                 &verified.project_root,
                 &[("GIT_DIR", verified.common_dir.as_os_str())],
-                &["update-ref", "--no-deref", "-d", ref_name, oid],
+                &[
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "core.logAllRefUpdates=false",
+                    "update-ref",
+                    "--no-deref",
+                    "-d",
+                    ref_name,
+                    oid,
+                ],
             )
             .is_ok()
             {

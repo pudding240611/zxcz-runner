@@ -239,7 +239,7 @@ impl PreparedShellProfileCache {
         // later command in this profile use the same resolved dialect.
         let dialect = resolve_dialect(&program, profile.dialect.or(shell.dialect));
         let initial_env = base_shell_env(shell, profile)?;
-        let env_snapshot = capture_profile_env_snapshot(
+        let mut env_snapshot = capture_profile_env_snapshot(
             profile_name,
             profile,
             &program,
@@ -250,6 +250,10 @@ impl PreparedShellProfileCache {
             stop_requested,
             deadline,
         )?;
+        crate::zxcz_runner::host_privacy::apply_host_privacy_env_to_map(
+            &mut env_snapshot,
+            &shell.host_privacy,
+        );
         let prepared = Arc::new(PreparedShellProfile {
             profile_name: profile_name.to_string(),
             program,

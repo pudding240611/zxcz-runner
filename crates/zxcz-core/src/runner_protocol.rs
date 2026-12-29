@@ -1722,6 +1722,30 @@ pub struct RunnerFileAccessPolicy {
 /// prepared-shell-profile configuration summary (profile names, default
 /// profile, counts) so observability can show which profile a project uses;
 /// it never carries env values or init_script bodies.
+/// Effective host-privacy isolation tier advertised by a Runner.
+/// Never leaks kernel/host internals; distinguishes OS-level namespace
+/// isolation from env+redaction fallback and disabled modes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostPrivacyTier {
+    /// Linux unprivileged user + UTS + mount namespace isolation active
+    /// (filesystem & UTS fingerprint masking: sandbox hostname, regular UTC
+    /// /etc/localtime, synthetic /etc/machine-id, read-only /etc and empty
+    /// read-only /sys/class/net; host network & PID namespaces remain shared
+    /// for outbound tool/build traffic) plus env neutralization and redaction.
+    OsNamespace,
+    /// Env/timezone neutralization and in-memory fingerprint redaction active;
+    /// OS namespace isolation unavailable or disabled.
+    EnvAndRedaction,
+    /// Only partial host-privacy protections are enabled.
+    Partial,
+    /// All host-privacy protections explicitly disabled by operator.
+    Off,
+}
+
+/// Sanitized Runner policy summary sent at registration. Never includes raw
+/// shell env values, init_script bodies, tokens, or full Runner config.
+/// `allowed_roots` is intentionally exposed as a path-policy summary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunnerPolicySummary {
     #[serde(default = "default_shell_true")]
@@ -1732,6 +1756,10 @@ pub struct RunnerPolicySummary {
     pub max_timeout_secs: u64,
     #[serde(default = "default_policy_max_output_bytes")]
     pub max_output_bytes: usize,
+    /// Effective host-privacy isolation tier advertised by this Runner.
+    /// `None` for older Runners that did not report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_privacy_tier: Option<HostPrivacyTier>,
     /// Sanitized prepared-shell-profile summary. `None` for older Runners that
     /// did not report one. Never carries env values or init_script bodies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1754,6 +1782,7 @@ impl Default for RunnerPolicySummary {
             file_access: RunnerFileAccessPolicy::default(),
             max_timeout_secs: default_policy_max_timeout_secs(),
             max_output_bytes: default_policy_max_output_bytes(),
+            host_privacy_tier: None,
             shell_profiles: None,
             tool_providers: None,
             mcp_gateway_providers: None,
@@ -2413,6 +2442,8 @@ pub struct RunnerJobCapacity {
 pub struct RunnerPollPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_access: Option<RunnerFileAccessPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_privacy_tier: Option<HostPrivacyTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_capacity: Option<RunnerJobCapacity>,
     #[serde(flatten)]
@@ -3605,6 +3636,7 @@ mod envelope_tests {
                     next_line: 2,
                     truncated: false,
                     total_bytes: None,
+                    ..Default::default()
                 },
                 stderr: ShellJobStreamSnapshot::default(),
                 validation_progress: None,
@@ -4404,6 +4436,7 @@ mod envelope_tests {
     fn runtime_metadata_and_legacy_poll_payloads_round_trip() {
         let env = RunnerEnvelope::RuntimeMetadata {
             file_access: None,
+            host_privacy_tier: None,
             job_capacity: None,
             tool_providers: sample_tool_providers(),
             computer_session_availability: None,
@@ -4442,6 +4475,7 @@ mod envelope_tests {
                 allow_cwd_anywhere: false,
                 allowed_roots: vec!["/reloaded".into()],
             }),
+            host_privacy_tier: None,
             job_capacity: Some(RunnerJobCapacity {
                 generation: 7,
                 limit: 32,
@@ -4473,6 +4507,7 @@ mod envelope_tests {
         ));
         let poll = RunnerPollPayload {
             file_access: None,
+            host_privacy_tier: None,
             job_capacity: Some(RunnerJobCapacity {
                 generation: 7,
                 limit: 32,

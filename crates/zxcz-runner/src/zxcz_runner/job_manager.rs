@@ -193,7 +193,8 @@ impl JobManager {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 struct RunningJob {
     client_id: String,
     runner_instance_id: String,
@@ -204,6 +205,12 @@ struct RunningJob {
     child: Option<Arc<Mutex<ManagedChild>>>,
     stop_requested: Arc<AtomicBool>,
     slot_reserved: bool,
+}
+
+impl Drop for RunningJob {
+    fn drop(&mut self) {
+        crate::zxcz_runner::host_privacy::forget_job_privacy_state(&self.snapshot.job_id);
+    }
 }
 
 #[cfg(test)]
@@ -268,6 +275,13 @@ struct RunnerJobDelta {
     status: String,
     stdout_chunk: Option<String>,
     stderr_chunk: Option<String>,
+    stdout_pre_truncated: bool,
+    stdout_pre_dropped_lines: usize,
+    stdout_pre_dropped_bytes: usize,
+    stderr_pre_truncated: bool,
+    stderr_pre_dropped_lines: usize,
+    stderr_pre_dropped_bytes: usize,
+    output_right_detached: bool,
     stdout_truncated: bool,
     stderr_truncated: bool,
     stdout_total_bytes: Option<u64>,
@@ -301,6 +315,8 @@ use lifecycle::{
 mod lifecycle;
 mod local_shell;
 mod process;
+#[cfg(test)]
+pub(crate) use retained::append_runner_stream_with_pre_trim;
 #[cfg(test)]
 use retained::{append_runner_stream, trim_runner_stream_to};
 mod retained;
@@ -344,5 +360,292 @@ mod utf8_truncation_tests {
         assert!(stream.truncated);
         assert!(stream.tail.len() <= max_bytes);
         assert!(stream.tail.bytes().all(|byte| byte == b'x'));
+    }
+
+    #[test]
+    fn terminal_drain_and_record_update_exhaust_closed_channel_and_guard_right_detach() {
+        let manager = JobManager::new(1);
+        let job_id = "job-terminal-pretrim";
+        {
+            let mut jobs = lock_unpoison(&manager.jobs);
+            jobs.insert(
+                job_id.to_string(),
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: test_job_snapshot(job_id),
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: true,
+                },
+            );
+        }
+
+        // Running update adds 2 earlier lines (lines 1..=2, next_line=3).
+        let (running_update, _) = manager
+            .record_update(
+                job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("earlier-1\nearlier-2\n".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("running update recorded");
+        let running_stdout = &running_update.log_snapshot.unwrap().stdout;
+        assert_eq!(running_stdout.first_retained_line, 1);
+        assert_eq!(running_stdout.next_line, 3);
+
+        // Producer sends >160 KiB (>2x 64 KiB budget) before exiting so
+        // `drain_and_join_reader_threads_until` must loop until the closed
+        // channel is completely empty rather than stopping after 1 pass.
+        let (tx, rx) = mpsc::sync_channel::<OutputChunk>(64);
+        let total_lines = 4000usize;
+        let payload: String = (1..=total_lines)
+            .map(|n| format!("line-{n:04}-0123456789abcdefghijklmnopqrstuvwxyz\n"))
+            .collect();
+        assert!(payload.len() > 2 * JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        let producer = std::thread::spawn(move || {
+            for chunk in payload.as_bytes().chunks(8 * 1024) {
+                tx.send(OutputChunk::Stdout(
+                    String::from_utf8(chunk.to_vec()).unwrap(),
+                ))
+                .unwrap();
+            }
+        });
+        let mut out = String::new();
+        let mut err = String::new();
+        let (detached, stats) = drain_and_join_reader_threads_until(
+            vec![producer],
+            &rx,
+            &mut out,
+            &mut err,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(detached, 0);
+        assert!(stats.stdout.pre_truncated);
+        assert!(
+            out.ends_with(&format!(
+                "line-{total_lines:04}-0123456789abcdefghijklmnopqrstuvwxyz\n"
+            )),
+            "closed channel must be drained completely through the final line"
+        );
+
+        let (terminal_update, _) = manager
+            .record_update(
+                job_id,
+                RunnerJobDelta {
+                    status: "completed".to_string(),
+                    stdout_chunk: Some(out),
+                    stdout_pre_truncated: stats.stdout.pre_truncated,
+                    stdout_pre_dropped_lines: stats.stdout.dropped_newlines,
+                    stdout_pre_dropped_bytes: stats.stdout.dropped_bytes,
+                    output_right_detached: detached > 0,
+                    exit_code: Some(0),
+                    finished: true,
+                    ..Default::default()
+                },
+            )
+            .expect("terminal update recorded");
+        let term_stdout = &terminal_update.log_snapshot.unwrap().stdout;
+        assert!(term_stdout.truncated);
+        assert!(!term_stdout.tail.contains("earlier-1"));
+        // Exact cursor accounting: 2 earlier lines + all 4000 terminal lines = 4002 total lines.
+        let expected_first = 1 + 2 + stats.stdout.dropped_newlines;
+        assert_eq!(term_stdout.first_retained_line, expected_first);
+        assert_eq!(
+            term_stdout.next_line,
+            term_stdout.first_retained_line + term_stdout.tail.lines().count()
+        );
+        assert_eq!(term_stdout.next_line, 1 + 2 + total_lines);
+
+        // Also verify real reader-thread timeout detach (`detached > 0`) plus
+        // hot-reload `redact_host_fingerprints: false -> true` across running
+        // update, terminal update, and reconnect inventory:
+        // 1. No incomplete credential prefix leaks after enabling redaction.
+        // 2. Absolute `next_line` cursor never regresses across the hot reload.
+        let detached_job_id = "job-right-detached-hot-reload";
+        {
+            let mut jobs = lock_unpoison(&manager.jobs);
+            jobs.insert(
+                detached_job_id.to_string(),
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: test_job_snapshot(detached_job_id),
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: true,
+                },
+            );
+        }
+
+        // Phase 1: Running update published while redaction is OFF includes a
+        // partial trailing line (lines 1..=2 => next_line = 3).
+        let (mut prev_running_update, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("complete-line\npartial-before-reload".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("running update recorded");
+        let privacy_off = zxcz_runner_config::HostPrivacyConfig {
+            redact_host_fingerprints: false,
+            ..Default::default()
+        };
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut prev_running_update, &privacy_off);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&prev_running_update);
+        let prev_published_next = prev_running_update
+            .log_snapshot
+            .as_ref()
+            .unwrap()
+            .stdout
+            .next_line;
+        assert_eq!(prev_published_next, 3);
+
+        // Phase 1b: Hot-reload enables redaction (`true`) while job is still running:
+        // first running update with the incomplete trailing line must emit a single
+        // placeholder line so `next_line` stays at 3 (no cursor regression).
+        let privacy_on = zxcz_runner_config::HostPrivacyConfig {
+            redact_host_fingerprints: true,
+            ..Default::default()
+        };
+        let (mut post_reload_partial, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("-more".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("post-reload partial running update recorded");
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut post_reload_partial, &privacy_on);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&post_reload_partial);
+        let post_partial_stdout = &post_reload_partial.log_snapshot.unwrap().stdout;
+        assert_eq!(
+            post_partial_stdout.tail,
+            format!(
+                "complete-line\n{}",
+                crate::zxcz_runner::host_privacy::REDACTED_HOST_CREDENTIAL
+            )
+        );
+        assert_eq!(post_partial_stdout.next_line, 3);
+        assert_eq!(
+            post_partial_stdout.next_line,
+            post_partial_stdout.first_retained_line + post_partial_stdout.tail.lines().count()
+        );
+
+        // Phase 1c: Next running update finishes that line with `\n` and adds a new
+        // complete line -> cursor advances cleanly to 4 with no duplicate line count.
+        let (mut post_reload_complete, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "running".to_string(),
+                    stdout_chunk: Some("\nthird-line\n".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("post-reload complete running update recorded");
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut post_reload_complete, &privacy_on);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&post_reload_complete);
+        let post_complete_stdout = &post_reload_complete.log_snapshot.unwrap().stdout;
+        assert_eq!(
+            post_complete_stdout.tail,
+            "complete-line\npartial-before-reload-more\nthird-line\n"
+        );
+        assert_eq!(post_complete_stdout.next_line, 4);
+        assert_eq!(
+            post_complete_stdout.next_line,
+            post_complete_stdout.first_retained_line + post_complete_stdout.tail.lines().count()
+        );
+
+        // Phase 2: Slow/unclosed pipe triggers real short-timeout detach (`detached == 1`).
+        let (tx_slow, rx_slow) = mpsc::sync_channel::<OutputChunk>(8);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let slow_reader = std::thread::spawn(move || {
+            let _ = tx_slow.send(OutputChunk::Stdout(
+                "http://user:half_secret_token".to_string(),
+            ));
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        let mut slow_out = String::new();
+        let mut slow_err = String::new();
+        let (slow_detached, slow_stats) = drain_and_join_reader_threads_until(
+            vec![slow_reader],
+            &rx_slow,
+            &mut slow_out,
+            &mut slow_err,
+            Instant::now() + Duration::from_millis(60),
+        );
+        let _ = release_tx.send(());
+        assert_eq!(slow_detached, 1, "slow reader must detach on timeout");
+
+        let (mut detached_update, _) = manager
+            .record_update(
+                detached_job_id,
+                RunnerJobDelta {
+                    status: "timeout".to_string(),
+                    stdout_chunk: (!slow_out.is_empty()).then_some(slow_out),
+                    stdout_pre_truncated: slow_stats.stdout.pre_truncated,
+                    stdout_pre_dropped_lines: slow_stats.stdout.dropped_newlines,
+                    stdout_pre_dropped_bytes: slow_stats.stdout.dropped_bytes,
+                    output_right_detached: slow_detached > 0,
+                    exit_code: Some(-1),
+                    finished: true,
+                    ..Default::default()
+                },
+            )
+            .expect("detached terminal update recorded");
+
+        // Phase 3: Send terminal update and reconnect inventory under redaction ON.
+        crate::zxcz_runner::host_privacy::redact_job_update(&mut detached_update, &privacy_on);
+        crate::zxcz_runner::host_privacy::commit_published_job_update(&detached_update);
+        let detached_stdout = &detached_update.log_snapshot.unwrap().stdout;
+        assert!(
+            !detached_stdout.tail.contains("half_secret_token"),
+            "detached right-edge secret leaked in terminal update: {}",
+            detached_stdout.tail
+        );
+        assert!(detached_stdout
+            .tail
+            .contains(crate::zxcz_runner::host_privacy::REDACTED_HOST_CREDENTIAL));
+        assert!(detached_stdout.truncated);
+        assert!(
+            detached_stdout.next_line >= post_complete_stdout.next_line,
+            "terminal next_line {} regressed below previous published {}",
+            detached_stdout.next_line,
+            post_complete_stdout.next_line
+        );
+        assert_eq!(
+            detached_stdout.next_line,
+            detached_stdout.first_retained_line + detached_stdout.tail.lines().count()
+        );
+
+        // Reconnect inventory built from retained snapshot must also redact the
+        // detached trailing line and preserve monotonic cursors.
+        let mut inventory = manager.inventory();
+        crate::zxcz_runner::host_privacy::redact_job_inventory(&mut inventory, &privacy_on);
+        let inv_job = inventory
+            .jobs
+            .iter()
+            .find(|j| j.job_id == detached_job_id)
+            .expect("detached job present in inventory");
+        assert!(
+            !inv_job.stdout.tail.contains("half_secret_token"),
+            "detached right-edge secret leaked in reconnect inventory: {}",
+            inv_job.stdout.tail
+        );
+        assert!(inv_job.stdout.truncated);
+        assert!(inv_job.stdout.next_line >= post_complete_stdout.next_line);
+        assert_eq!(
+            inv_job.stdout.next_line,
+            inv_job.stdout.first_retained_line + inv_job.stdout.tail.lines().count()
+        );
+        crate::zxcz_runner::host_privacy::forget_job_privacy_state(detached_job_id);
     }
 }

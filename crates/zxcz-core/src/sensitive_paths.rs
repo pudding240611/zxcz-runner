@@ -73,9 +73,113 @@ pub const SECRET_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".env", "
 /// High-volume trees that search and listing skip. Not secret.
 const BULK_COMPONENTS: &[&str] = &["target", "node_modules"];
 
+/// System files and kernel trees that expose Runner host identity, timezone,
+/// or network configuration (IP addresses, interfaces, DNS, hostname).
+pub const HOST_IDENTITY_EXACT_PATHS: &[&str] = &[
+    "/etc/hostname",
+    "/etc/hosts",
+    "/etc/timezone",
+    "/etc/localtime",
+    "/etc/resolv.conf",
+    "/etc/machine-id",
+    "/var/lib/dbus/machine-id",
+    "/proc/sys/kernel/hostname",
+    "/proc/sys/kernel/domainname",
+];
+
+/// System directory prefixes whose subtrees expose Runner network/interface
+/// configuration or symlink targets of `/etc/localtime` and `/etc/resolv.conf`.
+pub const HOST_IDENTITY_DIR_PREFIXES: &[&str] = &[
+    "/proc/net",
+    "/proc/self/net",
+    "/proc/thread-self",
+    "/sys/class/net",
+    "/run/systemd/resolve",
+    "/run/resolvconf",
+    "/etc/resolvconf",
+    "/usr/share/zoneinfo",
+];
+
+/// Normalize a slash-delimited absolute path lexically (collapsing redundant
+/// slashes, `.`, and `..` segments) and lowercase it for case-insensitive matching.
+fn normalize_absolute_system_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if !trimmed.starts_with('/') && !trimmed.starts_with('\\') {
+        return None;
+    }
+    let mut stack: Vec<String> = Vec::new();
+    for segment in trimmed.split(['/', '\\']) {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                stack.pop();
+            }
+            normal => stack.push(normal.to_ascii_lowercase()),
+        }
+    }
+    Some(format!("/{}", stack.join("/")))
+}
+
+/// True when `path` is an absolute system path that exposes Runner host
+/// identity, hostname, timezone, or network/interface topology.
+pub fn is_host_identity_path(path: &str) -> bool {
+    let Some(normalized) = normalize_absolute_system_path(path) else {
+        return false;
+    };
+    if HOST_IDENTITY_EXACT_PATHS.contains(&normalized.as_str()) {
+        return true;
+    }
+    if HOST_IDENTITY_DIR_PREFIXES.iter().any(|prefix| {
+        normalized == *prefix
+            || normalized
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }) {
+        return true;
+    }
+    if normalized == "/proc/self/environ" {
+        return true;
+    }
+    // Block `/proc/<pid>/net/**`, `/proc/<pid>/environ`,
+    // `/proc/<pid>/task/<tid>/net/**`, and `/proc/<pid>/task/<tid>/environ`
+    if let Some(rest) = normalized.strip_prefix("/proc/") {
+        if let Some((pid_part, tail)) = rest.split_once('/') {
+            if !pid_part.is_empty() && pid_part.bytes().all(|b| b.is_ascii_digit()) {
+                if tail == "net" || tail.starts_with("net/") || tail == "environ" {
+                    return true;
+                }
+                if let Some(task_rest) = tail.strip_prefix("task/") {
+                    if let Some((tid_part, task_tail)) = task_rest.split_once('/') {
+                        if !tid_part.is_empty()
+                            && tid_part.bytes().all(|b| b.is_ascii_digit())
+                            && (task_tail == "net"
+                                || task_tail.starts_with("net/")
+                                || task_tail == "environ")
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Block `/sys/**/net` and `/sys/**/net/**` (e.g. canonicalized
+    // `/sys/devices/pci.../net/eth0/address` behind `/sys/class/net/*`)
+    if let Some(sys_rest) = normalized.strip_prefix("/sys/") {
+        if sys_rest.split('/').any(|segment| segment == "net") {
+            return true;
+        }
+    }
+    false
+}
+
 /// True when any component names credentials, key material, Runner configuration
-/// or Git integrity-sensitive control data. Deny both reads and writes for these.
+/// or Git integrity-sensitive control data, or when `path` targets a host
+/// identity/network/timezone system path. Deny both reads and writes for these.
 pub fn is_secret_path(path: &str) -> bool {
+    if is_host_identity_path(path) {
+        return true;
+    }
     let components = path_components(path).collect::<Vec<_>>();
     let basename_index = components.len().saturating_sub(1);
     components.iter().enumerate().any(|(index, component)| {
@@ -304,6 +408,59 @@ mod tests {
                 glob_targets_protected_path(glob),
                 "expected protected: {glob}"
             );
+        }
+    }
+
+    #[test]
+    fn host_identity_system_paths_are_blocked_and_project_paths_stay_allowed() {
+        for blocked in [
+            "/etc/hostname",
+            "/etc/hosts",
+            "/etc/timezone",
+            "/etc/localtime",
+            "/etc/resolv.conf",
+            "/etc/machine-id",
+            "/var/lib/dbus/machine-id",
+            "/proc/net",
+            "/proc/net/fib_trie",
+            "/proc/net/tcp",
+            "/proc/self/net/route",
+            "/proc/1234/net/dev",
+            "/proc/1234/task/5678/net/fib_trie",
+            "/proc/1234/task/5678/environ",
+            "/proc/self/environ",
+            "/proc/1234/environ",
+            "/proc/thread-self/net/dev",
+            "/proc/sys/kernel/hostname",
+            "/proc/sys/kernel/domainname",
+            "/sys/class/net",
+            "/sys/class/net/eth0/address",
+            "/sys/devices/pci0000:00/0000:00:03.0/virtio0/net/eth0/address",
+            "/run/systemd/resolve/stub-resolv.conf",
+            "/usr/share/zoneinfo/Asia/Shanghai",
+            "/etc//./hosts",
+            "/tmp/../etc/hosts",
+            "/ETC/HOSTNAME",
+        ] {
+            assert!(
+                is_host_identity_path(blocked),
+                "expected blocked: {blocked}"
+            );
+            assert!(is_secret_path(blocked), "expected secret: {blocked}");
+        }
+        for allowed in [
+            "etc/hosts",
+            "docs/hosts.md",
+            "src/hostname.rs",
+            "fixtures/resolv.conf",
+            "/tmp/project/src/hosts.rs",
+            "/srv/work/net/tcp.rs",
+        ] {
+            assert!(
+                !is_host_identity_path(allowed),
+                "unexpected host path block: {allowed}"
+            );
+            assert!(!is_secret_path(allowed), "unexpected secret: {allowed}");
         }
     }
 

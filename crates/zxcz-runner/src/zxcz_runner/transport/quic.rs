@@ -265,6 +265,7 @@ async fn quic_session_with_roots(
             0,
             registered_jobs.clone(),
         );
+    let committed_inventory = register_payload.job_inventory.clone();
     let register_frame = QuicRegisterFrame::new(register_payload, non_empty_token(&cfg.token));
     let Some(register_write) = future_or_shutdown(
         write_quic_register_frame(&mut send, &register_frame),
@@ -293,6 +294,9 @@ async fn quic_session_with_roots(
         .map_err(|_| "quic register ack timed out".to_string())?
         .map_err(|e| format!("failed to read quic register ack: {}", e))?;
     runtime.set_inventory_contract(&registered_ack(ack)?);
+    if let Some(inv) = committed_inventory.as_ref() {
+        crate::zxcz_runner::host_privacy::commit_published_job_inventory(inv);
+    }
     provider.mark_status_reported(provider_revision);
     eprintln!(
         "{}",

@@ -37,8 +37,40 @@ pub(super) fn runner_retained_line_count(value: &str) -> usize {
     value.lines().count()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn append_runner_stream(stream: &mut ShellJobStreamSnapshot, chunk: Option<&str>) {
+    append_runner_stream_with_pre_trim(stream, chunk, false, 0, 0);
+}
+
+pub(crate) fn append_runner_stream_with_pre_trim(
+    stream: &mut ShellJobStreamSnapshot,
+    chunk: Option<&str>,
+    pre_truncated: bool,
+    pre_dropped_lines: usize,
+    pre_dropped_bytes: usize,
+) {
+    if pre_truncated {
+        if let Some(total) = stream.total_bytes.as_mut() {
+            *total = total.saturating_add(pre_dropped_bytes as u64);
+        }
+        // Any previously retained bytes in `stream.tail` are strictly older
+        // than the prefix already discarded from this incoming chunk. Evict
+        // the old tail so no internal truncation seam can exist and advance
+        // `first_retained_line` past all evicted and pre-dropped newlines.
+        let evicted_lines = stream.tail.bytes().filter(|byte| *byte == b'\n').count();
+        stream.tail.clear();
+        stream.first_retained_line = stream
+            .first_retained_line
+            .saturating_add(evicted_lines)
+            .saturating_add(pre_dropped_lines);
+        stream.truncated = true;
+    }
     let Some(chunk) = chunk else {
+        if pre_truncated {
+            stream.next_line = stream
+                .first_retained_line
+                .saturating_add(runner_retained_line_count(&stream.tail));
+        }
         return;
     };
     if let Some(total) = stream.total_bytes.as_mut() {
@@ -131,6 +163,7 @@ impl JobManager {
         let (update, semantic) = {
             let mut jobs = lock_unpoison(&self.jobs);
             let job = jobs.get_mut(job_id)?;
+            crate::zxcz_runner::host_privacy::register_live_retained_job(job_id);
             if runner_job_is_terminal(&job.snapshot.status) {
                 // The first locally observed terminal outcome is immutable.
                 // In particular, a racing stop request or late output poll
@@ -147,8 +180,20 @@ impl JobManager {
                 .timestamp()
                 .max(job.snapshot.created_at)
                 .max(job.snapshot.started_at.unwrap_or(job.snapshot.created_at));
-            append_runner_stream(&mut job.snapshot.stdout, delta.stdout_chunk.as_deref());
-            append_runner_stream(&mut job.snapshot.stderr, delta.stderr_chunk.as_deref());
+            append_runner_stream_with_pre_trim(
+                &mut job.snapshot.stdout,
+                delta.stdout_chunk.as_deref(),
+                delta.stdout_pre_truncated,
+                delta.stdout_pre_dropped_lines,
+                delta.stdout_pre_dropped_bytes,
+            );
+            append_runner_stream_with_pre_trim(
+                &mut job.snapshot.stderr,
+                delta.stderr_chunk.as_deref(),
+                delta.stderr_pre_truncated,
+                delta.stderr_pre_dropped_lines,
+                delta.stderr_pre_dropped_bytes,
+            );
             if delta.stdout_truncated {
                 job.snapshot.stdout.truncated = true;
             }
@@ -169,6 +214,10 @@ impl JobManager {
                 let max_bytes = max_bytes.min(JOB_SNAPSHOT_STREAM_MAX_BYTES);
                 trim_runner_stream_to(&mut job.snapshot.stdout, max_bytes);
                 trim_runner_stream_to(&mut job.snapshot.stderr, max_bytes);
+            }
+            if delta.output_right_detached {
+                job.snapshot.stdout.right_detached = true;
+                job.snapshot.stderr.right_detached = true;
             }
             job.snapshot.update_seq = job.snapshot.update_seq.saturating_add(1);
             if !delta.status.trim().is_empty() {

@@ -31,8 +31,15 @@ pub use program::{
 };
 
 #[cfg(unix)]
+pub mod linux_namespace;
+#[cfg(unix)]
 mod unix;
 
+#[cfg(unix)]
+pub use linux_namespace::{
+    probe_linux_namespace_isolation, LinuxNamespaceConfig, LinuxNamespaceUnavailableReason,
+    SANDBOX_HOSTNAME,
+};
 #[cfg(unix)]
 pub use unix::ManagedChild;
 
@@ -61,12 +68,22 @@ pub enum GracefulTermination {
 }
 
 /// Options that influence how a [`ManagedChild`] is spawned.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SpawnOptions {}
+#[derive(Debug, Clone, Default)]
+pub struct SpawnOptions {
+    #[cfg(unix)]
+    pub(crate) linux_namespace: Option<std::sync::Arc<LinuxNamespaceConfig>>,
+}
 
 impl SpawnOptions {
     /// Default options.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach a pre-probed Linux namespace isolation configuration.
+    #[cfg(unix)]
+    pub fn with_linux_namespace(mut self, config: std::sync::Arc<LinuxNamespaceConfig>) -> Self {
+        self.linux_namespace = Some(config);
+        self
     }
 }

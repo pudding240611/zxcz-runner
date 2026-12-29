@@ -8,6 +8,7 @@ pub(crate) mod file_dispatch;
 pub(crate) mod file_write_lock;
 pub(crate) mod files;
 pub(crate) mod git_snapshot;
+pub(crate) mod host_privacy;
 pub(crate) mod job_manager;
 pub(crate) mod output;
 pub(crate) mod output_text;

@@ -25,6 +25,11 @@ pub(super) fn send_provider_metadata(
             tx,
             RunnerEnvelope::RuntimeMetadata {
                 file_access: Some(config.file_access_policy()),
+                host_privacy_tier: Some(
+                    crate::zxcz_runner::host_privacy::effective_host_privacy_tier(
+                        &config.host_privacy,
+                    ),
+                ),
                 job_capacity: Some(zxcz_core::runner_protocol::RunnerJobCapacity {
                     generation: config.generation,
                     limit: config.max_concurrent_jobs,

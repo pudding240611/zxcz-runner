@@ -10,15 +10,40 @@ use zxcz_process::{GracefulTermination, ManagedChild};
 
 const CLEANUP_DRAIN_MAX_CHUNKS_PER_PASS: usize = 64;
 
-fn trim_utf8_tail_in_place(buf: &mut String, max_bytes: usize) {
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrimmedTailStats {
+    pub(crate) pre_truncated: bool,
+    pub(crate) dropped_bytes: usize,
+    pub(crate) dropped_newlines: usize,
+}
+
+impl TrimmedTailStats {
+    pub(crate) fn record_trim(&mut self, dropped_bytes: usize, dropped_newlines: usize) {
+        if dropped_bytes > 0 {
+            self.pre_truncated = true;
+            self.dropped_bytes = self.dropped_bytes.saturating_add(dropped_bytes);
+            self.dropped_newlines = self.dropped_newlines.saturating_add(dropped_newlines);
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DrainedOutputStats {
+    pub(crate) stdout: TrimmedTailStats,
+    pub(crate) stderr: TrimmedTailStats,
+}
+
+fn trim_utf8_tail_in_place(buf: &mut String, max_bytes: usize) -> (usize, usize) {
     if buf.len() <= max_bytes {
-        return;
+        return (0, 0);
     }
     let mut start = buf.len() - max_bytes;
     while start < buf.len() && !buf.is_char_boundary(start) {
         start += 1;
     }
+    let dropped_newlines = buf[..start].bytes().filter(|&b| b == b'\n').count();
     buf.drain(..start);
+    (start, dropped_newlines)
 }
 
 #[derive(Debug)]
@@ -105,36 +130,50 @@ pub(crate) fn drain_output_chunks_bounded(
     true
 }
 
-pub(crate) fn drain_output_chunks(
+fn drain_output_chunks_pass(
     rx: &mpsc::Receiver<OutputChunk>,
     stdout: &mut String,
     stderr: &mut String,
-) {
-    let _ = drain_output_chunks_bounded(
+) -> (bool, DrainedOutputStats) {
+    let mut stats = DrainedOutputStats::default();
+    let more = drain_output_chunks_bounded(
         rx,
         stdout,
         stderr,
         CLEANUP_DRAIN_MAX_CHUNKS_PER_PASS,
         JOB_SNAPSHOT_STREAM_MAX_BYTES,
     );
-    trim_utf8_tail_in_place(stdout, JOB_SNAPSHOT_STREAM_MAX_BYTES);
-    trim_utf8_tail_in_place(stderr, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+    let (out_bytes, out_nl) = trim_utf8_tail_in_place(stdout, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+    stats.stdout.record_trim(out_bytes, out_nl);
+    let (err_bytes, err_nl) = trim_utf8_tail_in_place(stderr, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+    stats.stderr.record_trim(err_bytes, err_nl);
+    (more, stats)
 }
 
 /// Drain the bounded output channel while joining reader threads until
 /// `deadline`. Draining and joining must progress together: a reader can be
 /// blocked in `SyncSender::send` after the child exits, so waiting for the
 /// reader before draining the channel creates a terminal-output race. Returns
-/// the number of readers detached after the existing bounded cleanup deadline.
+/// the number of readers detached after the existing bounded cleanup deadline
+/// together with any pre-truncation stats from tail trimming.
 pub(crate) fn drain_and_join_reader_threads_until(
     mut readers: Vec<std::thread::JoinHandle<()>>,
     rx: &mpsc::Receiver<OutputChunk>,
     stdout: &mut String,
     stderr: &mut String,
     deadline: Instant,
-) -> usize {
+) -> (usize, DrainedOutputStats) {
+    let mut stats = DrainedOutputStats::default();
+    let mut record = |pass: DrainedOutputStats| {
+        stats
+            .stdout
+            .record_trim(pass.stdout.dropped_bytes, pass.stdout.dropped_newlines);
+        stats
+            .stderr
+            .record_trim(pass.stderr.dropped_bytes, pass.stderr.dropped_newlines);
+    };
     loop {
-        drain_output_chunks(rx, stdout, stderr);
+        record(drain_output_chunks_pass(rx, stdout, stderr).1);
         let mut index = 0;
         while index < readers.len() {
             if readers[index].is_finished() {
@@ -145,18 +184,25 @@ pub(crate) fn drain_and_join_reader_threads_until(
             }
         }
         if readers.is_empty() {
-            // A finished reader may have sent its final chunk just before the
-            // join became observable.
-            drain_output_chunks(rx, stdout, stderr);
-            return 0;
+            // All reader threads have exited, so the bounded channel is closed.
+            // Drain every remaining buffered chunk (trimming each pass to 64 KiB
+            // and accumulating stats) so no right-side truncation occurs.
+            loop {
+                let (more, pass) = drain_output_chunks_pass(rx, stdout, stderr);
+                record(pass);
+                if !more {
+                    break;
+                }
+            }
+            return (0, stats);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             // Dropping a JoinHandle detaches it. The output channel is bounded,
             // so an abnormal pipe holder cannot retain unbounded runner memory
             // or block process shutdown.
-            drain_output_chunks(rx, stdout, stderr);
-            return readers.len();
+            record(drain_output_chunks_pass(rx, stdout, stderr).1);
+            return (readers.len(), stats);
         }
         std::thread::sleep(Duration::from_millis(10).min(remaining));
     }

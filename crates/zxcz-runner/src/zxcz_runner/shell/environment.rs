@@ -78,10 +78,16 @@ pub(super) fn apply_shell_environment(
         cmd.env("PATH", joined);
     }
     for (key, value) in &shell.env {
-        if !is_sensitive_env_key(key) {
+        if !is_sensitive_env_key(key)
+            && !(shell.host_privacy.strip_host_env
+                && crate::zxcz_runner::host_privacy::is_host_identity_env_key(key))
+        {
             cmd.env(key, value);
         }
     }
+    // Apply host privacy neutralization after merging [shell.env] so configured
+    // env entries cannot re-introduce stripped host-identity variables or override UTC.
+    crate::zxcz_runner::host_privacy::apply_host_privacy_env_to_command(cmd, &shell.host_privacy);
     Ok(())
 }
 
@@ -138,5 +144,6 @@ pub(crate) fn base_shell_env(
     // A profile could configure a sensitive name in any case; Windows filters
     // case-insensitively.
     remove_sensitive_env(&mut env);
+    crate::zxcz_runner::host_privacy::apply_host_privacy_env_to_map(&mut env, &shell.host_privacy);
     Ok(env)
 }

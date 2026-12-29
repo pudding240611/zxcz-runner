@@ -346,6 +346,10 @@ pub(super) fn run_git_bounded(
 fn sanitized_project_git_command(program: &str, path: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(program);
     zxcz_core::server_environment::scrub_sensitive_child_command_env(&mut command);
+    crate::zxcz_runner::host_privacy::apply_host_privacy_env_to_command(
+        &mut command,
+        &crate::zxcz_runner::host_privacy::active_host_privacy_config(),
+    );
     command
         .args(args)
         .current_dir(path)
@@ -373,7 +377,10 @@ pub(super) fn run_git_bounded_with_program(
     // ManagedChild owns the whole Git process tree: a private process group on
     // Unix, a kill-on-close Job Object on Windows. Spawn remains direct process
     // spawning with the standard Command spawn failure semantics.
-    let mut child = match ManagedChild::spawn_background(&mut command) {
+    let mut child = match ManagedChild::spawn_with_options(
+        &mut command,
+        crate::zxcz_runner::host_privacy::active_spawn_options(),
+    ) {
         Ok(child) => child,
         Err(error) => return Err(format!("failed to spawn git: {error}")),
     };

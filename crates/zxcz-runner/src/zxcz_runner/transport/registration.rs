@@ -265,6 +265,8 @@ pub(crate) fn build_register_request_with_provider_status(
     u64,
 ) {
     let hot = runtime.snapshot();
+    let mut job_inventory = job_inventory;
+    crate::zxcz_runner::host_privacy::redact_job_inventory(&mut job_inventory, &hot.host_privacy);
     let capabilities = runner_register_capabilities(cfg);
     let (mut tool_providers, revision) = hot.external_tools.registration_status();
     tool_providers.config_reload = hot.reload_status();
@@ -275,8 +277,15 @@ pub(crate) fn build_register_request_with_provider_status(
             runner_protocol_generation: RUNNER_PROTOCOL_GENERATION_V2,
             display_name: cfg.display_name.clone(),
             owner: cfg.owner.clone(),
-            hostname: cfg.hostname.clone().or_else(hostname),
-            host_context: cfg.host_context.clone(),
+            hostname: if hot.host_privacy.redact_host_fingerprints {
+                None
+            } else {
+                cfg.hostname.clone().or_else(hostname)
+            },
+            host_context: crate::zxcz_runner::host_privacy::sanitize_registration_host_context(
+                &hot.host_privacy,
+                cfg.host_context.clone(),
+            ),
             capabilities,
             computer_session_availability: None,
             computer_control_epoch: None,
@@ -425,6 +434,9 @@ pub(crate) fn register_policy_summary(
         file_access: cfg.file_access_policy(),
         max_timeout_secs: cfg.policy.max_timeout_secs,
         max_output_bytes: cfg.policy.max_output_bytes,
+        host_privacy_tier: Some(
+            crate::zxcz_runner::host_privacy::effective_host_privacy_tier(&cfg.host_privacy),
+        ),
         shell_profiles: Some(build_shell_profiles_summary(
             &cfg.shell,
             prepared_cache_count,
@@ -474,6 +486,9 @@ pub(crate) fn register(
                 kind: RegisterErrorKind::Protocol,
                 message: "register response missing canonical project_inventory acknowledgement; Server is incompatible with this 0.4 Runner".to_string(),
             })?;
+        if let Some(inv) = body.job_inventory.as_ref() {
+            crate::zxcz_runner::host_privacy::commit_published_job_inventory(inv);
+        }
         Ok((projects_count, job_inventory, projects, inventory_status))
     } else {
         Err(RegisterError::from_response_error(

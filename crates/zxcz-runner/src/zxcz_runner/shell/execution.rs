@@ -120,7 +120,10 @@ fn execute_configured_command_impl(
     // ManagedChild owns the whole process tree: a private process group on
     // Unix, a kill-on-close Job Object on Windows. `child_mut()` below only
     // accesses pipe handles; every termination still uses the managed tree.
-    let spawn = ManagedChild::spawn_background(&mut cmd);
+    let spawn = ManagedChild::spawn_with_options(
+        &mut cmd,
+        crate::zxcz_runner::host_privacy::active_spawn_options(),
+    );
     let mut child = match spawn {
         Ok(child) => child,
         Err(error) => {
@@ -137,20 +140,31 @@ fn execute_configured_command_impl(
     // lifetime. Starting independent bounded readers before any lifecycle wait
     // prevents either stdout or stderr pipe capacity from throttling the child,
     // even when no caller observes Job logs until terminal completion.
-    let drains =
-        match ContinuousPipeDrain::start_with_prefix(&mut child, policy.max_output_bytes, prefix) {
-            Ok(drains) => drains,
-            Err(error) => {
-                let cleanup = terminate_child_process_tree(&mut child).err();
-                return ShellCommandResult::outcome_unknown(CommandResult {
-                    exit_code: None,
-                    stdout: None,
-                    stderr: None,
-                    duration_ms: Some(start.elapsed().as_millis() as u64),
-                    error: Some(with_cleanup_error(error, cleanup)),
-                });
-            }
+    // Capture a dynamic overlap window beyond `policy.max_output_bytes` sized
+    // to at least the longest known host fingerprint/proxy credential so any
+    // secret straddling the raw pipe truncation boundary is matched in full
+    // before final presentation trimming.
+    let capture_limit =
+        if prefix.is_none() && crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
+            policy
+                .max_output_bytes
+                .saturating_add(crate::zxcz_runner::host_privacy::redaction_capture_overlap_bytes())
+        } else {
+            policy.max_output_bytes
         };
+    let drains = match ContinuousPipeDrain::start_with_prefix(&mut child, capture_limit, prefix) {
+        Ok(drains) => drains,
+        Err(error) => {
+            let cleanup = terminate_child_process_tree(&mut child).err();
+            return ShellCommandResult::outcome_unknown(CommandResult {
+                exit_code: None,
+                stdout: None,
+                stderr: None,
+                duration_ms: Some(start.elapsed().as_millis() as u64),
+                error: Some(with_cleanup_error(error, cleanup)),
+            });
+        }
+    };
     if let Some(on_started) = on_started {
         on_started();
     }

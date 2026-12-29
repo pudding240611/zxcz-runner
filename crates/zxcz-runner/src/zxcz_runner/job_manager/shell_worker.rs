@@ -112,7 +112,10 @@ impl JobManager {
             return;
         }
         let start = Instant::now();
-        let mut child = match ManagedChild::spawn_background(&mut command) {
+        let mut child = match ManagedChild::spawn_with_options(
+            &mut command,
+            crate::zxcz_runner::host_privacy::active_spawn_options(),
+        ) {
             Ok(child) => child,
             Err(e) => {
                 let error = prepared_profile
@@ -274,7 +277,7 @@ impl JobManager {
             cleanup_managed_tree(&child);
             let mut out = String::new();
             let mut err = String::new();
-            drain_and_join_reader_threads_until(
+            let (detached_readers, drain_stats) = drain_and_join_reader_threads_until(
                 readers,
                 &rx,
                 &mut out,
@@ -291,6 +294,13 @@ impl JobManager {
                     status: final_status.0,
                     stdout_chunk: (!out.is_empty()).then_some(out),
                     stderr_chunk: (!err.is_empty()).then_some(err),
+                    stdout_pre_truncated: drain_stats.stdout.pre_truncated,
+                    stdout_pre_dropped_lines: drain_stats.stdout.dropped_newlines,
+                    stdout_pre_dropped_bytes: drain_stats.stdout.dropped_bytes,
+                    stderr_pre_truncated: drain_stats.stderr.pre_truncated,
+                    stderr_pre_dropped_lines: drain_stats.stderr.dropped_newlines,
+                    stderr_pre_dropped_bytes: drain_stats.stderr.dropped_bytes,
+                    output_right_detached: detached_readers > 0,
                     exit_code: final_status.1,
                     duration_ms: Some(start.elapsed().as_millis() as u64),
                     error: final_status.2,

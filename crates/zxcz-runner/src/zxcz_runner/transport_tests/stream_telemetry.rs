@@ -386,6 +386,7 @@ fn test_runner_config(server_url: String) -> RunnerConfig {
             crate::zxcz_runner::default_websocket_connect_timeout_secs(),
         quic: None,
         shell: ShellConfig::default(),
+        host_privacy: zxcz_runner_config::HostPrivacyConfig::default(),
         instructions: super::super::config::InstructionsConfig::default(),
     }
 }

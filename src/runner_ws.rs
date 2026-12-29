@@ -817,6 +817,7 @@ mod tests {
                     allowed_roots: vec!["/new".into()],
                     allow_cwd_anywhere: false,
                 }),
+                host_privacy_tier: None,
                 job_capacity: Some(crate::runner_protocol::RunnerJobCapacity {
                     generation: 2,
                     limit: 6,

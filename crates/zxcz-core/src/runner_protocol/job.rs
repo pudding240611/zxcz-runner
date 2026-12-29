@@ -1325,6 +1325,8 @@ pub struct ShellJobStreamSnapshot {
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
+    #[serde(skip)]
+    pub right_detached: bool,
 }
 
 fn default_first_retained_line() -> usize {
@@ -1339,6 +1341,7 @@ impl Default for ShellJobStreamSnapshot {
             next_line: 1,
             truncated: false,
             total_bytes: None,
+            right_detached: false,
         }
     }
 }

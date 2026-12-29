@@ -12,6 +12,7 @@ pub(crate) struct HandshakeRunnerMetadata {
     pub(crate) os: Option<String>,
     pub(crate) arch: Option<String>,
     pub(crate) max_output_bytes: usize,
+    pub(crate) host_privacy_tier: Option<zxcz_core::runner_protocol::HostPrivacyTier>,
     pub(crate) git_snapshot_v1: bool,
     pub(crate) internal_posix_script: bool,
     pub(crate) sub_repo_file_read_v1: bool,
@@ -101,6 +102,7 @@ impl ToolRuntime {
             max_output_bytes: metadata
                 .max_output_bytes
                 .unwrap_or(DEFAULT_HANDSHAKE_MAX_OUTPUT_BYTES),
+            host_privacy_tier: metadata.host_privacy_tier,
             git_snapshot_v1: metadata.git_snapshot_v1,
             internal_posix_script: metadata.internal_posix_script,
             sub_repo_file_read_v1: metadata.sub_repo_file_read_v1,

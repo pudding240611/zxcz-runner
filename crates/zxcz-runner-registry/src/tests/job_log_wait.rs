@@ -514,6 +514,7 @@ async fn job_log_wait_sequenced_update_changes_token_even_when_snapshot_is_same(
                     next_line: 2,
                     truncated: false,
                     total_bytes: None,
+                    ..Default::default()
                 },
                 stderr: ShellJobStreamSnapshot::default(),
             }),
@@ -553,6 +554,7 @@ async fn job_log_wait_sequenced_update_changes_token_even_when_snapshot_is_same(
                     next_line: 2,
                     truncated: false,
                     total_bytes: None,
+                    ..Default::default()
                 },
                 stderr: ShellJobStreamSnapshot::default(),
             }),

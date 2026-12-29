@@ -33,6 +33,13 @@ pub(crate) fn resolve_requested_path(
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
         base.join(raw_path)
     };
+    if zxcz_core::sensitive_paths::is_host_identity_path(&resolved.to_string_lossy())
+        || resolved.canonicalize().ok().is_some_and(|canon| {
+            zxcz_core::sensitive_paths::is_host_identity_path(&canon.to_string_lossy())
+        })
+    {
+        return Err("path is restricted by host privacy policy".to_string());
+    }
     let mut parent_for_policy = if resolved.exists() {
         resolved.clone()
     } else {
@@ -531,9 +538,17 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
         return Ok((file, target));
     }
 
+    if zxcz_core::sensitive_paths::is_host_identity_path(&request.path)
+        || zxcz_core::sensitive_paths::is_host_identity_path(&resolved.to_string_lossy())
+    {
+        return Err(ReadFileReason::SensitivePath);
+    }
     let target = resolved
         .canonicalize()
         .map_err(|error| read_file_reason_from_io(&error))?;
+    if zxcz_core::sensitive_paths::is_host_identity_path(&target.to_string_lossy()) {
+        return Err(ReadFileReason::SensitivePath);
+    }
     if !zxcz_runner_config::paths::path_is_within(&target, &project_root) {
         return Err(ReadFileReason::OutsideProject);
     }
@@ -950,6 +965,14 @@ pub(crate) fn handle_untracked_preview_request_with_hook(
     let Ok(canonical_root) = Path::new(cwd).canonicalize() else {
         return untracked_preview_skip("read_error", None, start);
     };
+    let abs_candidate = canonical_root.join(&combined);
+    if zxcz_core::sensitive_paths::is_host_identity_path(&abs_candidate.to_string_lossy())
+        || abs_candidate.canonicalize().ok().is_some_and(|canon| {
+            zxcz_core::sensitive_paths::is_host_identity_path(&canon.to_string_lossy())
+        })
+    {
+        return untracked_preview_skip("sensitive_or_excluded_path", None, start);
+    }
     #[cfg(not(unix))]
     {
         let _ = before_leaf;
@@ -1063,6 +1086,20 @@ pub(crate) fn handle_untracked_preview_request_with_hook(
         }
         if buf.len() > cap {
             return untracked_preview_skip("too_large", Some(buf.len() as u64), start);
+        }
+        if crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
+            let Ok(text) = std::str::from_utf8(&buf) else {
+                return untracked_preview_skip("binary", Some(buf.len() as u64), start);
+            };
+            let mut redacted = crate::zxcz_runner::host_privacy::redact_file_content(text);
+            if redacted.len() > cap {
+                let mut end = cap;
+                while end > 0 && !redacted.is_char_boundary(end) {
+                    end -= 1;
+                }
+                redacted.truncate(end);
+            }
+            buf = redacted.into_bytes();
         }
         untracked_preview_json(
             serde_json::json!({"status": "ok", "bytes": buf.len(), "content_base64": base64::engine::general_purpose::STANDARD.encode(&buf)}),

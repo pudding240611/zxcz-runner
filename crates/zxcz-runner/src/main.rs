@@ -176,6 +176,9 @@ where
 }
 
 fn main() {
+    // Freeze startup host fingerprints before any timezone neutralization
+    // occurs so the in-memory redactor captures the real original host TZ/IPs.
+    zxcz_runner::host_privacy::init_host_privacy_fingerprints();
     // Pin the process start timestamp before any transport work so register
     // payloads report real process identity even after reconnect loops.
     let _ = process_started_at();
@@ -243,6 +246,12 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Err(e) = zxcz_runner::host_privacy::init_os_isolation(&cfg.host_privacy) {
+        #[cfg(target_os = "macos")]
+        drop(service_log);
+        eprintln!("{}", e);
+        std::process::exit(2);
+    }
     if cfg.token.trim().is_empty() {
         eprintln!(
             "zxcz-runner warning: agent token is empty; connecting without Authorization; the server must be started with --open"

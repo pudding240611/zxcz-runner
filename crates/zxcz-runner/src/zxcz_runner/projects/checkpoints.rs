@@ -586,15 +586,35 @@ fn verify_restore_target_blobs_bounded(
 /// Isolated temporary `GIT_DIR` with a clean minimal `config` and highest-
 /// precedence `info/attributes` (`* -filter -diff -merge -text`) so Git never
 /// reads repository-configured filters, hooks, or fsmonitor commands.
+///
+/// When `scratch_objects` is enabled (used by `restore_checkpoint`), Git writes
+/// any temporary index/tree blobs exclusively into a throwaway `TempDir`
+/// (`GIT_OBJECT_DIRECTORY`) while reading existing objects via
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES`, guaranteeing zero writes to the real
+/// repository object database during restore pre-check.
 struct SafeGitDir {
     _tempdir: tempfile::TempDir,
     git_dir: PathBuf,
     work_tree: PathBuf,
     objects_dir: PathBuf,
+    scratch_objects_dir: Option<PathBuf>,
 }
 
 impl SafeGitDir {
     fn create(verified: &VerifiedCheckpointProject) -> Result<Self, &'static str> {
+        Self::create_inner(verified, false)
+    }
+
+    fn create_read_only_objects(
+        verified: &VerifiedCheckpointProject,
+    ) -> Result<Self, &'static str> {
+        Self::create_inner(verified, true)
+    }
+
+    fn create_inner(
+        verified: &VerifiedCheckpointProject,
+        scratch_objects: bool,
+    ) -> Result<Self, &'static str> {
         let tempdir = tempfile::Builder::new()
             .prefix("zxcz-ckpt-gitdir-")
             .tempdir()
@@ -673,6 +693,11 @@ impl SafeGitDir {
                 safe_gd.join("refs"),
             )
             .map_err(|_| "checkpoint_git_failed")?;
+        } else if verified.reftable_fd.is_none() {
+            // Create an empty `refs` directory INSIDE the temporary `safe_gd`
+            // ONLY (never mutating the real repo) so Git recognizes `safe_gd`
+            // as a valid repository for read-only lookups against `packed-refs`.
+            std::fs::create_dir(safe_gd.join("refs")).map_err(|_| "checkpoint_git_failed")?;
         }
         if let Some(ref tfd) = verified.reftable_fd {
             std::os::unix::fs::symlink(
@@ -715,20 +740,48 @@ impl SafeGitDir {
         )
         .map_err(|_| "checkpoint_git_failed")?;
 
+        let real_objects_dir = fd_bound_dir_path(&verified.objects_dir_fd, &verified.objects_dir);
+        let scratch_objects_dir = if scratch_objects {
+            // On Unix, `GIT_ALTERNATE_OBJECT_DIRECTORIES` is colon-delimited;
+            // fail closed if the real objects path contains `:` so we never
+            // mis-split or fall back to mutating the real object store.
+            if real_objects_dir.as_os_str().as_bytes().contains(&b':') {
+                return Err("checkpoint_git_failed");
+            }
+            let scratch = safe_gd.join("scratch-objects");
+            std::fs::create_dir(&scratch).map_err(|_| "checkpoint_git_failed")?;
+            Some(scratch)
+        } else {
+            None
+        };
+
         Ok(Self {
             _tempdir: tempdir,
             git_dir: safe_gd,
             work_tree: fd_bound_dir_path(&verified.root_fd, &verified.project_root),
-            objects_dir: fd_bound_dir_path(&verified.objects_dir_fd, &verified.objects_dir),
+            objects_dir: real_objects_dir,
+            scratch_objects_dir,
         })
     }
 
-    fn base_envs(&self) -> [(&'static str, &OsStr); 3] {
-        [
-            ("GIT_DIR", self.git_dir.as_os_str()),
-            ("GIT_WORK_TREE", self.work_tree.as_os_str()),
-            ("GIT_OBJECT_DIRECTORY", self.objects_dir.as_os_str()),
-        ]
+    fn base_envs(&self) -> Vec<(&'static str, &OsStr)> {
+        if let Some(ref scratch) = self.scratch_objects_dir {
+            vec![
+                ("GIT_DIR", self.git_dir.as_os_str()),
+                ("GIT_WORK_TREE", self.work_tree.as_os_str()),
+                ("GIT_OBJECT_DIRECTORY", scratch.as_os_str()),
+                (
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                    self.objects_dir.as_os_str(),
+                ),
+            ]
+        } else {
+            vec![
+                ("GIT_DIR", self.git_dir.as_os_str()),
+                ("GIT_WORK_TREE", self.work_tree.as_os_str()),
+                ("GIT_OBJECT_DIRECTORY", self.objects_dir.as_os_str()),
+            ]
+        }
     }
 }
 
@@ -958,6 +1011,7 @@ fn verify_checkpoint_project(
     policy: &RunnerPolicy,
     project_registry_dir: &Path,
     payload: &serde_json::Map<String, serde_json::Value>,
+    create_missing_refs: bool,
 ) -> Result<VerifiedCheckpointProject, &'static str> {
     let project_id = payload
         .get("project_id")
@@ -1166,7 +1220,11 @@ fn verify_checkpoint_project(
     }
 
     let reftable_fd = open_subdir_fd_nofollow(&common_dir_fd, "reftable", false)?;
-    let refs_fd = open_subdir_fd_nofollow(&common_dir_fd, "refs", reftable_fd.is_none())?;
+    let refs_fd = open_subdir_fd_nofollow(
+        &common_dir_fd,
+        "refs",
+        create_missing_refs && reftable_fd.is_none(),
+    )?;
 
     let verified = VerifiedCheckpointProject {
         project_id: project_id.to_string(),
@@ -1200,12 +1258,8 @@ fn build_filtered_workspace_tree(
     let tmp_index = tmp_dir.path().join("index");
 
     let base = safe.base_envs();
-    let envs = [
-        base[0],
-        base[1],
-        base[2],
-        ("GIT_INDEX_FILE", tmp_index.as_os_str()),
-    ];
+    let mut envs = base.clone();
+    envs.push(("GIT_INDEX_FILE", tmp_index.as_os_str()));
 
     let head =
         run_git_text_bounded(&safe.work_tree, &base, &["rev-parse", "--verify", "HEAD"]).ok();
@@ -1849,7 +1903,7 @@ pub(crate) fn handle_checkpoint_capture_operation(
             }
         },
     };
-    let verified = match verify_checkpoint_project(policy, project_registry_dir, &payload) {
+    let verified = match verify_checkpoint_project(policy, project_registry_dir, &payload, true) {
         Ok(v) => v,
         Err(code) => {
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
@@ -2011,13 +2065,13 @@ pub(crate) fn handle_checkpoint_restore_operation(
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
-    let verified = match verify_checkpoint_project(policy, project_registry_dir, &payload) {
+    let verified = match verify_checkpoint_project(policy, project_registry_dir, &payload, false) {
         Ok(v) => v,
         Err(code) => {
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
-    let safe = match SafeGitDir::create(&verified) {
+    let safe = match SafeGitDir::create_read_only_objects(&verified) {
         Ok(s) => s,
         Err(code) => {
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
@@ -2305,7 +2359,7 @@ pub(crate) fn handle_checkpoint_delete_operation(
             serde_json::json!({}),
         );
     };
-    let verified = match verify_checkpoint_project(policy, project_registry_dir, &payload) {
+    let verified = match verify_checkpoint_project(policy, project_registry_dir, &payload, false) {
         Ok(v) => v,
         Err(code) => {
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
@@ -2999,9 +3053,30 @@ mod tests {
         std::fs::write(repo.join("secret.env"), "local-precious-ignored\n").unwrap();
         std::fs::write(repo.join("extra.txt"), "should-not-be-deleted\n").unwrap();
 
+        // Snapshot the real `.git/objects` file set before restore pre-check.
+        fn collect_rel_files(root: &Path) -> std::collections::BTreeSet<PathBuf> {
+            let mut out = std::collections::BTreeSet::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if let Ok(rel) = p.strip_prefix(root) {
+                            out.insert(rel.to_path_buf());
+                        }
+                    }
+                }
+            }
+            out
+        }
+        let objects_root = repo.join(".git").join("objects");
+        let objects_before = collect_rel_files(&objects_root);
+
         // Restore must fail closed in pre-check because `secret.env` is `A`
         // (omitted from current_tree) yet exists on disk — and MUST NOT delete
-        // `extra.txt` or overwrite `secret.env`.
+        // `extra.txt`, overwrite `secret.env`, or write any objects into real `.git/objects`.
         let res = handle_checkpoint_restore_operation(
             &policy,
             &registry,
@@ -3019,11 +3094,40 @@ mod tests {
         assert_ne!(res.exit_code, Some(0));
         let json: serde_json::Value = serde_json::from_str(res.stdout.as_deref().unwrap()).unwrap();
         assert_eq!(json["error_code"], "restore_path_type_conflict");
+        assert_eq!(json["state_changed"], false);
         assert_eq!(
             std::fs::read_to_string(repo.join("secret.env")).unwrap(),
             "local-precious-ignored\n"
         );
         assert!(repo.join("extra.txt").exists());
+        assert_eq!(
+            collect_rel_files(&objects_root),
+            objects_before,
+            "failed restore pre-check must leave real .git/objects completely untouched"
+        );
+
+        // Read-only restore lookup must also NOT create a missing `.git/refs` directory.
+        git_ok(&repo, &["pack-refs", "--all"]);
+        std::fs::remove_dir_all(repo.join(".git").join("refs")).unwrap();
+        let missing_res = handle_checkpoint_restore_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointRestore,
+                serde_json::json!({
+                    "project_id": "igproj",
+                    "turn_id": "turn-does-not-exist",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_ne!(missing_res.exit_code, Some(0));
+        assert!(
+            !repo.join(".git").join("refs").exists(),
+            "read-only restore pre-check must not create missing .git/refs directory"
+        );
     }
 
     #[test]
@@ -3099,6 +3203,7 @@ mod tests {
             })
             .as_object()
             .unwrap(),
+            false,
         )
         .unwrap();
         let safe = SafeGitDir::create(&verified).unwrap();
@@ -3291,7 +3396,7 @@ mod tests {
             "expected_root_fingerprint": fp,
         });
         let verified =
-            verify_checkpoint_project(&policy, &registry, payload_val.as_object().unwrap())
+            verify_checkpoint_project(&policy, &registry, payload_val.as_object().unwrap(), false)
                 .unwrap();
         let safe = SafeGitDir::create(&verified).unwrap();
         let empty_symlinks = std::collections::HashMap::new();

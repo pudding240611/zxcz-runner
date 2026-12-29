@@ -1592,12 +1592,130 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
     )
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
 enum LiveProcessCwdCheck {
     Clear,
     Busy { pid: u32 },
     ScanFailed,
+}
+
+/// Fail-closed scan of live processes whose `cwd` lies inside `worktree`.
+/// Implemented natively on Linux (`/proc/<pid>/cwd`) and macOS
+/// (`proc_listpids` + `proc_pidinfo(PROC_PIDVNODEPATHINFO)`). On unsupported
+/// platforms, `force == false` fails closed.
+fn check_live_process_cwd(worktree: &Path, force: bool) -> LiveProcessCwdCheck {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = force;
+        check_linux_live_process_cwd(worktree)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = force;
+        check_macos_live_process_cwd(worktree)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = worktree;
+        if force {
+            LiveProcessCwdCheck::Clear
+        } else {
+            LiveProcessCwdCheck::ScanFailed
+        }
+    }
+}
+
+/// Fail-closed scan of same-UID live processes on macOS via libproc
+/// (`proc_listpids` + `proc_pidinfo(PROC_PIDTBSDINFO / PROC_PIDVNODEPATHINFO)`).
+#[cfg(target_os = "macos")]
+fn check_macos_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
+    use std::ffi::CStr;
+
+    let self_pid = std::process::id() as libc::pid_t;
+    let self_uid = unsafe { libc::geteuid() };
+
+    let buf_bytes = unsafe { libc::proc_listpids(libc::PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if buf_bytes <= 0 {
+        return LiveProcessCwdCheck::ScanFailed;
+    }
+    let count = (buf_bytes as usize) / std::mem::size_of::<libc::pid_t>() + 64;
+    let mut pids: Vec<libc::pid_t> = vec![0; count];
+    let filled = unsafe {
+        libc::proc_listpids(
+            libc::PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast::<libc::c_void>(),
+            (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+        )
+    };
+    if filled <= 0 {
+        return LiveProcessCwdCheck::ScanFailed;
+    }
+    let n = (filled as usize) / std::mem::size_of::<libc::pid_t>();
+    for &pid in &pids[..n] {
+        if pid <= 0 || pid == self_pid {
+            continue;
+        }
+        let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let bsd_sz = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let bsd_ret = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut bsd as *mut libc::proc_bsdinfo).cast::<libc::c_void>(),
+                bsd_sz,
+            )
+        };
+        if bsd_ret <= 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if matches!(err, Some(libc::ESRCH) | Some(libc::ENOENT)) {
+                continue;
+            }
+            if err == Some(libc::EPERM) {
+                continue;
+            }
+            return LiveProcessCwdCheck::ScanFailed;
+        }
+        if bsd.pbi_status == libc::SZOMB as u32 || bsd.pbi_uid != self_uid {
+            continue;
+        }
+        let mut vnode: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let vnode_sz = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let vnode_ret = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&mut vnode as *mut libc::proc_vnodepathinfo).cast::<libc::c_void>(),
+                vnode_sz,
+            )
+        };
+        if vnode_ret <= 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if matches!(err, Some(libc::ESRCH) | Some(libc::ENOENT)) {
+                continue;
+            }
+            return LiveProcessCwdCheck::ScanFailed;
+        }
+        let raw_cdir = unsafe { CStr::from_ptr(vnode.pvi_cdir.vip_path.as_ptr()) };
+        let Ok(cdir_str) = raw_cdir.to_str() else {
+            return LiveProcessCwdCheck::ScanFailed;
+        };
+        if cdir_str.is_empty() {
+            return LiveProcessCwdCheck::ScanFailed;
+        }
+        let target = Path::new(cdir_str);
+        if zxcz_runner_config::paths::path_is_within(target, worktree) {
+            return LiveProcessCwdCheck::Busy { pid: pid as u32 };
+        }
+        if let Ok(canonical) = std::fs::canonicalize(target) {
+            if zxcz_runner_config::paths::path_is_within(&canonical, worktree) {
+                return LiveProcessCwdCheck::Busy { pid: pid as u32 };
+            }
+        }
+    }
+    LiveProcessCwdCheck::Clear
 }
 
 /// Fail-closed scan of `/proc/<pid>/cwd` on Linux to prevent removing a managed
@@ -1977,10 +2095,11 @@ pub(crate) fn handle_remove_managed_worktree_operation(
         );
     };
 
-    // 2. On Linux, fail-closed scan of /proc/<pid>/cwd for live processes inside the worktree.
-    #[cfg(target_os = "linux")]
+    // 2. Fail-closed scan of live external processes whose cwd lies inside the
+    //    worktree (Linux `/proc/<pid>/cwd`, macOS `proc_pidinfo`, fail-closed
+    //    when `!force` on other platforms).
     if worktree_exists {
-        match check_linux_live_process_cwd(&worktree_canonical) {
+        match check_live_process_cwd(&worktree_canonical, force) {
             LiveProcessCwdCheck::Clear => {}
             LiveProcessCwdCheck::Busy { pid } => {
                 return structured_project_error_cmd(

@@ -377,45 +377,91 @@ fn publish_loose_checkpoint_ref_nofollow(
     Ok(())
 }
 
-/// Delete a loose checkpoint ref directly beneath `refs_fd` (`zxcz/checkpoints/<project_id>/<turn_id>`)
-/// if its OID matches `expected_oid`, without spawning `git update-ref`.
-fn delete_loose_checkpoint_ref_nofollow(
-    refs_fd: &OwnedFd,
-    project_id: &str,
-    turn_id: &str,
-    expected_oid: &str,
-) -> Result<bool, &'static str> {
-    let Some(zxcz_fd) = open_subdir_fd_nofollow(refs_fd, "zxcz", false)? else {
-        return Ok(false);
-    };
-    let Some(ckpt_fd) = open_subdir_fd_nofollow(&zxcz_fd, "checkpoints", false)? else {
-        return Ok(false);
-    };
-    let Some(proj_fd) = open_subdir_fd_nofollow(&ckpt_fd, project_id, false)? else {
-        return Ok(false);
-    };
-    let Some((bytes, _)) = read_regular_file_at_nofollow(&proj_fd, turn_id)? else {
-        return Ok(false);
-    };
-    let current = String::from_utf8_lossy(&bytes);
-    if current.trim() != expected_oid {
-        return Ok(false);
-    }
-    let target_name = CString::new(turn_id).map_err(|_| "checkpoint_git_failed")?;
-    let rc = unsafe { libc::unlinkat(proj_fd.as_raw_fd(), target_name.as_ptr(), 0) };
-    if rc != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
-        return Err("checkpoint_git_failed");
-    }
-    Ok(true)
+/// RAII per-ref lock (`<turn_id>.lock`) beneath `refs/zxcz/checkpoints/<project_id>`
+/// so loose ref deletion cannot race with concurrent `capture_checkpoint`.
+struct LooseRefLockGuard {
+    proj_fd: OwnedFd,
+    lock_name: CString,
+    target_name: CString,
+    has_loose: bool,
 }
 
-/// Remove a single `<expected_oid> <ref_name>` entry (and any immediately
-/// following `^<peeled_oid>` line) from raw `packed-refs` bytes.
-fn remove_ref_from_packed_refs(
-    content: &[u8],
-    ref_name: &str,
-    expected_oid: &str,
-) -> (Vec<u8>, bool) {
+impl LooseRefLockGuard {
+    fn acquire(refs_fd: &OwnedFd, project_id: &str, turn_id: &str) -> Result<Self, &'static str> {
+        let zxcz_fd =
+            open_subdir_fd_nofollow(refs_fd, "zxcz", true)?.ok_or("checkpoint_git_failed")?;
+        let ckpt_fd = open_subdir_fd_nofollow(&zxcz_fd, "checkpoints", true)?
+            .ok_or("checkpoint_git_failed")?;
+        let proj_fd =
+            open_subdir_fd_nofollow(&ckpt_fd, project_id, true)?.ok_or("checkpoint_git_failed")?;
+        let lock_name =
+            CString::new(format!("{turn_id}.lock")).map_err(|_| "checkpoint_git_failed")?;
+        let target_name = CString::new(turn_id).map_err(|_| "checkpoint_git_failed")?;
+        let fd = unsafe {
+            libc::openat(
+                proj_fd.as_raw_fd(),
+                lock_name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644,
+            )
+        };
+        if fd < 0 {
+            return Err("checkpoint_git_failed");
+        }
+        unsafe { libc::close(fd) };
+        Ok(Self {
+            proj_fd,
+            lock_name,
+            target_name,
+            has_loose: false,
+        })
+    }
+
+    fn verify_loose_matches(
+        &mut self,
+        turn_id: &str,
+        expected_oid: &str,
+    ) -> Result<bool, &'static str> {
+        match read_regular_file_at_nofollow(&self.proj_fd, turn_id)? {
+            Some((bytes, _)) => {
+                if String::from_utf8_lossy(&bytes).trim() == expected_oid {
+                    self.has_loose = true;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            None => {
+                self.has_loose = false;
+                Ok(true)
+            }
+        }
+    }
+
+    fn unlink_loose_if_present(&self) -> Result<bool, &'static str> {
+        if !self.has_loose {
+            return Ok(false);
+        }
+        let rc = unsafe { libc::unlinkat(self.proj_fd.as_raw_fd(), self.target_name.as_ptr(), 0) };
+        if rc != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+            return Err("checkpoint_git_failed");
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for LooseRefLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::unlinkat(self.proj_fd.as_raw_fd(), self.lock_name.as_ptr(), 0);
+        }
+    }
+}
+
+/// Remove ALL entries matching `ref_name` (regardless of shadowed older OID,
+/// plus any immediately following `^<peeled_oid>` line) from raw `packed-refs`
+/// bytes so deleting a loose ref never resurrects an older packed entry.
+fn remove_ref_name_from_packed_refs(content: &[u8], ref_name: &str) -> (Vec<u8>, bool) {
     let mut out = Vec::with_capacity(content.len());
     let mut removed = false;
     let mut skip_peeled = false;
@@ -427,8 +473,8 @@ fn remove_ref_from_packed_refs(
         skip_peeled = false;
         let trimmed = std::str::from_utf8(line).ok().map(str::trim_end);
         if let Some(text) = trimmed {
-            if let Some((oid, name)) = text.split_once(' ') {
-                if oid == expected_oid && name == ref_name {
+            if let Some((_oid, name)) = text.split_once(' ') {
+                if name == ref_name {
                     removed = true;
                     skip_peeled = true;
                     continue;
@@ -440,25 +486,42 @@ fn remove_ref_from_packed_refs(
     (out, removed)
 }
 
-/// Pre-check all non-symlink target blob OIDs via a single isolated
-/// `git cat-file --batch-check=%(objecttype) %(objectsize)` call BEFORE any
-/// Pass 1 deletions or disk writes occur.
+fn packed_refs_contains_exact(content: &[u8], ref_name: &str, expected_oid: &str) -> bool {
+    for line in content.split_inclusive(|&b| b == b'\n') {
+        if let Some(text) = std::str::from_utf8(line).ok().map(str::trim_end) {
+            if let Some((oid, name)) = text.split_once(' ') {
+                if oid == expected_oid && name == ref_name {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+const MAX_SYMLINK_TARGET_BYTES: u64 = 4096;
+
+/// Pre-check ALL `A`/`M`/`T` target blob OIDs (BOTH regular files AND `120000`
+/// symlinks) via a single isolated `git cat-file --batch-check` call BEFORE any
+/// Pass 1 deletions or disk writes occur. Also eagerly loads and validates all
+/// `120000` symlink targets (non-empty, `<= 4096` bytes, no interior NUL) so
+/// Pass 2 can `symlinkat` directly without mid-restore failures.
 fn verify_restore_target_blobs_bounded(
     safe: &SafeGitDir,
     entries: &[RawDiffEntry],
     max_blob_bytes: u64,
-) -> Result<(), &'static str> {
+) -> Result<std::collections::HashMap<String, CString>, &'static str> {
     let mut oids_input = Vec::new();
-    let mut expected_count = 0usize;
+    let mut checked_modes: Vec<(&str, &str)> = Vec::new();
     for entry in entries {
-        if matches!(entry.status, b'A' | b'M' | b'T') && entry.dst_mode != "120000" {
+        if matches!(entry.status, b'A' | b'M' | b'T') {
             oids_input.extend_from_slice(entry.dst_oid.as_bytes());
             oids_input.push(b'\n');
-            expected_count += 1;
+            checked_modes.push((entry.dst_mode.as_str(), entry.dst_oid.as_str()));
         }
     }
-    if expected_count == 0 {
-        return Ok(());
+    if checked_modes.is_empty() {
+        return Ok(std::collections::HashMap::new());
     }
     let out = run_git_bytes_bounded(
         &safe.work_tree,
@@ -471,7 +534,8 @@ fn verify_restore_target_blobs_bounded(
     )?;
     let text = String::from_utf8(out).map_err(|_| "checkpoint_restore_failed")?;
     let mut seen = 0usize;
-    for line in text.lines() {
+    let mut symlink_oids: Vec<&str> = Vec::new();
+    for (line, &(mode, oid)) in text.lines().zip(checked_modes.iter()) {
         let mut parts = line.split_whitespace();
         let (Some(obj_type), Some(size_str)) = (parts.next(), parts.next()) else {
             return Err("checkpoint_restore_failed");
@@ -482,15 +546,38 @@ fn verify_restore_target_blobs_bounded(
         let size = size_str
             .parse::<u64>()
             .map_err(|_| "checkpoint_restore_failed")?;
-        if size > max_blob_bytes {
+        if mode == "120000" {
+            if size == 0 || size > MAX_SYMLINK_TARGET_BYTES {
+                return Err("restore_invalid_path");
+            }
+            symlink_oids.push(oid);
+        } else if size > max_blob_bytes {
             return Err("checkpoint_blob_too_large");
         }
         seen += 1;
     }
-    if seen != expected_count {
+    if seen != checked_modes.len() {
         return Err("checkpoint_restore_failed");
     }
-    Ok(())
+
+    let mut symlink_targets = std::collections::HashMap::new();
+    for oid in symlink_oids {
+        if symlink_targets.contains_key(oid) {
+            continue;
+        }
+        let blob_bytes = run_git_bytes_bounded(
+            &safe.work_tree,
+            &safe.base_envs(),
+            &[OsStr::new("cat-file"), OsStr::new("blob"), OsStr::new(oid)],
+            None,
+        )?;
+        if blob_bytes.is_empty() || blob_bytes.len() as u64 > MAX_SYMLINK_TARGET_BYTES {
+            return Err("restore_invalid_path");
+        }
+        let c_target = CString::new(blob_bytes).map_err(|_| "restore_invalid_path")?;
+        symlink_targets.insert(oid.to_string(), c_target);
+    }
+    Ok(symlink_targets)
 }
 
 /// Isolated temporary `GIT_DIR` with a clean minimal `config` and highest-
@@ -1495,6 +1582,7 @@ fn materialize_entry_nofollow(
     raw_rel: &[u8],
     dst_mode: &str,
     dst_oid: &str,
+    symlink_targets: &std::collections::HashMap<String, CString>,
 ) -> Result<(), &'static str> {
     let (parents, leaf) = split_rel_path_components(raw_rel)?;
     let parent_fd =
@@ -1518,17 +1606,9 @@ fn materialize_entry_nofollow(
     }
 
     if dst_mode == "120000" {
-        let blob_bytes = run_git_bytes_bounded(
-            &safe.work_tree,
-            &safe.base_envs(),
-            &[
-                OsStr::new("cat-file"),
-                OsStr::new("blob"),
-                OsStr::new(dst_oid),
-            ],
-            None,
-        )?;
-        let target = CString::new(blob_bytes).map_err(|_| "restore_invalid_path")?;
+        let target = symlink_targets
+            .get(dst_oid)
+            .ok_or("checkpoint_restore_failed")?;
         let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), leaf.as_ptr(), 0) };
         let sym = unsafe { libc::symlinkat(target.as_ptr(), parent_fd.as_raw_fd(), leaf.as_ptr()) };
         if sym != 0 {
@@ -1919,18 +1999,22 @@ pub(crate) fn handle_checkpoint_restore_operation(
         }
     };
 
-    // Pre-check 1: verify every target blob exists and obeys size cap BEFORE
-    // deleting any `D` files or mutating disk.
-    if let Err(code) =
-        verify_restore_target_blobs_bounded(&safe, &entries, MAX_ALLOWED_NEW_FILE_SIZE_BYTES)
-    {
-        return structured_project_error_cmd(
-            start,
-            code,
-            false,
-            serde_json::json!({ "turn_id": turn_id }),
-        );
-    }
+    // Pre-check 1: verify every target blob (regular files AND 120000 symlinks)
+    // exists, obeys size caps, and has valid symlink target bytes BEFORE any
+    // Pass 1 deletions or disk mutations.
+    let symlink_targets =
+        match verify_restore_target_blobs_bounded(&safe, &entries, MAX_ALLOWED_NEW_FILE_SIZE_BYTES)
+        {
+            Ok(targets) => targets,
+            Err(code) => {
+                return structured_project_error_cmd(
+                    start,
+                    code,
+                    false,
+                    serde_json::json!({ "turn_id": turn_id }),
+                );
+            }
+        };
 
     // Pre-check 2: build scheduled deletion set so legitimate tracked
     // file <-> directory swaps succeed while non-scheduled / .gitignored files
@@ -2046,6 +2130,7 @@ pub(crate) fn handle_checkpoint_restore_operation(
                 &entry.path,
                 &entry.dst_mode,
                 &entry.dst_oid,
+                &symlink_targets,
             ) {
                 return structured_project_error_cmd(
                     start,
@@ -2215,9 +2300,14 @@ pub(crate) fn handle_checkpoint_delete_operation(
             }
         }
     } else {
-        // `files` backend: delete loose refs directly via `unlinkat` on
-        // `refs_fd` and filter `packed-refs` in memory under `packed_lock`,
-        // eliminating mutable-path `git update-ref -d` across Linux and macOS.
+        // `files` backend: follow Git's exact lock protocol:
+        // 1) Acquire per-ref `<turn_id>.lock` under `refs_fd` while holding
+        //    `packed-refs.lock`.
+        // 2) Verify current effective OID still matches `oid`.
+        // 3) Remove ALL `packed-refs` lines for `ref_name` (regardless of
+        //    shadowed older OID) and commit `packed-refs` FIRST.
+        // 4) Unlink loose ref and release `<turn_id>.lock`.
+        let mut locked_refs: Vec<LooseRefLockGuard> = Vec::new();
         for line in refs_text.lines() {
             let mut parts = line.split_whitespace();
             let (Some(ref_name), Some(oid), Some(ts_str)) =
@@ -2237,20 +2327,37 @@ pub(crate) fn handle_checkpoint_delete_operation(
                     kept_count += 1;
                     continue;
                 }
-                let loose_removed = if let Some(ref refs_fd) = verified.refs_fd {
-                    delete_loose_checkpoint_ref_nofollow(
-                        refs_fd,
-                        &verified.project_id,
-                        turn_seg,
-                        oid,
-                    )
-                    .unwrap_or(false)
-                } else {
-                    false
+                let Some(ref refs_fd) = verified.refs_fd else {
+                    kept_count += 1;
+                    continue;
                 };
+                let Ok(mut lock_guard) =
+                    LooseRefLockGuard::acquire(refs_fd, &verified.project_id, turn_seg)
+                else {
+                    kept_count += 1;
+                    continue;
+                };
+                let Ok(loose_ok) = lock_guard.verify_loose_matches(turn_seg, oid) else {
+                    kept_count += 1;
+                    continue;
+                };
+                if !loose_ok {
+                    kept_count += 1;
+                    continue;
+                }
+                if !lock_guard.has_loose {
+                    // Not loose: verify `packed-refs` still matches the expected OID.
+                    let packed_matches = working_packed_refs
+                        .as_deref()
+                        .is_some_and(|buf| packed_refs_contains_exact(buf, ref_name, oid));
+                    if !packed_matches {
+                        kept_count += 1;
+                        continue;
+                    }
+                }
                 let packed_removed = if let Some(ref current_packed) = working_packed_refs {
                     let (next_packed, removed) =
-                        remove_ref_from_packed_refs(current_packed, ref_name, oid);
+                        remove_ref_name_from_packed_refs(current_packed, ref_name);
                     if removed {
                         working_packed_refs = Some(next_packed);
                         packed_refs_changed = true;
@@ -2259,7 +2366,8 @@ pub(crate) fn handle_checkpoint_delete_operation(
                 } else {
                     false
                 };
-                if loose_removed || packed_removed {
+                if lock_guard.has_loose || packed_removed {
+                    locked_refs.push(lock_guard);
                     deleted_count += 1;
                 } else {
                     kept_count += 1;
@@ -2268,20 +2376,27 @@ pub(crate) fn handle_checkpoint_delete_operation(
                 kept_count += 1;
             }
         }
-    }
 
-    if deleted_count > 0 && packed_refs_changed {
-        if let Some(new_bytes) = working_packed_refs {
-            if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
-                return structured_project_error_cmd(
-                    start,
-                    code,
-                    true,
-                    serde_json::json!({ "deleted_count": deleted_count }),
-                );
+        // Commit `packed-refs` BEFORE unlinking loose refs so shadowed older
+        // packed refs can never resurface.
+        if deleted_count > 0 && packed_refs_changed {
+            if let Some(new_bytes) = working_packed_refs.take() {
+                if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
+                    return structured_project_error_cmd(
+                        start,
+                        code,
+                        false,
+                        serde_json::json!({ "deleted_count": 0 }),
+                    );
+                }
             }
         }
+        for lock_guard in &locked_refs {
+            let _ = lock_guard.unlink_loose_if_present();
+        }
+        drop(locked_refs);
     }
+
     drop(packed_lock);
 
     // Final directory identity verification AFTER `packed-refs` commit completes.
@@ -2868,9 +2983,72 @@ mod tests {
             verify_restore_target_blobs_bounded(&safe, &entries, 128),
             Err("checkpoint_blob_too_large")
         );
-        assert_eq!(
-            verify_restore_target_blobs_bounded(&safe, &entries, 256),
-            Ok(())
+        assert!(verify_restore_target_blobs_bounded(&safe, &entries, 256).is_ok());
+
+        // Deleting a loose ref that shadows an older packed ref of the same
+        // turn_id MUST remove both so the older packed ref never resurfaces.
+        let cap1 = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({
+                    "project_id": "blobproj",
+                    "turn_id": "turn-shadow",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(cap1.exit_code, Some(0));
+        git_ok(&repo, &["pack-refs", "--all"]);
+
+        // Mutate workspace and re-capture the SAME `turn-shadow` (new loose OID
+        // shadowing the older packed OID in `packed-refs`).
+        std::fs::write(repo.join("payload.bin"), vec![b'y'; 256]).unwrap();
+        let cap2 = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({
+                    "project_id": "blobproj",
+                    "turn_id": "turn-shadow",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(cap2.exit_code, Some(0));
+        let cap2_json: serde_json::Value =
+            serde_json::from_str(cap2.stdout.as_deref().unwrap()).unwrap();
+        let shadow_ref = cap2_json["ref_name"].as_str().unwrap().to_string();
+
+        let del = handle_checkpoint_delete_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointDelete,
+                serde_json::json!({
+                    "project_id": "blobproj",
+                    "keep_newer_than_unix": chrono::Utc::now().timestamp() + 3600,
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(del.exit_code, Some(0));
+        let show = Command::new("git")
+            .current_dir(&repo)
+            .args(["show-ref", "--verify", "--quiet", &shadow_ref])
+            .status()
+            .expect("git show-ref");
+        assert!(
+            !show.success(),
+            "shadowed older packed ref must not resurface after deleting loose ref"
         );
     }
 }

@@ -1065,14 +1065,9 @@ impl HostFingerprintRedactor {
                 REDACTED_HOST_IP,
                 &mut spans,
             );
-            if let Ok(parsed) = ip.parse::<Ipv6Addr>() {
+            if let Ok(_parsed) = ip.parse::<Ipv6Addr>() {
                 for span in &mut spans[before_len..] {
-                    span.end = consume_ipv6_zone_and_cidr_suffix(
-                        input.as_bytes(),
-                        span.end,
-                        parsed,
-                        false,
-                    );
+                    span.end = consume_ipv6_zone_and_cidr_suffix(input.as_bytes(), span.end, false);
                 }
             }
         }
@@ -1221,8 +1216,10 @@ impl HostFingerprintRedactor {
             }
         }
 
-        // Merge strictly overlapping intervals (`next.start < cur.end`) and
-        // emit the redacted output in a single pass.
+        // Merge strictly overlapping intervals (`next.start < cur.end`) in a
+        // single linear pass (O(M log M) total after sort, never quadratic),
+        // then extend edge-anchored spans across any straddling URL userinfo
+        // (`scheme://user:pass@`) in one linear pass and emit the redacted text.
         let mut out = if spans.is_empty() {
             input.to_string()
         } else {
@@ -1248,6 +1245,66 @@ impl HostFingerprintRedactor {
                     }
                 }
                 merged.push(span);
+            }
+            if left_truncated {
+                if let Some(first) = merged.first() {
+                    if first.start == 0 {
+                        let extended_end = find_overlapping_url_userinfo_end(input, first.end);
+                        if extended_end > first.end {
+                            let mut lead = merged[0];
+                            lead.end = extended_end;
+                            let mut compacted = Vec::with_capacity(merged.len());
+                            let mut idx = 1usize;
+                            while idx < merged.len() && merged[idx].start < lead.end {
+                                if merged[idx].end > lead.end {
+                                    lead.end = merged[idx].end;
+                                }
+                                if merged[idx].priority > lead.priority {
+                                    lead.priority = merged[idx].priority;
+                                    lead.placeholder = merged[idx].placeholder;
+                                }
+                                idx += 1;
+                            }
+                            compacted.push(lead);
+                            compacted.extend_from_slice(&merged[idx..]);
+                            merged = compacted;
+                        }
+                    }
+                }
+            }
+            if right_unterminated {
+                if let Some(last) = merged.last() {
+                    if last.end == input.len() {
+                        let line_start = input.rfind('\n').map_or(0, |p| p + 1);
+                        if last.start >= line_start {
+                            let trailing = &input[line_start..];
+                            let rel_start = find_overlapping_url_userinfo_start(
+                                trailing,
+                                last.start - line_start,
+                            );
+                            let extended_start = line_start + rel_start;
+                            if extended_start < last.start {
+                                let mut tail_span = merged.pop().expect("non-empty merged");
+                                tail_span.start = extended_start;
+                                while let Some(prev) = merged.last() {
+                                    if prev.end > tail_span.start {
+                                        let prev = merged.pop().expect("checked last");
+                                        if prev.start < tail_span.start {
+                                            tail_span.start = prev.start;
+                                        }
+                                        if prev.priority > tail_span.priority {
+                                            tail_span.priority = prev.priority;
+                                            tail_span.placeholder = prev.placeholder;
+                                        }
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                merged.push(tail_span);
+                            }
+                        }
+                    }
+                }
             }
             let mut built = String::with_capacity(input.len());
             let mut cursor = 0usize;
@@ -1427,134 +1484,12 @@ impl HostFingerprintRedactor {
             }
         }
 
-        // Before rewriting `[0..best_k]`, merge with any overlapping or adjacent
-        // full fingerprint match `[m_start..m_end]` (`m_start <= best_k && m_end > best_k`)
-        // on the original unrewritten text. Otherwise a suffix of credential A
-        // matching the prefix of full credential B would split B and leave B's
-        // tail unredacted.
+        // Overlapping full fingerprint/IP/timezone intervals are merged linearly
+        // in `redact_with_extra_and_edge_cuts`; only extend across a straddling
+        // `scheme://user:pass@` URL userinfo here in O(N).
+        let _ = is_source_code;
         if best_k > 0 {
-            let extend_union = |best_k: &mut usize,
-                                needle: &str,
-                                case_insensitive: bool,
-                                boundary_ok: Option<
-                fn(Option<char>, Option<char>, Option<char>) -> bool,
-            >| {
-                if needle.is_empty() || text.len() < needle.len() {
-                    return;
-                }
-                let mut window_end = best_k.saturating_add(needle.len()).min(text.len());
-                while window_end < text.len() && !text.is_char_boundary(window_end) {
-                    window_end += 1;
-                }
-                let slice = &text[..window_end];
-                let haystack_lower;
-                let needle_lower;
-                let (haystack_search, needle_search) = if case_insensitive && needle.is_ascii() {
-                    haystack_lower = slice.to_ascii_lowercase();
-                    needle_lower = needle.to_ascii_lowercase();
-                    (haystack_lower.as_str(), needle_lower.as_str())
-                } else {
-                    (slice, needle)
-                };
-                let mut search_from = 0usize;
-                while search_from <= *best_k
-                    && search_from <= haystack_search.len().saturating_sub(needle_search.len())
-                {
-                    let Some(rel_pos) = haystack_search[search_from..].find(needle_search) else {
-                        break;
-                    };
-                    let start = search_from + rel_pos;
-                    if start > *best_k {
-                        break;
-                    }
-                    let end = start + needle_search.len();
-                    if end > *best_k && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                        let ok = match boundary_ok {
-                            Some(pred) => {
-                                let prev = text[..start].chars().next_back();
-                                let mut after = text[end..].chars();
-                                pred(prev, after.next(), after.next())
-                            }
-                            None => true,
-                        };
-                        if ok {
-                            *best_k = end;
-                        }
-                    }
-                    let step = text[start..].chars().next().map_or(1, char::len_utf8);
-                    search_from = start + step;
-                }
-            };
-
-            let mut all_v6 = self.fingerprints.ipv6_addrs.clone();
-            all_v6.extend_from_slice(&extra.ipv6_addrs);
-
-            loop {
-                let prev_k = best_k;
-                for cred in self
-                    .fingerprints
-                    .proxy_credentials
-                    .iter()
-                    .chain(extra.proxy_credentials.iter())
-                {
-                    extend_union(&mut best_k, cred, false, None);
-                }
-                for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
-                    extend_union(&mut best_k, cidr, false, Some(is_ip_boundary));
-                }
-                for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
-                    extend_union(&mut best_k, ip, false, Some(is_ipv4_boundary));
-                }
-                for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
-                    extend_union(&mut best_k, ip, true, Some(is_ipv6_boundary));
-                }
-                if (!all_v6.is_empty() || !is_source_code) && text.contains(':') {
-                    best_k =
-                        find_overlapping_parsed_ipv6_end(text, best_k, &all_v6, !is_source_code);
-                }
-                best_k = find_overlapping_url_userinfo_end(text, best_k);
-                for host in self
-                    .fingerprints
-                    .hostnames
-                    .iter()
-                    .chain(extra.hostnames.iter())
-                {
-                    if is_source_code && host.len() <= 3 {
-                        continue;
-                    }
-                    extend_union(&mut best_k, host, true, Some(is_hostname_boundary));
-                }
-                for tz in self
-                    .fingerprints
-                    .tz_combos
-                    .iter()
-                    .chain(self.fingerprints.tz_names.iter())
-                {
-                    extend_union(&mut best_k, tz, false, Some(is_tz_boundary));
-                }
-                let first_line = text
-                    .split('\n')
-                    .next()
-                    .unwrap_or(text)
-                    .trim_end_matches('\r');
-                if line_has_tz_context(first_line) {
-                    if let Some(abbr) = self.fingerprints.tz_abbr.as_deref() {
-                        extend_union(&mut best_k, abbr, false, Some(is_tz_boundary));
-                    }
-                    for tz_offset in [
-                        self.fingerprints.tz_offset_compact.as_deref(),
-                        self.fingerprints.tz_offset_colon.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        extend_union(&mut best_k, tz_offset, false, Some(is_tz_offset_boundary));
-                    }
-                }
-                if best_k == prev_k {
-                    break;
-                }
-            }
+            best_k = find_overlapping_url_userinfo_end(text, best_k);
         }
 
         (best_k > 0).then_some((best_k, best_placeholder))
@@ -1745,7 +1680,32 @@ fn compute_trailing_credential_prefix_cut(
     let trailing = &text[line_start..];
     let mut cut_in_trailing: Option<usize> = None;
 
-    // 1. Prefix of any collected proxy credential reaching the exact end of `trailing`.
+    // If raw byte truncation split a multibyte UTF-8 scalar at the right edge,
+    // lossy UTF-8 decoding emits up to 3 trailing `\u{FFFD}` chars. Probe both
+    // the full `trailing` slice and the prefix immediately before any trailing
+    // `\u{FFFD}` run so known credential prefixes cannot escape right-edge
+    // scrubbing and the trailing `\u{FFFD}` bytes are redacted together.
+    let mut trimmed_end = trailing.len();
+    let mut fffd_count = 0usize;
+    while trimmed_end > 0 && fffd_count < 3 {
+        if let Some(ch) = trailing[..trimmed_end].chars().next_back() {
+            if ch == '\u{FFFD}' {
+                trimmed_end -= ch.len_utf8();
+                fffd_count += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    let mut probe_ends = [trailing.len(), 0usize];
+    let mut probe_count = 1usize;
+    if trimmed_end < trailing.len() && trimmed_end > 0 {
+        probe_ends[1] = trimmed_end;
+        probe_count = 2;
+    }
+
+    // 1. Prefix of any collected proxy credential reaching the end of `trailing`
+    //    (or immediately before trailing UTF-8 truncation `\u{FFFD}` bytes).
     for cred in redactor
         .fingerprints
         .proxy_credentials
@@ -1755,24 +1715,27 @@ fn compute_trailing_credential_prefix_cut(
         if cred.len() <= 3 {
             continue;
         }
-        let max_k = trailing.len().min(cred.len() - 1);
-        for k in (3..=max_k).rev() {
-            if !cred.is_char_boundary(k) {
-                continue;
-            }
-            let pos = trailing.len() - k;
-            if !trailing.is_char_boundary(pos) {
-                continue;
-            }
-            if &trailing[pos..] == &cred[..k] {
-                let left_ok = pos == 0
-                    || trailing[..pos]
-                        .chars()
-                        .next_back()
-                        .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
-                if left_ok {
-                    cut_in_trailing = Some(cut_in_trailing.map_or(pos, |prev| prev.min(pos)));
-                    break;
+        for &probe_end in &probe_ends[..probe_count] {
+            let probe = &trailing[..probe_end];
+            let max_k = probe.len().min(cred.len() - 1);
+            for k in (3..=max_k).rev() {
+                if !cred.is_char_boundary(k) {
+                    continue;
+                }
+                let pos = probe.len() - k;
+                if !probe.is_char_boundary(pos) {
+                    continue;
+                }
+                if &probe[pos..] == &cred[..k] {
+                    let left_ok = pos == 0
+                        || probe[..pos]
+                            .chars()
+                            .next_back()
+                            .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
+                    if left_ok {
+                        cut_in_trailing = Some(cut_in_trailing.map_or(pos, |prev| prev.min(pos)));
+                        break;
+                    }
                 }
             }
         }
@@ -1808,129 +1771,7 @@ fn compute_trailing_credential_prefix_cut(
         }
     }
 
-    let mut rel_cut = cut_in_trailing?;
-
-    // Fixed-point leftward union loop: before rewriting `trailing[rel_cut..]`,
-    // expand `rel_cut` leftward across any full fingerprint / parsed IPv6 / URL
-    // userinfo interval `[m_start, m_end)` with `m_start < rel_cut && m_end >= rel_cut`
-    // so rewriting the suffix cannot split a full credential ending at the tail.
-    let mut all_v6 = redactor.fingerprints.ipv6_addrs.clone();
-    all_v6.extend_from_slice(&extra.ipv6_addrs);
-    loop {
-        let prev_cut = rel_cut;
-        let extend_left = |rel_cut: &mut usize,
-                           needle: &str,
-                           case_insensitive: bool,
-                           boundary_ok: Option<
-            fn(Option<char>, Option<char>, Option<char>) -> bool,
-        >| {
-            if needle.is_empty() || trailing.len() < needle.len() {
-                return;
-            }
-            let haystack_lower;
-            let needle_lower;
-            let (haystack_search, needle_search) = if case_insensitive && needle.is_ascii() {
-                haystack_lower = trailing.to_ascii_lowercase();
-                needle_lower = needle.to_ascii_lowercase();
-                (haystack_lower.as_str(), needle_lower.as_str())
-            } else {
-                (trailing, needle)
-            };
-            let mut search_from = 0usize;
-            while search_from < *rel_cut
-                && search_from <= haystack_search.len().saturating_sub(needle_search.len())
-            {
-                let Some(rel_pos) = haystack_search[search_from..].find(needle_search) else {
-                    break;
-                };
-                let start = search_from + rel_pos;
-                if start >= *rel_cut {
-                    break;
-                }
-                let end = start + needle_search.len();
-                if end >= *rel_cut
-                    && trailing.is_char_boundary(start)
-                    && trailing.is_char_boundary(end)
-                {
-                    let ok = match boundary_ok {
-                        Some(pred) => {
-                            let prev = trailing[..start].chars().next_back();
-                            let mut after = trailing[end..].chars();
-                            pred(prev, after.next(), after.next())
-                        }
-                        None => true,
-                    };
-                    if ok {
-                        *rel_cut = start;
-                        break;
-                    }
-                }
-                let step = trailing[start..].chars().next().map_or(1, char::len_utf8);
-                search_from = start + step;
-            }
-        };
-
-        for cred in redactor
-            .fingerprints
-            .proxy_credentials
-            .iter()
-            .chain(extra.proxy_credentials.iter())
-        {
-            extend_left(&mut rel_cut, cred, false, None);
-        }
-        for cidr in redactor.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
-            extend_left(&mut rel_cut, cidr, false, Some(is_ip_boundary));
-        }
-        for ip in redactor.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
-            extend_left(&mut rel_cut, ip, true, Some(is_ipv6_boundary));
-        }
-        if trailing.contains(':') {
-            for (start, end) in scan_parsed_ipv6_matches(trailing, &all_v6, true, Some(rel_cut)) {
-                if start < rel_cut && end >= rel_cut {
-                    rel_cut = start;
-                }
-            }
-        }
-        for ip in redactor.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
-            extend_left(&mut rel_cut, ip, false, Some(is_ipv4_boundary));
-        }
-        for host in redactor
-            .fingerprints
-            .hostnames
-            .iter()
-            .chain(extra.hostnames.iter())
-        {
-            extend_left(&mut rel_cut, host, true, Some(is_hostname_boundary));
-        }
-        for tz in redactor
-            .fingerprints
-            .tz_combos
-            .iter()
-            .chain(redactor.fingerprints.tz_names.iter())
-        {
-            extend_left(&mut rel_cut, tz, false, Some(is_tz_boundary));
-        }
-        if line_has_tz_context(trailing) {
-            if let Some(abbr) = redactor.fingerprints.tz_abbr.as_deref() {
-                extend_left(&mut rel_cut, abbr, false, Some(is_tz_boundary));
-            }
-            for tz_offset in [
-                redactor.fingerprints.tz_offset_compact.as_deref(),
-                redactor.fingerprints.tz_offset_colon.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                extend_left(&mut rel_cut, tz_offset, false, Some(is_tz_offset_boundary));
-            }
-        }
-        rel_cut = find_overlapping_url_userinfo_start(trailing, rel_cut);
-
-        if rel_cut == prev_cut {
-            break;
-        }
-    }
-
+    let rel_cut = find_overlapping_url_userinfo_start(trailing, cut_in_trailing?);
     Some(line_start + rel_cut)
 }
 
@@ -2282,23 +2123,56 @@ fn extract_proxy_fingerprints(
     }
 }
 
-/// Extend a left-truncated IPv6 tail across an optional zone ID (`%eth0`,
-/// `%25enp0s3`) and optional CIDR prefix (`/64`, `/128`).
-fn consume_leading_ipv6_tail_suffix(bytes: &[u8], mut end: usize) -> usize {
-    if bytes.get(end) == Some(&b'%') {
-        let mut z = end + 1;
-        while z < bytes.len()
-            && (bytes[z].is_ascii_alphanumeric()
-                || bytes[z] == b'.'
-                || bytes[z] == b'_'
-                || bytes[z] == b'-')
-        {
-            z += 1;
+fn is_zone_unreserved_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~')
+}
+
+fn is_pct_encoded_at(bytes: &[u8], idx: usize) -> bool {
+    idx + 2 < bytes.len()
+        && bytes[idx] == b'%'
+        && bytes[idx + 1].is_ascii_hexdigit()
+        && bytes[idx + 2].is_ascii_hexdigit()
+}
+
+/// Consume an optional IPv6 zone identifier at `end`:
+/// - RFC 6874 URI form: `%25` followed by unreserved zone chars and/or `%HH`
+///   percent-encoded octets (e.g. `%25eth0`, `%25eth0%2E10`, `%25br%2D0`).
+/// - Plain text form: `%` followed by `[A-Za-z0-9._-~]+` (e.g. `%eth0`).
+fn consume_ipv6_zone_suffix(bytes: &[u8], end: usize) -> usize {
+    if bytes.get(end) != Some(&b'%') {
+        return end;
+    }
+    if end + 2 < bytes.len() && bytes[end + 1] == b'2' && bytes[end + 2] == b'5' {
+        let mut z = end + 3;
+        let zone_start = z;
+        while z < bytes.len() {
+            if is_zone_unreserved_byte(bytes[z]) {
+                z += 1;
+            } else if is_pct_encoded_at(bytes, z) {
+                z += 3;
+            } else {
+                break;
+            }
         }
-        if z > end + 1 {
-            end = z;
+        if z > zone_start {
+            return z;
         }
     }
+    let mut z = end + 1;
+    while z < bytes.len() && is_zone_unreserved_byte(bytes[z]) {
+        z += 1;
+    }
+    if z > end + 1 {
+        z
+    } else {
+        end
+    }
+}
+
+/// Extend a left-truncated IPv6 tail across an optional zone ID (`%eth0`,
+/// `%25enp0s3%2E10`) and optional CIDR prefix (`/64`, `/128`).
+fn consume_leading_ipv6_tail_suffix(bytes: &[u8], mut end: usize) -> usize {
+    end = consume_ipv6_zone_suffix(bytes, end);
     if bytes.get(end) == Some(&b'/') {
         let mut p = end + 1;
         while p < bytes.len() && p - (end + 1) < 3 && bytes[p].is_ascii_digit() {
@@ -2320,19 +2194,49 @@ fn consume_leading_ipv6_tail_suffix(bytes: &[u8], mut end: usize) -> usize {
     end
 }
 
-/// Match a leading mixed-zero-padding or compressed IPv6 tail fragment (e.g.
-/// `00:1234:5678%eth0/64` or `0:0000:1234:5678`) against the trailing segments
-/// of any collected `Ipv6Addr`.
+fn parse_ipv6_tail_groups(part_str: &str, allow_dotted_ipv4_tail: bool) -> Option<Vec<u16>> {
+    if part_str.is_empty() {
+        return Some(Vec::new());
+    }
+    let parts: Vec<&str> = part_str.split(':').collect();
+    let mut groups = Vec::with_capacity(parts.len() + 1);
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            return None;
+        }
+        if allow_dotted_ipv4_tail && idx + 1 == parts.len() && part.contains('.') {
+            let v4: std::net::Ipv4Addr = part.parse().ok()?;
+            let octets = v4.octets();
+            groups.push(u16::from_be_bytes([octets[0], octets[1]]));
+            groups.push(u16::from_be_bytes([octets[2], octets[3]]));
+        } else {
+            if part.len() > 4 {
+                return None;
+            }
+            groups.push(u16::from_str_radix(part, 16).ok()?);
+        }
+    }
+    Some(groups)
+}
+
+/// Match a leading mixed-zero-padding, compressed, or dotted-IPv4-embedded IPv6
+/// tail fragment (e.g. `00:1234:5678%eth0/64`, `0:ffff:192.0.2.9`, `::192.0.2.1`,
+/// or `db8::192.0.2.1`) against the trailing segments of any collected `Ipv6Addr`.
 fn match_leading_mixed_ipv6_suffix(slice: &str, addrs: &[Ipv6Addr]) -> Option<usize> {
     let bytes = slice.as_bytes();
     let mut end = 0usize;
     let mut colons = 0usize;
-    while end < bytes.len() && (bytes[end].is_ascii_hexdigit() || bytes[end] == b':') {
+    while end < bytes.len()
+        && (bytes[end].is_ascii_hexdigit()
+            || bytes[end] == b':'
+            || (colons >= 1 && bytes[end] == b'.'))
+    {
         if bytes[end] == b':' {
             colons += 1;
         }
         end += 1;
     }
+    let end = trim_trailing_dots(bytes, 0, end);
     if colons == 0 || end < 3 || end > MAX_IPV6_LITERAL_LEN {
         return None;
     }
@@ -2342,42 +2246,66 @@ fn match_leading_mixed_ipv6_suffix(slice: &str, addrs: &[Ipv6Addr]) -> Option<us
         }
     }
     let token = &slice[..end];
-    let mut groups: Vec<u16> = Vec::with_capacity(8);
-    let mut saw_double_colon = false;
-    let mut rest = token;
-    if let Some(stripped) = rest.strip_prefix("::") {
-        saw_double_colon = true;
-        rest = stripped;
-    } else if let Some(stripped) = rest.strip_prefix(':') {
-        rest = stripped;
-    }
-    if rest.is_empty() {
-        return None;
-    }
-    for part in rest.split(':') {
-        if part.is_empty() || part.len() > 4 {
+    if let Some(dc_pos) = token.find("::") {
+        let left_str = token[..dc_pos]
+            .strip_prefix(':')
+            .unwrap_or(&token[..dc_pos]);
+        let right_str = &token[dc_pos + 2..];
+        if right_str.contains("::") {
             return None;
         }
-        let val = u16::from_str_radix(part, 16).ok()?;
-        groups.push(val);
-    }
-    if groups.is_empty() || groups.len() >= 8 {
+        let left_groups = parse_ipv6_tail_groups(left_str, false)?;
+        let right_groups = parse_ipv6_tail_groups(right_str, true)?;
+        let total = left_groups.len() + right_groups.len();
+        if total == 0 || total >= 8 {
+            return None;
+        }
+        let has_nonzero =
+            left_groups.iter().any(|&g| g != 0) || right_groups.iter().any(|&g| g != 0);
+        if !has_nonzero {
+            return None;
+        }
+        let right_start = 8 - right_groups.len();
+        for addr in addrs {
+            let segs = addr.segments();
+            if segs[right_start..] != right_groups[..] {
+                continue;
+            }
+            if left_groups.is_empty() {
+                if right_start > 0 && segs[right_start - 1] == 0 {
+                    return Some(consume_leading_ipv6_tail_suffix(bytes, end));
+                }
+            } else {
+                let max_zero_len = right_start.saturating_sub(left_groups.len());
+                for zero_len in 1..=max_zero_len {
+                    let zero_start = right_start - zero_len;
+                    let left_start = zero_start - left_groups.len();
+                    if left_start > 0
+                        && segs[zero_start..right_start].iter().all(|&g| g == 0)
+                        && segs[left_start..zero_start] == left_groups[..]
+                    {
+                        return Some(consume_leading_ipv6_tail_suffix(bytes, end));
+                    }
+                }
+            }
+        }
         return None;
     }
-    // Require either >=2 groups with at least one non-zero group, or `::` +
-    // a non-zero trailing group, so plain `00:00` timestamps never false-positive.
-    let has_nonzero = groups.iter().any(|&g| g != 0);
-    if !has_nonzero || (groups.len() < 2 && !saw_double_colon) {
+
+    let rest = token.strip_prefix(':').unwrap_or(token);
+    let groups = parse_ipv6_tail_groups(rest, true)?;
+    if groups.len() < 2 || groups.len() >= 8 {
+        return None;
+    }
+    // Require at least one non-zero group so plain `00:00` timestamps never match.
+    if !groups.iter().any(|&g| g != 0) {
         return None;
     }
     for addr in addrs {
         let segs = addr.segments();
         let seg_start = 8 - groups.len();
         if segs[seg_start..] == groups[..] {
-            // If `::` was present, the immediately preceding segment must be 0.
-            if !saw_double_colon || (seg_start > 0 && segs[seg_start - 1] == 0) {
-                return Some(consume_leading_ipv6_tail_suffix(bytes, end));
-            }
+            return Some(consume_leading_ipv6_tail_suffix(bytes, end));
         }
     }
     None
@@ -2390,34 +2318,12 @@ fn is_link_local_or_ula_ipv6(ip: Ipv6Addr) -> bool {
     (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00
 }
 
-fn is_link_local_ipv6(ip: Ipv6Addr) -> bool {
-    (ip.segments()[0] & 0xffc0) == 0xfe80
-}
-
-/// Extend an IPv6 span end across an optional link-local zone ID (`%eth0`,
-/// `%enp0s3`, `%25eth0`) and, when `consume_cidr` is true, an optional `/prefix`
+/// Extend an IPv6 span end across an optional zone ID (`%eth0`, `%enp0s3`,
+/// `%25eth0%2E10`) and, when `consume_cidr` is true, an optional `/prefix`
 /// CIDR length (`0..=128`) so private IPv6 prefixes like `fe80::/64` or
 /// `fd00::/8` leave neither interface names nor prefix stubs behind.
-fn consume_ipv6_zone_and_cidr_suffix(
-    bytes: &[u8],
-    mut end: usize,
-    parsed: Ipv6Addr,
-    consume_cidr: bool,
-) -> usize {
-    if is_link_local_ipv6(parsed) && bytes.get(end) == Some(&b'%') {
-        let mut z = end + 1;
-        while z < bytes.len()
-            && (bytes[z].is_ascii_alphanumeric()
-                || bytes[z] == b'.'
-                || bytes[z] == b'_'
-                || bytes[z] == b'-')
-        {
-            z += 1;
-        }
-        if z > end + 1 {
-            end = z;
-        }
-    }
+fn consume_ipv6_zone_and_cidr_suffix(bytes: &[u8], mut end: usize, consume_cidr: bool) -> usize {
+    end = consume_ipv6_zone_suffix(bytes, end);
     if consume_cidr && bytes.get(end) == Some(&b'/') {
         let mut p = end + 1;
         while p < bytes.len() && p - (end + 1) < 3 && bytes[p].is_ascii_digit() {
@@ -2505,12 +2411,8 @@ fn scan_parsed_ipv6_matches_with_cuts(
                         .get(candidate_end)
                         .map_or(true, |&b| !b.is_ascii_hexdigit() && b != b':');
                     if right_ok {
-                        let extended_end = consume_ipv6_zone_and_cidr_suffix(
-                            bytes,
-                            candidate_end,
-                            parsed,
-                            is_private,
-                        );
+                        let extended_end =
+                            consume_ipv6_zone_and_cidr_suffix(bytes, candidate_end, is_private);
                         matches.push((start, extended_end));
                         return true;
                     }
@@ -2544,9 +2446,27 @@ fn scan_parsed_ipv6_matches_with_cuts(
             }
             let raw_end = i;
             if colon_count >= 2 && raw_end - start >= MIN_IPV6_LITERAL_LEN {
-                if !try_full_span(start, raw_end, &mut matches)
-                    && (!cut_starts.is_empty() || !cut_ends.is_empty())
+                let mut matched_direct = try_full_span(start, raw_end, &mut matches);
+                // Retry immediately after a leading field-separator colon (e.g.
+                // `addr:fe80::1`, `key:fd00::1`, `addr:::ffff:192.0.2.1`), or
+                // after the first colon when `start` begins inside a key
+                // identifier whose trailing characters happened to be hex
+                // digits (e.g. `id:fe80::1`, `bind:fd00::1`, `ip6:fe80::1`).
+                if !matched_direct && bytes[start] == b':' && start + 1 < raw_end {
+                    matched_direct = try_full_span(start + 1, raw_end, &mut matches);
+                }
+                if !matched_direct
+                    && start > 0
+                    && (bytes[start - 1].is_ascii_alphabetic() || bytes[start - 1] == b'_')
                 {
+                    if let Some(rel_colon) = bytes[start..raw_end].iter().position(|&b| b == b':') {
+                        let after_colon = start + rel_colon + 1;
+                        if after_colon < raw_end {
+                            matched_direct = try_full_span(after_colon, raw_end, &mut matches);
+                        }
+                    }
+                }
+                if !matched_direct && (!cut_starts.is_empty() || !cut_ends.is_empty()) {
                     while cut_end_cursor < cut_ends.len() && cut_ends[cut_end_cursor] <= start {
                         cut_end_cursor += 1;
                     }
@@ -2635,7 +2555,7 @@ fn scan_parsed_ipv6_matches_with_cuts(
                                                 ce
                                             } else {
                                                 consume_ipv6_zone_and_cidr_suffix(
-                                                    bytes, ce, parsed, is_private,
+                                                    bytes, ce, is_private,
                                                 )
                                             };
                                             matches.push((cs, extended_end));
@@ -2675,24 +2595,6 @@ fn redact_parsed_ipv6_tokens(
     }
     out.push_str(&text[last..]);
     out
-}
-
-/// Return the extended right boundary `>= best_k` if any parsed IPv6 token
-/// matching `targets` (or private link-local/ULA when `redact_private_ipv6`)
-/// starts at `<= best_k` and ends beyond `best_k`.
-fn find_overlapping_parsed_ipv6_end(
-    text: &str,
-    mut best_k: usize,
-    targets: &[Ipv6Addr],
-    redact_private_ipv6: bool,
-) -> usize {
-    for (_start, end) in scan_parsed_ipv6_matches(text, targets, redact_private_ipv6, Some(best_k))
-    {
-        if end > best_k {
-            best_k = end;
-        }
-    }
-    best_k
 }
 
 /// Return the extended right boundary `>= best_k` if a `scheme://user:pass@host`
@@ -3138,51 +3040,53 @@ fn collect_timedatectl_tz_spans(text: &str, priority: u8, spans: &mut Vec<Redact
     if !text.contains("Time zone:") && !text.contains("Timezone=") {
         return;
     }
-    let mut line_offset = 0usize;
+    let mut record_offset = 0usize;
     for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if let Some(pos) = trimmed.find("Time zone:") {
-            let after_label = pos + "Time zone:".len();
-            let rest = &trimmed[after_label..];
-            let leading_ws = rest.len() - rest.trim_start().len();
-            let val_start = after_label + leading_ws;
-            let val = trimmed[val_start..].trim_end();
-            if !val.is_empty() {
-                let zone_token = val.split_whitespace().next().unwrap_or("");
-                if !zone_token.is_empty() && !is_neutral_tz(zone_token) {
-                    spans.push(RedactSpan {
-                        start: line_offset + val_start,
-                        end: line_offset + val_start + val.len(),
-                        priority,
-                        placeholder: REDACTED_HOST_TZ,
-                    });
+        for record in line.split_inclusive('\0') {
+            let trimmed = record.trim_end_matches(['\r', '\n', '\0']);
+            if let Some(pos) = trimmed.find("Time zone:") {
+                let after_label = pos + "Time zone:".len();
+                let rest = &trimmed[after_label..];
+                let leading_ws = rest.len() - rest.trim_start().len();
+                let val_start = after_label + leading_ws;
+                let val = trimmed[val_start..].trim_end();
+                if !val.is_empty() {
+                    let zone_token = val.split_whitespace().next().unwrap_or("");
+                    if !zone_token.is_empty() && !is_neutral_tz(zone_token) {
+                        spans.push(RedactSpan {
+                            start: record_offset + val_start,
+                            end: record_offset + val_start + val.len(),
+                            priority,
+                            placeholder: REDACTED_HOST_TZ,
+                        });
+                    }
                 }
             }
-        }
-        if let Some(pos) = trimmed.find("Timezone=") {
-            let boundary_ok = pos == 0
-                || matches!(
-                    trimmed.as_bytes()[pos - 1],
-                    b' ' | b'\t' | b'\0' | b';' | b','
-                );
-            if boundary_ok {
-                let val_start = pos + "Timezone=".len();
-                let rest = &trimmed[val_start..];
-                let val_len = rest
-                    .find([' ', '\t', '\r', '\n', '\0'])
-                    .unwrap_or(rest.len());
-                let val = &rest[..val_len];
-                if !val.is_empty() && !is_neutral_tz(val) {
-                    spans.push(RedactSpan {
-                        start: line_offset + val_start,
-                        end: line_offset + val_start + val_len,
-                        priority,
-                        placeholder: REDACTED_HOST_TZ,
-                    });
+            let mut search_from = 0usize;
+            while let Some(rel_pos) = trimmed[search_from..].find("Timezone=") {
+                let pos = search_from + rel_pos;
+                let boundary_ok =
+                    pos == 0 || matches!(trimmed.as_bytes()[pos - 1], b' ' | b'\t' | b';' | b',');
+                if boundary_ok {
+                    let val_start = pos + "Timezone=".len();
+                    let rest = &trimmed[val_start..];
+                    let val_len = rest.find([' ', '\t', ';', ',']).unwrap_or(rest.len());
+                    let val = &rest[..val_len];
+                    if !val.is_empty() && !is_neutral_tz(val) {
+                        spans.push(RedactSpan {
+                            start: record_offset + val_start,
+                            end: record_offset + val_start + val_len,
+                            priority,
+                            placeholder: REDACTED_HOST_TZ,
+                        });
+                    }
+                    search_from = val_start + val_len;
+                } else {
+                    search_from = pos + "Timezone=".len();
                 }
             }
+            record_offset += record.len();
         }
-        line_offset += line.len();
     }
 }
 
@@ -4813,5 +4717,140 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
         );
         assert!(term_snap.tail.contains("🙂"), "{}", term_snap.tail);
         assert_eq!(term_snap.next_line, 2);
+    }
+
+    #[test]
+    fn codex_r1_ipv6_edge_cases_utf8_trailing_cred_and_nul_timezone_records() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["mock-runner-host"],
+            &[],
+            &["2001:db8::192.0.2.1", "::ffff:192.0.2.9", "fd00::1234:5678"],
+            &[],
+            None,
+            None,
+        );
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["svc_tok:café_secret".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+
+        // Finding #7: left-truncated dotted-IPv4-embedded IPv6 tails.
+        for tail in [
+            "ffff:192.0.2.9 connected",
+            "0:ffff:192.0.2.9 connected",
+            "::192.0.2.1 connected",
+            "db8::192.0.2.1 connected",
+            ":192.0.2.1%eth0/128 connected",
+        ] {
+            let out = redactor.redact_with_extra_and_truncation(tail, &extra, false, true);
+            assert_eq!(
+                out,
+                format!("{REDACTED_HOST_IP} connected"),
+                "left-truncated dotted-IPv4 IPv6 tail leaked for `{tail}`: {out}"
+            );
+        }
+
+        // Finding #8: ULA & collected IPv6 with plain and multi-%HH URI zone IDs.
+        let zone_input = "a=fd00::42%eth0 b=fd00::42%25eth0%2E10 c=fe80::1%25br%2D0%2E100 d=[2001:db8::192.0.2.1%25enp0s3%2E20]:443";
+        let zone_out = redactor.redact_with_extra(zone_input, &extra, false);
+        for leaked in [
+            "fd00::42",
+            "fe80::1",
+            "192.0.2.1",
+            "%eth0",
+            "%25eth0",
+            "%2E10",
+            "%2D0",
+            "%2E100",
+            "enp0s3",
+            "%2E20",
+        ] {
+            assert!(
+                !zone_out.contains(leaked),
+                "zone or IPv6 leaked `{leaked}` in: {zone_out}"
+            );
+        }
+        assert!(
+            zone_out.contains(&format!("d=[{REDACTED_HOST_IP}]:443")),
+            "expected bracketed URI IPv6+zone redaction: {zone_out}"
+        );
+
+        // Finding #9: IPv6 immediately after field-separator colons with no space.
+        let colon_input = "addr:fe80::1 key:fd00::1 id:fe80::2 bind:fd00::2 ip6:fe80::3 addr:::ffff:192.0.2.9 global=2001:fe80::1";
+        let colon_out = redactor.redact_with_extra(colon_input, &extra, false);
+        assert_eq!(
+            colon_out,
+            format!(
+                "addr:{REDACTED_HOST_IP} key:{REDACTED_HOST_IP} id:{REDACTED_HOST_IP} bind:{REDACTED_HOST_IP} ip6:{REDACTED_HOST_IP} addr:{REDACTED_HOST_IP} global=2001:fe80::1"
+            )
+        );
+
+        // Finding #10: trailing `\u{FFFD}` from UTF-8 truncation must not let a
+        // known credential prefix escape right-boundary scrubbing.
+        let mut utf8_trunc_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: "ok\nsvc_tok:caf\u{FFFD}".to_string(),
+            first_retained_line: 1,
+            next_line: 3,
+            truncated: false,
+            total_bytes: None,
+            ..Default::default()
+        };
+        redact_stream_snapshot(&mut utf8_trunc_snap, &redactor, &extra, false);
+        assert_eq!(
+            utf8_trunc_snap.tail,
+            format!("ok\n{REDACTED_HOST_CREDENTIAL}")
+        );
+        assert!(!utf8_trunc_snap.tail.contains("svc_tok"));
+        assert!(!utf8_trunc_snap.tail.contains('\u{FFFD}'));
+        assert!(utf8_trunc_snap.truncated);
+
+        // Finding #11: multiple NUL-separated records on one line where an earlier
+        // record contains `FOO_Timezone=` must not mask a later `Timezone=` record.
+        let nul_env = "FOO_Timezone=bar\0Timezone=Asia/Shanghai\0Timezone=UTC\0";
+        let nul_out = redactor.redact_with_extra(nul_env, &extra, false);
+        assert_eq!(
+            nul_out,
+            format!("FOO_Timezone=bar\0Timezone={REDACTED_HOST_TZ}\0Timezone=UTC\0")
+        );
+        assert!(!nul_out.contains("Asia/Shanghai"));
+    }
+
+    #[test]
+    fn truncation_edge_union_stays_linear_on_long_overlapping_credential_chain() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(&[], &[], &[], &[], None, None);
+        // Build a long overlapping chain of >4,000 bytes (>1,000 overlapping
+        // spans) touching both left-truncated and right-truncated boundaries.
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec![
+                "x-a-b-".to_string(),
+                "a-b-a-".to_string(),
+                "-b-a-b".to_string(),
+                "b-a-b-end".to_string(),
+            ],
+            ..ExtraProxyFingerprints::default()
+        };
+        let chain = "a-b-".repeat(1000);
+        let left_input = format!("{chain}a-b tail");
+        let right_input = format!("head {chain}a-b-a-b-en");
+
+        let started = std::time::Instant::now();
+        let left_out = redactor.redact_with_extra_and_truncation(&left_input, &extra, false, true);
+        let mut right_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: right_input,
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+            ..Default::default()
+        };
+        redact_stream_snapshot(&mut right_snap, &redactor, &extra, false);
+        let elapsed = started.elapsed();
+
+        assert_eq!(left_out, format!("{REDACTED_HOST} tail"));
+        assert_eq!(right_snap.tail, format!("head {REDACTED_HOST_CREDENTIAL}"));
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "overlapping edge union took unexpectedly long ({elapsed:?}), possible quadratic regression"
+        );
     }
 }

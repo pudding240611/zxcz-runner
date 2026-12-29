@@ -122,6 +122,7 @@ def mcp_call(method, params, req_id, project=None):
         "Accept": "application/json, text/event-stream",
         "Authorization": f"Bearer {token}",
         "X-Zxcz-MCP-Surface": "zxcz-v1",
+        "X-Zxcz-MCP-Profile": "direct",
     }
     if project:
         headers["X-Zxcz-MCP-Project"] = project

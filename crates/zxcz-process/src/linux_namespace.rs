@@ -506,7 +506,10 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(
     }
 
     // Detach stage_etc so the original unmasked /etc is no longer reachable.
-    let _ = libc::umount2(stage_etc.as_ptr(), libc::MNT_DETACH);
+    // Fail closed if detaching fails so unmasked host /etc never remains accessible.
+    if libc::umount2(stage_etc.as_ptr(), libc::MNT_DETACH) != 0 {
+        return Err(fail(ERR_MOUNT_ETC));
+    }
 
     // Create regular read-only masked files directly inside the tmpfs /etc.
     if let Err(errno) = write_new_readonly_file(b"/etc/localtime\0".as_ptr().cast(), utc_bytes) {
@@ -647,22 +650,28 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(
 /// 3. `/etc/hosts` cannot be opened for writing (`EROFS`/`EACCES`)
 /// 4. `/sys/class/net` (when masked) contains no interface entries
 #[cfg(target_os = "linux")]
-unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<(), i32> {
+unsafe fn verify_isolation_in_probe_child(
+    cfg: &LinuxNamespaceConfig,
+) -> Result<(), ChildNamespaceFailure> {
+    let fail_verify = |errno: i32| ChildNamespaceFailure {
+        code: ERR_VERIFY,
+        errno,
+    };
     let mut name_buf = [0u8; 64];
     if libc::gethostname(name_buf.as_mut_ptr().cast(), name_buf.len()) != 0 {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(raw_errno()));
     }
     let expected = cfg.sandbox_hostname.as_bytes();
     if &name_buf[..expected.len()] != expected || name_buf[expected.len()] != 0 {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(0));
     }
 
     let mut st: libc::stat = std::mem::zeroed();
     if libc::lstat(b"/etc/localtime\0".as_ptr().cast(), &mut st) != 0 {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(raw_errno()));
     }
     if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(0));
     }
     // Verify /etc/localtime starts with valid TZif magic and matches UTC zoneinfo.
     let lt_fd = libc::open(
@@ -670,19 +679,20 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
         libc::O_RDONLY | libc::O_CLOEXEC,
     );
     if lt_fd < 0 {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(raw_errno()));
     }
     let mut lt_hdr = [0u8; 4];
     let lt_n = libc::read(lt_fd, lt_hdr.as_mut_ptr().cast(), lt_hdr.len());
+    let lt_err = if lt_n < 0 { raw_errno() } else { 0 };
     libc::close(lt_fd);
     if lt_n != 4 || &lt_hdr != b"TZif" {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(lt_err));
     }
 
     // Verify /etc/machine-info is absent.
     let mut mi_st: libc::stat = std::mem::zeroed();
     if libc::lstat(b"/etc/machine-info\0".as_ptr().cast(), &mut mi_st) == 0 {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(0));
     }
 
     let wr_fd = libc::open(
@@ -691,7 +701,7 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
     );
     if wr_fd >= 0 {
         libc::close(wr_fd);
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(0));
     }
 
     // Verify /etc/machine-id is the synthetic anonymous ID and differs from host.
@@ -700,17 +710,18 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
         libc::O_RDONLY | libc::O_CLOEXEC,
     );
     if mid_fd < 0 {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(raw_errno()));
     }
     let mut mid_buf = [0u8; 64];
     let n = libc::read(mid_fd, mid_buf.as_mut_ptr().cast(), mid_buf.len());
+    let mid_err = if n < 0 { raw_errno() } else { 0 };
     libc::close(mid_fd);
     if n != SANDBOX_MACHINE_ID.len() as isize || &mid_buf[..n as usize] != SANDBOX_MACHINE_ID {
-        return Err(ERR_VERIFY);
+        return Err(fail_verify(mid_err));
     }
     if let Some(host_mid) = cfg.host_machine_id_bytes.as_deref() {
         if host_mid != SANDBOX_MACHINE_ID && &mid_buf[..n as usize] == host_mid {
-            return Err(ERR_VERIFY);
+            return Err(fail_verify(0));
         }
     }
 
@@ -720,34 +731,33 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
             libc::O_RDONLY | libc::O_CLOEXEC,
         );
         if dbus_fd < 0 {
-            return Err(ERR_VERIFY);
+            return Err(fail_verify(raw_errno()));
         }
         let mut dbus_buf = [0u8; 64];
         let dn = libc::read(dbus_fd, dbus_buf.as_mut_ptr().cast(), dbus_buf.len());
+        let dbus_err = if dn < 0 { raw_errno() } else { 0 };
         libc::close(dbus_fd);
         if dn != SANDBOX_MACHINE_ID.len() as isize || &dbus_buf[..dn as usize] != SANDBOX_MACHINE_ID
         {
-            return Err(ERR_VERIFY);
+            return Err(fail_verify(dbus_err));
         }
     }
 
-    if cfg.mask_sys_class_net
-        && verify_empty_readonly_dir(
+    if cfg.mask_sys_class_net {
+        if let Err(errno) = verify_empty_readonly_dir(
             b"/sys/class/net\0".as_ptr().cast(),
             b"/sys/class/net/.probe\0".as_ptr().cast(),
-        )
-        .is_err()
-    {
-        return Err(ERR_VERIFY);
+        ) {
+            return Err(fail_verify(errno));
+        }
     }
-    if cfg.mask_sys_virtual_net
-        && verify_empty_readonly_dir(
+    if cfg.mask_sys_virtual_net {
+        if let Err(errno) = verify_empty_readonly_dir(
             b"/sys/devices/virtual/net\0".as_ptr().cast(),
             b"/sys/devices/virtual/net/.probe\0".as_ptr().cast(),
-        )
-        .is_err()
-    {
-        return Err(ERR_VERIFY);
+        ) {
+            return Err(fail_verify(errno));
+        }
     }
 
     Ok(())
@@ -757,7 +767,7 @@ unsafe fn verify_isolation_in_probe_child(cfg: &LinuxNamespaceConfig) -> Result<
 unsafe fn verify_empty_readonly_dir(
     dir_path: *const libc::c_char,
     probe_file: *const libc::c_char,
-) -> Result<(), ()> {
+) -> Result<(), i32> {
     // Use raw open + SYS_getdents64 on a stack buffer instead of libc::opendir
     // so the post-fork probe child performs zero heap allocations.
     let fd = libc::open(
@@ -765,15 +775,19 @@ unsafe fn verify_empty_readonly_dir(
         libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
     );
     if fd < 0 {
-        return Err(());
+        return Err(raw_errno());
     }
     let mut buf = [0u8; 4096];
     let mut has_entries = false;
     loop {
         let nread = libc::syscall(libc::SYS_getdents64, fd, buf.as_mut_ptr(), buf.len());
         if nread < 0 {
+            let err = raw_errno();
+            if err == libc::EINTR {
+                continue;
+            }
             libc::close(fd);
-            return Err(());
+            return Err(err);
         }
         if nread == 0 {
             break;
@@ -785,7 +799,7 @@ unsafe fn verify_empty_readonly_dir(
             let reclen = u16::from_ne_bytes([buf[pos + 16], buf[pos + 17]]) as usize;
             if reclen < 19 || pos + reclen > nread {
                 libc::close(fd);
-                return Err(());
+                return Err(libc::EIO);
             }
             let name_slice = &buf[pos + 19..pos + reclen];
             let name_len = name_slice
@@ -805,7 +819,7 @@ unsafe fn verify_empty_readonly_dir(
     }
     libc::close(fd);
     if has_entries {
-        return Err(());
+        return Err(0);
     }
     let probe_wr = libc::open(
         probe_file,
@@ -814,7 +828,7 @@ unsafe fn verify_empty_readonly_dir(
     );
     if probe_wr >= 0 {
         libc::close(probe_wr);
-        return Err(());
+        return Err(0);
     }
     Ok(())
 }
@@ -1009,16 +1023,57 @@ where
             unsafe {
                 let _ = libc::kill(pid, libc::SIGKILL);
             }
+            let mut reaped_after_kill = false;
             let reap_deadline = std::time::Instant::now() + PROBE_CHILD_KILL_REAP_TIMEOUT;
             loop {
                 let w = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-                if w == pid || w < 0 {
+                if w == pid {
+                    if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                        reaped_after_kill = true;
+                        break;
+                    }
+                    continue;
+                }
+                if w < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if err.raw_os_error() == Some(libc::ECHILD) {
+                        reaped_after_kill = true;
+                    }
                     break;
                 }
                 if std::time::Instant::now() >= reap_deadline {
                     break;
                 }
                 std::thread::sleep(PROBE_CHILD_POLL_INTERVAL);
+            }
+            if !reaped_after_kill {
+                // Hand off to a dedicated reaper thread so a child briefly stuck
+                // in uninterruptible kernel state cannot leak a permanent zombie.
+                let _ = std::thread::Builder::new()
+                    .name("zxcz-ns-probe-reaper".to_string())
+                    .spawn(move || {
+                        let mut bg_status: libc::c_int = 0;
+                        loop {
+                            let w = unsafe { libc::waitpid(pid, &mut bg_status, 0) };
+                            if w == pid {
+                                if libc::WIFEXITED(bg_status) || libc::WIFSIGNALED(bg_status) {
+                                    break;
+                                }
+                                continue;
+                            }
+                            if w < 0 {
+                                if std::io::Error::last_os_error().kind()
+                                    == std::io::ErrorKind::Interrupted
+                                {
+                                    continue;
+                                }
+                                break;
+                            }
+                        }
+                    });
             }
             if has_pipe {
                 unsafe { libc::close(diag_pipe[0]) };
@@ -1120,7 +1175,6 @@ pub fn probe_linux_namespace_isolation_detailed(
         run_bounded_probe_child(PROBE_CHILD_TIMEOUT, || {
             unsafe { apply_linux_namespace_in_child(cfg)? };
             unsafe { verify_isolation_in_probe_child(cfg) }
-                .map_err(|code| ChildNamespaceFailure { code, errno: 0 })
         })
     }
 }
@@ -1275,15 +1329,31 @@ mod tests {
         );
         assert_eq!(sigsys.signal, Some(libc::SIGSYS));
 
-        // 3. Real stuck child is killed and reaped within bounded deadline.
+        // 3. Real stuck child is killed and fully reaped (zero zombie residue)
+        // within bounded deadline.
+        let mut pid_pipe = [-1 as libc::c_int; 2];
+        assert_eq!(
+            unsafe { libc::pipe2(pid_pipe.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
         let started = std::time::Instant::now();
         let timeout = run_bounded_probe_child(std::time::Duration::from_millis(80), || {
+            let child_pid = unsafe { libc::getpid() };
+            let bytes = child_pid.to_ne_bytes();
             unsafe {
+                let _ = libc::write(pid_pipe[1], bytes.as_ptr().cast(), bytes.len());
+                libc::close(pid_pipe[1]);
                 libc::sleep(30);
             }
             Ok(())
         })
         .expect_err("expected probe_timeout error");
+        unsafe { libc::close(pid_pipe[1]) };
+        let mut pid_bytes = [0u8; 4];
+        let n = unsafe { libc::read(pid_pipe[0], pid_bytes.as_mut_ptr().cast(), pid_bytes.len()) };
+        unsafe { libc::close(pid_pipe[0]) };
+        assert_eq!(n, 4, "child must have reported its pid before sleeping");
+        let child_pid = libc::pid_t::from_ne_bytes(pid_bytes);
         assert_eq!(timeout.reason, LinuxNamespaceUnavailableReason::ProbeFailed);
         assert_eq!(timeout.stage, "probe_timeout");
         assert_eq!(timeout.raw_errno, Some(libc::ETIMEDOUT));
@@ -1291,6 +1361,17 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(2),
             "stuck probe child must be reaped promptly, took {:?}",
             started.elapsed()
+        );
+        // Verify child has been completely reaped (kill(pid, 0) returns ESRCH,
+        // NOT 0 which would indicate a live process or unreaped zombie).
+        assert_eq!(
+            unsafe { libc::kill(child_pid, 0) },
+            -1,
+            "timed-out probe child pid {child_pid} must be fully reaped (no zombie)"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
         );
     }
 }

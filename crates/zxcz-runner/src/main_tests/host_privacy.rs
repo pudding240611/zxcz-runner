@@ -181,6 +181,113 @@ fn file_read_blocks_host_identity_paths_directly_and_via_symlink_escape() {
             "expected sub_repo symlink escape to fail closed: {:?}",
             sub_res
         );
+
+        // 5. Relative escaping symlink (`../../../../etc/machine-info`) and
+        // intermediate directory symlink (`dir_to_etc/machine-info`) must fail
+        // closed as sensitive_path/outside_project without oracling not_found.
+        std::os::unix::fs::symlink(
+            "../../../../../../../../etc/machine-info",
+            tmp.path().join("rel-machine-info.txt"),
+        )
+        .unwrap();
+        let rel_res = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "rel-machine-info.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert!(
+            rel_res
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("sensitive_path") || e.contains("outside_project")),
+            "relative escape symlink must not oracle not_found, got: {:?}",
+            rel_res.error
+        );
+
+        std::os::unix::fs::symlink("/etc", tmp.path().join("dir-to-etc")).unwrap();
+        let mid_res = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "dir-to-etc/machine-info".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert!(
+            mid_res
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("sensitive_path") || e.contains("outside_project")),
+            "intermediate dir symlink escape must not oracle not_found, got: {:?}",
+            mid_res.error
+        );
+
+        // 6. Legitimate dangling symlinks whose resolved target remains inside
+        // the workspace (both relative and in-workspace absolute, in root and
+        // sub_repo) must return `not_found`, not `outside_project`.
+        std::os::unix::fs::symlink(
+            tmp.path().join("missing-in-root.txt"),
+            tmp.path().join("dangling-abs-in-root.txt"),
+        )
+        .unwrap();
+        let root_dangling = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "dangling-abs-in-root.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            root_dangling.error.as_deref(),
+            Some("read_file failed: not_found")
+        );
+
+        std::os::unix::fs::symlink("missing-in-sub.txt", sub_dir.join("dangling-in-sub.txt"))
+            .unwrap();
+        let sub_dangling = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "dangling-in-sub.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: Some("subrepo".to_string()),
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            sub_dangling.error.as_deref(),
+            Some("read_file failed: not_found")
+        );
     }
 }
 

@@ -38,12 +38,12 @@ pub(super) const ZXCZ_V1_EXTRA_DIRECT_TOOLS: &[&str] = &[
 
 pub(super) const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 600;
 
-pub(super) const ZXCZ_V1_INSTRUCTIONS: &str = "Tools execute on the Project's owning Runner, not necessarily your local machine. Read the remote repository's AGENTS.md / CLAUDE.md before editing; local instructions may describe a different repository. run_shell and run_process wait up to 50 seconds by default (sync_wait_secs requests earlier return) and continue until completion or timeout_secs (default 600s for run_shell, subject to Runner limits), then their process tree is terminated. Pending or uncertain execution retains one Job: observe_jobs waits/reads it, list_jobs inventories Jobs, stop_job cancels it, and fence_execution_requests fences stale execution requests. Never replay uncertain effects. Edits use a read revision or a unique exact old-text guard; whole-file writes require a revision. Inspect workspace changes and history with review_changes, read_workspace_changes, read_git_log, and read_git_blob. The client owns planning; no Workflow Session is used.";
+pub(super) const ZXCZ_V1_INSTRUCTIONS: &str = "Tools run on the Project's Runner, not locally. Read remote AGENTS.md/CLAUDE.md before editing. Prefer dedicated batch tools (read_files, search_project_texts, edit_project_files) with project-relative paths; do not bypass them via shell. run_shell/run_process wait up to 50s (sync_wait_secs shortens) before returning a running Job; timeout_secs (run_shell default 600s) kills the process tree. Pending/uncertain work keeps one Job: observe_jobs, list_jobs, stop_job, fence_execution_requests. Never replay uncertain effects. Edits use expected_read_revision or a unique exact match; whole-file writes need a revision. Git inspection: review_changes, read_workspace_changes, read_git_log, read_git_blob. Client owns planning; no Workflow Session.";
 
 pub(super) fn initialize_instructions(default_project: Option<&str>) -> Value {
     json!(match default_project {
-        Some(project) => format!("{ZXCZ_V1_INSTRUCTIONS}\nConfigured default Project: {project}. It supplies omitted required Project selectors; explicit selectors win. This is a target preference, not authorization."),
-        None => format!("{ZXCZ_V1_INSTRUCTIONS}\nNo default Project is configured; use list_projects to select one."),
+        Some(project) => format!("{ZXCZ_V1_INSTRUCTIONS}\nDefault Project: {project} (used when project is omitted; explicit wins)."),
+        None => format!("{ZXCZ_V1_INSTRUCTIONS}\nNo default Project; call list_projects to pick one."),
     })
 }
 
@@ -163,18 +163,53 @@ pub(super) fn tools_list_with_exposure(
         let name = tool["name"].as_str().unwrap().to_owned();
         project_zxcz_schema(&name, &mut tool["inputSchema"]);
         project_direct_schema(&name, &mut tool["inputSchema"]);
-        if let Some(description) = description(&name) {
+        if let Some(description) = direct_list_description(&name) {
             tool["description"] = json!(description);
         }
         if default_project {
             project_default_schema(&name, &mut tool["inputSchema"]);
+        }
+        if let Some(annotations) = tool.get_mut("annotations").and_then(Value::as_object_mut) {
+            annotations.remove("idempotentHint");
+            annotations.remove("openWorldHint");
         }
         tool.as_object_mut().unwrap().remove("outputSchema");
     }
     json!({"tools": tools})
 }
 
-fn description(name: &str) -> Option<&'static str> {
+/// Compact selection descriptions for `zxcz-v1` `tools/list`. Exact discovery
+/// (`read_tool_manifest`) keeps the fuller `manifest_description` contract.
+fn direct_list_description(name: &str) -> Option<&'static str> {
+    match name {
+        "run_shell" => Some("Run shell command on Runner (prefer dedicated file/search/edit tools). Wait 50s (sync_wait_secs shortens); timeout 600s kills tree. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
+        "run_process" => Some("Run literal executable+args on Runner without shell. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
+        "stop_job" => Some("Cancel owned Job by job_id. Acceptance is not completion; confirm with observe_jobs."),
+        "observe_jobs" => Some("Read/wait for owned Jobs (never rerun to observe). wake_on default terminal; reuse after_observation_token; page=true reads forward."),
+        "list_jobs" => Some("Inventory visible Jobs for recovery (use observe_jobs for known job_id). No logs."),
+        "fence_execution_requests" => Some("Inspect and tombstone-fence 1..32 execution client_request_id entries for one Project. Never dispatches commands."),
+        "read_files" => Some("Batch-read bounded UTF-8 file ranges (prefer over shell); project-relative paths. Returns read_revision for edits; follow continuations."),
+        "edit_project_files" => Some("Transactional batch edits (1/file, prefer over shell); project-relative paths. Kinds: edit(edits), create(content), write(content+rev), delete(rev), rename(to_path+rev). Unique exact edit may omit expected_read_revision; stale fails closed; unknown effects: inspect first."),
+        "write_project_file" => Some("Create or whole-file replace one project-relative file; replacing existing requires expected_read_revision from read_files."),
+        "apply_patch" => Some("Transactional Codex patch apply; project-relative paths. Default matching_mode=unique; never weaken guard on rejection."),
+        "search_project_texts" => Some("Batch-search project text (1..8 queries, prefer over shell); regex default, literal for exact. Follow continuations; partial results do not prove absence."),
+        "list_project_files" => Some("List one Project directory (sorted project-relative paths/kinds). Follow next_call; use read_files/search_project_texts for known targets."),
+        "read_project_overview" => Some("Bounded metadata-only Project overview (types, manifests, roots, children). Read-only; use read_files for file contents."),
+        "get_git_status" => Some("Read Project Git dirty/staged/untracked status without diffs; use review_changes for patches."),
+        "review_changes" => Some("Fenced Git diff snapshot (workspace=HEAD-to-worktree, committed=base_commit..head_commit, commit=single commit). Follow next_call unchanged."),
+        "read_workspace_changes" => Some("Structured Git workspace summary (branch, HEAD, changed files/stats); include_diff adds bounded hunks. Read-only."),
+        "read_git_log" => Some("Bounded Git commit history pinned to head_commit across pages via suggested_call. Read-only."),
+        "read_git_blob" => Some("Read bounded UTF-8 file from an exact Git commit (HEAD or SHA); project-relative path. Read-only."),
+        "read_git_refs" => Some("List bounded local/remote Git refs (optional prefix/query). Read-only."),
+        "read_tool_manifest" => Some("Discover admitted tools by query/category/intent, or get full contract with tool_name. Grants no authority."),
+        "list_projects" => Some("List authorized Projects (use returned project_ref or full id). Follow next_offset."),
+        "call_runtime_tool" => Some("Call an admitted tool with its full read_tool_manifest contract under normal authorization. Never replay uncertain effects."),
+        _ => None,
+    }
+}
+
+/// Full `zxcz-v1` descriptions retained for exact discovery (`read_tool_manifest`).
+fn manifest_description(name: &str) -> Option<&'static str> {
     match name {
         "run_shell" => Some("Run a shell command on the Project Runner. Default wait 50s; sync_wait_secs shortens it. timeout_secs (default 600s, Runner-capped) kills the process tree on expiry; effects may be incomplete. Pending/uncertain: observe_jobs reads the same Job, stop_job cancels. Never replay uncertain effects. Permissions and Host approval apply."),
         "stop_job" => Some("Request cancellation of an owned Job; Host approval and Project authority apply. Acceptance is not completion: observe_jobs checks the same Job. No logs."),
@@ -182,9 +217,9 @@ fn description(name: &str) -> Option<&'static str> {
         "read_files" => Some("Read bounded UTF-8 ranges within the Project, with read_revision for edits. Follow returned revision-fenced pages for omitted content; stale revisions require a fresh read. Partial failures remain per file."),
         "edit_project_files" => Some("Transactional file changes within the Project; one change per file. Default edit uses exact old_text/new_text. Unique matches may omit revision; write/delete/rename and advanced positional/bulk edits require expected_read_revision from read_files. Supplied revisions always fence stale content. Ambiguity writes nothing; stale: reread. Unknown effects: inspect before writing."),
         "search_project_texts" => Some("Search text within the Project; regex by default, literal for exact text. Returns bounded matches/context, filenames or counts. Protected paths stay excluded. Follow returned continuations; partial/failed searches do not prove absence."),
-        "read_tool_manifest" => Some("Discover admitted tools by query/category/intent, or get the full contract and callable route with tool_name. Discovery grants no authority and executes no work. Advanced canonical fields also work on direct calls."),
-        "list_projects" => Some("List authorized Projects to select a target when no default is configured. Use the returned project_ref or full id. Filters precede paging; follow next_offset. Discovery grants no authority."),
-        "call_runtime_tool" => Some("Call an admitted tool with its full read_tool_manifest contract. Same authorization, permissions, capabilities and effect checks as direct calls. Workflow, communication, Apps and _wc are unavailable. Never replay uncertain effects."),
+        "read_tool_manifest" => Some("Discover admitted tools by query, category or intent, or request one exact tool_name for its full contract. Discovery does not grant authority."),
+        "list_projects" => Some("List authorized Projects and their project_ref or full id. Follow next_offset when truncated."),
+        "call_runtime_tool" => Some("Invoke an admitted runtime tool with its full read_tool_manifest contract. Grants no authority and never replays uncertain effects."),
         _ => None,
     }
 }
@@ -252,26 +287,101 @@ fn retain_properties(schema: &mut Value, keys: &[&str]) {
     }
 }
 
+/// Compact `tools/list` JSON Schema presentation without removing any
+/// property, enum value, type definition (including nullable `null`),
+/// `required` field, `oneOf` branch, or `allOf` cross-field constraint.
+/// Canonical runtime deserialization still enforces length/numeric/pattern bounds.
+fn compact_direct_schema_node(node: &mut Value, is_root: bool) {
+    let Some(object) = node.as_object_mut() else {
+        return;
+    };
+    // Rewrite `anyOf: [{"type": T, ...}, {"type": "null"}]` into the equivalent
+    // compact JSON Schema `{"type": [T, "null"], ...}` so explicit `null` remains valid.
+    if let Some(any_of) = object.get("anyOf").and_then(Value::as_array) {
+        if any_of.len() == 2 {
+            let non_null = any_of.iter().find(|branch| {
+                branch
+                    .as_object()
+                    .is_some_and(|m| m.get("type") != Some(&json!("null")))
+            });
+            let has_null = any_of.iter().any(|branch| {
+                branch
+                    .as_object()
+                    .is_some_and(|m| m.get("type") == Some(&json!("null")))
+            });
+            if has_null {
+                if let Some(mut inner) = non_null.cloned() {
+                    if let Some(ty) = inner.get("type").and_then(Value::as_str).map(str::to_owned) {
+                        inner["type"] = json!([ty, "null"]);
+                        if let Some(desc) = object.get("description").cloned() {
+                            inner["description"] = desc;
+                        }
+                        if let Some(default) = object.get("default").cloned() {
+                            inner["default"] = default;
+                        }
+                        *node = inner;
+                        compact_direct_schema_node(node, is_root);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    for keyword in [
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "minItems",
+        "maxItems",
+        "pattern",
+    ] {
+        object.remove(keyword);
+    }
+    if !is_root {
+        object.remove("additionalProperties");
+    }
+    if let Some(props) = object.get_mut("properties").and_then(Value::as_object_mut) {
+        for prop in props.values_mut() {
+            compact_direct_schema_node(prop, false);
+        }
+    }
+    if let Some(items) = object.get_mut("items") {
+        compact_direct_schema_node(items, false);
+    }
+    if let Some(branches) = object.get_mut("oneOf").and_then(Value::as_array_mut) {
+        for branch in branches {
+            compact_direct_schema_node(branch, true);
+        }
+    }
+    for keyword in ["anyOf", "allOf"] {
+        if let Some(branches) = object.get_mut(keyword).and_then(Value::as_array_mut) {
+            for branch in branches {
+                compact_direct_schema_node(branch, false);
+            }
+        }
+    }
+    for keyword in ["if", "then", "else", "not"] {
+        if let Some(sub) = object.get_mut(keyword) {
+            compact_direct_schema_node(sub, false);
+        }
+    }
+}
+
 /// Small selection subset. Full exact discovery and canonical parsing keep the
 /// advanced fields; reducing tools/list must never become argument rejection.
 fn project_direct_schema(name: &str, schema: &mut Value) {
     super::discovery::strip_schema_descriptions(schema);
-    if let Some(project) = schema["properties"].get_mut("project") {
-        project["description"] = json!("Exact Project ref or full id.");
-    }
     if name == "run_shell" {
-        schema["properties"]["cwd"]["description"] =
-            json!("Relative or in-Project absolute directory; default root.");
-        schema["properties"]["login"]["description"] = json!("Requires shell=bash.");
+        schema["properties"]["cwd"]["description"] = json!("Relative cwd; default root.");
+        schema["properties"]["login"]["description"] = json!("bash only.");
     }
     if name == "observe_jobs" {
-        schema["properties"]["tail_lines"]["description"] =
-            json!("Per-stream lines; capped at 200. Paging uses 200.");
-        schema["properties"]["wait_secs"]["description"] =
-            json!("Shared deadline; omitted means immediate. Host caps apply.");
+        schema["properties"]["tail_lines"]["description"] = json!("Per-stream lines (max 200).");
+        schema["properties"]["wait_secs"]["description"] = json!("Shared wait deadline.");
     }
     if name == "read_tool_manifest" {
-        schema["properties"]["limit"]["description"] = json!("Catalog limit, clamped to 1..100.");
+        schema["properties"]["limit"]["description"] = json!("Limit 1..100.");
     }
     match name {
         "edit_project_files" => {
@@ -300,9 +410,8 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
                 .unwrap()
                 .remove("observation_ref");
             item["properties"]["after_observation_token"]["description"] =
-                json!("Reuse the returned opaque token unchanged; not retry authority.");
-            item["properties"]["page"]["description"] =
-                json!("Read forward from token; default reads latest incremental tail.");
+                json!("Opaque cursor token.");
+            item["properties"]["page"]["description"] = json!("Read forward from token.");
         }
         "search_project_texts" => {
             let query = &mut schema["properties"]["queries"]["items"];
@@ -319,16 +428,12 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
                     "result_mode",
                 ],
             );
-            query["properties"]["include_globs"]["description"] =
-                json!("No negated or protected-path globs.");
-            query["properties"]["context_before"]["description"] =
-                json!("Lines before; capped at 80.");
-            query["properties"]["context_after"]["description"] =
-                json!("Lines after; capped at 80.");
+            query["properties"]["context_before"]["description"] = json!("Max 80.");
+            query["properties"]["context_after"]["description"] = json!("Max 80.");
         }
         "read_files" => {
             schema["properties"]["items"]["items"]["properties"]["start_line"]["description"] =
-                json!("1-based first line.");
+                json!("1-based.");
         }
         "read_tool_manifest" => retain_properties(
             schema,
@@ -336,6 +441,7 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
         ),
         _ => {}
     }
+    compact_direct_schema_node(schema, true);
 }
 
 pub(super) fn project_can_default(tool: &str) -> bool {
@@ -381,8 +487,7 @@ pub(super) fn project_default_schema(tool: &str, schema: &mut Value) {
         required.retain(|key| key != "project");
     }
     if let Some(property) = schema.pointer_mut("/properties/project") {
-        property["description"] =
-            json!("Exact Project ref or full id; omit for configured default.");
+        property["description"] = json!("Omit for default.");
     }
 }
 
@@ -423,7 +528,7 @@ pub(super) fn project_manifest(
                 value["gateway_tool"] = json!("call_runtime_tool");
             }
         }
-        if let Some(description) = description(&name) {
+        if let Some(description) = manifest_description(&name) {
             value["description"] = json!(description);
         }
         if let Some(properties) = value

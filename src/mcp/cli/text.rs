@@ -24,50 +24,54 @@ pub(in crate::mcp) fn project_response_for_zxcz_v1(
     };
     let mut output = structured["output"].clone();
     log_page::skip_displayed_prefix(tool, &mut output);
-    let mut text = if let Some(rendered) = native::render(
-        tool,
-        success,
-        structured["error"].as_str().unwrap_or("Tool failed"),
-        &output,
-    ) {
-        rendered
+    let raw_error = structured["error"].as_str().unwrap_or("Tool failed");
+    let display_error = if matches!(tool, "run_shell" | "run_process") {
+        strip_redundant_log_pointer(raw_error)
     } else {
-        let mut text = String::new();
-        if !success {
-            let _ = writeln!(
-                text,
-                "ERROR: {}",
-                structured["error"].as_str().unwrap_or("Tool failed")
-            );
-        }
-        match tool {
-            "read_tool_manifest" if success => render_manifest(&mut text, output),
-            "list_project_files" if success => compact::files(&mut text, output),
-            "list_jobs" if success => compact::inventory(&mut text, output, "jobs"),
-            "list_projects" if success => compact::inventory(&mut text, output, "projects"),
-            "search_project_texts" => render_search_batch(&mut text, output),
-            _ => render_fields(&mut text, &output),
-        }
-        text
+        raw_error.to_string()
     };
+    let (mut text, rendered_native_output) =
+        if let Some(rendered) = native::render(tool, success, &display_error, &output) {
+            (rendered, Some(output))
+        } else {
+            let mut text = String::new();
+            if !success {
+                let _ = writeln!(text, "ERROR: {display_error}");
+            }
+            match tool {
+                "read_tool_manifest" if success => render_manifest(&mut text, output),
+                "list_project_files" if success => compact::files(&mut text, output),
+                "list_jobs" if success => compact::inventory(&mut text, output, "jobs"),
+                "list_projects" if success => compact::inventory(&mut text, output, "projects"),
+                "search_project_texts" => render_search_batch(&mut text, output),
+                _ => render_fields(&mut text, &output),
+            }
+            (text, None)
+        };
     if text.is_empty() {
         text.push_str("OK\n");
     }
     // A compact, lossless fallback bounds formatting overhead without inventing
     // a new truncation cursor or hiding recovery/effect facts.
     let canonical_bytes = crate::json_measurement::serialized_json_len(structured).unwrap_or(0);
-    if text.len() > canonical_bytes.saturating_add(1024) {
+    let fell_back_to_json = text.len() > canonical_bytes.saturating_add(1024);
+    if fell_back_to_json {
         text = ordered_json(structured);
     }
-    if let Some(canonical) = canonical_result {
-        result.insert(
-            "structuredContent".into(),
-            json!({
-                "success": canonical.success,
-                "output": canonical.output,
-                "error": canonical.error,
-            }),
-        );
+    if let Some(mut canonical) = canonical_result {
+        let rendered_output = (!fell_back_to_json)
+            .then_some(rendered_native_output.as_ref())
+            .flatten();
+        compact_zxcz_v1_execution_structured_output(tool, &mut canonical, rendered_output);
+        let mut sc = serde_json::Map::new();
+        sc.insert("success".into(), json!(canonical.success));
+        sc.insert("output".into(), canonical.output);
+        if let Some(error) = canonical.error {
+            sc.insert("error".into(), json!(error));
+        } else if !matches!(tool, "run_shell" | "run_process") {
+            sc.insert("error".into(), Value::Null);
+        }
+        result.insert("structuredContent".into(), Value::Object(sc));
     }
     result.insert("isError".into(), json!(!success));
     let content = result.entry("content").or_insert_with(|| json!([]));
@@ -75,6 +79,170 @@ pub(in crate::mcp) fn project_response_for_zxcz_v1(
         blocks.retain(|block| block["type"] != "text");
         blocks.insert(0, json!({"type":"text", "text":text}));
     }
+}
+
+/// Strip stale `Logs: see output.*` pointers produced by `project_execution_failure_logs`
+/// when `content[0].text` itself renders `stdout:` / `stderr:` directly below `ERROR:`.
+fn strip_redundant_log_pointer(error: &str) -> String {
+    let mut cleaned = error.to_string();
+    for needle in [
+        "Output tails before timeout:\nLogs: see output.stdout_tail and output.stderr_tail.\n",
+        "Output tails before timeout:\nLogs: see output.details.stdout_tail and output.details.stderr_tail.\n",
+        "Logs: see output.stdout_tail and output.stderr_tail.\n",
+        "Logs: see output.details.stdout_tail and output.details.stderr_tail.\n",
+    ] {
+        if let Some(start) = cleaned.find(needle) {
+            cleaned.replace_range(start..start + needle.len(), "");
+        }
+    }
+    cleaned.trim_end().to_string()
+}
+
+/// Inline stdio ceiling for `zxcz-v1` `structuredContent.output.{stdout_tail,stderr_tail}`.
+/// Small outputs stay inline for convenience; larger logs are omitted from
+/// `structuredContent` ONLY when `content[0].text` rendered the exact verbatim
+/// log (no line omission by `bound_execution_lines`), preventing both 2x wire
+/// duplication and silent loss of >200-line synchronous command output.
+const ZXCZ_V1_INLINE_STDIO_MAX_BYTES: usize = 1024;
+
+/// Compact `zxcz-v1` `structuredContent.output` for high-frequency command
+/// execution tools (`run_shell`, `run_process`) while preserving 100% of
+/// orthogonal lifecycle/authority fields required by `zxcz-code`
+/// (`RemoteJobBridge.ts` & `RemotePolicy.ts`):
+/// - `current_admission_seq`, `server_recovery_state`, `terminal`, `lifecycle`,
+///   `execution_state`, `exit_code` (when present)
+/// - `command_started` when `execution_state == "not_started"`
+/// - `promoted_to_job` / `job_id` / `job_status` / `observation_token` /
+///   `continuation` when async-promoted or non-empty
+/// - `stdout_truncated` / `stderr_truncated` / `truncated` when `true`
+/// - `failure_kind` / `error_kind` / `error_code` / `tool_failure: true` /
+///   `admission_state` / `recovery*` / `effective_timeout_secs` (on timeout)
+/// - `cwd` when non-default (`!= "."`), `input_normalization`, `validation`
+fn compact_zxcz_v1_execution_structured_output(
+    tool: &str,
+    canonical: &mut crate::tool_runtime::ToolResult,
+    rendered_output: Option<&Value>,
+) {
+    if !matches!(tool, "run_shell" | "run_process") {
+        return;
+    }
+    let Some(output) = canonical.output.as_object_mut() else {
+        return;
+    };
+
+    let is_not_started =
+        output.get("execution_state").and_then(Value::as_str) == Some("not_started");
+    let is_timeout = output.get("failure_kind").and_then(Value::as_str) == Some("timeout")
+        || output.get("execution_state").and_then(Value::as_str) == Some("timed_out")
+        || output
+            .get("command_execution_state")
+            .and_then(Value::as_str)
+            == Some("timed_out")
+        || matches!(
+            output.get("lifecycle").and_then(Value::as_str),
+            Some("timeout" | "timed_out")
+        );
+
+    // Strip any embedded stdout_tail/stderr_tail log block repeated inside
+    // `canonical.error` on command failures (including timeout heading) so large
+    // logs are never duplicated in `structuredContent.error`.
+    if !canonical.success && rendered_output.is_some() {
+        let log_source = output
+            .get("details")
+            .and_then(Value::as_object)
+            .unwrap_or(output);
+        let stdout = log_source
+            .get("stdout_tail")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let stderr = log_source
+            .get("stderr_tail")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(error) = canonical.error.as_mut() {
+            let repeated = format!("stdout_tail:\n{stdout}\nstderr_tail:\n{stderr}\n");
+            let with_heading = format!("Output tails before timeout:\n{repeated}");
+            let removed = if let Some(start) = error.find(&with_heading) {
+                error.replace_range(start..start + with_heading.len(), "");
+                true
+            } else if let Some(start) = error.find(&repeated) {
+                error.replace_range(start..start + repeated.len(), "");
+                true
+            } else {
+                false
+            };
+            if removed {
+                *error = error
+                    .replace("inspect stderr/stdout above", "inspect the output logs")
+                    .trim_end()
+                    .to_string();
+            }
+        }
+    }
+
+    // Always strip redundant constant configuration / echo / telemetry keys
+    // that neither models nor zxcz-code RemoteJobBridge/RemotePolicy consume.
+    for key in [
+        "sync_wait_secs",
+        "async_handoff_available",
+        "executor",
+        "execution_source",
+        "purpose",
+        "command_summary",
+        "process_summary",
+        "shell",
+        "stdout_lines",
+        "stderr_lines",
+        "duration_ms",
+        "command_completed",
+        "command_ok",
+    ] {
+        output.remove(key);
+    }
+    if !is_timeout {
+        output.remove("effective_timeout_secs");
+    }
+    if !is_not_started {
+        output.remove("command_started");
+    }
+    if output.get("cwd").and_then(Value::as_str) == Some(".") {
+        output.remove("cwd");
+    }
+
+    // Omit default-false booleans that add zero information when false.
+    for key in [
+        "promoted_to_job",
+        "stdout_truncated",
+        "stderr_truncated",
+        "truncated",
+        "tool_failure",
+    ] {
+        if output.get(key) == Some(&Value::Bool(false)) {
+            output.remove(key);
+        }
+    }
+
+    // Omit empty stdio tails, and avoid double-serializing large logs (> 1 KiB)
+    // ONLY when `content[0].text` already rendered the exact verbatim tail (so
+    // >200-line sync logs omitted by `bound_execution_lines` are never lost).
+    let rendered_details = rendered_output.map(|v| v.get("details").unwrap_or(v));
+    for key in ["stdout_tail", "stderr_tail"] {
+        let should_remove = match output.get(key).and_then(Value::as_str) {
+            Some("") => true,
+            Some(s) if s.len() > ZXCZ_V1_INLINE_STDIO_MAX_BYTES => rendered_details
+                .and_then(|rendered| rendered.get(key))
+                .and_then(Value::as_str)
+                .is_some_and(|rendered_s| rendered_s == s),
+            _ => false,
+        };
+        if should_remove {
+            output.remove(key);
+        }
+    }
+
+    // Drop all remaining null fields (`job_id: null`, `job_status: null`,
+    // `failure_kind: null`, `exit_code: null`, etc.).
+    output.retain(|_, value| !value.is_null());
 }
 
 fn render_manifest(text: &mut String, mut output: Value) {

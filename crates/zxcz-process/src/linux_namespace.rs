@@ -959,6 +959,98 @@ fn reap_pid_blocking(pid: libc::pid_t) {
     }
 }
 
+#[cfg(target_os = "linux")]
+const PROBE_REAPER_MAX_PENDING_PIDS: usize = 256;
+
+#[cfg(target_os = "linux")]
+const PROBE_REAPER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Non-blocking single-PID reap attempt (`waitpid(..., WNOHANG)` with `EINTR`
+/// retry). Returns `true` when the child has been fully reaped (or is already
+/// `ECHILD`), and `false` if it is still running/unreapable.
+#[cfg(target_os = "linux")]
+fn try_reap_pid_nonblocking(pid: libc::pid_t) -> bool {
+    let mut status: libc::c_int = 0;
+    loop {
+        let w = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if w == pid {
+            if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                return true;
+            }
+            continue;
+        }
+        if w == 0 {
+            return false;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        // `ECHILD` (already reaped) or non-retryable error: stop tracking.
+        return true;
+    }
+}
+
+/// Event loop for the shared probe reaper thread. Maintains a bounded set of
+/// pending PIDs and sweeps all of them with `WNOHANG` so a head-of-line child
+/// stuck in an uninterruptible kernel state can never block reaping of
+/// subsequently exited probe children.
+#[cfg(target_os = "linux")]
+fn run_probe_reaper_loop(rx: std::sync::mpsc::Receiver<libc::pid_t>) {
+    let mut pending: Vec<libc::pid_t> = Vec::new();
+    let mut disconnected = false;
+    loop {
+        if pending.is_empty() {
+            if disconnected {
+                break;
+            }
+            match rx.recv() {
+                Ok(pid) => {
+                    if !pending.contains(&pid) {
+                        pending.push(pid);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        while !disconnected && pending.len() < PROBE_REAPER_MAX_PENDING_PIDS {
+            match rx.try_recv() {
+                Ok(pid) => {
+                    if !pending.contains(&pid) {
+                        pending.push(pid);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        pending.retain(|&pid| !try_reap_pid_nonblocking(pid));
+        if pending.is_empty() {
+            continue;
+        }
+        if disconnected {
+            std::thread::sleep(PROBE_REAPER_POLL_INTERVAL);
+        } else if pending.len() < PROBE_REAPER_MAX_PENDING_PIDS {
+            match rx.recv_timeout(PROBE_REAPER_POLL_INTERVAL) {
+                Ok(pid) => {
+                    if !pending.contains(&pid) {
+                        pending.push(pid);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    disconnected = true;
+                }
+            }
+        } else {
+            std::thread::sleep(PROBE_REAPER_POLL_INTERVAL);
+        }
+    }
+}
+
 /// Ensure a single shared background reaper thread is running BEFORE `fork()`,
 /// so hitting container `pids.max` or thread limits cannot silently drop a
 /// timed-out probe child and leave a permanent zombie behind.
@@ -971,11 +1063,7 @@ fn ensure_probe_reaper_channel() -> Result<&'static std::sync::mpsc::Sender<libc
             let (tx, rx) = std::sync::mpsc::channel::<libc::pid_t>();
             std::thread::Builder::new()
                 .name("zxcz-ns-probe-reaper".to_string())
-                .spawn(move || {
-                    while let Ok(pid) = rx.recv() {
-                        reap_pid_blocking(pid);
-                    }
-                })
+                .spawn(move || run_probe_reaper_loop(rx))
                 .map(|_| tx)
                 .map_err(|err| err.raw_os_error().unwrap_or(libc::EAGAIN))
         })
@@ -1403,6 +1491,65 @@ mod tests {
             -1,
             "timed-out probe child pid {child_pid} must be fully reaped (no zombie)"
         );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shared_probe_reaper_does_not_head_of_line_block_behind_unexited_child() {
+        let (tx, rx) = std::sync::mpsc::channel::<libc::pid_t>();
+        let reaper = std::thread::spawn(move || run_probe_reaper_loop(rx));
+
+        // Child 1 stays alive (simulating a head-of-line child stuck in kernel
+        // wait); Child 2 exits immediately and must still be reaped promptly.
+        let pid_slow = unsafe { libc::fork() };
+        assert!(pid_slow >= 0, "fork slow child");
+        if pid_slow == 0 {
+            unsafe {
+                libc::sleep(30);
+                libc::_exit(0);
+            }
+        }
+        let pid_fast = unsafe { libc::fork() };
+        assert!(pid_fast >= 0, "fork fast child");
+        if pid_fast == 0 {
+            unsafe { libc::_exit(0) };
+        }
+
+        tx.send(pid_slow).unwrap();
+        tx.send(pid_fast).unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut fast_reaped = false;
+        while std::time::Instant::now() < deadline {
+            if unsafe { libc::kill(pid_fast, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                fast_reaped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            fast_reaped,
+            "exited second probe child must be reaped even while head-of-line child is still alive"
+        );
+        assert_eq!(
+            unsafe { libc::kill(pid_slow, 0) },
+            0,
+            "first child should still be alive while second child was reaped"
+        );
+
+        // Terminate first child and verify the reaper cleans it up and exits.
+        unsafe {
+            let _ = libc::kill(pid_slow, libc::SIGKILL);
+        }
+        drop(tx);
+        reaper.join().expect("reaper thread must exit cleanly");
+        assert_eq!(unsafe { libc::kill(pid_slow, 0) }, -1);
         assert_eq!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)

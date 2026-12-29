@@ -2350,11 +2350,6 @@ fn match_leading_ipv6_low32_ipv4(slice: &str, addrs: &[Ipv6Addr]) -> Option<usiz
     let octets = v4.octets();
     let hi = u16::from_be_bytes([octets[0], octets[1]]);
     let lo = u16::from_be_bytes([octets[2], octets[3]]);
-    // Skip `0.0.x.y` so ordinary small-interface-id addresses like `fe80::1`
-    // never match `0.0.0.1`.
-    if hi == 0 {
-        return None;
-    }
     if addrs.iter().any(|addr| {
         let segs = addr.segments();
         segs[6] == hi && segs[7] == lo
@@ -3119,72 +3114,75 @@ fn collect_timedatectl_tz_spans(text: &str, priority: u8, spans: &mut Vec<Redact
     if !text.contains("Time zone:") && !text.contains("Timezone=") {
         return;
     }
-    let mut record_offset = 0usize;
-    for line in text.split_inclusive('\n') {
-        let is_nul_delimited = line.contains('\0');
-        for record in line.split_inclusive('\0') {
-            let trimmed = record.trim_end_matches(['\r', '\n', '\0']);
-            if let Some(pos) = trimmed.find("Time zone:") {
-                let after_label = pos + "Time zone:".len();
-                let rest = &trimmed[after_label..];
-                let leading_ws = rest.len() - rest.trim_start().len();
-                let val_start = after_label + leading_ws;
-                let val = trimmed[val_start..].trim_end();
-                if !val.is_empty() {
-                    let zone_token = val.split_whitespace().next().unwrap_or("");
-                    if !zone_token.is_empty() && !is_neutral_tz(zone_token) {
-                        spans.push(RedactSpan {
-                            start: record_offset + val_start,
-                            end: record_offset + val_start + val.len(),
-                            priority,
-                            placeholder: REDACTED_HOST_TZ,
-                        });
-                    }
-                }
-            }
-            if is_nul_delimited {
-                // In NUL-delimited records (such as `/proc/self/environ`),
-                // anchor `Timezone=` strictly to the start of each NUL record
-                // so unrelated values containing ` Timezone=...` are not
-                // misclassified as environment keys.
-                if let Some(val) = trimmed.strip_prefix("Timezone=") {
-                    let val_start = "Timezone=".len();
-                    if !val.is_empty() && !is_neutral_tz(val) {
-                        spans.push(RedactSpan {
-                            start: record_offset + val_start,
-                            end: record_offset + val_start + val.len(),
-                            priority,
-                            placeholder: REDACTED_HOST_TZ,
-                        });
-                    }
-                }
-            } else {
-                let mut search_from = 0usize;
-                while let Some(rel_pos) = trimmed[search_from..].find("Timezone=") {
-                    let pos = search_from + rel_pos;
-                    let boundary_ok = pos == 0
-                        || matches!(trimmed.as_bytes()[pos - 1], b' ' | b'\t' | b';' | b',');
-                    if boundary_ok {
-                        let val_start = pos + "Timezone=".len();
-                        let rest = &trimmed[val_start..];
-                        let val_len = rest.find([' ', '\t', ';', ',']).unwrap_or(rest.len());
-                        let val = &rest[..val_len];
-                        if !val.is_empty() && !is_neutral_tz(val) {
-                            spans.push(RedactSpan {
-                                start: record_offset + val_start,
-                                end: record_offset + val_start + val_len,
-                                priority,
-                                placeholder: REDACTED_HOST_TZ,
-                            });
-                        }
-                        search_from = val_start + val_len;
-                    } else {
-                        search_from = pos + "Timezone=".len();
-                    }
+    if text.contains('\0') {
+        // NUL-delimited stream (such as `/proc/self/environ`): split strictly by
+        // `\0` BEFORE examining newlines so multiline values containing
+        // `\nTimezone=...` inside another variable are never misclassified as
+        // top-level `Timezone=` records.
+        let mut record_offset = 0usize;
+        for record in text.split_inclusive('\0') {
+            let raw = record.trim_end_matches('\0');
+            if let Some(val) = raw.strip_prefix("Timezone=") {
+                let val_trimmed = val.trim_end_matches(['\r', '\n']);
+                let val_start = "Timezone=".len();
+                if !val_trimmed.is_empty() && !is_neutral_tz(val_trimmed) {
+                    spans.push(RedactSpan {
+                        start: record_offset + val_start,
+                        end: record_offset + val_start + val_trimmed.len(),
+                        priority,
+                        placeholder: REDACTED_HOST_TZ,
+                    });
                 }
             }
             record_offset += record.len();
         }
+        return;
+    }
+    let mut line_offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(pos) = trimmed.find("Time zone:") {
+            let after_label = pos + "Time zone:".len();
+            let rest = &trimmed[after_label..];
+            let leading_ws = rest.len() - rest.trim_start().len();
+            let val_start = after_label + leading_ws;
+            let val = trimmed[val_start..].trim_end();
+            if !val.is_empty() {
+                let zone_token = val.split_whitespace().next().unwrap_or("");
+                if !zone_token.is_empty() && !is_neutral_tz(zone_token) {
+                    spans.push(RedactSpan {
+                        start: line_offset + val_start,
+                        end: line_offset + val_start + val.len(),
+                        priority,
+                        placeholder: REDACTED_HOST_TZ,
+                    });
+                }
+            }
+        }
+        let mut search_from = 0usize;
+        while let Some(rel_pos) = trimmed[search_from..].find("Timezone=") {
+            let pos = search_from + rel_pos;
+            let boundary_ok =
+                pos == 0 || matches!(trimmed.as_bytes()[pos - 1], b' ' | b'\t' | b';' | b',');
+            if boundary_ok {
+                let val_start = pos + "Timezone=".len();
+                let rest = &trimmed[val_start..];
+                let val_len = rest.find([' ', '\t', ';', ',']).unwrap_or(rest.len());
+                let val = &rest[..val_len];
+                if !val.is_empty() && !is_neutral_tz(val) {
+                    spans.push(RedactSpan {
+                        start: line_offset + val_start,
+                        end: line_offset + val_start + val_len,
+                        priority,
+                        placeholder: REDACTED_HOST_TZ,
+                    });
+                }
+                search_from = val_start + val_len;
+            } else {
+                search_from = pos + "Timezone=".len();
+            }
+        }
+        line_offset += line.len();
     }
 }
 
@@ -4918,18 +4916,38 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
             assert!(utf8_trunc_snap.truncated);
         }
 
-        // Finding #11 & R2 P2 #5b: NUL-separated records anchor `Timezone=` to
-        // record start so values of unrelated env keys are not falsely rewritten
-        // while genuine `Timezone=` records later in the stream are redacted.
-        let nul_env = "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0Timezone=Asia/Shanghai\0Timezone=UTC\0";
+        // Finding #11, R2 P2 #5b & R3 P2 #4: NUL-separated records split by `\0`
+        // BEFORE inspecting newlines so multiline values inside unrelated keys
+        // (e.g. `MULTILINE=line1\nTimezone=Europe/Berlin\0`) are never mistaken
+        // for top-level `Timezone=` records, while real `Timezone=` entries are.
+        let nul_env = "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0MULTILINE=first\nTimezone=Europe/Paris\0Timezone=Asia/Shanghai\0Timezone=UTC\0";
         let nul_out = redactor.redact_with_extra(nul_env, &extra, false);
         assert_eq!(
             nul_out,
             format!(
-                "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0Timezone={REDACTED_HOST_TZ}\0Timezone=UTC\0"
+                "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0MULTILINE=first\nTimezone=Europe/Paris\0Timezone={REDACTED_HOST_TZ}\0Timezone=UTC\0"
             )
         );
         assert!(!nul_out.contains("Asia/Shanghai"));
+
+        // R3 P2 #3: Left-truncated dotted IPv4-in-IPv6 tail with zero upper 16-bit
+        // halfword (`0.0.x.y`) still matches collected IPv6 low 32 bits cleanly.
+        let low_zero_redactor = HostFingerprintRedactor::from_fingerprints(
+            &[],
+            &[],
+            &["2001:db8::0.0.2.19"],
+            &[],
+            None,
+            None,
+        );
+        let trunc_low_zero = low_zero_redactor.redact_with_extra_and_truncation(
+            "0.0.2.19/64 ok",
+            &extra,
+            false,
+            true,
+        );
+        assert_eq!(trunc_low_zero, format!("{REDACTED_HOST_IP} ok"));
+        assert!(!trunc_low_zero.contains("0.0.2.19"));
     }
 
     #[test]

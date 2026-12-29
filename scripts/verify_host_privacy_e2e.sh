@@ -226,16 +226,16 @@ if isinstance(read_out.get("output"), dict):
     read_out = read_out["output"]
 read_items = read_out.get("items") or read_out.get("files") or read_out.get("results") or []
 assert len(read_items) == 4, f"assertion failed: expected 4 read_files entries, got {len(read_items)}"
-for item in read_items:
+for idx, item in enumerate(read_items):
     item_json = json.dumps(item)
     item_out = item.get("output") if isinstance(item.get("output"), dict) else item
-    assert item.get("success") is False, f"assertion failed: blocked path succeeded: {item_json}"
-    assert not item_out.get("content"), f"assertion failed: blocked path returned content: {item_json}"
+    assert item.get("success") is False, f"assertion failed: blocked path #{idx} succeeded"
+    assert not item_out.get("content"), f"assertion failed: blocked path #{idx} returned non-empty content"
     assert (
         "sensitive_path" in item_json
         or "outside_project" in item_json
         or "invalid_path" in item_json
-    ), f"assertion failed: blocked path missing explicit rejection reason: {item_json}"
+    ), f"assertion failed: blocked path #{idx} missing explicit rejection reason"
 print("[e2e][ok] read_files blocked symlink /etc/hosts, /proc/self/environ, /etc/machine-info, and absolute /proc/self/environ individually")
 
 # 5. Verify read_files on a project file containing simulated host IP succeeds (no MalformedRunnerResponse) and redacts cleanly

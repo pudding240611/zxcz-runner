@@ -37,7 +37,8 @@ mod unix;
 
 #[cfg(unix)]
 pub use linux_namespace::{
-    probe_linux_namespace_isolation, LinuxNamespaceConfig, LinuxNamespaceUnavailableReason,
+    probe_linux_namespace_isolation, probe_linux_namespace_isolation_detailed,
+    LinuxNamespaceConfig, LinuxNamespaceProbeError, LinuxNamespaceUnavailableReason,
     SANDBOX_HOSTNAME,
 };
 #[cfg(unix)]

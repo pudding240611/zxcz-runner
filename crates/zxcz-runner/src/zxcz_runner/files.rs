@@ -456,6 +456,9 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
             canonical_sub_repo
         };
         let candidate = sub_repo_path.join(&request.path);
+        if zxcz_core::sensitive_paths::is_host_identity_path(&candidate.to_string_lossy()) {
+            return Err(ReadFileReason::SensitivePath);
+        }
         let target = match candidate.canonicalize() {
             Ok(target) => target,
             Err(error) => {
@@ -490,6 +493,9 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
             || !zxcz_runner_config::paths::path_is_within(&target, &project_root)
         {
             return Err(ReadFileReason::OutsideProject);
+        }
+        if zxcz_core::sensitive_paths::is_host_identity_path(&target.to_string_lossy()) {
+            return Err(ReadFileReason::SensitivePath);
         }
         let sub_relative = target
             .strip_prefix(&canonical_sub_repo)
@@ -543,9 +549,30 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
     {
         return Err(ReadFileReason::SensitivePath);
     }
-    let target = resolved
-        .canonicalize()
-        .map_err(|error| read_file_reason_from_io(&error))?;
+    let target = match resolved.canonicalize() {
+        Ok(target) => target,
+        Err(error) => {
+            if let Ok(link_target) = std::fs::read_link(&resolved) {
+                let lexical_target = if link_target.is_absolute() {
+                    link_target.clone()
+                } else {
+                    resolved
+                        .parent()
+                        .unwrap_or(&project_root)
+                        .join(&link_target)
+                };
+                if zxcz_core::sensitive_paths::is_host_identity_path(
+                    &lexical_target.to_string_lossy(),
+                ) {
+                    return Err(ReadFileReason::SensitivePath);
+                }
+                if link_target.is_absolute() {
+                    return Err(ReadFileReason::OutsideProject);
+                }
+            }
+            return Err(read_file_reason_from_io(&error));
+        }
+    };
     if zxcz_core::sensitive_paths::is_host_identity_path(&target.to_string_lossy()) {
         return Err(ReadFileReason::SensitivePath);
     }

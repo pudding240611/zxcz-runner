@@ -944,3 +944,115 @@ async fn zxcz_v1_fence_failure_preserves_structured_content_with_current_admissi
         "zxcz-v1 fence failure must include current_admission_seq: {structured}"
     );
 }
+
+#[tokio::test]
+async fn zxcz_v1_initialize_reports_host_privacy_tier_and_os_isolation_scope() {
+    use crate::test_support::{apply_project_inventory_snapshot, runner_registration};
+    use zxcz_core::runner_protocol::{HostPrivacyTier, RunnerPolicySummary};
+
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    let cases = [
+        (
+            "runner-os-ns",
+            HostPrivacyTier::OsNamespace,
+            "os_namespace",
+            "linux_user_uts_mount_shared_net_pid",
+        ),
+        (
+            "runner-env-redact",
+            HostPrivacyTier::EnvAndRedaction,
+            "env_and_redaction",
+            "env_and_redaction_only",
+        ),
+        (
+            "runner-partial",
+            HostPrivacyTier::Partial,
+            "partial",
+            "partial",
+        ),
+        ("runner-off", HostPrivacyTier::Off, "off", "none"),
+    ];
+    for (client_id, tier, _, _) in cases {
+        let instance_id = format!("{client_id}-inst");
+        let mut reg = runner_registration(client_id, &instance_id, RunnerCapabilities::default());
+        reg.hostname = None;
+        reg.policy = Some(RunnerPolicySummary {
+            host_privacy_tier: Some(tier),
+            ..Default::default()
+        });
+        runtime.runner_registry.register(reg).await.unwrap();
+        apply_project_inventory_snapshot(
+            &runtime.runner_registry,
+            client_id,
+            &instance_id,
+            vec![RunnerProjectSummary {
+                id: "demo".to_string(),
+                name: Some("Demo".to_string()),
+                path: format!("/srv/{client_id}/demo"),
+                allow_patch: true,
+                kind: Some("repo".to_string()),
+                registration_source: None,
+                description: None,
+                hooks: vec![],
+                disabled: false,
+                revision: None,
+                registration_incarnation: None,
+                root_fingerprint: None,
+                deferred_root_path: None,
+                lineage: None,
+                git_branch: None,
+                git_head: None,
+                git_dirty: None,
+                updated_at: 1,
+                shell_profile: None,
+            }],
+        )
+        .await;
+    }
+
+    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
+
+    // Unbound initialize (no X-Zxcz-MCP-Project) omits host_privacy_tier / os_isolation_scope.
+    let (status, unbound) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        None,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unbound}");
+    let unbound_zxcz = &unbound["result"]["capabilities"]["experimental"]["zxcz"];
+    assert!(
+        unbound_zxcz.get("host_privacy_tier").is_none(),
+        "{unbound_zxcz}"
+    );
+    assert!(
+        unbound_zxcz.get("os_isolation_scope").is_none(),
+        "{unbound_zxcz}"
+    );
+
+    // Bound initialize accurately advertises each Runner's host_privacy_tier and scope.
+    for (client_id, _, expected_tier, expected_scope) in cases {
+        let project = format!("agent:{client_id}:demo");
+        let (status, body) = post_surface(
+            &service,
+            Some("zxcz-v1"),
+            Some(&project),
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let zxcz_caps = &body["result"]["capabilities"]["experimental"]["zxcz"];
+        assert_eq!(
+            zxcz_caps["host_privacy_tier"], expected_tier,
+            "unexpected tier for {client_id}: {zxcz_caps}"
+        );
+        assert_eq!(
+            zxcz_caps["os_isolation_scope"], expected_scope,
+            "unexpected scope for {client_id}: {zxcz_caps}"
+        );
+    }
+}

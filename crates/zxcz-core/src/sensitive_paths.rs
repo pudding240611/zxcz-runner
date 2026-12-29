@@ -82,6 +82,7 @@ pub const HOST_IDENTITY_EXACT_PATHS: &[&str] = &[
     "/etc/localtime",
     "/etc/resolv.conf",
     "/etc/machine-id",
+    "/etc/machine-info",
     "/var/lib/dbus/machine-id",
     "/proc/sys/kernel/hostname",
     "/proc/sys/kernel/domainname",
@@ -140,11 +141,13 @@ pub fn is_host_identity_path(path: &str) -> bool {
     if normalized == "/proc/self/environ" {
         return true;
     }
-    // Block `/proc/<pid>/net/**`, `/proc/<pid>/environ`,
-    // `/proc/<pid>/task/<tid>/net/**`, and `/proc/<pid>/task/<tid>/environ`
+    // Block `/proc/<pid|self>/net/**`, `/proc/<pid|self>/environ`,
+    // `/proc/<pid|self>/task/<tid>/net/**`, and `/proc/<pid|self>/task/<tid>/environ`
     if let Some(rest) = normalized.strip_prefix("/proc/") {
         if let Some((pid_part, tail)) = rest.split_once('/') {
-            if !pid_part.is_empty() && pid_part.bytes().all(|b| b.is_ascii_digit()) {
+            let is_pid_or_self = pid_part == "self"
+                || (!pid_part.is_empty() && pid_part.bytes().all(|b| b.is_ascii_digit()));
+            if is_pid_or_self {
                 if tail == "net" || tail.starts_with("net/") || tail == "environ" {
                     return true;
                 }
@@ -420,11 +423,16 @@ mod tests {
             "/etc/localtime",
             "/etc/resolv.conf",
             "/etc/machine-id",
+            "/etc/machine-info",
             "/var/lib/dbus/machine-id",
             "/proc/net",
             "/proc/net/fib_trie",
+            "/proc/net/if_inet6",
             "/proc/net/tcp",
             "/proc/self/net/route",
+            "/proc/self/task/1234/environ",
+            "/proc/self/task/1234/net/if_inet6",
+            "/proc/self/task/1234/net/fib_trie",
             "/proc/1234/net/dev",
             "/proc/1234/task/5678/net/fib_trie",
             "/proc/1234/task/5678/environ",

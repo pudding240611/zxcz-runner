@@ -39,6 +39,8 @@ peer=mock-runner-host.internal.example
 loopback=127.0.0.1
 EOF
 ln -s /etc/hosts "$PROJECT_DIR/escape-hosts.txt"
+ln -s /proc/self/environ "$PROJECT_DIR/escape-environ.txt"
+ln -s /etc/machine-info "$PROJECT_DIR/escape-machine-info.txt"
 (
   cd "$PROJECT_DIR"
   git init -q
@@ -158,49 +160,82 @@ assert real_hostname not in runners_json, "list_runners leaked real hostname"
 assert "host_privacy_tier" in runners_json, "list_runners missing host_privacy_tier"
 print("[e2e][ok] list_runners sanitized and includes host_privacy_tier")
 
-# 3. Verify run_shell timezone neutralization, readlink /etc/localtime, proxy creds, and output redaction
+# 3. Verify run_shell timezone neutralization, readlink /etc/localtime, proxy creds, IPv6 link-local/ULA, ss/ip/timedatectl-style output, and output redaction
 shell_res = mcp_call(
     "tools/call",
     {
         "name": "run_shell",
         "arguments": {
             "project": "agent:e2e-runner:demo",
-            "command": "printf 'TZ=%s\\nDATE=%s\\nHOST=%s\\nSSH=%s\\nNO_PROXY=%s\\nHTTP_PROXY=%s\\nLOCALTIME=%s\\nUNAME=%s\\n' \"$TZ\" \"$(date +%Z%z)\" \"${HOSTNAME:-}\" \"${SSH_CLIENT:-}\" \"${NO_PROXY:-}\" \"${HTTP_PROXY:-}\" \"$(readlink /etc/localtime 2>/dev/null || echo not-symlink)\" \"$(uname -n)\"",
+            "command": "printf 'TZ=%s\\nDATE=%s\\nHOST=%s\\nSSH=%s\\nNO_PROXY=%s\\nHTTP_PROXY=%s\\nLOCALTIME=%s\\nUNAME=%s\\nIPV6_LL=fe80::1%%eth0\\nIPV6_ULA=fd12:3456:789a::42/64\\nTIME_LINE=2026-12-29T09:38:53+08:00\\ntcp ESTAB 0 0 192.0.2.10:22 198.51.100.7:54321\\ndefault via 192.0.2.1 dev eth0 proto dhcp\\n' \"$TZ\" \"$(date +%Z%z)\" \"${HOSTNAME:-}\" \"${SSH_CLIENT:-}\" \"${NO_PROXY:-}\" \"${HTTP_PROXY:-}\" \"$(readlink /etc/localtime 2>/dev/null || echo not-symlink)\" \"$(uname -n)\"",
         },
     },
     4,
 )
 shell_text = json.dumps(shell_res)
-assert "TZ=UTC" in shell_text, "assertion failed: TZ not neutralized to UTC"
-assert "UTC+0000" in shell_text or "GMT+0000" in shell_text, "assertion failed: date +%Z%z not UTC"
+shell_out_obj = shell_res.get("result", {}).get("structuredContent", {}).get("output", {})
+shell_stdout = str(shell_out_obj.get("stdout_tail", ""))
+shell_content_text = "\n".join(
+    str(block.get("text", ""))
+    for block in shell_res.get("result", {}).get("content", [])
+    if isinstance(block, dict)
+)
+shell_output_surface = f"{shell_stdout}\n{shell_content_text}"
+assert "TZ=UTC" in shell_output_surface, "assertion failed: TZ not neutralized to UTC"
+assert "UTC+0000" in shell_output_surface or "GMT+0000" in shell_output_surface, "assertion failed: date +%Z%z not UTC"
 assert "Asia/Shanghai" not in shell_text, "assertion failed: host TZ leaked in run_shell"
+assert "+08:00" not in shell_output_surface, "assertion failed: RFC 3339 host TZ offset leaked in run_shell"
 assert "mock-runner-host" not in shell_text, "assertion failed: mock hostname leaked in run_shell"
-assert "192.0.2.10" not in shell_text, "assertion failed: SSH IP leaked in run_shell"
+assert "192.0.2.10" not in shell_output_surface, "assertion failed: SSH/socket IP leaked in run_shell"
+assert "198.51.100.7" not in shell_output_surface, "assertion failed: ss peer IP leaked in run_shell"
+assert "192.0.2.1" not in shell_output_surface, "assertion failed: route gateway IP leaked in run_shell"
+assert "fe80::1" not in shell_output_surface and "%eth0" not in shell_output_surface, "assertion failed: IPv6 link-local or zone ID leaked in run_shell"
+assert "fd12:3456" not in shell_output_surface, "assertion failed: IPv6 ULA leaked in run_shell"
+assert "IPV6_LL=<redacted-host-ip>" in shell_output_surface, "assertion failed: IPv6 link-local redaction marker missing"
+assert "IPV6_ULA=<redacted-host-ip>" in shell_output_surface, "assertion failed: IPv6 ULA redaction marker missing"
 assert "10.200.0.0/16" not in shell_text, "assertion failed: NO_PROXY CIDR leaked in run_shell"
 assert "proxyuser:proxypass" not in shell_text, "assertion failed: shell.env proxy creds leaked"
 assert "proxyhost" not in shell_text, "assertion failed: shell.env proxy host leaked"
 if len(real_hostname) >= 3 and real_hostname not in ("localhost", "zxcz-sandbox"):
     assert real_hostname not in shell_text, "assertion failed: real hostname leaked in run_shell"
-print("[e2e][ok] run_shell probes clean (TZ=UTC, readlink /etc/localtime, proxy creds, fingerprints redacted)")
+print("[e2e][ok] run_shell probes clean (TZ=UTC, RFC3339, IPv6 LL/ULA, ss/ip, readlink /etc/localtime, proxy creds redacted)")
 
-# 4. Verify read_files blocks symlink escape to /etc/hosts
+# 4. Verify read_files blocks symlink escapes to /etc/hosts, /proc/self/environ, and /etc/machine-info plus direct absolute /proc/self/environ
 read_res = mcp_call(
     "tools/call",
     {
         "name": "read_files",
         "arguments": {
             "project": "agent:e2e-runner:demo",
-            "items": [{"path": "escape-hosts.txt"}],
+            "items": [
+                {"path": "escape-hosts.txt"},
+                {"path": "escape-environ.txt"},
+                {"path": "escape-machine-info.txt"},
+                {"path": "/proc/self/environ"},
+            ],
         },
     },
     5,
 )
 read_text = json.dumps(read_res)
 assert "127.0.0.1" not in read_text, "assertion failed: symlink /etc/hosts content leaked"
-assert (
-    "sensitive_path" in read_text or "outside_project" in read_text
-), "assertion failed: missing explicit rejection reason in read_files response"
-print("[e2e][ok] read_files blocked symlink escape to /etc/hosts with explicit rejection reason")
+assert "ZXCZ_" not in read_text and "proxyuser" not in read_text, "assertion failed: /proc/self/environ content leaked"
+read_out = read_res.get("result", {}).get("structuredContent", {})
+if isinstance(read_out.get("output"), dict):
+    read_out = read_out["output"]
+read_items = read_out.get("items") or read_out.get("files") or read_out.get("results") or []
+assert len(read_items) == 4, f"assertion failed: expected 4 read_files entries, got {len(read_items)}"
+for item in read_items:
+    item_json = json.dumps(item)
+    item_out = item.get("output") if isinstance(item.get("output"), dict) else item
+    assert item.get("success") is False, f"assertion failed: blocked path succeeded: {item_json}"
+    assert not item_out.get("content"), f"assertion failed: blocked path returned content: {item_json}"
+    assert (
+        "sensitive_path" in item_json
+        or "outside_project" in item_json
+        or "invalid_path" in item_json
+    ), f"assertion failed: blocked path missing explicit rejection reason: {item_json}"
+print("[e2e][ok] read_files blocked symlink /etc/hosts, /proc/self/environ, /etc/machine-info, and absolute /proc/self/environ individually")
 
 # 5. Verify read_files on a project file containing simulated host IP succeeds (no MalformedRunnerResponse) and redacts cleanly
 read_note = mcp_call(

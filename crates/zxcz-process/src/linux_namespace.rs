@@ -26,6 +26,7 @@ pub const SANDBOX_MACHINE_ID: &[u8] = b"00000000000000000000000000000000\n";
 pub enum LinuxNamespaceUnavailableReason {
     UnsupportedPlatform,
     UnprivilegedUsernsRestricted,
+    SeccompBlocked,
     IdMapUnavailable,
     HostnameIsolationUnavailable,
     MountNamespaceUnavailable,
@@ -39,6 +40,7 @@ impl LinuxNamespaceUnavailableReason {
         match self {
             Self::UnsupportedPlatform => "unsupported_platform",
             Self::UnprivilegedUsernsRestricted => "unprivileged_userns_restricted",
+            Self::SeccompBlocked => "seccomp_blocked",
             Self::IdMapUnavailable => "uid_gid_map_unavailable",
             Self::HostnameIsolationUnavailable => "uts_hostname_isolation_unavailable",
             Self::MountNamespaceUnavailable => "mount_namespace_unavailable",
@@ -46,6 +48,114 @@ impl LinuxNamespaceUnavailableReason {
             Self::ProbeVerificationFailed => "namespace_probe_verification_failed",
             Self::ProbeFailed => "namespace_probe_failed",
         }
+    }
+}
+
+/// Structured, non-sensitive startup diagnostic describing why Linux namespace
+/// isolation did not activate on this host or container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinuxNamespaceProbeError {
+    pub reason: LinuxNamespaceUnavailableReason,
+    pub stage: &'static str,
+    pub raw_errno: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl LinuxNamespaceProbeError {
+    pub const fn new(
+        reason: LinuxNamespaceUnavailableReason,
+        stage: &'static str,
+        raw_errno: Option<i32>,
+        signal: Option<i32>,
+    ) -> Self {
+        Self {
+            reason,
+            stage,
+            raw_errno,
+            signal,
+        }
+    }
+
+    /// Bounded, non-sensitive single-line diagnostic summary suitable for
+    /// Runner startup logs and fail-closed error messages.
+    pub fn diagnostic_summary(self) -> String {
+        let mut out = format!("reason={} stage={}", self.reason.as_str(), self.stage);
+        if let Some(errno) = self.raw_errno.filter(|&e| e > 0) {
+            out.push_str(&format!(" errno={}({})", errno_label(errno), errno));
+        }
+        if let Some(sig) = self.signal.filter(|&s| s > 0) {
+            out.push_str(&format!(" signal={}({})", signal_label(sig), sig));
+        }
+        out
+    }
+
+    /// Actionable container / bare-metal Linux remediation hint without
+    /// disclosing any host-specific paths, usernames, or addresses.
+    pub fn remediation_hint(self) -> &'static str {
+        match self.reason {
+            LinuxNamespaceUnavailableReason::UnsupportedPlatform => {
+                "Linux namespace isolation applies only to Linux hosts"
+            }
+            LinuxNamespaceUnavailableReason::SeccompBlocked => {
+                "seccomp blocked a namespace syscall; in restricted containers keep host_privacy.os_isolation = \"auto\" (env_and_redaction tier) or allow unshare/mount in the container seccomp profile"
+            }
+            LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted => match self.raw_errno {
+                Some(e) if e == libc::ENOSPC => {
+                    "kernel user namespace limit reached (check sysctl user.max_user_namespaces)"
+                }
+                Some(e) if e == libc::ENOSYS => {
+                    "unshare syscall is disabled by seccomp or kernel lacks CONFIG_USER_NS"
+                }
+                _ => {
+                    "unprivileged user namespaces are restricted (container lacks CAP_SYS_ADMIN, seccomp blocks unshare, or host AppArmor/sysctl restricts unprivileged userns)"
+                }
+            },
+            LinuxNamespaceUnavailableReason::IdMapUnavailable => {
+                "writing /proc/self/uid_map or gid_map failed inside the user namespace (nested container ID-map restriction)"
+            }
+            LinuxNamespaceUnavailableReason::HostnameIsolationUnavailable => {
+                "sethostname failed inside the UTS namespace"
+            }
+            LinuxNamespaceUnavailableReason::MountNamespaceUnavailable => {
+                "private mount namespace reconstruction failed (restricted container mount/AppArmor/seccomp policy or read-only staging filesystem)"
+            }
+            LinuxNamespaceUnavailableReason::UtcZoneinfoUnavailable => {
+                "UTC zoneinfo file not found under /usr/share/zoneinfo (install tzdata or use host_privacy.os_isolation = \"auto\")"
+            }
+            LinuxNamespaceUnavailableReason::ProbeVerificationFailed => {
+                "sandbox post-setup self-check failed; refusing to advertise os_namespace"
+            }
+            LinuxNamespaceUnavailableReason::ProbeFailed => {
+                "namespace probe process failed unexpectedly"
+            }
+        }
+    }
+}
+
+fn errno_label(errno: i32) -> &'static str {
+    match errno {
+        libc::EPERM => "EPERM",
+        libc::ENOENT => "ENOENT",
+        libc::EACCES => "EACCES",
+        libc::EINVAL => "EINVAL",
+        libc::ENOSPC => "ENOSPC",
+        libc::ENOSYS => "ENOSYS",
+        libc::EROFS => "EROFS",
+        libc::EBUSY => "EBUSY",
+        libc::ENOMEM => "ENOMEM",
+        libc::EIO => "EIO",
+        libc::ETIMEDOUT => "ETIMEDOUT",
+        _ => "ERRNO",
+    }
+}
+
+fn signal_label(sig: i32) -> &'static str {
+    match sig {
+        libc::SIGSYS => "SIGSYS",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGABRT => "SIGABRT",
+        _ => "SIG",
     }
 }
 
@@ -102,12 +212,15 @@ impl LinuxNamespaceConfig {
         let uid_map = format!("{uid} {uid} 1\n").into_bytes();
         let gid_map = format!("{gid} {gid} 1\n").into_bytes();
 
-        let utc_path = Path::new("/usr/share/zoneinfo/UTC");
-        let utc_zoneinfo_bytes = if utc_path.is_file() {
-            std::fs::read(utc_path).ok()
-        } else {
-            None
-        };
+        let utc_zoneinfo_bytes = [
+            "/usr/share/zoneinfo/UTC",
+            "/usr/share/zoneinfo/Etc/UTC",
+            "/usr/share/zoneinfo/Etc/GMT",
+        ]
+        .iter()
+        .map(Path::new)
+        .find(|path| path.is_file())
+        .and_then(|path| std::fs::read(path).ok());
 
         let stage_etc_c = stage_etc_dir.and_then(path_to_cstring);
         let mask_dbus_machine_id = Path::new("/var/lib/dbus/machine-id").exists();
@@ -184,9 +297,24 @@ fn path_to_cstring(path: &Path) -> Option<CString> {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChildNamespaceFailure {
+    pub(crate) code: i32,
+    pub(crate) errno: i32,
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn raw_errno() -> i32 {
+    *libc::__errno_location()
+}
+
+#[cfg(target_os = "linux")]
 const ERR_UNSHARE: i32 = 10;
 #[cfg(target_os = "linux")]
-const ERR_ID_MAP: i32 = 11;
+const ERR_ID_MAP_UID: i32 = 11;
+#[cfg(target_os = "linux")]
+const ERR_ID_MAP_GID: i32 = 17;
 #[cfg(target_os = "linux")]
 const ERR_HOSTNAME: i32 = 12;
 #[cfg(target_os = "linux")]
@@ -194,54 +322,71 @@ const ERR_MOUNT_PRIVATE: i32 = 13;
 #[cfg(target_os = "linux")]
 const ERR_MOUNT_ETC: i32 = 14;
 #[cfg(target_os = "linux")]
+const ERR_MOUNT_DBUS_MACHINE_ID: i32 = 18;
+#[cfg(target_os = "linux")]
 const ERR_MOUNT_NET: i32 = 15;
 #[cfg(target_os = "linux")]
 const ERR_VERIFY: i32 = 16;
 
 #[cfg(target_os = "linux")]
-unsafe fn write_new_readonly_file(path: *const libc::c_char, data: &[u8]) -> Result<(), ()> {
+unsafe fn write_new_readonly_file(path: *const libc::c_char, data: &[u8]) -> Result<(), i32> {
     let fd = libc::open(
         path,
         libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
         0o444,
     );
     if fd < 0 {
-        return Err(());
+        return Err(raw_errno());
     }
     let mut offset = 0usize;
     while offset < data.len() {
         let written = libc::write(fd, data[offset..].as_ptr().cast(), data.len() - offset);
         if written <= 0 {
+            let err = if written < 0 { raw_errno() } else { libc::EIO };
             libc::close(fd);
-            return Err(());
+            return Err(err);
         }
         offset += written as usize;
     }
-    libc::close(fd);
+    if libc::close(fd) != 0 {
+        return Err(raw_errno());
+    }
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> Result<(), ()> {
+unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> Result<(), i32> {
     let fd = libc::open(path, libc::O_WRONLY | libc::O_CLOEXEC);
     if fd < 0 {
-        return Err(());
+        return Err(raw_errno());
     }
     let written = libc::write(fd, data.as_ptr().cast(), data.len());
-    libc::close(fd);
-    if written == data.len() as isize {
-        Ok(())
+    let write_err = if written < 0 {
+        Some(raw_errno())
+    } else if written != data.len() as isize {
+        Some(libc::EIO)
     } else {
-        Err(())
+        None
+    };
+    libc::close(fd);
+    match write_err {
+        None => Ok(()),
+        Some(err) => Err(err),
     }
 }
 
 /// Apply user + UTS + mount namespace isolation inside a freshly forked child
 /// process. Uses only async-signal-safe syscalls and zero heap allocations.
 #[cfg(target_os = "linux")]
-pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) -> Result<(), i32> {
+pub(crate) unsafe fn apply_linux_namespace_in_child(
+    cfg: &LinuxNamespaceConfig,
+) -> Result<(), ChildNamespaceFailure> {
+    let fail = |code: i32| ChildNamespaceFailure {
+        code,
+        errno: raw_errno(),
+    };
     if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWUTS | libc::CLONE_NEWNS) != 0 {
-        return Err(ERR_UNSHARE);
+        return Err(fail(ERR_UNSHARE));
     }
 
     // Write /proc/self/setgroups = "deny" before writing gid_map (required for
@@ -255,17 +400,23 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
     }
 
     let uid_map_path = b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>();
-    if write_proc_file_raw(uid_map_path, &cfg.uid_map).is_err() {
-        return Err(ERR_ID_MAP);
+    if let Err(errno) = write_proc_file_raw(uid_map_path, &cfg.uid_map) {
+        return Err(ChildNamespaceFailure {
+            code: ERR_ID_MAP_UID,
+            errno,
+        });
     }
     let gid_map_path = b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>();
-    if write_proc_file_raw(gid_map_path, &cfg.gid_map).is_err() {
-        return Err(ERR_ID_MAP);
+    if let Err(errno) = write_proc_file_raw(gid_map_path, &cfg.gid_map) {
+        return Err(ChildNamespaceFailure {
+            code: ERR_ID_MAP_GID,
+            errno,
+        });
     }
 
     let host_bytes = cfg.sandbox_hostname.as_bytes();
     if libc::sethostname(host_bytes.as_ptr().cast(), host_bytes.len()) != 0 {
-        return Err(ERR_HOSTNAME);
+        return Err(fail(ERR_HOSTNAME));
     }
 
     let root = b"/\0".as_ptr().cast::<libc::c_char>();
@@ -277,7 +428,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
         std::ptr::null(),
     ) != 0
     {
-        return Err(ERR_MOUNT_PRIVATE);
+        return Err(fail(ERR_MOUNT_PRIVATE));
     }
 
     // Reconstruct /etc on a private tmpfs so /etc/localtime is a regular UTC
@@ -286,7 +437,10 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
     let (Some(stage_etc), Some(utc_bytes)) =
         (cfg.stage_etc_dir.as_ref(), cfg.utc_zoneinfo_bytes.as_ref())
     else {
-        return Err(ERR_MOUNT_ETC);
+        return Err(ChildNamespaceFailure {
+            code: ERR_MOUNT_ETC,
+            errno: libc::ENOENT,
+        });
     };
     let etc_path = b"/etc\0".as_ptr().cast::<libc::c_char>();
     let tmpfs = b"tmpfs\0".as_ptr().cast::<libc::c_char>();
@@ -301,7 +455,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
         std::ptr::null(),
     ) != 0
     {
-        return Err(ERR_MOUNT_ETC);
+        return Err(fail(ERR_MOUNT_ETC));
     }
     if libc::mount(
         tmpfs,
@@ -311,7 +465,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
         tmpfs_opts.cast(),
     ) != 0
     {
-        return Err(ERR_MOUNT_ETC);
+        return Err(fail(ERR_MOUNT_ETC));
     }
 
     // Re-expose all non-masked top-level /etc entries from stage_etc.
@@ -355,25 +509,42 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
     let _ = libc::umount2(stage_etc.as_ptr(), libc::MNT_DETACH);
 
     // Create regular read-only masked files directly inside the tmpfs /etc.
-    if write_new_readonly_file(b"/etc/localtime\0".as_ptr().cast(), utc_bytes).is_err() {
-        return Err(ERR_MOUNT_ETC);
+    if let Err(errno) = write_new_readonly_file(b"/etc/localtime\0".as_ptr().cast(), utc_bytes) {
+        return Err(ChildNamespaceFailure {
+            code: ERR_MOUNT_ETC,
+            errno,
+        });
     }
-    if write_new_readonly_file(b"/etc/timezone\0".as_ptr().cast(), b"UTC\n").is_err() {
-        return Err(ERR_MOUNT_ETC);
+    if let Err(errno) = write_new_readonly_file(b"/etc/timezone\0".as_ptr().cast(), b"UTC\n") {
+        return Err(ChildNamespaceFailure {
+            code: ERR_MOUNT_ETC,
+            errno,
+        });
     }
-    if write_new_readonly_file(
+    if let Err(errno) = write_new_readonly_file(
         b"/etc/hosts\0".as_ptr().cast(),
         b"127.0.0.1 localhost\n::1 localhost\n",
-    )
-    .is_err()
+    ) {
+        return Err(ChildNamespaceFailure {
+            code: ERR_MOUNT_ETC,
+            errno,
+        });
+    }
+    if let Err(errno) =
+        write_new_readonly_file(b"/etc/hostname\0".as_ptr().cast(), b"zxcz-sandbox\n")
     {
-        return Err(ERR_MOUNT_ETC);
+        return Err(ChildNamespaceFailure {
+            code: ERR_MOUNT_ETC,
+            errno,
+        });
     }
-    if write_new_readonly_file(b"/etc/hostname\0".as_ptr().cast(), b"zxcz-sandbox\n").is_err() {
-        return Err(ERR_MOUNT_ETC);
-    }
-    if write_new_readonly_file(b"/etc/machine-id\0".as_ptr().cast(), SANDBOX_MACHINE_ID).is_err() {
-        return Err(ERR_MOUNT_ETC);
+    if let Err(errno) =
+        write_new_readonly_file(b"/etc/machine-id\0".as_ptr().cast(), SANDBOX_MACHINE_ID)
+    {
+        return Err(ChildNamespaceFailure {
+            code: ERR_MOUNT_ETC,
+            errno,
+        });
     }
 
     // Lock the /etc tmpfs mount read-only so child processes cannot chmod or
@@ -386,7 +557,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
         std::ptr::null(),
     ) != 0
     {
-        return Err(ERR_MOUNT_ETC);
+        return Err(fail(ERR_MOUNT_ETC));
     }
 
     // Also mask /var/lib/dbus/machine-id with the read-only synthetic /etc/machine-id
@@ -404,7 +575,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
             std::ptr::null(),
         ) != 0
         {
-            return Err(ERR_MOUNT_ETC);
+            return Err(fail(ERR_MOUNT_DBUS_MACHINE_ID));
         }
         let _ = libc::mount(
             std::ptr::null(),
@@ -428,7 +599,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
             empty_tmpfs_opts.cast(),
         ) != 0
         {
-            return Err(ERR_MOUNT_NET);
+            return Err(fail(ERR_MOUNT_NET));
         }
         if libc::mount(
             std::ptr::null(),
@@ -438,7 +609,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
             std::ptr::null(),
         ) != 0
         {
-            return Err(ERR_MOUNT_NET);
+            return Err(fail(ERR_MOUNT_NET));
         }
     }
     if cfg.mask_sys_virtual_net {
@@ -453,7 +624,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
             empty_tmpfs_opts.cast(),
         ) != 0
         {
-            return Err(ERR_MOUNT_NET);
+            return Err(fail(ERR_MOUNT_NET));
         }
         if libc::mount(
             std::ptr::null(),
@@ -463,7 +634,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(cfg: &LinuxNamespaceConfig) 
             std::ptr::null(),
         ) != 0
         {
-            return Err(ERR_MOUNT_NET);
+            return Err(fail(ERR_MOUNT_NET));
         }
     }
 
@@ -587,23 +758,52 @@ unsafe fn verify_empty_readonly_dir(
     dir_path: *const libc::c_char,
     probe_file: *const libc::c_char,
 ) -> Result<(), ()> {
-    let dir = libc::opendir(dir_path);
-    if dir.is_null() {
+    // Use raw open + SYS_getdents64 on a stack buffer instead of libc::opendir
+    // so the post-fork probe child performs zero heap allocations.
+    let fd = libc::open(
+        dir_path,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+    );
+    if fd < 0 {
         return Err(());
     }
+    let mut buf = [0u8; 4096];
     let mut has_entries = false;
     loop {
-        let ent = libc::readdir(dir);
-        if ent.is_null() {
+        let nread = libc::syscall(libc::SYS_getdents64, fd, buf.as_mut_ptr(), buf.len());
+        if nread < 0 {
+            libc::close(fd);
+            return Err(());
+        }
+        if nread == 0 {
             break;
         }
-        let d_name = std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes();
-        if d_name != b"." && d_name != b".." {
-            has_entries = true;
+        let nread = nread as usize;
+        let mut pos = 0usize;
+        while pos + 19 <= nread {
+            // struct linux_dirent64: d_ino(8) + d_off(8) + d_reclen(2) + d_type(1) + d_name[]
+            let reclen = u16::from_ne_bytes([buf[pos + 16], buf[pos + 17]]) as usize;
+            if reclen < 19 || pos + reclen > nread {
+                libc::close(fd);
+                return Err(());
+            }
+            let name_slice = &buf[pos + 19..pos + reclen];
+            let name_len = name_slice
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(name_slice.len());
+            let d_name = &name_slice[..name_len];
+            if d_name != b"." && d_name != b".." {
+                has_entries = true;
+                break;
+            }
+            pos += reclen;
+        }
+        if has_entries {
             break;
         }
     }
-    libc::closedir(dir);
+    libc::close(fd);
     if has_entries {
         return Err(());
     }
@@ -619,62 +819,318 @@ unsafe fn verify_empty_readonly_dir(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn classify_child_exit_failure(exit_code: i32, raw_errno: Option<i32>) -> LinuxNamespaceProbeError {
+    let raw_errno = raw_errno.filter(|&e| e > 0);
+    match exit_code {
+        ERR_UNSHARE => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted,
+            "unshare",
+            raw_errno,
+            None,
+        ),
+        ERR_ID_MAP_UID => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::IdMapUnavailable,
+            "uid_map",
+            raw_errno,
+            None,
+        ),
+        ERR_ID_MAP_GID => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::IdMapUnavailable,
+            "gid_map",
+            raw_errno,
+            None,
+        ),
+        ERR_HOSTNAME => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::HostnameIsolationUnavailable,
+            "sethostname",
+            raw_errno,
+            None,
+        ),
+        ERR_MOUNT_PRIVATE => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::MountNamespaceUnavailable,
+            "mount_root_private",
+            raw_errno,
+            None,
+        ),
+        ERR_MOUNT_ETC => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::MountNamespaceUnavailable,
+            "mount_etc_tmpfs",
+            raw_errno,
+            None,
+        ),
+        ERR_MOUNT_DBUS_MACHINE_ID => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::MountNamespaceUnavailable,
+            "mount_dbus_machine_id",
+            raw_errno,
+            None,
+        ),
+        ERR_MOUNT_NET => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::MountNamespaceUnavailable,
+            "mount_sys_net",
+            raw_errno,
+            None,
+        ),
+        ERR_VERIFY => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeVerificationFailed,
+            "verify_isolation",
+            raw_errno,
+            None,
+        ),
+        _ => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeFailed,
+            "probe_exit",
+            raw_errno,
+            None,
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn classify_child_signal_failure(sig: i32) -> LinuxNamespaceProbeError {
+    if sig == libc::SIGSYS {
+        LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::SeccompBlocked,
+            "seccomp_signal",
+            None,
+            Some(sig),
+        )
+    } else {
+        LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeFailed,
+            "probe_signal",
+            None,
+            Some(sig),
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+const PROBE_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(target_os = "linux")]
+const PROBE_CHILD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
+#[cfg(target_os = "linux")]
+const PROBE_CHILD_KILL_REAP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[cfg(target_os = "linux")]
+fn write_probe_failure_to_pipe(write_fd: libc::c_int, failure: ChildNamespaceFailure) {
+    let mut payload = [0u8; 8];
+    payload[..4].copy_from_slice(&failure.code.to_ne_bytes());
+    payload[4..8].copy_from_slice(&failure.errno.to_ne_bytes());
+    unsafe {
+        let _ = libc::write(write_fd, payload.as_ptr().cast(), payload.len());
+    }
+}
+
+/// Fork a probe child that runs `child_fn`, wait for it with a strict deadline
+/// (`SIGKILL` + bounded reap if stuck), drain any non-blocking `(code, errno)`
+/// diagnostic payload, and classify exit or signal failures cleanly.
+#[cfg(target_os = "linux")]
+fn run_bounded_probe_child<F>(
+    timeout: std::time::Duration,
+    child_fn: F,
+) -> Result<(), LinuxNamespaceProbeError>
+where
+    F: FnOnce() -> Result<(), ChildNamespaceFailure>,
+{
+    let mut diag_pipe = [-1 as libc::c_int; 2];
+    let has_pipe = unsafe { libc::pipe2(diag_pipe.as_mut_ptr(), libc::O_CLOEXEC) } == 0;
+    if has_pipe {
+        // Keep read end non-blocking in parent so draining after waitpid can
+        // never hang even if a grandchild or kernel path left a descriptor open.
+        unsafe {
+            let flags = libc::fcntl(diag_pipe[0], libc::F_GETFL);
+            if flags >= 0 {
+                let _ = libc::fcntl(diag_pipe[0], libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        let err = unsafe { raw_errno() };
+        if has_pipe {
+            unsafe {
+                libc::close(diag_pipe[0]);
+                libc::close(diag_pipe[1]);
+            }
+        }
+        return Err(LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeFailed,
+            "fork",
+            Some(err),
+            None,
+        ));
+    }
+    if pid == 0 {
+        if has_pipe {
+            unsafe { libc::close(diag_pipe[0]) };
+        }
+        match child_fn() {
+            Ok(()) => {
+                if has_pipe {
+                    unsafe { libc::close(diag_pipe[1]) };
+                }
+                unsafe { libc::_exit(0) };
+            }
+            Err(failure) => {
+                if has_pipe {
+                    write_probe_failure_to_pipe(diag_pipe[1], failure);
+                    unsafe { libc::close(diag_pipe[1]) };
+                }
+                unsafe { libc::_exit(failure.code) };
+            }
+        }
+    }
+
+    if has_pipe {
+        unsafe { libc::close(diag_pipe[1]) };
+    }
+
+    let deadline = std::time::Instant::now() + timeout;
+    let mut status: libc::c_int = 0;
+    let mut reaped = false;
+    let mut wait_err: Option<i32> = None;
+    loop {
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if waited == pid {
+            reaped = true;
+            break;
+        }
+        if waited < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            wait_err = err.raw_os_error();
+            break;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            unsafe {
+                let _ = libc::kill(pid, libc::SIGKILL);
+            }
+            let reap_deadline = std::time::Instant::now() + PROBE_CHILD_KILL_REAP_TIMEOUT;
+            loop {
+                let w = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                if w == pid || w < 0 {
+                    break;
+                }
+                if std::time::Instant::now() >= reap_deadline {
+                    break;
+                }
+                std::thread::sleep(PROBE_CHILD_POLL_INTERVAL);
+            }
+            if has_pipe {
+                unsafe { libc::close(diag_pipe[0]) };
+            }
+            return Err(LinuxNamespaceProbeError::new(
+                LinuxNamespaceUnavailableReason::ProbeFailed,
+                "probe_timeout",
+                Some(libc::ETIMEDOUT),
+                None,
+            ));
+        }
+        std::thread::sleep(PROBE_CHILD_POLL_INTERVAL.min(deadline - now));
+    }
+
+    let mut pipe_errno: Option<i32> = None;
+    if has_pipe {
+        let mut payload = [0u8; 8];
+        let mut filled = 0usize;
+        while filled < payload.len() {
+            let n = unsafe {
+                libc::read(
+                    diag_pipe[0],
+                    payload[filled..].as_mut_ptr().cast(),
+                    payload.len() - filled,
+                )
+            };
+            if n > 0 {
+                filled += n as usize;
+            } else if n < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            } else {
+                break;
+            }
+        }
+        unsafe { libc::close(diag_pipe[0]) };
+        if filled == payload.len() {
+            let errno = i32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+            if errno > 0 {
+                pipe_errno = Some(errno);
+            }
+        }
+    }
+
+    if !reaped {
+        return Err(LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeFailed,
+            "waitpid",
+            wait_err.or(pipe_errno),
+            None,
+        ));
+    }
+    if libc::WIFSIGNALED(status) {
+        return Err(classify_child_signal_failure(libc::WTERMSIG(status)));
+    }
+    if !libc::WIFEXITED(status) {
+        return Err(LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeFailed,
+            "wait_status",
+            pipe_errno,
+            None,
+        ));
+    }
+    let code = libc::WEXITSTATUS(status);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(classify_child_exit_failure(code, pipe_errno))
+    }
+}
+
+/// Probe whether this host kernel permits unprivileged user+UTS+mount
+/// namespace isolation and verify every promised isolation invariant, returning
+/// structured non-sensitive failure diagnostics when unavailable.
+pub fn probe_linux_namespace_isolation_detailed(
+    cfg: &LinuxNamespaceConfig,
+) -> Result<(), LinuxNamespaceProbeError> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cfg;
+        Err(LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::UnsupportedPlatform,
+            "platform",
+            None,
+            None,
+        ))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if cfg.utc_zoneinfo_bytes.is_none() {
+            return Err(LinuxNamespaceProbeError::new(
+                LinuxNamespaceUnavailableReason::UtcZoneinfoUnavailable,
+                "zoneinfo",
+                Some(libc::ENOENT),
+                None,
+            ));
+        }
+        run_bounded_probe_child(PROBE_CHILD_TIMEOUT, || {
+            unsafe { apply_linux_namespace_in_child(cfg)? };
+            unsafe { verify_isolation_in_probe_child(cfg) }
+                .map_err(|code| ChildNamespaceFailure { code, errno: 0 })
+        })
+    }
+}
+
 /// Probe whether this host kernel permits unprivileged user+UTS+mount
 /// namespace isolation and verify every promised isolation invariant.
 pub fn probe_linux_namespace_isolation(
     cfg: &LinuxNamespaceConfig,
 ) -> Result<(), LinuxNamespaceUnavailableReason> {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = cfg;
-        Err(LinuxNamespaceUnavailableReason::UnsupportedPlatform)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if cfg.utc_zoneinfo_bytes.is_none() {
-            return Err(LinuxNamespaceUnavailableReason::UtcZoneinfoUnavailable);
-        }
-        let pid = unsafe { libc::fork() };
-        if pid < 0 {
-            return Err(LinuxNamespaceUnavailableReason::ProbeFailed);
-        }
-        if pid == 0 {
-            let code = match unsafe { apply_linux_namespace_in_child(cfg) } {
-                Ok(()) => match unsafe { verify_isolation_in_probe_child(cfg) } {
-                    Ok(()) => 0,
-                    Err(code) => code,
-                },
-                Err(code) => code,
-            };
-            unsafe { libc::_exit(code) };
-        }
-        let mut status: libc::c_int = 0;
-        loop {
-            let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
-            if waited < 0 {
-                let err = std::io::Error::last_os_error();
-                if err.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(LinuxNamespaceUnavailableReason::ProbeFailed);
-            }
-            break;
-        }
-        if !libc::WIFEXITED(status) {
-            return Err(LinuxNamespaceUnavailableReason::ProbeFailed);
-        }
-        match libc::WEXITSTATUS(status) {
-            0 => Ok(()),
-            ERR_UNSHARE => Err(LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted),
-            ERR_ID_MAP => Err(LinuxNamespaceUnavailableReason::IdMapUnavailable),
-            ERR_HOSTNAME => Err(LinuxNamespaceUnavailableReason::HostnameIsolationUnavailable),
-            ERR_MOUNT_PRIVATE | ERR_MOUNT_ETC | ERR_MOUNT_NET => {
-                Err(LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)
-            }
-            ERR_VERIFY => Err(LinuxNamespaceUnavailableReason::ProbeVerificationFailed),
-            _ => Err(LinuxNamespaceUnavailableReason::ProbeFailed),
-        }
-    }
+    probe_linux_namespace_isolation_detailed(cfg).map_err(|err| err.reason)
 }
 
 #[cfg(test)]
@@ -724,5 +1180,117 @@ mod tests {
                 assert!(!reason.as_str().is_empty());
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restricted_container_failure_classification_is_explicit_and_non_sensitive() {
+        let eperm = classify_child_exit_failure(ERR_UNSHARE, Some(libc::EPERM));
+        assert_eq!(
+            eperm.reason,
+            LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted
+        );
+        assert_eq!(eperm.stage, "unshare");
+        let summary = eperm.diagnostic_summary();
+        assert!(
+            summary.contains("reason=unprivileged_userns_restricted"),
+            "{summary}"
+        );
+        assert!(summary.contains("stage=unshare"), "{summary}");
+        assert!(summary.contains("errno=EPERM("), "{summary}");
+        assert!(eperm.remediation_hint().contains("CAP_SYS_ADMIN"));
+
+        let enospc = classify_child_exit_failure(ERR_UNSHARE, Some(libc::ENOSPC));
+        assert!(enospc.remediation_hint().contains("max_user_namespaces"));
+
+        let enosys = classify_child_exit_failure(ERR_UNSHARE, Some(libc::ENOSYS));
+        assert!(enosys.diagnostic_summary().contains("errno=ENOSYS("));
+        assert!(enosys.remediation_hint().contains("seccomp"));
+
+        let sigsys = classify_child_signal_failure(libc::SIGSYS);
+        assert_eq!(
+            sigsys.reason,
+            LinuxNamespaceUnavailableReason::SeccompBlocked
+        );
+        let sig_summary = sigsys.diagnostic_summary();
+        assert!(
+            sig_summary.contains("reason=seccomp_blocked"),
+            "{sig_summary}"
+        );
+        assert!(sig_summary.contains("signal=SIGSYS("), "{sig_summary}");
+        assert!(sigsys.remediation_hint().contains("seccomp"));
+
+        let gid_err = classify_child_exit_failure(ERR_ID_MAP_GID, Some(libc::EPERM));
+        assert_eq!(
+            gid_err.reason,
+            LinuxNamespaceUnavailableReason::IdMapUnavailable
+        );
+        assert_eq!(gid_err.stage, "gid_map");
+
+        let mount_err = classify_child_exit_failure(ERR_MOUNT_ETC, Some(libc::EROFS));
+        assert_eq!(
+            mount_err.reason,
+            LinuxNamespaceUnavailableReason::MountNamespaceUnavailable
+        );
+        assert_eq!(mount_err.stage, "mount_etc_tmpfs");
+        assert!(mount_err.diagnostic_summary().contains("errno=EROFS("));
+
+        let verify_err = classify_child_exit_failure(ERR_VERIFY, None);
+        assert_eq!(
+            verify_err.reason,
+            LinuxNamespaceUnavailableReason::ProbeVerificationFailed
+        );
+        assert_eq!(verify_err.stage, "verify_isolation");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bounded_probe_child_handles_eperm_sigsys_and_timeout_without_hanging() {
+        // 1. Real child returning ERR_UNSHARE + EPERM over diagnostic pipe.
+        let eperm = run_bounded_probe_child(std::time::Duration::from_secs(2), || {
+            Err(ChildNamespaceFailure {
+                code: ERR_UNSHARE,
+                errno: libc::EPERM,
+            })
+        })
+        .expect_err("expected EPERM probe error");
+        assert_eq!(
+            eperm.reason,
+            LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted
+        );
+        assert_eq!(eperm.stage, "unshare");
+        assert_eq!(eperm.raw_errno, Some(libc::EPERM));
+
+        // 2. Real child terminated by SIGSYS (simulating seccomp SCMP_ACT_KILL).
+        let sigsys = run_bounded_probe_child(std::time::Duration::from_secs(2), || {
+            unsafe {
+                libc::raise(libc::SIGSYS);
+            }
+            Ok(())
+        })
+        .expect_err("expected SIGSYS seccomp error");
+        assert_eq!(
+            sigsys.reason,
+            LinuxNamespaceUnavailableReason::SeccompBlocked
+        );
+        assert_eq!(sigsys.signal, Some(libc::SIGSYS));
+
+        // 3. Real stuck child is killed and reaped within bounded deadline.
+        let started = std::time::Instant::now();
+        let timeout = run_bounded_probe_child(std::time::Duration::from_millis(80), || {
+            unsafe {
+                libc::sleep(30);
+            }
+            Ok(())
+        })
+        .expect_err("expected probe_timeout error");
+        assert_eq!(timeout.reason, LinuxNamespaceUnavailableReason::ProbeFailed);
+        assert_eq!(timeout.stage, "probe_timeout");
+        assert_eq!(timeout.raw_errno, Some(libc::ETIMEDOUT));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "stuck probe child must be reaped promptly, took {:?}",
+            started.elapsed()
+        );
     }
 }

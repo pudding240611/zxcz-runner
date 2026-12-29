@@ -319,6 +319,180 @@ impl Drop for PackedRefsLockGuard {
     }
 }
 
+/// Publish a loose checkpoint ref directly beneath `refs_fd` (`zxcz/checkpoints/<project_id>/<turn_id>`)
+/// via `mkdirat` + `openat(O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)` + `fsync` + `renameat`,
+/// eliminating external mutable-path `git update-ref` on both Linux and macOS.
+fn publish_loose_checkpoint_ref_nofollow(
+    refs_fd: &OwnedFd,
+    project_id: &str,
+    turn_id: &str,
+    commit_oid: &str,
+) -> Result<(), &'static str> {
+    let zxcz_fd =
+        open_subdir_fd_nofollow(refs_fd, "zxcz", true)?.ok_or("checkpoint_capture_failed")?;
+    let ckpt_fd = open_subdir_fd_nofollow(&zxcz_fd, "checkpoints", true)?
+        .ok_or("checkpoint_capture_failed")?;
+    let proj_fd =
+        open_subdir_fd_nofollow(&ckpt_fd, project_id, true)?.ok_or("checkpoint_capture_failed")?;
+
+    let lock_name =
+        CString::new(format!("{turn_id}.lock")).map_err(|_| "checkpoint_capture_failed")?;
+    let target_name = CString::new(turn_id).map_err(|_| "checkpoint_capture_failed")?;
+
+    let lock_fd = unsafe {
+        libc::openat(
+            proj_fd.as_raw_fd(),
+            lock_name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o644,
+        )
+    };
+    if lock_fd < 0 {
+        return Err("checkpoint_capture_failed");
+    }
+    let mut lock_file = unsafe { std::fs::File::from_raw_fd(lock_fd) };
+    let payload = format!("{commit_oid}\n");
+    if lock_file.write_all(payload.as_bytes()).is_err() || lock_file.sync_all().is_err() {
+        drop(lock_file);
+        unsafe {
+            libc::unlinkat(proj_fd.as_raw_fd(), lock_name.as_ptr(), 0);
+        }
+        return Err("checkpoint_capture_failed");
+    }
+    drop(lock_file);
+    let rc = unsafe {
+        libc::renameat(
+            proj_fd.as_raw_fd(),
+            lock_name.as_ptr(),
+            proj_fd.as_raw_fd(),
+            target_name.as_ptr(),
+        )
+    };
+    if rc != 0 {
+        unsafe {
+            libc::unlinkat(proj_fd.as_raw_fd(), lock_name.as_ptr(), 0);
+        }
+        return Err("checkpoint_capture_failed");
+    }
+    Ok(())
+}
+
+/// Delete a loose checkpoint ref directly beneath `refs_fd` (`zxcz/checkpoints/<project_id>/<turn_id>`)
+/// if its OID matches `expected_oid`, without spawning `git update-ref`.
+fn delete_loose_checkpoint_ref_nofollow(
+    refs_fd: &OwnedFd,
+    project_id: &str,
+    turn_id: &str,
+    expected_oid: &str,
+) -> Result<bool, &'static str> {
+    let Some(zxcz_fd) = open_subdir_fd_nofollow(refs_fd, "zxcz", false)? else {
+        return Ok(false);
+    };
+    let Some(ckpt_fd) = open_subdir_fd_nofollow(&zxcz_fd, "checkpoints", false)? else {
+        return Ok(false);
+    };
+    let Some(proj_fd) = open_subdir_fd_nofollow(&ckpt_fd, project_id, false)? else {
+        return Ok(false);
+    };
+    let Some((bytes, _)) = read_regular_file_at_nofollow(&proj_fd, turn_id)? else {
+        return Ok(false);
+    };
+    let current = String::from_utf8_lossy(&bytes);
+    if current.trim() != expected_oid {
+        return Ok(false);
+    }
+    let target_name = CString::new(turn_id).map_err(|_| "checkpoint_git_failed")?;
+    let rc = unsafe { libc::unlinkat(proj_fd.as_raw_fd(), target_name.as_ptr(), 0) };
+    if rc != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+        return Err("checkpoint_git_failed");
+    }
+    Ok(true)
+}
+
+/// Remove a single `<expected_oid> <ref_name>` entry (and any immediately
+/// following `^<peeled_oid>` line) from raw `packed-refs` bytes.
+fn remove_ref_from_packed_refs(
+    content: &[u8],
+    ref_name: &str,
+    expected_oid: &str,
+) -> (Vec<u8>, bool) {
+    let mut out = Vec::with_capacity(content.len());
+    let mut removed = false;
+    let mut skip_peeled = false;
+    for line in content.split_inclusive(|&b| b == b'\n') {
+        if skip_peeled && line.starts_with(b"^") {
+            skip_peeled = false;
+            continue;
+        }
+        skip_peeled = false;
+        let trimmed = std::str::from_utf8(line).ok().map(str::trim_end);
+        if let Some(text) = trimmed {
+            if let Some((oid, name)) = text.split_once(' ') {
+                if oid == expected_oid && name == ref_name {
+                    removed = true;
+                    skip_peeled = true;
+                    continue;
+                }
+            }
+        }
+        out.extend_from_slice(line);
+    }
+    (out, removed)
+}
+
+/// Pre-check all non-symlink target blob OIDs via a single isolated
+/// `git cat-file --batch-check=%(objecttype) %(objectsize)` call BEFORE any
+/// Pass 1 deletions or disk writes occur.
+fn verify_restore_target_blobs_bounded(
+    safe: &SafeGitDir,
+    entries: &[RawDiffEntry],
+    max_blob_bytes: u64,
+) -> Result<(), &'static str> {
+    let mut oids_input = Vec::new();
+    let mut expected_count = 0usize;
+    for entry in entries {
+        if matches!(entry.status, b'A' | b'M' | b'T') && entry.dst_mode != "120000" {
+            oids_input.extend_from_slice(entry.dst_oid.as_bytes());
+            oids_input.push(b'\n');
+            expected_count += 1;
+        }
+    }
+    if expected_count == 0 {
+        return Ok(());
+    }
+    let out = run_git_bytes_bounded(
+        &safe.work_tree,
+        &safe.base_envs(),
+        &[
+            OsStr::new("cat-file"),
+            OsStr::new("--batch-check=%(objecttype) %(objectsize)"),
+        ],
+        Some(&oids_input),
+    )?;
+    let text = String::from_utf8(out).map_err(|_| "checkpoint_restore_failed")?;
+    let mut seen = 0usize;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(obj_type), Some(size_str)) = (parts.next(), parts.next()) else {
+            return Err("checkpoint_restore_failed");
+        };
+        if obj_type != "blob" {
+            return Err("checkpoint_restore_failed");
+        }
+        let size = size_str
+            .parse::<u64>()
+            .map_err(|_| "checkpoint_restore_failed")?;
+        if size > max_blob_bytes {
+            return Err("checkpoint_blob_too_large");
+        }
+        seen += 1;
+    }
+    if seen != expected_count {
+        return Err("checkpoint_restore_failed");
+    }
+    Ok(())
+}
+
 /// Isolated temporary `GIT_DIR` with a clean minimal `config` and highest-
 /// precedence `info/attributes` (`* -filter -diff -merge -text`) so Git never
 /// reads repository-configured filters, hooks, or fsmonitor commands.
@@ -1024,6 +1198,45 @@ fn build_filtered_workspace_tree(
     if !valid_git_object_id(&tree_oid) {
         return Err("checkpoint_git_failed");
     }
+    // Verify every blob in the captured tree (including tracked files) obeys
+    // `MAX_ALLOWED_NEW_FILE_SIZE_BYTES` so every captured checkpoint is
+    // guaranteed restorable without mid-restore blob-size failure.
+    let ls_tree = run_git_bytes_bounded(
+        &safe.work_tree,
+        &base,
+        &[
+            OsStr::new("ls-tree"),
+            OsStr::new("-r"),
+            OsStr::new("-l"),
+            OsStr::new("-z"),
+            OsStr::new(&tree_oid),
+        ],
+        None,
+    )?;
+    for record in ls_tree.split(|&b| b == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let Some(tab_pos) = record.iter().position(|&b| b == b'\t') else {
+            return Err("checkpoint_git_failed");
+        };
+        let header =
+            std::str::from_utf8(&record[..tab_pos]).map_err(|_| "checkpoint_git_failed")?;
+        let mut fields = header.split_whitespace();
+        let (_mode, Some(obj_type), _oid, Some(size_str)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err("checkpoint_git_failed");
+        };
+        if obj_type == "blob" {
+            let size = size_str
+                .parse::<u64>()
+                .map_err(|_| "checkpoint_git_failed")?;
+            if size > MAX_ALLOWED_NEW_FILE_SIZE_BYTES {
+                return Err("checkpoint_blob_too_large");
+            }
+        }
+    }
     Ok((tree_oid, skipped_count))
 }
 
@@ -1502,32 +1715,65 @@ pub(crate) fn handle_checkpoint_capture_operation(
         }
     };
 
-    // Publish checkpoint ref through the isolated `SafeGitDir` (clean empty
-    // `config`, symlinked `refs`/`reftable` -> verified `common_dir`) so repo-local
-    // `.git/config` is never read during `update-ref`.
+    // Publish checkpoint ref with zero mutable-path TOCTOU:
+    // - `files` backend (all platforms): write directly beneath `refs_fd` via
+    //   `openat(O_CREAT | O_EXCL | O_NOFOLLOW)` + `fsync` + `renameat`.
+    // - `reftable` backend: FD-bound `SafeGitDir` on Linux; fail closed on
+    //   non-Linux platforms that lack `/proc/fd` directory binding.
     let ref_name = format!("refs/zxcz/checkpoints/{}/{turn_id}", verified.project_id);
-    if run_git_text_bounded(
-        &safe.work_tree,
-        &safe.base_envs(),
-        &[
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "core.logAllRefUpdates=false",
-            "update-ref",
-            "--no-deref",
-            &ref_name,
+    if verified.reftable_fd.is_some() {
+        #[cfg(target_os = "linux")]
+        {
+            if run_git_text_bounded(
+                &safe.work_tree,
+                &safe.base_envs(),
+                &[
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "core.logAllRefUpdates=false",
+                    "update-ref",
+                    "--no-deref",
+                    &ref_name,
+                    &commit_oid,
+                ],
+            )
+            .is_err()
+            {
+                return structured_project_error_cmd(
+                    start,
+                    "checkpoint_capture_failed",
+                    false,
+                    serde_json::json!({}),
+                );
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return structured_project_error_cmd(
+                start,
+                "checkpoint_reftable_unsupported_platform",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    } else {
+        let Some(ref refs_fd) = verified.refs_fd else {
+            return structured_project_error_cmd(
+                start,
+                "checkpoint_capture_failed",
+                false,
+                serde_json::json!({}),
+            );
+        };
+        if let Err(code) = publish_loose_checkpoint_ref_nofollow(
+            refs_fd,
+            &verified.project_id,
+            &turn_id,
             &commit_oid,
-        ],
-    )
-    .is_err()
-    {
-        return structured_project_error_cmd(
-            start,
-            "checkpoint_capture_failed",
-            false,
-            serde_json::json!({}),
-        );
+        ) {
+            return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+        }
     }
     if let Err(code) = verified.verify_dir_identities() {
         return structured_project_error_cmd(start, code, true, serde_json::json!({}));
@@ -1673,8 +1919,22 @@ pub(crate) fn handle_checkpoint_restore_operation(
         }
     };
 
-    // Build scheduled deletion set so legitimate tracked file <-> directory
-    // swaps succeed while non-scheduled / .gitignored files still fail closed.
+    // Pre-check 1: verify every target blob exists and obeys size cap BEFORE
+    // deleting any `D` files or mutating disk.
+    if let Err(code) =
+        verify_restore_target_blobs_bounded(&safe, &entries, MAX_ALLOWED_NEW_FILE_SIZE_BYTES)
+    {
+        return structured_project_error_cmd(
+            start,
+            code,
+            false,
+            serde_json::json!({ "turn_id": turn_id }),
+        );
+    }
+
+    // Pre-check 2: build scheduled deletion set so legitimate tracked
+    // file <-> directory swaps succeed while non-scheduled / .gitignored files
+    // (including pre-existing files on `A` paths!) fail closed with zero mutations.
     let scheduled_deletes: HashSet<Vec<u8>> = entries
         .iter()
         .filter(|e| e.status == b'D')
@@ -1709,31 +1969,47 @@ pub(crate) fn handle_checkpoint_restore_operation(
                         libc::AT_SYMLINK_NOFOLLOW,
                     )
                 };
-                if stat_ret == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
-                    let dir_fd = unsafe {
-                        libc::openat(
-                            parent_fd.as_raw_fd(),
-                            leaf.as_ptr(),
-                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                        )
-                    };
-                    if dir_fd < 0 {
+                if stat_ret == 0 {
+                    if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+                        let dir_fd = unsafe {
+                            libc::openat(
+                                parent_fd.as_raw_fd(),
+                                leaf.as_ptr(),
+                                libc::O_RDONLY
+                                    | libc::O_DIRECTORY
+                                    | libc::O_NOFOLLOW
+                                    | libc::O_CLOEXEC,
+                            )
+                        };
+                        if dir_fd < 0 {
+                            return structured_project_error_cmd(
+                                start,
+                                "checkpoint_restore_failed",
+                                false,
+                                serde_json::json!({}),
+                            );
+                        }
+                        let owned_dir = unsafe { OwnedFd::from_raw_fd(dir_fd) };
+                        if let Err(code) = verify_dir_emptied_by_scheduled_deletes(
+                            &owned_dir,
+                            &entry.path,
+                            &scheduled_deletes,
+                        ) {
+                            return structured_project_error_cmd(
+                                start,
+                                code,
+                                false,
+                                serde_json::json!({ "turn_id": turn_id }),
+                            );
+                        }
+                    } else if entry.status == b'A' {
+                        // Target is marked `A` (absent from `current_tree`, e.g.
+                        // `.gitignored` or skipped oversized untracked file), yet
+                        // an existing file/symlink/FIFO/device occupies the path
+                        // on disk. Fail closed rather than silently overwriting it.
                         return structured_project_error_cmd(
                             start,
-                            "checkpoint_restore_failed",
-                            false,
-                            serde_json::json!({}),
-                        );
-                    }
-                    let owned_dir = unsafe { OwnedFd::from_raw_fd(dir_fd) };
-                    if let Err(code) = verify_dir_emptied_by_scheduled_deletes(
-                        &owned_dir,
-                        &entry.path,
-                        &scheduled_deletes,
-                    ) {
-                        return structured_project_error_cmd(
-                            start,
-                            code,
+                            "restore_path_type_conflict",
                             false,
                             serde_json::json!({ "turn_id": turn_id }),
                         );
@@ -1888,42 +2164,127 @@ pub(crate) fn handle_checkpoint_delete_operation(
 
     let mut deleted_count: u64 = 0;
     let mut kept_count: u64 = 0;
-    for line in refs_text.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(ref_name), Some(oid), Some(ts_str)) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let Ok(ts) = ts_str.parse::<i64>() else {
-            continue;
-        };
-        if ts < cutoff_unix {
-            if run_git_text_bounded(
-                &safe.work_tree,
-                &safe.base_envs(),
-                &[
-                    "-c",
-                    "gc.auto=0",
-                    "-c",
-                    "core.logAllRefUpdates=false",
-                    "update-ref",
-                    "--no-deref",
-                    "-d",
-                    ref_name,
-                    oid,
-                ],
-            )
-            .is_ok()
-            {
-                deleted_count += 1;
+    let mut working_packed_refs = initial_packed_refs.clone();
+    let mut packed_refs_changed = false;
+
+    if verified.reftable_fd.is_some() {
+        #[cfg(not(target_os = "linux"))]
+        {
+            return structured_project_error_cmd(
+                start,
+                "checkpoint_reftable_unsupported_platform",
+                false,
+                serde_json::json!({}),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        for line in refs_text.lines() {
+            let mut parts = line.split_whitespace();
+            let (Some(ref_name), Some(oid), Some(ts_str)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(ts) = ts_str.parse::<i64>() else {
+                continue;
+            };
+            if ts < cutoff_unix {
+                if run_git_text_bounded(
+                    &safe.work_tree,
+                    &safe.base_envs(),
+                    &[
+                        "-c",
+                        "gc.auto=0",
+                        "-c",
+                        "core.logAllRefUpdates=false",
+                        "update-ref",
+                        "--no-deref",
+                        "-d",
+                        ref_name,
+                        oid,
+                    ],
+                )
+                .is_ok()
+                {
+                    deleted_count += 1;
+                } else {
+                    kept_count += 1;
+                }
             } else {
                 kept_count += 1;
             }
-        } else {
-            kept_count += 1;
+        }
+    } else {
+        // `files` backend: delete loose refs directly via `unlinkat` on
+        // `refs_fd` and filter `packed-refs` in memory under `packed_lock`,
+        // eliminating mutable-path `git update-ref -d` across Linux and macOS.
+        for line in refs_text.lines() {
+            let mut parts = line.split_whitespace();
+            let (Some(ref_name), Some(oid), Some(ts_str)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(ts) = ts_str.parse::<i64>() else {
+                continue;
+            };
+            if ts < cutoff_unix {
+                let Some(turn_seg) = ref_name.strip_prefix(&prefix) else {
+                    kept_count += 1;
+                    continue;
+                };
+                if validate_ref_segment(turn_seg).is_err() {
+                    kept_count += 1;
+                    continue;
+                }
+                let loose_removed = if let Some(ref refs_fd) = verified.refs_fd {
+                    delete_loose_checkpoint_ref_nofollow(
+                        refs_fd,
+                        &verified.project_id,
+                        turn_seg,
+                        oid,
+                    )
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
+                let packed_removed = if let Some(ref current_packed) = working_packed_refs {
+                    let (next_packed, removed) =
+                        remove_ref_from_packed_refs(current_packed, ref_name, oid);
+                    if removed {
+                        working_packed_refs = Some(next_packed);
+                        packed_refs_changed = true;
+                    }
+                    removed
+                } else {
+                    false
+                };
+                if loose_removed || packed_removed {
+                    deleted_count += 1;
+                } else {
+                    kept_count += 1;
+                }
+            } else {
+                kept_count += 1;
+            }
         }
     }
 
+    if deleted_count > 0 && packed_refs_changed {
+        if let Some(new_bytes) = working_packed_refs {
+            if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
+                return structured_project_error_cmd(
+                    start,
+                    code,
+                    true,
+                    serde_json::json!({ "deleted_count": deleted_count }),
+                );
+            }
+        }
+    }
+    drop(packed_lock);
+
+    // Final directory identity verification AFTER `packed-refs` commit completes.
     if let Err(code) = verified.verify_dir_identities() {
         return structured_project_error_cmd(
             start,
@@ -1932,59 +2293,6 @@ pub(crate) fn handle_checkpoint_delete_operation(
             serde_json::json!({ "deleted_count": deleted_count }),
         );
     }
-
-    if deleted_count > 0 {
-        match std::fs::read(safe.git_dir.join("packed-refs")) {
-            Ok(new_bytes) => {
-                if initial_packed_refs.as_deref() != Some(new_bytes.as_slice()) {
-                    if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
-                        return structured_project_error_cmd(
-                            start,
-                            code,
-                            true,
-                            serde_json::json!({ "deleted_count": deleted_count }),
-                        );
-                    }
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // Only unlink real `packed-refs` when Git genuinely deleted
-                // the temporary `packed-refs` (`ErrorKind::NotFound`).
-                if initial_packed_refs.is_some() {
-                    if let Ok(target_name) = CString::new("packed-refs") {
-                        let rc = unsafe {
-                            libc::unlinkat(
-                                verified.common_dir_fd.as_raw_fd(),
-                                target_name.as_ptr(),
-                                0,
-                            )
-                        };
-                        if rc != 0
-                            && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
-                        {
-                            return structured_project_error_cmd(
-                                start,
-                                "checkpoint_git_failed",
-                                true,
-                                serde_json::json!({ "deleted_count": deleted_count }),
-                            );
-                        }
-                    }
-                }
-            }
-            Err(_) => {
-                // Any non-NotFound I/O error MUST fail closed without touching
-                // the real repository's `packed-refs`.
-                return structured_project_error_cmd(
-                    start,
-                    "checkpoint_git_failed",
-                    true,
-                    serde_json::json!({ "deleted_count": deleted_count }),
-                );
-            }
-        }
-    }
-    drop(packed_lock);
 
     ok_cmd(
         start,
@@ -2391,5 +2699,178 @@ mod tests {
         let sym_json: serde_json::Value =
             serde_json::from_str(sym_del.stdout.as_deref().unwrap()).unwrap();
         assert_eq!(sym_json["error_code"], "git_dir_outside_project");
+    }
+
+    #[test]
+    fn native_checkpoints_restore_refuses_to_overwrite_existing_gitignored_file_on_add_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo-ignore-add");
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        git_ok(&repo, &["init"]);
+        git_ok(&repo, &["config", "user.email", "t@example.com"]);
+        git_ok(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("keep.txt"), "base\n").unwrap();
+        std::fs::write(repo.join("secret.env"), "ckpt-v1\n").unwrap();
+        git_ok(&repo, &["add", "keep.txt", "secret.env"]);
+        git_ok(&repo, &["commit", "-m", "init"]);
+
+        let inc = "44444444-4444-4444-8444-444444444444";
+        write_project_record(&registry, "igproj", &repo, inc);
+        let fp = project_root_fingerprint(&repo.canonicalize().unwrap());
+        let policy = policy_no_raw_shell(tmp.path());
+
+        // Capture checkpoint while `secret.env` is tracked.
+        let cap = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({
+                    "project_id": "igproj",
+                    "turn_id": "turn-1",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(cap.exit_code, Some(0));
+
+        // Later, untrack `secret.env`, add it to `.gitignore`, and write local
+        // ignored data to `secret.env`, plus create a new file `extra.txt` (which
+        // would be `D` on restore).
+        git_ok(&repo, &["rm", "--cached", "secret.env"]);
+        std::fs::write(repo.join(".gitignore"), "secret.env\n").unwrap();
+        git_ok(&repo, &["add", ".gitignore"]);
+        git_ok(&repo, &["commit", "-m", "ignore secret.env"]);
+        std::fs::write(repo.join("secret.env"), "local-precious-ignored\n").unwrap();
+        std::fs::write(repo.join("extra.txt"), "should-not-be-deleted\n").unwrap();
+
+        // Restore must fail closed in pre-check because `secret.env` is `A`
+        // (omitted from current_tree) yet exists on disk — and MUST NOT delete
+        // `extra.txt` or overwrite `secret.env`.
+        let res = handle_checkpoint_restore_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointRestore,
+                serde_json::json!({
+                    "project_id": "igproj",
+                    "turn_id": "turn-1",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_ne!(res.exit_code, Some(0));
+        let json: serde_json::Value = serde_json::from_str(res.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(json["error_code"], "restore_path_type_conflict");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("secret.env")).unwrap(),
+            "local-precious-ignored\n"
+        );
+        assert!(repo.join("extra.txt").exists());
+    }
+
+    #[test]
+    fn native_checkpoints_reject_fifo_metadata_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo-fifo");
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        git_ok(&repo, &["init"]);
+        git_ok(&repo, &["config", "user.email", "t@example.com"]);
+        git_ok(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git_ok(&repo, &["add", "a.txt"]);
+        git_ok(&repo, &["commit", "-m", "init"]);
+
+        // Replace `.git/packed-refs` with a named pipe (FIFO) with no writer.
+        let fifo_path = repo.join(".git").join("packed-refs");
+        let _ = std::fs::remove_file(&fifo_path);
+        let c_fifo = CString::new(fifo_path.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let inc = "55555555-5555-4555-8555-555555555555";
+        write_project_record(&registry, "fifoproj", &repo, inc);
+        let fp = project_root_fingerprint(&repo.canonicalize().unwrap());
+        let policy = policy_no_raw_shell(tmp.path());
+
+        let del = handle_checkpoint_delete_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointDelete,
+                serde_json::json!({
+                    "project_id": "fifoproj",
+                    "keep_newer_than_unix": chrono::Utc::now().timestamp() + 3600,
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_ne!(del.exit_code, Some(0));
+        let json: serde_json::Value = serde_json::from_str(del.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(json["error_code"], "git_dir_outside_project");
+    }
+
+    #[test]
+    fn native_checkpoints_restore_precheck_blocks_oversized_blob_before_deleting_any_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo-precheck-blob");
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        git_ok(&repo, &["init"]);
+        git_ok(&repo, &["config", "user.email", "t@example.com"]);
+        git_ok(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("payload.bin"), vec![b'x'; 256]).unwrap();
+        git_ok(&repo, &["add", "payload.bin"]);
+        git_ok(&repo, &["commit", "-m", "init"]);
+
+        let inc = "66666666-6666-4666-8666-666666666666";
+        write_project_record(&registry, "blobproj", &repo, inc);
+        let fp = project_root_fingerprint(&repo.canonicalize().unwrap());
+        let policy = policy_no_raw_shell(tmp.path());
+
+        let verified = verify_checkpoint_project(
+            &policy,
+            &registry,
+            serde_json::json!({
+                "project_id": "blobproj",
+                "expected_registration_incarnation": inc,
+                "expected_root_fingerprint": fp,
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+        let safe = SafeGitDir::create(&verified).unwrap();
+        let blob_oid = run_git_text_bounded(
+            &safe.work_tree,
+            &safe.base_envs(),
+            &["rev-parse", "HEAD:payload.bin"],
+        )
+        .unwrap();
+
+        let entries = vec![RawDiffEntry {
+            status: b'A',
+            dst_mode: "100644".to_string(),
+            dst_oid: blob_oid,
+            path: b"payload.bin".to_vec(),
+        }];
+        assert_eq!(
+            verify_restore_target_blobs_bounded(&safe, &entries, 128),
+            Err("checkpoint_blob_too_large")
+        );
+        assert_eq!(
+            verify_restore_target_blobs_bounded(&safe, &entries, 256),
+            Ok(())
+        );
     }
 }

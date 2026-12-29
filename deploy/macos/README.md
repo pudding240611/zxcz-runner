@@ -12,20 +12,25 @@ microVM using [`apple/container`](https://github.com/apple/container).
 ### 1. Build a local Linux arm64 `zxcz-runner` image
 
 Because there is no public anonymous GHCR image for `zxcz-runner`, build a
-minimal local image whose entrypoint is `/usr/local/bin/zxcz-runner`:
+minimal local image from an isolated temporary build context (avoiding the
+repository root `.dockerignore`, which excludes `/target`):
 
 ```bash
 # Cross-compile or build inside a Linux arm64 container:
 cargo build --release --target aarch64-unknown-linux-gnu -p zxcz-runner
 
-container build -t zxcz-runner:local -f - . <<'EOF'
+BUILD_CTX=$(mktemp -d)
+cp target/aarch64-unknown-linux-gnu/release/zxcz-runner "$BUILD_CTX/zxcz-runner"
+cat >"$BUILD_CTX/Dockerfile" <<'EOF'
 FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-COPY target/aarch64-unknown-linux-gnu/release/zxcz-runner /usr/local/bin/zxcz-runner
+COPY zxcz-runner /usr/local/bin/zxcz-runner
 ENTRYPOINT ["/usr/local/bin/zxcz-runner"]
 EOF
+container build -t zxcz-runner:local -f "$BUILD_CTX/Dockerfile" "$BUILD_CTX"
+rm -rf "$BUILD_CTX"
 ```
 
 ### 2. Launch with `deploy/macos/apple-container-runner.sh`
@@ -42,11 +47,16 @@ Properties:
 - `--read-only` root filesystem with bounded `/tmp` tmpfs
 - virtiofs mounts strictly limited to the authorized workspace (`/workspace`)
   and a private `0700` temporary staging directory holding ONLY the single
-  target `runner.toml` (sibling host config files are never mounted)
-- Rejects commas and newlines in both raw arguments and resolved paths before
-  constructing `--mount` arguments
+  target `runner.toml` mounted read-only at `/run/zxcz-runner/config` (sibling
+  host config files are never mounted; child jobs inside the Linux mount
+  namespace mask `/run/zxcz-runner/config` and `/etc/zxcz-runner` so jobs
+  cannot read Runner credentials)
+- Rejects commas and newlines in both raw arguments and resolved paths (using
+  lossless sentinel capture so trailing newlines in symlink targets are not
+  stripped) before constructing `--mount` arguments
 - Runs the Linux `zxcz-runner` inside a dedicated microVM where Linux kernel
-  isolation primitives (namespaces, Landlock, seccomp-bpf) are available
+  isolation primitives (namespaces, default `BestEffort` Landlock, seccomp-bpf)
+  are active
 - Host `~/.ssh`, `~/.aws`, Keychain, and sibling directories are never mounted
 
 ## Tier 2 (Native Darwin / Xcode Workloads): Seatbelt (`sandbox-exec`)
@@ -58,8 +68,9 @@ When native macOS/Xcode toolchains are required, `crates/zxcz-process` provides
 - Parameterized `-D` SBPL bindings (no raw path interpolation into SBPL source)
 - Ancestor directory `file-read-metadata` traversal grants (`collect_parent_dirs`)
 - Writes restricted strictly to authorized writable roots (project root +
-  confined temp dirs under `/tmp`, `/private/tmp`, `/var/folders`,
-  `/private/var/folders`, or the project root itself — broad `TMPDIR` values
-  such as `/` or `$HOME` are rejected)
+  canonicalized confined temp dirs under `/private/tmp/<subdir>`,
+  `/private/var/folders/<xx>/<hash>/T`, or the project root itself — unresolved
+  paths and broad `TMPDIR` values such as `/`, `$HOME`, or `/private/var/folders`
+  are rejected fail-closed)
 - Explicit `file-read*` denies for `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
   `~/.config/gcloud`, and `~/.docker` (covering both logical and resolved paths)

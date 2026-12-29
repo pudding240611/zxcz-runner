@@ -551,6 +551,44 @@ pub(crate) fn active_spawn_options() -> SpawnOptions {
     }
 }
 
+/// Return process spawn options for a Linux job with active namespace masking
+/// plus default `BestEffort` Landlock filesystem confinement scoped to the
+/// authorized `writable_roots` and system `/tmp`.
+pub(crate) fn active_job_spawn_options(writable_roots: &[std::path::PathBuf]) -> SpawnOptions {
+    let options = active_spawn_options();
+    #[cfg(target_os = "linux")]
+    {
+        let mut roots: Vec<std::path::PathBuf> = writable_roots
+            .iter()
+            .filter(|p| p.is_absolute() && p.exists())
+            .cloned()
+            .collect();
+        let tmp = std::path::PathBuf::from("/tmp");
+        if tmp.exists() && !roots.iter().any(|p| p == &tmp) {
+            roots.push(tmp);
+        }
+        let env_tmp = std::env::temp_dir();
+        if env_tmp.is_absolute() && env_tmp.exists() && !roots.iter().any(|p| p == &env_tmp) {
+            roots.push(env_tmp);
+        }
+        if !roots.is_empty() {
+            let root_refs: Vec<&std::path::Path> =
+                roots.iter().map(std::path::PathBuf::as_path).collect();
+            if let Ok(landlock) = zxcz_process::PreparedLandlockSandbox::prepare(
+                &root_refs,
+                zxcz_process::SandboxEnforcementMode::BestEffort,
+            ) {
+                if landlock.is_active() {
+                    return options.with_linux_landlock(Arc::new(landlock));
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = writable_roots;
+    options
+}
+
 fn prepare_and_probe_linux_namespace() -> Result<Arc<LinuxNamespaceConfig>, LinuxNamespaceProbeError>
 {
     #[cfg(not(target_os = "linux"))]

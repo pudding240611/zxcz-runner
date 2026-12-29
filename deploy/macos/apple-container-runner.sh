@@ -16,12 +16,16 @@
 #
 # Building a local Linux arm64 `zxcz-runner` image (see deploy/macos/README.md):
 #   cargo build --release --target aarch64-unknown-linux-gnu -p zxcz-runner
-#   container build -t zxcz-runner:local -f - . <<'EOF'
+#   BUILD_CTX=$(mktemp -d)
+#   cp target/aarch64-unknown-linux-gnu/release/zxcz-runner "$BUILD_CTX/zxcz-runner"
+#   cat >"$BUILD_CTX/Dockerfile" <<'EOF'
 #   FROM debian:bookworm-slim
 #   RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
-#   COPY target/aarch64-unknown-linux-gnu/release/zxcz-runner /usr/local/bin/zxcz-runner
+#   COPY zxcz-runner /usr/local/bin/zxcz-runner
 #   ENTRYPOINT ["/usr/local/bin/zxcz-runner"]
 #   EOF
+#   container build -t zxcz-runner:local -f "$BUILD_CTX/Dockerfile" "$BUILD_CTX"
+#   rm -rf "$BUILD_CTX"
 #
 # Usage:
 #   ./deploy/macos/apple-container-runner.sh \
@@ -41,7 +45,7 @@ MEMORY="4G"
 DRY_RUN=0
 
 usage() {
-  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -122,9 +126,20 @@ if [ ! -f "$CONFIG_PATH" ]; then
   exit 1
 fi
 
-WORKSPACE_REAL=$(cd -- "$WORKSPACE" && pwd -P)
-CONFIG_DIR_REAL=$(cd -- "$(dirname -- "$CONFIG_PATH")" && pwd -P)
-CONFIG_BASE=$(basename -- "$CONFIG_PATH")
+# Use lossless sentinel capture (`printf x` inside `$(...)`) so command
+# substitution never strips trailing newline characters from symlink targets.
+WORKSPACE_REAL=$(cd -P -- "$WORKSPACE" && pwd -P && printf x)
+WORKSPACE_REAL="${WORKSPACE_REAL%x}"
+WORKSPACE_REAL="${WORKSPACE_REAL%$'\n'}"
+
+CONFIG_DIR_REAL=$(cd -P -- "$(dirname -- "$CONFIG_PATH")" && pwd -P && printf x)
+CONFIG_DIR_REAL="${CONFIG_DIR_REAL%x}"
+CONFIG_DIR_REAL="${CONFIG_DIR_REAL%$'\n'}"
+
+CONFIG_BASE=$(basename -- "$CONFIG_PATH" && printf x)
+CONFIG_BASE="${CONFIG_BASE%x}"
+CONFIG_BASE="${CONFIG_BASE%$'\n'}"
+
 CONFIG_REAL="${CONFIG_DIR_REAL}/${CONFIG_BASE}"
 
 # Re-validate canonicalized paths after symlink resolution.
@@ -161,9 +176,9 @@ CMD=(
   --read-only
   --tmpfs /tmp:rw,noexec,nosuid,size=512m
   --mount "type=virtiofs,source=${WORKSPACE_REAL},target=/workspace"
-  --mount "type=virtiofs,source=${STAGE_CONFIG_DIR},target=/etc/zxcz-runner,readonly"
+  --mount "type=virtiofs,source=${STAGE_CONFIG_DIR},target=/run/zxcz-runner/config,readonly"
   "$IMAGE"
-  --config /etc/zxcz-runner/runner.toml
+  --config /run/zxcz-runner/config/runner.toml
 )
 
 if [ "$DRY_RUN" -eq 1 ]; then

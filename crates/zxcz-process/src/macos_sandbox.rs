@@ -43,28 +43,63 @@ pub struct MacOsSeatbeltConfig {
     pub allow_network: bool,
 }
 
-/// Return `true` if `candidate` is safely confined inside a recognized system
-/// temporary root (`/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`)
-/// or inside `project_root`, preventing a broad `TMPDIR` (such as `/` or `$HOME`)
-/// from widening Seatbelt write grants.
-fn is_safe_seatbelt_tmpdir(candidate: &Path, project_root: &Path) -> bool {
-    if !candidate.is_absolute() {
+/// Check whether an ALREADY-CANONICALIZED `resolved` path is safely confined to:
+/// - a subdirectory inside `resolved_project`, OR
+/// - a subdirectory strictly beneath `/private/tmp` or `/tmp` (depth >= 1), OR
+/// - a Darwin per-user temporary directory at least 3 levels deep under
+///   `/private/var/folders` (specifically `/private/var/folders/<a>/<b>/T` and
+///   its subdirectories; never the broad `/private/var/folders` root).
+fn is_confined_canonical_tmpdir(resolved: &Path, resolved_project: Option<&Path>) -> bool {
+    use std::path::Component;
+
+    if !resolved.is_absolute() {
         return false;
     }
-    let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
-    let resolved_project =
-        std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    if let Some(project) = resolved_project {
+        if resolved.starts_with(project) {
+            return true;
+        }
+    }
+    for tmp_root in [Path::new("/private/tmp"), Path::new("/tmp")] {
+        if let Ok(rel) = resolved.strip_prefix(tmp_root) {
+            let depth = rel
+                .components()
+                .filter(|c| matches!(c, Component::Normal(_)))
+                .count();
+            if depth >= 1 {
+                return true;
+            }
+        }
+    }
+    if let Ok(rel) = resolved.strip_prefix(Path::new("/private/var/folders")) {
+        let segs: Vec<&std::ffi::OsStr> = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        // Darwin per-user TMPDIR has the shape `/private/var/folders/<xx>/<hash>/T[/...]`.
+        if segs.len() >= 3 && !segs[0].is_empty() && !segs[1].is_empty() && segs[2] == "T" {
+            return true;
+        }
+    }
+    false
+}
 
-    let allowed_bases: [&Path; 5] = [
-        Path::new("/tmp"),
-        Path::new("/private/tmp"),
-        Path::new("/var/folders"),
-        Path::new("/private/var/folders"),
-        resolved_project.as_path(),
-    ];
-    allowed_bases
-        .iter()
-        .any(|base| resolved == *base || resolved.starts_with(base))
+/// Canonicalize `candidate` fail-closed and return the canonicalized path only
+/// when it is safely confined. Never falls back to an unresolved raw path.
+fn resolve_safe_seatbelt_tmpdir(candidate: &Path, project_root: &Path) -> Option<PathBuf> {
+    if !candidate.is_absolute() {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(candidate).ok()?;
+    let resolved_project = std::fs::canonicalize(project_root).ok();
+    if is_confined_canonical_tmpdir(&resolved, resolved_project.as_deref()) {
+        Some(resolved)
+    } else {
+        None
+    }
 }
 
 impl MacOsSeatbeltConfig {
@@ -87,8 +122,9 @@ impl MacOsSeatbeltConfig {
         ];
         if let Some(raw_tmpdir) = tmpdir.map(str::trim).filter(|s| !s.is_empty()) {
             let candidate = PathBuf::from(raw_tmpdir);
-            if is_safe_seatbelt_tmpdir(&candidate, &project_root) {
-                writable_roots.push(candidate);
+            if let Some(canonical_tmpdir) = resolve_safe_seatbelt_tmpdir(&candidate, &project_root)
+            {
+                writable_roots.push(canonical_tmpdir);
             }
         }
         let denied_read_paths = home_dir
@@ -356,36 +392,69 @@ mod tests {
     }
 
     #[test]
-    fn seatbelt_ignores_broad_tmpdir_and_allows_confined_tmpdir() {
-        let project = PathBuf::from("/Users/alice/work/repo");
+    fn seatbelt_ignores_broad_or_unresolved_tmpdir_and_allows_confined_canonical_tmpdir() {
+        let project_dir = tempfile::tempdir().expect("project tempdir");
+        let project = project_dir
+            .path()
+            .canonicalize()
+            .expect("canonical project");
+        let project_tmp = project.join(".tmp");
+        std::fs::create_dir_all(&project_tmp).expect("create project .tmp");
         let home = Path::new("/Users/alice");
 
-        for broad in ["/", "/Users/alice", "/Users", "/etc"] {
-            let cfg = MacOsSeatbeltConfig::for_project_with_tmpdir(
-                project.clone(),
-                Some(home),
-                Some(broad),
-            );
-            assert!(
-                !cfg.writable_roots.contains(&PathBuf::from(broad)),
-                "broad TMPDIR '{broad}' must not be granted Seatbelt write access"
-            );
-        }
-
-        for safe in [
-            "/var/folders/ab/cd1234/T",
-            "/private/var/folders/ab/cd1234/T",
-            "/Users/alice/work/repo/.tmp",
+        // Broad or non-existent TMPDIR values must be rejected fail-closed.
+        for rejected in [
+            "/",
+            "/etc",
+            "/var/folders",
+            "/private/var/folders",
+            "/private/var/folders/ab",
+            "/private/var/folders/ab/cd1234",
+            "/nonexistent/path/that/fails/canonicalize",
         ] {
             let cfg = MacOsSeatbeltConfig::for_project_with_tmpdir(
                 project.clone(),
                 Some(home),
-                Some(safe),
+                Some(rejected),
             );
             assert!(
-                cfg.writable_roots.contains(&PathBuf::from(safe)),
-                "confined TMPDIR '{safe}' should be allowed"
+                !cfg.writable_roots.contains(&PathBuf::from(rejected)),
+                "broad or unresolved TMPDIR '{rejected}' must not be granted Seatbelt write access"
             );
         }
+
+        // Canonicalized project subdirectory is allowed and stored canonicalized.
+        let cfg = MacOsSeatbeltConfig::for_project_with_tmpdir(
+            project.clone(),
+            Some(home),
+            Some(project_tmp.to_str().unwrap()),
+        );
+        assert!(cfg.writable_roots.contains(&project_tmp));
+
+        // Direct confinement check for Darwin /private/var/folders/<xx>/<hash>/T hierarchy.
+        assert!(!is_confined_canonical_tmpdir(
+            Path::new("/private/var/folders"),
+            Some(&project),
+        ));
+        assert!(!is_confined_canonical_tmpdir(
+            Path::new("/private/var/folders/ab"),
+            Some(&project),
+        ));
+        assert!(!is_confined_canonical_tmpdir(
+            Path::new("/private/var/folders/ab/cd1234"),
+            Some(&project),
+        ));
+        assert!(is_confined_canonical_tmpdir(
+            Path::new("/private/var/folders/ab/cd1234/T"),
+            Some(&project),
+        ));
+        assert!(is_confined_canonical_tmpdir(
+            Path::new("/private/var/folders/ab/cd1234/T/sub"),
+            Some(&project),
+        ));
+        assert!(is_confined_canonical_tmpdir(
+            Path::new("/private/tmp/zxcz-job-1"),
+            Some(&project),
+        ));
     }
 }

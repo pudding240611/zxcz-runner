@@ -291,12 +291,12 @@ impl PreparedLandlockSandbox {
             };
         }
 
+        // Once the parent probe succeeded and built an active Landlock ruleset,
+        // any failure in the child (PR_SET_NO_NEW_PRIVS, create_ruleset,
+        // add_rule, or restrict_self) MUST fail closed so a job never starts
+        // unprotected after advertising active Landlock enforcement.
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-            let err = raw_errno();
-            return match self.mode {
-                SandboxEnforcementMode::BestEffort => Ok(()),
-                SandboxEnforcementMode::HardRequirement => Err(err),
-            };
+            return Err(raw_errno());
         }
 
         let attr = landlock_sys::LandlockRulesetAttr {
@@ -309,15 +309,7 @@ impl PreparedLandlockSandbox {
             0u32,
         );
         if ruleset_fd < 0 {
-            let err = raw_errno();
-            return match self.mode {
-                SandboxEnforcementMode::BestEffort
-                    if matches!(err, libc::ENOSYS | libc::EOPNOTSUPP) =>
-                {
-                    Ok(())
-                }
-                _ => Err(err),
-            };
+            return Err(raw_errno());
         }
         let ruleset_fd = ruleset_fd as libc::c_int;
 
@@ -346,14 +338,7 @@ impl PreparedLandlockSandbox {
         let restrict_err = if restrict_ret != 0 { raw_errno() } else { 0 };
         libc::close(ruleset_fd);
         if restrict_ret != 0 {
-            return match self.mode {
-                SandboxEnforcementMode::BestEffort
-                    if matches!(restrict_err, libc::ENOSYS | libc::EOPNOTSUPP) =>
-                {
-                    Ok(())
-                }
-                _ => Err(restrict_err),
-            };
+            return Err(restrict_err);
         }
         Ok(())
     }

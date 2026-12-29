@@ -151,7 +151,12 @@ impl JobManager {
             rejection
         };
         if let Some(error) = post_spawn_rejection {
+            // Stop/shutdown already fired before the child registered with the
+            // Job record: terminate the process group immediately without
+            // granting a 500ms natural-exit grace window.
             let _ = terminate_managed_tree(&child);
+            let _ = wait_managed_tree_exit(&child, Instant::now() + Duration::from_millis(500));
+            let _ = reap_managed_direct_child(&child, Instant::now() + Duration::from_millis(200));
             self.update_and_send(
                 &job_id,
                 post_spawn_interruption_delta(

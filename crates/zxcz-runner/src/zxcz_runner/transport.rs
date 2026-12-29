@@ -82,6 +82,12 @@ const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
 /// Maximum silence from the Server (no inbound envelopes, including Pong)
 /// before the Runner treats the streaming socket as half-open and reconnects.
 const RUNNER_STREAM_LIVENESS_TIMEOUT: Duration = Duration::from_secs(45);
+/// Per-frame send timeout on long-lived WebSocket/QUIC writer tasks. Kept
+/// strictly below `RUNNER_STREAM_LIVENESS_TIMEOUT` so a half-open WAN socket
+/// whose kernel send buffer stops draining fails fast and unblocks producers.
+const STREAM_FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounded write/open timeout for initial stream registration handshake frames.
+const STREAM_REGISTER_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Wall-clock jump ahead of monotonic time that indicates host sleep/wake.
 const RUNNER_SLEEP_WAKE_JUMP_THRESHOLD: Duration = Duration::from_secs(20);
 /// Short probe grace after detecting a host sleep/wake jump before forcing
@@ -199,6 +205,8 @@ const QUIC_PING_INTERVAL: Duration = Duration::from_secs(15);
 const _: () = assert!(
     WS_PING_INTERVAL.as_secs() * 3 <= RUNNER_STREAM_LIVENESS_TIMEOUT.as_secs()
         && QUIC_PING_INTERVAL.as_secs() * 3 <= RUNNER_STREAM_LIVENESS_TIMEOUT.as_secs()
+        && STREAM_REGISTER_WRITE_TIMEOUT.as_secs() < STREAM_FRAME_WRITE_TIMEOUT.as_secs()
+        && STREAM_FRAME_WRITE_TIMEOUT.as_secs() < RUNNER_STREAM_LIVENESS_TIMEOUT.as_secs()
         && RUNNER_STREAM_LIVENESS_TIMEOUT.as_secs() < QUIC_IDLE_TIMEOUT.as_secs()
         && QUIC_IDLE_TIMEOUT.as_secs() < 60
 );

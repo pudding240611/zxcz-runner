@@ -107,6 +107,9 @@ pub(crate) fn append_runner_stream_with_pre_trim(
             // observed end rather than resetting it backwards.
             stream.first_retained_line = observed_next;
         }
+        if stream.tail.capacity() > JOB_SNAPSHOT_STREAM_MAX_BYTES.saturating_mul(2) {
+            stream.tail.shrink_to(JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        }
         stream.truncated = true;
     }
     stream.next_line = stream
@@ -143,6 +146,9 @@ pub(super) fn trim_runner_stream_to(stream: &mut ShellJobStreamSnapshot, max_byt
     }
     if stream.tail.is_empty() {
         stream.first_retained_line = observed_next;
+    }
+    if stream.tail.capacity() > max_bytes.saturating_mul(2).max(1024) {
+        stream.tail.shrink_to(max_bytes);
     }
     stream.truncated = true;
     stream.next_line = stream
@@ -345,12 +351,18 @@ impl JobManager {
                 jobs.remove(&job_id);
                 removed.push(job_id);
             }
+            if jobs.len() <= 32 && jobs.capacity() > 256 {
+                jobs.shrink_to(64);
+            }
             removed
         };
         if !removed.is_empty() {
             let mut pending = lock_unpoison(&self.pending_job_updates);
             for job_id in removed {
                 pending.remove(&job_id);
+            }
+            if pending.is_empty() && pending.capacity() > 256 {
+                pending.shrink_to(64);
             }
         }
     }

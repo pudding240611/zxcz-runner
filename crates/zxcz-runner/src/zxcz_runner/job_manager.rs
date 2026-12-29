@@ -363,6 +363,22 @@ mod utf8_truncation_tests {
     }
 
     #[test]
+    fn runner_stream_sustained_output_caps_retained_buffer_capacity() {
+        let mut stream = ShellJobStreamSnapshot::default();
+        let chunk = "0123456789abcdef\n".repeat(4096); // ~69 KiB per chunk
+        for _ in 0..32 {
+            append_runner_stream(&mut stream, Some(&chunk));
+            assert!(stream.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+            assert!(
+                stream.tail.capacity() <= JOB_SNAPSHOT_STREAM_MAX_BYTES * 2,
+                "retained stream capacity {} exceeded 2x ceiling",
+                stream.tail.capacity()
+            );
+        }
+        assert!(stream.truncated);
+    }
+
+    #[test]
     fn terminal_drain_and_record_update_exhaust_closed_channel_and_guard_right_detach() {
         let manager = JobManager::new(1);
         let job_id = "job-terminal-pretrim";

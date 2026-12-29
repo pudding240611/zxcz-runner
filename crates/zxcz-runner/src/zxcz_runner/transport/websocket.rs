@@ -116,7 +116,12 @@ where
     let reg_json =
         serde_json::to_string(&reg_env).map_err(|e| format!("failed to encode register: {}", e))?;
     tokio::select! {
-        result = ws_stream.send(WsMessage::Text(reg_json.into())) => result,
+        result = tokio::time::timeout(
+            STREAM_REGISTER_WRITE_TIMEOUT,
+            ws_stream.send(WsMessage::Text(reg_json.into())),
+        ) => {
+            result.map_err(|_| "websocket register write timed out".to_string())?
+        }
         _ = &mut shutdown => {
             runtime.request_shutdown_signal();
             return Ok(RunnerSessionExit::Shutdown);
@@ -152,50 +157,9 @@ where
     );
 
     // Split socket into writer (drains outgoing envelopes) and reader.
-    let (mut sink, stream) = ws_stream.split();
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<RunnerEnvelope>(WS_OUTGOING_CAPACITY);
-    let writer_task = tokio::spawn(async move {
-        while let Some(env) = out_rx.recv().await {
-            let envelope_kind = env.kind();
-            let is_goodbye = matches!(env, RunnerEnvelope::Goodbye { .. });
-            let send_started = Instant::now();
-            let Ok(json) = serde_json::to_string(&env) else {
-                observe_runner_stream_writer_send(
-                    StreamTransport::WebSocket,
-                    envelope_kind,
-                    None,
-                    RunnerStreamMetricOutcome::TransportError,
-                );
-                return StreamWriterExit::TransportFailed;
-            };
-            if sink.send(WsMessage::Text(json.into())).await.is_err() {
-                observe_runner_stream_writer_send(
-                    StreamTransport::WebSocket,
-                    envelope_kind,
-                    None,
-                    RunnerStreamMetricOutcome::TransportError,
-                );
-                return StreamWriterExit::TransportFailed;
-            }
-            observe_runner_stream_writer_send(
-                StreamTransport::WebSocket,
-                envelope_kind,
-                Some(send_started.elapsed()),
-                RunnerStreamMetricOutcome::Success,
-            );
-            if is_goodbye {
-                // The session loop continues polling the split read half while
-                // awaiting this task, allowing tungstenite's close handshake to
-                // progress without turning this into an unbounded wait.
-                return if sink.close().await.is_ok() {
-                    StreamWriterExit::GracefulClose
-                } else {
-                    StreamWriterExit::TransportFailed
-                };
-            }
-        }
-        StreamWriterExit::ChannelClosed
-    });
+    let (sink, stream) = ws_stream.split();
+    let (out_tx, out_rx) = tokio::sync::mpsc::channel::<RunnerEnvelope>(WS_OUTGOING_CAPACITY);
+    let writer_task = tokio::spawn(run_ws_writer(sink, out_rx, STREAM_FRAME_WRITE_TIMEOUT));
     serve_registered_stream(
         StreamTransport::WebSocket,
         cfg,
@@ -210,4 +174,128 @@ where
     )
     .await
     .map_err(classify_session_error)
+}
+
+async fn run_ws_writer<S, E>(
+    mut sink: S,
+    mut out_rx: tokio::sync::mpsc::Receiver<RunnerEnvelope>,
+    frame_write_timeout: Duration,
+) -> StreamWriterExit
+where
+    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error = E> + Unpin,
+{
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    while let Some(env) = out_rx.recv().await {
+        let envelope_kind = env.kind();
+        let is_goodbye = matches!(env, RunnerEnvelope::Goodbye { .. });
+        let send_started = Instant::now();
+        let Ok(json) = serde_json::to_string(&env) else {
+            observe_runner_stream_writer_send(
+                StreamTransport::WebSocket,
+                envelope_kind,
+                None,
+                RunnerStreamMetricOutcome::TransportError,
+            );
+            return StreamWriterExit::TransportFailed;
+        };
+        match tokio::time::timeout(frame_write_timeout, sink.send(WsMessage::Text(json.into())))
+            .await
+        {
+            Ok(Ok(())) => {
+                observe_runner_stream_writer_send(
+                    StreamTransport::WebSocket,
+                    envelope_kind,
+                    Some(send_started.elapsed()),
+                    RunnerStreamMetricOutcome::Success,
+                );
+            }
+            Ok(Err(_)) => {
+                observe_runner_stream_writer_send(
+                    StreamTransport::WebSocket,
+                    envelope_kind,
+                    None,
+                    RunnerStreamMetricOutcome::TransportError,
+                );
+                return StreamWriterExit::TransportFailed;
+            }
+            Err(_) => {
+                observe_runner_stream_writer_send(
+                    StreamTransport::WebSocket,
+                    envelope_kind,
+                    None,
+                    RunnerStreamMetricOutcome::Timeout,
+                );
+                return StreamWriterExit::TransportError(
+                    "websocket frame write timed out on half-open connection".to_string(),
+                );
+            }
+        }
+        if is_goodbye {
+            // The session loop continues polling the split read half while
+            // awaiting this task, allowing tungstenite's close handshake to
+            // progress without turning this into an unbounded wait.
+            return if tokio::time::timeout(STREAM_WRITER_CLOSE_TIMEOUT, sink.close())
+                .await
+                .is_ok_and(|res| res.is_ok())
+            {
+                StreamWriterExit::GracefulClose
+            } else {
+                StreamWriterExit::TransportFailed
+            };
+        }
+    }
+    StreamWriterExit::ChannelClosed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    /// Sink that never becomes ready, simulating a half-open TCP send buffer.
+    struct StalledSink;
+
+    impl futures_util::Sink<WsMessage> for StalledSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn start_send(self: Pin<&mut Self>, _item: WsMessage) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_writer_times_out_promptly_on_half_open_stalled_socket() {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(RunnerEnvelope::Ping { ts: 1 }).await.unwrap();
+        let exit = run_ws_writer(StalledSink, rx, Duration::from_secs(30)).await;
+        assert!(
+            matches!(exit, StreamWriterExit::TransportError(ref msg) if msg.contains("timed out")),
+            "expected write timeout exit, got {exit:?}"
+        );
+    }
 }

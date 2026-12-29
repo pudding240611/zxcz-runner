@@ -156,6 +156,62 @@ pub(super) async fn quic_session_with_test_roots(
     .await
 }
 
+/// RAII guard ensuring every bound Quinn client UDP endpoint and connection is
+/// explicitly closed on early error, timeout, or shutdown return paths so rapid
+/// WAN reconnect loops never leak UDP sockets or Quinn driver tasks.
+struct QuicClientCleanupGuard {
+    endpoint: Option<quinn::Endpoint>,
+    connection: Option<quinn::Connection>,
+}
+
+impl QuicClientCleanupGuard {
+    fn new(endpoint: quinn::Endpoint) -> Self {
+        Self {
+            endpoint: Some(endpoint),
+            connection: None,
+        }
+    }
+
+    fn attach_connection(&mut self, connection: quinn::Connection) {
+        self.connection = Some(connection);
+    }
+
+    fn connection(&self) -> Option<&quinn::Connection> {
+        self.connection.as_ref()
+    }
+
+    fn close_with(mut self, reason: &'static [u8]) {
+        if let Some(conn) = self.connection.take() {
+            conn.close(quinn::VarInt::from_u32(0), reason);
+        }
+        if let Some(endpoint) = self.endpoint.take() {
+            endpoint.close(quinn::VarInt::from_u32(0), reason);
+        }
+    }
+
+    fn into_parts(mut self) -> (quinn::Endpoint, quinn::Connection) {
+        (
+            self.endpoint
+                .take()
+                .expect("endpoint present when transferring ownership"),
+            self.connection
+                .take()
+                .expect("connection present when transferring ownership"),
+        )
+    }
+}
+
+impl Drop for QuicClientCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(conn) = self.connection.take() {
+            conn.close(quinn::VarInt::from_u32(0), b"session cleanup");
+        }
+        if let Some(endpoint) = self.endpoint.take() {
+            endpoint.close(quinn::VarInt::from_u32(0), b"session cleanup");
+        }
+    }
+}
+
 async fn quic_session_with_roots(
     cfg: &RunnerConfig,
     projects: InitialProjectInventory,
@@ -170,8 +226,7 @@ async fn quic_session_with_roots(
     client_config.transport_config(Arc::new(build_quic_transport_config(&quic)?));
     let server_addrs = resolve_quic_server_addrs(&quic.server_addr)?;
     let mut connect_errors = Vec::new();
-    let mut client_endpoint = None;
-    let mut conn = None;
+    let mut connected_guard: Option<QuicClientCleanupGuard> = None;
     for server_addr in server_addrs {
         if runtime.shutdown_requested() {
             return Ok(RunnerSessionExit::Shutdown);
@@ -186,29 +241,35 @@ async fn quic_session_with_roots(
                 continue;
             }
         };
-        let connect =
-            match endpoint.connect_with(client_config.clone(), server_addr, &quic.server_name) {
-                Ok(connect) => connect,
-                Err(e) => {
-                    connect_errors.push(format!(
-                        "{}: failed to start quic connect: {}",
-                        server_addr, e
-                    ));
-                    continue;
-                }
-            };
+        let mut attempt_guard = QuicClientCleanupGuard::new(endpoint);
+        let connect = match attempt_guard
+            .endpoint
+            .as_ref()
+            .expect("endpoint initialized")
+            .connect_with(client_config.clone(), server_addr, &quic.server_name)
+        {
+            Ok(connect) => connect,
+            Err(e) => {
+                connect_errors.push(format!(
+                    "{}: failed to start quic connect: {}",
+                    server_addr, e
+                ));
+                continue;
+            }
+        };
         let Some(connect_result) = future_or_shutdown(
             tokio::time::timeout(Duration::from_secs(quic.connect_timeout_secs), connect),
             runtime,
         )
         .await
         else {
+            attempt_guard.close_with(b"process shutdown");
             return Ok(RunnerSessionExit::Shutdown);
         };
         match connect_result {
             Ok(Ok(connection)) => {
-                client_endpoint = Some(endpoint);
-                conn = Some(connection);
+                attempt_guard.attach_connection(connection);
+                connected_guard = Some(attempt_guard);
                 break;
             }
             Err(_) => connect_errors.push(format!(
@@ -225,28 +286,37 @@ async fn quic_session_with_roots(
                 ));
             }
         }
+        // `attempt_guard` drops here on timeout/error, closing the UDP endpoint immediately.
     }
-    let client_endpoint = client_endpoint.ok_or_else(|| {
+    let guard = connected_guard.ok_or_else(|| {
         format!(
             "quic connect to {} failed for all resolved addresses: {}",
             quic.server_addr,
             connect_errors.join("; ")
         )
     })?;
-    let conn = conn.expect("client endpoint is set only after a successful QUIC connection");
 
     // ALPN is enforced by quinn during the TLS handshake: a connection only
     // completes when the client and server agree on a matching ALPN. A
     // mismatch fails the handshake (surfaced as the connect error above).
 
-    // Open a single bidirectional stream for register/ack/keepalive.
-    let Some(open_result) = future_or_shutdown(conn.open_bi(), runtime).await else {
-        conn.close(quinn::VarInt::from_u32(0), b"process shutdown");
-        client_endpoint.close(quinn::VarInt::from_u32(0), b"process shutdown");
+    // Open a single bidirectional stream for register/ack/keepalive with a
+    // bounded timeout so a half-open path cannot stall registration indefinitely.
+    let Some(open_result) = future_or_shutdown(
+        tokio::time::timeout(
+            STREAM_REGISTER_WRITE_TIMEOUT,
+            guard.connection().expect("connection attached").open_bi(),
+        ),
+        runtime,
+    )
+    .await
+    else {
+        guard.close_with(b"process shutdown");
         return Ok(RunnerSessionExit::Shutdown);
     };
-    let (mut send, mut recv) =
-        open_result.map_err(|e| format!("failed to open quic bidirectional stream: {}", e))?;
+    let (mut send, mut recv) = open_result
+        .map_err(|_| "quic open bidirectional stream timed out".to_string())?
+        .map_err(|e| format!("failed to open quic bidirectional stream: {}", e))?;
 
     // Credential ownership stays outside the transport-neutral registration payload.
     // The token is never logged.
@@ -268,16 +338,20 @@ async fn quic_session_with_roots(
     let committed_inventory = register_payload.job_inventory.clone();
     let register_frame = QuicRegisterFrame::new(register_payload, non_empty_token(&cfg.token));
     let Some(register_write) = future_or_shutdown(
-        write_quic_register_frame(&mut send, &register_frame),
+        tokio::time::timeout(
+            STREAM_REGISTER_WRITE_TIMEOUT,
+            write_quic_register_frame(&mut send, &register_frame),
+        ),
         runtime,
     )
     .await
     else {
-        conn.close(quinn::VarInt::from_u32(0), b"process shutdown");
-        client_endpoint.close(quinn::VarInt::from_u32(0), b"process shutdown");
+        guard.close_with(b"process shutdown");
         return Ok(RunnerSessionExit::Shutdown);
     };
-    register_write.map_err(|e| format!("failed to send quic register: {}", e))?;
+    register_write
+        .map_err(|_| "quic register write timed out".to_string())?
+        .map_err(|e| format!("failed to send quic register: {}", e))?;
 
     // Wait for the Registered ack.
     let Some(ack_result) = future_or_shutdown(
@@ -286,8 +360,7 @@ async fn quic_session_with_roots(
     )
     .await
     else {
-        conn.close(quinn::VarInt::from_u32(0), b"process shutdown");
-        client_endpoint.close(quinn::VarInt::from_u32(0), b"process shutdown");
+        guard.close_with(b"process shutdown");
         return Ok(RunnerSessionExit::Shutdown);
     };
     let ack = ack_result
@@ -309,22 +382,28 @@ async fn quic_session_with_roots(
         let ping = RunnerEnvelope::Ping {
             ts: chrono::Utc::now().timestamp(),
         };
-        let Some(ping_write) =
-            future_or_shutdown(write_quic_frame(&mut send, &ping), runtime).await
+        let Some(ping_write) = future_or_shutdown(
+            tokio::time::timeout(
+                STREAM_REGISTER_WRITE_TIMEOUT,
+                write_quic_frame(&mut send, &ping),
+            ),
+            runtime,
+        )
+        .await
         else {
-            conn.close(quinn::VarInt::from_u32(0), b"process shutdown");
-            client_endpoint.close(quinn::VarInt::from_u32(0), b"process shutdown");
+            guard.close_with(b"process shutdown");
             return Ok(RunnerSessionExit::Shutdown);
         };
-        ping_write.map_err(|e| format!("quic once ping send failed: {}", e))?;
+        ping_write
+            .map_err(|_| "quic once ping send timed out".to_string())?
+            .map_err(|e| format!("quic once ping send failed: {}", e))?;
         let Some(pong_result) = future_or_shutdown(
             tokio::time::timeout(Duration::from_secs(10), read_quic_frame(&mut recv)),
             runtime,
         )
         .await
         else {
-            conn.close(quinn::VarInt::from_u32(0), b"process shutdown");
-            client_endpoint.close(quinn::VarInt::from_u32(0), b"process shutdown");
+            guard.close_with(b"process shutdown");
             return Ok(RunnerSessionExit::Shutdown);
         };
         let resp = pong_result
@@ -347,22 +426,24 @@ async fn quic_session_with_roots(
         let finish_result = send.finish();
         if goodbye_sent && finish_result.is_ok() {
             let remaining = STREAM_WRITER_CLOSE_TIMEOUT.saturating_sub(close_started.elapsed());
+            let conn_ref = guard.connection().expect("connection attached");
             wait_for_quic_peer_close(
                 async {
-                    let _ = conn.closed().await;
+                    let _ = conn_ref.closed().await;
                 },
                 remaining,
             )
             .await;
         }
-        conn.close(quinn::VarInt::from_u32(0), b"once complete");
-        client_endpoint.close(quinn::VarInt::from_u32(0), b"once complete");
+        guard.close_with(b"once complete");
         goodbye_result
             .map_err(|_| "quic once goodbye flush timed out".to_string())?
             .map_err(|e| format!("quic once goodbye send failed: {e}"))?;
         finish_result.map_err(|e| format!("quic once send finish failed: {e}"))?;
         return Ok(RunnerSessionExit::Completed);
     }
+
+    let (client_endpoint, conn) = guard.into_parts();
 
     // Outgoing envelopes share one writer so future QUIC multistream work can
     // change the transport adapter without duplicating the session lifecycle.
@@ -372,27 +453,47 @@ async fn quic_session_with_roots(
             let envelope_kind = env.kind();
             let graceful = matches!(env, RunnerEnvelope::Goodbye { .. });
             let send_started = Instant::now();
-            if let Err(error) = write_quic_frame(&mut send, &env).await {
-                observe_runner_stream_writer_send(
-                    StreamTransport::Quic,
-                    envelope_kind,
-                    None,
-                    RunnerStreamMetricOutcome::TransportError,
-                );
-                let exit = stream::classify_quic_write_error(&error);
-                tracing::debug!(
-                    transport = "quic",
-                    writer_exit = ?exit,
-                    "zxcz-runner quic writer send failed"
-                );
-                return exit;
+            match tokio::time::timeout(
+                STREAM_FRAME_WRITE_TIMEOUT,
+                write_quic_frame(&mut send, &env),
+            )
+            .await
+            {
+                Ok(Ok(())) => {
+                    observe_runner_stream_writer_send(
+                        StreamTransport::Quic,
+                        envelope_kind,
+                        Some(send_started.elapsed()),
+                        RunnerStreamMetricOutcome::Success,
+                    );
+                }
+                Ok(Err(error)) => {
+                    observe_runner_stream_writer_send(
+                        StreamTransport::Quic,
+                        envelope_kind,
+                        None,
+                        RunnerStreamMetricOutcome::TransportError,
+                    );
+                    let exit = stream::classify_quic_write_error(&error);
+                    tracing::debug!(
+                        transport = "quic",
+                        writer_exit = ?exit,
+                        "zxcz-runner quic writer send failed"
+                    );
+                    return exit;
+                }
+                Err(_) => {
+                    observe_runner_stream_writer_send(
+                        StreamTransport::Quic,
+                        envelope_kind,
+                        None,
+                        RunnerStreamMetricOutcome::Timeout,
+                    );
+                    return StreamWriterExit::TransportError(
+                        "quic frame write timed out on half-open connection".to_string(),
+                    );
+                }
             }
-            observe_runner_stream_writer_send(
-                StreamTransport::Quic,
-                envelope_kind,
-                Some(send_started.elapsed()),
-                RunnerStreamMetricOutcome::Success,
-            );
             if graceful {
                 return if send.finish().is_ok() {
                     StreamWriterExit::GracefulClose
@@ -424,4 +525,38 @@ async fn quic_session_with_roots(
         runtime.wait_for_shutdown(),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn quic_client_cleanup_guard_closes_bound_endpoint_on_drop() {
+        let endpoint =
+            quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("bind local udp");
+        let clone_for_check = endpoint.clone();
+        {
+            let _guard = QuicClientCleanupGuard::new(endpoint);
+        }
+        // Dropping the guard must have explicitly closed the endpoint, so any
+        // new connect attempt fails immediately with EndpointStopping.
+        let roots = rustls::RootCertStore::empty();
+        let test_quic = QuicClientConfig {
+            server_addr: "127.0.0.1:1".to_string(),
+            server_name: "localhost".to_string(),
+            alpn: "zxcz-agent/1".to_string(),
+            connect_timeout_secs: 5,
+            keepalive_interval_secs: 15,
+        };
+        let crypto = build_quic_client_crypto(&test_quic, roots).unwrap();
+        let cfg = quinn::ClientConfig::new(Arc::new(crypto));
+        let err = clone_for_check
+            .connect_with(cfg, "127.0.0.1:1".parse().unwrap(), "localhost")
+            .expect_err("closed quic endpoint must reject new connects");
+        assert!(
+            matches!(err, quinn::ConnectError::EndpointStopping),
+            "expected EndpointStopping after guard drop, got {err:?}"
+        );
+    }
 }

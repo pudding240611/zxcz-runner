@@ -1240,7 +1240,8 @@ fn build_filtered_workspace_tree(
         let Ok((parents, leaf)) = split_rel_path_components(raw_rel) else {
             continue;
         };
-        let Ok(Some(parent_fd)) = walk_parent_dirs_nofollow(&verified.root_fd, &parents, false)
+        let Ok(Some(parent_fd)) =
+            walk_parent_dirs_nofollow(&verified.root_fd, &parents, false, None)
         else {
             continue;
         };
@@ -1357,6 +1358,7 @@ fn walk_parent_dirs_nofollow(
     root_fd: &OwnedFd,
     dirs: &[CString],
     create: bool,
+    mut mutated: Option<&mut bool>,
 ) -> Result<Option<OwnedFd>, &'static str> {
     let mut current_fd = unsafe { libc::fcntl(root_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if current_fd < 0 {
@@ -1377,7 +1379,11 @@ fn walk_parent_dirs_nofollow(
                 Some(libc::ENOENT) if !create => return Ok(None),
                 Some(libc::ENOENT) if create => {
                     let mk = unsafe { libc::mkdirat(owned.as_raw_fd(), comp.as_ptr(), 0o755) };
-                    if mk != 0 {
+                    if mk == 0 {
+                        if let Some(m) = mutated.as_deref_mut() {
+                            *m = true;
+                        }
+                    } else {
                         let mk_err = std::io::Error::last_os_error();
                         if mk_err.raw_os_error() != Some(libc::EEXIST) {
                             return Err("restore_path_type_conflict");
@@ -1546,13 +1552,19 @@ fn verify_dir_emptied_by_scheduled_deletes(
     result
 }
 
-fn unlink_rel_nofollow(root_fd: &OwnedFd, raw_rel: &[u8]) -> Result<(), &'static str> {
+fn unlink_rel_nofollow(
+    root_fd: &OwnedFd,
+    raw_rel: &[u8],
+    mutated: &mut bool,
+) -> Result<(), &'static str> {
     let (parents, leaf) = split_rel_path_components(raw_rel)?;
-    let Some(parent_fd) = walk_parent_dirs_nofollow(root_fd, &parents, false)? else {
+    let Some(parent_fd) = walk_parent_dirs_nofollow(root_fd, &parents, false, None)? else {
         return Ok(());
     };
     let ret = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), leaf.as_ptr(), 0) };
-    if ret != 0 {
+    if ret == 0 {
+        *mutated = true;
+    } else {
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::ENOENT) {
             return Err("checkpoint_restore_failed");
@@ -1560,7 +1572,8 @@ fn unlink_rel_nofollow(root_fd: &OwnedFd, raw_rel: &[u8]) -> Result<(), &'static
     }
     // Prune now-empty parent directories upward without crossing root_fd.
     for depth in (0..parents.len()).rev() {
-        let Some(anc_fd) = walk_parent_dirs_nofollow(root_fd, &parents[..depth], false)? else {
+        let Some(anc_fd) = walk_parent_dirs_nofollow(root_fd, &parents[..depth], false, None)?
+        else {
             break;
         };
         let rm = unsafe {
@@ -1570,7 +1583,9 @@ fn unlink_rel_nofollow(root_fd: &OwnedFd, raw_rel: &[u8]) -> Result<(), &'static
                 libc::AT_REMOVEDIR,
             )
         };
-        if rm != 0 {
+        if rm == 0 {
+            *mutated = true;
+        } else {
             break;
         }
     }
@@ -1671,8 +1686,8 @@ fn materialize_entry_nofollow(
     mutated: &mut bool,
 ) -> Result<(), &'static str> {
     let (parents, leaf) = split_rel_path_components(raw_rel)?;
-    let parent_fd =
-        walk_parent_dirs_nofollow(root_fd, &parents, true)?.ok_or("checkpoint_restore_failed")?;
+    let parent_fd = walk_parent_dirs_nofollow(root_fd, &parents, true, Some(mutated))?
+        .ok_or("checkpoint_restore_failed")?;
 
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     let stat_ret = unsafe {
@@ -1691,11 +1706,15 @@ fn materialize_entry_nofollow(
         let target = symlink_targets
             .get(dst_oid)
             .ok_or("checkpoint_restore_failed")?;
-        let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), leaf.as_ptr(), 0) };
+        let unlinked = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), leaf.as_ptr(), 0) };
+        if unlinked == 0 {
+            *mutated = true;
+        }
         let sym = unsafe { libc::symlinkat(target.as_ptr(), parent_fd.as_raw_fd(), leaf.as_ptr()) };
         if sym != 0 {
             return Err("checkpoint_restore_failed");
         }
+        *mutated = true;
         return Ok(());
     }
 
@@ -1718,7 +1737,10 @@ fn materialize_entry_nofollow(
         stream_git_blob_to_file(safe, dst_oid, &mut file)
     };
     if let Err(code) = stream_res {
-        let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), tmp_name.as_ptr(), 0) };
+        let rm = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), tmp_name.as_ptr(), 0) };
+        if rm != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+            *mutated = true;
+        }
         return Err(code);
     }
     let ren = unsafe {
@@ -1730,9 +1752,13 @@ fn materialize_entry_nofollow(
         )
     };
     if ren != 0 {
-        let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), tmp_name.as_ptr(), 0) };
+        let rm = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), tmp_name.as_ptr(), 0) };
+        if rm != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+            *mutated = true;
+        }
         return Err("checkpoint_restore_failed");
     }
+    *mutated = true;
     Ok(())
 }
 
@@ -2192,7 +2218,9 @@ pub(crate) fn handle_checkpoint_restore_operation(
     // Pass 1: apply all deletions via O_NOFOLLOW + unlinkat anchored at root_fd.
     for entry in &entries {
         if entry.status == b'D' {
-            if let Err(code) = unlink_rel_nofollow(&verified.root_fd, &entry.path) {
+            if let Err(code) =
+                unlink_rel_nofollow(&verified.root_fd, &entry.path, &mut disk_mutated)
+            {
                 return structured_project_error_cmd(
                     start,
                     code,
@@ -3251,6 +3279,57 @@ mod tests {
         assert!(
             mutated,
             "partial empty-subdir removal must set mutated=true so state_changed is never false"
+        );
+
+        // Verify `materialize_entry_nofollow` marks `mutated = true` when
+        // `mkdirat` creates a new parent directory before blob streaming fails,
+        // AND when symlink replacement unlinks an existing entry before
+        // `symlinkat` fails.
+        let payload_val = serde_json::json!({
+            "project_id": "d2fproj",
+            "expected_registration_incarnation": inc,
+            "expected_root_fingerprint": fp,
+        });
+        let verified =
+            verify_checkpoint_project(&policy, &registry, payload_val.as_object().unwrap())
+                .unwrap();
+        let safe = SafeGitDir::create(&verified).unwrap();
+        let empty_symlinks = std::collections::HashMap::new();
+        let mut mk_mutated = false;
+        let mk_res = materialize_entry_nofollow(
+            &safe,
+            &verified.root_fd,
+            b"newly_created_parent/missing_blob.txt",
+            "100644",
+            "0000000000000000000000000000000000000000",
+            &empty_symlinks,
+            &mut mk_mutated,
+        );
+        assert!(mk_res.is_err());
+        assert!(repo.join("newly_created_parent").is_dir());
+        assert!(
+            mk_mutated,
+            "mkdirat creating a new parent dir before write failure must set mutated=true"
+        );
+
+        std::fs::write(repo.join("old_for_symlink"), "old\n").unwrap();
+        let mut bad_symlinks = std::collections::HashMap::new();
+        bad_symlinks.insert("deadbeef".to_string(), CString::new("").unwrap());
+        let mut sym_mutated = false;
+        let sym_res = materialize_entry_nofollow(
+            &safe,
+            &verified.root_fd,
+            b"old_for_symlink",
+            "120000",
+            "deadbeef",
+            &bad_symlinks,
+            &mut sym_mutated,
+        );
+        assert!(sym_res.is_err());
+        assert!(!repo.join("old_for_symlink").exists());
+        assert!(
+            sym_mutated,
+            "unlinking an existing entry before symlinkat failure must set mutated=true"
         );
     }
 }

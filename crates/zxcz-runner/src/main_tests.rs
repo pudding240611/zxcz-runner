@@ -2577,6 +2577,83 @@ fn managed_worktree_remove_enforces_guards_and_unregisters() {
     assert!(source.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn managed_worktree_remove_failure_reports_operation_indeterminate_and_rollback_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let registry = tmp.path().join("project-registry");
+    seed_managed_worktree_repo(&source);
+    register_managed_source_project(&registry, &source);
+    let policy = project_policy(tmp.path());
+    let jobs = zxcz_runner::job_manager::JobManager::new(2);
+
+    let created = project_ok(handle_prepare_managed_worktree(
+        &policy,
+        &registry,
+        &managed_worktree_request(
+            &source,
+            serde_json::Value::Null,
+            "91919191-9191-4191-8191-919191919191",
+            None,
+        ),
+    ));
+    let managed_id = created["agent_project_id"].as_str().unwrap().to_string();
+    let worktree = PathBuf::from(created["path"].as_str().unwrap());
+
+    // Create a read-only subdirectory containing a file so `git worktree remove --force`
+    // fails while the worktree root directory still exists on disk.
+    let locked_dir = worktree.join("locked_subdir");
+    std::fs::create_dir_all(&locked_dir).unwrap();
+    std::fs::write(locked_dir.join("pinned.txt"), "keep\n").unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    // Case 1: `git worktree remove` fails and registry rollback succeeds ->
+    // MUST still report `operation_indeterminate` + `state_changed: true`.
+    let err_ok_rollback = project_error_value(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": true }),
+        ),
+    ));
+    assert_eq!(err_ok_rollback["error_code"], "operation_indeterminate");
+    assert_eq!(err_ok_rollback["state_changed"], true);
+    assert_eq!(err_ok_rollback["reason"], "worktree_removal_failed");
+    assert_eq!(err_ok_rollback["registry_rollback_succeeded"], true);
+    assert!(err_ok_rollback["rollback_error"].is_null());
+    assert!(worktree.exists(), "worktree root still exists on disk");
+    assert!(
+        registry.join(format!("{managed_id}.toml")).is_file(),
+        "rolled-back project registry entry must be restored"
+    );
+
+    // Case 2: `git worktree remove` fails AND registry rollback also fails ->
+    // MUST surface `registry_rollback_succeeded: false` and `rollback_error`.
+    zxcz_runner::projects::fail_next_project_publish_before_rename();
+    let err_failed_rollback = project_error_value(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": true }),
+        ),
+    ));
+    // Restore permissions before assertions so tempdir cleanup always succeeds.
+    let _ = std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755));
+
+    assert_eq!(err_failed_rollback["error_code"], "operation_indeterminate");
+    assert_eq!(err_failed_rollback["state_changed"], true);
+    assert_eq!(err_failed_rollback["reason"], "worktree_removal_failed");
+    assert_eq!(err_failed_rollback["registry_rollback_succeeded"], false);
+    assert_eq!(err_failed_rollback["rollback_error"], "before_rename");
+}
+
 #[test]
 fn managed_worktree_remove_refuses_unreferenced_detached_commits_without_force() {
     let tmp = tempfile::tempdir().unwrap();

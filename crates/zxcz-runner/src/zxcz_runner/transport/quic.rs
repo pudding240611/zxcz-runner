@@ -435,10 +435,18 @@ async fn quic_session_with_roots(
     // Outgoing envelopes share one writer so future QUIC multistream work can
     // change the transport adapter without duplicating the session lifecycle.
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<RunnerEnvelope>(WS_OUTGOING_CAPACITY);
+    let writer_jobs = runtime.jobs.clone();
     let writer_task = stream::AbortOnDropJoinHandle::new(tokio::spawn(async move {
         while let Some(env) = out_rx.recv().await {
             let envelope_kind = env.kind();
             let graceful = matches!(env, RunnerEnvelope::Goodbye { .. });
+            let terminal_ack = match &env {
+                RunnerEnvelope::JobUpdate { payload } if payload.finished => Some((
+                    payload.job_id.clone(),
+                    payload.update_seq.unwrap_or(u64::MAX),
+                )),
+                _ => None,
+            };
             let send_started = Instant::now();
             match tokio::time::timeout(
                 STREAM_FRAME_WRITE_TIMEOUT,
@@ -447,6 +455,9 @@ async fn quic_session_with_roots(
             .await
             {
                 Ok(Ok(())) => {
+                    if let Some((job_id, seq)) = terminal_ack {
+                        writer_jobs.acknowledge_terminal_delivered(&job_id, seq);
+                    }
                     observe_runner_stream_writer_send(
                         StreamTransport::Quic,
                         envelope_kind,

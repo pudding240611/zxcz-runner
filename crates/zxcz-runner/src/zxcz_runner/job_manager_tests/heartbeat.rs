@@ -22,6 +22,7 @@ impl HeartbeatFixture {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         };
         Self {
             jobs: Arc::new(Mutex::new(HashMap::from([(JOB_ID.to_string(), job)]))),

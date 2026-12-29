@@ -458,14 +458,61 @@ pub(super) fn spawn_job_update_delivery_worker(
             };
 
             match send_outcome {
-                JobUpdateSendOutcome::Sent => {
+                JobUpdateSendOutcome::HttpAccepted => {
                     retry_after.remove(&job_id);
                     schedule.record_progress(job_id.clone(), pending_update.finished);
-                    let still_current = lock_unpoison(&sink_slot)
+                    // Atomically verify session token and commit queue/terminal
+                    // acknowledgement in canonical lock order (`jobs` ->
+                    // `pending_map` -> `sink_slot`).
+                    let mut jobs_guard = if pending_update.finished {
+                        Some(lock_unpoison(&jobs_map))
+                    } else {
+                        None
+                    };
+                    let mut pending = lock_unpoison(&pending_map);
+                    let sink_guard = lock_unpoison(&sink_slot);
+                    let still_current = sink_guard
                         .as_ref()
                         .is_some_and(|current| current.token == installed.token);
                     if still_current {
-                        let mut pending = lock_unpoison(&pending_map);
+                        let remove = if let Some(queue) = pending.get_mut(&job_id) {
+                            queue.acknowledge(pending_update.update_seq);
+                            queue.is_empty() && !queue.suspended_until_reconciliation
+                        } else {
+                            false
+                        };
+                        if remove {
+                            pending.remove(&job_id);
+                            if pending.is_empty() && pending.capacity() > 256 {
+                                pending.shrink_to(64);
+                            }
+                        }
+                        if let Some(jobs) = jobs_guard.as_mut() {
+                            if let Some(job) = jobs.get_mut(&job_id) {
+                                if job
+                                    .unacknowledged_terminal_seq
+                                    .is_some_and(|seq| seq <= pending_update.update_seq)
+                                {
+                                    job.unacknowledged_terminal_seq = None;
+                                }
+                            }
+                        }
+                    }
+                }
+                JobUpdateSendOutcome::StreamEnqueued => {
+                    retry_after.remove(&job_id);
+                    schedule.record_progress(job_id.clone(), pending_update.finished);
+                    // Pop from the local pending queue atomically while the
+                    // session token still matches, but intentionally keep
+                    // `unacknowledged_terminal_seq` set until the stream writer
+                    // confirms the wire write or a subsequent `register`
+                    // reconciles the terminal state.
+                    let mut pending = lock_unpoison(&pending_map);
+                    let sink_guard = lock_unpoison(&sink_slot);
+                    let still_current = sink_guard
+                        .as_ref()
+                        .is_some_and(|current| current.token == installed.token);
+                    if still_current {
                         let remove = if let Some(queue) = pending.get_mut(&job_id) {
                             queue.acknowledge(pending_update.update_seq);
                             queue.is_empty() && !queue.suspended_until_reconciliation
@@ -480,34 +527,32 @@ pub(super) fn spawn_job_update_delivery_worker(
                         }
                     }
                 }
-                JobUpdateSendOutcome::RejectedPermanent { error, unknown_job } => {
+                JobUpdateSendOutcome::RejectedPermanent { reason } => {
                     // Permanent server rejection (such as `unknown shell job`
                     // after server-side history pruning) must never stall the
-                    // delivery worker or block unrelated jobs.
+                    // delivery worker or block unrelated jobs. Log only the
+                    // fixed reason classification, never raw server prose.
                     tracing::warn!(
                         job_id = %job_id,
                         update_seq = pending_update.update_seq,
-                        unknown_job,
-                        error = %error,
+                        reason = reason.as_str(),
                         "runner job update permanently rejected; dropping pending entry"
                     );
                     retry_after.remove(&job_id);
                     schedule.record_progress(job_id.clone(), pending_update.finished);
-                    let still_current = lock_unpoison(&sink_slot)
+                    let mut jobs = lock_unpoison(&jobs_map);
+                    let mut pending = lock_unpoison(&pending_map);
+                    let sink_guard = lock_unpoison(&sink_slot);
+                    let still_current = sink_guard
                         .as_ref()
                         .is_some_and(|current| current.token == installed.token);
                     if still_current {
-                        let mut pending = lock_unpoison(&pending_map);
-                        if unknown_job {
-                            pending.remove(&job_id);
-                        } else if let Some(queue) = pending.get_mut(&job_id) {
-                            queue.acknowledge(pending_update.update_seq);
-                            if queue.is_empty() && !queue.suspended_until_reconciliation {
-                                pending.remove(&job_id);
-                            }
-                        }
+                        pending.remove(&job_id);
                         if pending.is_empty() && pending.capacity() > 256 {
                             pending.shrink_to(64);
+                        }
+                        if let Some(job) = jobs.get_mut(&job_id) {
+                            job.unacknowledged_terminal_seq = None;
                         }
                     }
                 }
@@ -661,6 +706,7 @@ pub(super) fn run_job_heartbeat_worker(
     }
 }
 impl JobManager {
+    #[cfg(test)]
     pub(crate) fn install_sink(&self, sink: RunnerSink) -> u64 {
         let token = self.next_sink_token.fetch_add(1, Ordering::AcqRel);
         *lock_unpoison(&self.current_sink) = Some(InstalledRunnerSink { token, sink });
@@ -724,6 +770,20 @@ impl JobManager {
         self.delivery_signal.notify();
     }
 
+    /// Mark a terminal update as confirmed delivered once a stream writer
+    /// completes the wire write of its terminal `JobUpdate` frame.
+    pub(crate) fn acknowledge_terminal_delivered(&self, job_id: &str, update_seq: u64) {
+        let mut jobs = lock_unpoison(&self.jobs);
+        if let Some(job) = jobs.get_mut(job_id) {
+            if job
+                .unacknowledged_terminal_seq
+                .is_some_and(|seq| seq <= update_seq)
+            {
+                job.unacknowledged_terminal_seq = None;
+            }
+        }
+    }
+
     fn reconcile_pending_for_registered_locked(&self, registered: &ShellJobInventory) {
         let registered_by_job = registered
             .jobs
@@ -735,22 +795,30 @@ impl JobManager {
         // projection so a terminal job that finished in flight during high-RTT
         // registration cannot be silently skipped when serialized inventory is full.
         self.prune_terminal_records();
-        let snapshots = lock_unpoison(&self.jobs)
-            .values()
-            .map(|job| job.snapshot.clone())
-            .collect::<Vec<_>>();
+        let mut jobs = lock_unpoison(&self.jobs);
         let mut pending = lock_unpoison(&self.pending_job_updates);
         let mut remove = Vec::new();
-        for snapshot in snapshots {
+        for job in jobs.values_mut() {
+            let snapshot = &job.snapshot;
             let registered_snapshot = registered_by_job.get(snapshot.job_id.as_str()).copied();
             let registered_seq = registered_snapshot.map(|item| item.update_seq).unwrap_or(0);
             let is_terminal = runner_job_is_terminal(&snapshot.status);
+            if let Some(reg) = registered_snapshot {
+                if runner_job_is_terminal(&reg.status)
+                    && job
+                        .unacknowledged_terminal_seq
+                        .is_some_and(|seq| reg.update_seq >= seq)
+                {
+                    job.unacknowledged_terminal_seq = None;
+                }
+            }
             let had_pending = pending.contains_key(&snapshot.job_id);
+            let unacked_terminal = job.unacknowledged_terminal_seq.is_some();
             // Already-settled historical terminal jobs that were neither in
-            // `registered` nor waiting in `pending_job_updates` do not need
-            // synthetic replay (which would hit `unknown shell job` on Server
-            // after server-side history cleanup).
-            if is_terminal && registered_snapshot.is_none() && !had_pending {
+            // `registered`, waiting in `pending_job_updates`, nor still
+            // unacknowledged do not need synthetic replay (which would hit
+            // `unknown shell job` on Server after server-side history cleanup).
+            if is_terminal && registered_snapshot.is_none() && !had_pending && !unacked_terminal {
                 continue;
             }
             let queue = pending.entry(snapshot.job_id.clone()).or_default();
@@ -788,7 +856,7 @@ impl JobManager {
                 let _ = queue.enqueue(marker, true);
             }
             if queue.is_empty() && !queue.suspended_until_reconciliation {
-                remove.push(snapshot.job_id);
+                remove.push(snapshot.job_id.clone());
             }
         }
         for job_id in remove {
@@ -917,6 +985,7 @@ mod resilience_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }
@@ -983,6 +1052,7 @@ mod resilience_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }
@@ -1077,6 +1147,7 @@ mod resilience_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }
@@ -1205,6 +1276,7 @@ mod resilience_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }
@@ -1269,6 +1341,144 @@ mod resilience_tests {
         assert!(
             !lock_unpoison(&manager.pending_job_updates).contains_key("job-a-stale"),
             "permanently rejected unknown shell job must be evicted from pending queue"
+        );
+    }
+
+    #[test]
+    fn stream_enqueued_terminal_stays_unacknowledged_until_writer_confirms_or_register_reconciles()
+    {
+        let manager = JobManager::new(1);
+        let job_id = "job-stream-abort-terminal";
+        lock_unpoison(&manager.jobs).insert(
+            job_id.to_string(),
+            RunningJob {
+                client_id: "client-1".to_string(),
+                runner_instance_id: "runner-1".to_string(),
+                snapshot: test_job_snapshot(job_id),
+                child: None,
+                stop_requested: Arc::new(AtomicBool::new(false)),
+                slot_reserved: true,
+                unacknowledged_terminal_seq: None,
+            },
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let token = manager.install_sink(RunnerSink::WebSocket {
+            tx,
+            client_id: "client-1".to_string(),
+            runner_instance_id: "runner-1".to_string(),
+        });
+
+        manager.update_and_send(
+            job_id,
+            RunnerJobDelta {
+                status: "completed".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(10),
+                finished: true,
+                ..Default::default()
+            },
+        );
+
+        // Delivery worker pushes the terminal frame into the local channel and
+        // pops `pending_job_updates`, but the stream writer has NOT confirmed a
+        // wire write yet (simulating mid-write abort/disconnect).
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut enqueued_seq = None;
+        while Instant::now() < deadline {
+            if let Ok(RunnerEnvelope::JobUpdate { payload }) = rx.try_recv() {
+                if payload.job_id == job_id && payload.finished {
+                    enqueued_seq = payload.update_seq;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let seq = enqueued_seq.expect("terminal frame enqueued to local stream channel");
+        assert!(manager.uninstall_sink(token));
+
+        // Even with `pending_job_updates` empty, `unacknowledged_terminal_seq`
+        // must remain set so reconnect `inventory()` keeps it as priority and
+        // `install_sink_and_replay` re-enqueues it if `register` omitted it.
+        assert_eq!(
+            lock_unpoison(&manager.jobs)[job_id].unacknowledged_terminal_seq,
+            Some(seq)
+        );
+        let (tx2, mut rx2) = tokio::sync::mpsc::channel(4);
+        let token2 = manager.install_sink_and_replay(
+            RunnerSink::WebSocket {
+                tx: tx2,
+                client_id: "client-1".to_string(),
+                runner_instance_id: "runner-1".to_string(),
+            },
+            &ShellJobInventory {
+                active_complete: true,
+                jobs: Vec::new(),
+            },
+        );
+        let deadline2 = Instant::now() + Duration::from_secs(3);
+        let mut replayed = false;
+        while Instant::now() < deadline2 {
+            if let Ok(RunnerEnvelope::JobUpdate { payload }) = rx2.try_recv() {
+                if payload.job_id == job_id && payload.finished && payload.update_seq == Some(seq) {
+                    replayed = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            replayed,
+            "unacknowledged terminal update must replay on reconnect after writer abort"
+        );
+        // Once the stream writer finishes writing the frame, ack clears the flag.
+        manager.acknowledge_terminal_delivered(job_id, seq);
+        assert_eq!(
+            lock_unpoison(&manager.jobs)[job_id].unacknowledged_terminal_seq,
+            None
+        );
+        assert!(manager.uninstall_sink(token2));
+    }
+
+    #[test]
+    fn http_unknown_shell_client_400_is_classified_as_transient_not_permanent() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock http server");
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"success":false,"job":null,"error":"unknown shell client"}"#;
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let sink = RunnerSink::Http(crate::zxcz_runner::transport::HttpSendConfig {
+            client,
+            server_url: format!("http://{addr}"),
+            token: "test-token".to_string(),
+            client_id: "client-1".to_string(),
+            runner_instance_id: "runner-1".to_string(),
+            shutdown: Arc::new(AtomicBool::new(false)),
+        });
+        let snap = test_job_snapshot("job-client-400");
+        let req = job_update_from_snapshot("client-1", "runner-1", &snap);
+        let outcome = sink.try_send_job_update_classified(&req);
+        let _ = server.join();
+        assert!(
+            matches!(outcome, JobUpdateSendOutcome::RetryTransient(_)),
+            "unknown shell client 400 must be RetryTransient so re-registration recovers updates, got {outcome:?}"
         );
     }
 }

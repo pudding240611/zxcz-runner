@@ -333,6 +333,7 @@ impl JobManager {
                 job.snapshot.error = bounded_runner_error(delta.error.take());
                 job.child = None;
                 job.slot_reserved = false;
+                job.unacknowledged_terminal_seq = Some(job.snapshot.update_seq);
             } else if delta.error.is_some() {
                 job.snapshot.error = bounded_runner_error(delta.error.take());
             }
@@ -397,15 +398,19 @@ impl JobManager {
                 .map(|(job_id, job)| {
                     (
                         job_id.clone(),
+                        job.unacknowledged_terminal_seq.is_some(),
                         job.snapshot.ended_at.unwrap_or(job.snapshot.created_at),
                     )
                 })
                 .collect::<Vec<_>>();
-            terminal.sort_by_key(|(_, ended_at)| *ended_at);
+            // Evict settled (already-acknowledged) terminal history before
+            // unacknowledged terminal jobs when trimming to the retention cap,
+            // while still enforcing the hard total cap.
+            terminal.sort_by_key(|(_, unacked, ended_at)| (*unacked, *ended_at));
             let excess = terminal
                 .len()
                 .saturating_sub(JOB_INVENTORY_MAX_TERMINAL_JOBS);
-            for (job_id, _) in terminal.into_iter().take(excess) {
+            for (job_id, _, _) in terminal.into_iter().take(excess) {
                 jobs.remove(&job_id);
                 removed.push(job_id);
             }
@@ -426,56 +431,48 @@ impl JobManager {
     }
 
     pub(crate) fn inventory(&self) -> ShellJobInventory {
+        self.build_inventory_within_budget(JOB_INVENTORY_MAX_SERIALIZED_BYTES)
+    }
+
+    pub(super) fn build_inventory_within_budget(&self, max_bytes: usize) -> ShellJobInventory {
         self.prune_terminal_records();
-        // Snapshot jobs first (preserving lock order) and separately inspect
-        // which terminal jobs still have undelivered updates pending.
-        let jobs = lock_unpoison(&self.jobs);
-        let mut active = jobs
-            .values()
-            .filter(|job| runner_job_is_active(&job.snapshot.status))
-            .map(|job| job.snapshot.clone())
-            .collect::<Vec<_>>();
-        let mut terminal = jobs
-            .values()
-            .filter(|job| runner_job_is_terminal(&job.snapshot.status))
-            .map(|job| job.snapshot.clone())
-            .collect::<Vec<_>>();
-        drop(jobs);
-        let unacked_job_ids: HashSet<String> = {
-            let pending = lock_unpoison(&self.pending_job_updates);
-            pending
-                .iter()
-                .filter(|(_, q)| !q.is_empty() || q.suspended_until_reconciliation)
-                .map(|(job_id, _)| job_id.clone())
-                .collect()
+        // Atomically snapshot each job AND its unacknowledged-terminal flag
+        // under the single `self.jobs` mutex so a concurrent writer completion
+        // or state transition cannot desynchronize snapshot and ack status.
+        let (mut active, mut priority_terminal, mut settled_terminal) = {
+            let jobs = lock_unpoison(&self.jobs);
+            let mut active = Vec::new();
+            let mut priority_terminal = Vec::new();
+            let mut settled_terminal = Vec::new();
+            for job in jobs.values() {
+                if runner_job_is_active(&job.snapshot.status) {
+                    active.push(job.snapshot.clone());
+                } else if runner_job_is_terminal(&job.snapshot.status) {
+                    if job.unacknowledged_terminal_seq.is_some() {
+                        priority_terminal.push(job.snapshot.clone());
+                    } else {
+                        settled_terminal.push(job.snapshot.clone());
+                    }
+                }
+            }
+            (active, priority_terminal, settled_terminal)
         };
 
         active.sort_by_key(|snapshot| snapshot.created_at);
-        terminal.sort_by(|left, right| {
+        let newest_first = |left: &ShellJobSnapshot, right: &ShellJobSnapshot| {
             right
                 .ended_at
                 .unwrap_or(right.created_at)
                 .cmp(&left.ended_at.unwrap_or(left.created_at))
-        });
-        terminal.truncate(JOB_INVENTORY_MAX_TERMINAL_JOBS);
+                .then_with(|| left.job_id.cmp(&right.job_id))
+        };
+        priority_terminal.sort_by(newest_first);
+        settled_terminal.sort_by(newest_first);
 
-        // Partition terminal history into:
-        // 1. `priority_terminal`: terminal jobs with undelivered/unacknowledged
-        //    updates that the Server may still view as active. These MUST be
-        //    included in `register` (shrinking their stdout/stderr tails down
-        //    to 0 if needed to fit the frame cap) so the Server never marks a
-        //    finished job as `Lost` during missing-job reconciliation.
-        // 2. `settled_terminal`: already-acknowledged historical terminal jobs,
-        //    included newest-first only while their full records fit.
-        let mut priority_terminal = Vec::new();
-        let mut settled_terminal = Vec::new();
-        for snapshot in terminal {
-            if unacked_job_ids.contains(&snapshot.job_id) {
-                priority_terminal.push(snapshot);
-            } else {
-                settled_terminal.push(snapshot);
-            }
-        }
+        priority_terminal.truncate(JOB_INVENTORY_MAX_TERMINAL_JOBS);
+        let remaining_terminal_slots =
+            JOB_INVENTORY_MAX_TERMINAL_JOBS.saturating_sub(priority_terminal.len());
+        settled_terminal.truncate(remaining_terminal_slots);
 
         let active_count = active.len();
         let mut inventory = ShellJobInventory {
@@ -488,7 +485,7 @@ impl JobManager {
         // terminal snapshots exceed the serialized frame cap.
         let mut priority_tail_limit = JOB_SNAPSHOT_STREAM_MAX_BYTES;
         while serde_json::to_vec(&inventory)
-            .map(|bytes| bytes.len() > JOB_INVENTORY_MAX_SERIALIZED_BYTES)
+            .map(|bytes| bytes.len() > max_bytes)
             .unwrap_or(true)
             && priority_tail_limit > 0
             && inventory.jobs.len() > active_count
@@ -505,7 +502,7 @@ impl JobManager {
         // budget do active authoritative tails shrink.
         let mut active_tail_limit = JOB_SNAPSHOT_STREAM_MAX_BYTES;
         while serde_json::to_vec(&inventory)
-            .map(|bytes| bytes.len() > JOB_INVENTORY_MAX_SERIALIZED_BYTES)
+            .map(|bytes| bytes.len() > max_bytes)
             .unwrap_or(true)
             && active_tail_limit > 0
         {
@@ -516,19 +513,30 @@ impl JobManager {
             }
         }
 
+        // Hard serialized size guard: if priority-terminal metadata alone still
+        // exceeds `max_bytes` after all stdio tails are zeroed, evict oldest
+        // priority-terminal entries so `register` never exceeds Server limits.
+        while serde_json::to_vec(&inventory)
+            .map(|bytes| bytes.len() > max_bytes)
+            .unwrap_or(true)
+            && inventory.jobs.len() > active_count
+        {
+            inventory.jobs.pop();
+        }
+
         // Add newest settled terminal history only while it fits. Serializing
         // each record once avoids repeatedly encoding a multi-megabyte
         // inventory while preserving the newest-first eviction rule.
         let mut serialized_len = serde_json::to_vec(&inventory)
             .map(|bytes| bytes.len())
-            .unwrap_or(JOB_INVENTORY_MAX_SERIALIZED_BYTES.saturating_add(1));
+            .unwrap_or(max_bytes.saturating_add(1));
         for snapshot in settled_terminal {
             let Ok(encoded) = serde_json::to_vec(&snapshot) else {
                 continue;
             };
             let separator = usize::from(!inventory.jobs.is_empty());
             let added = encoded.len().saturating_add(separator);
-            if serialized_len.saturating_add(added) > JOB_INVENTORY_MAX_SERIALIZED_BYTES {
+            if serialized_len.saturating_add(added) > max_bytes {
                 break;
             }
             serialized_len = serialized_len.saturating_add(added);
@@ -608,6 +616,7 @@ mod retained_resilience_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }
@@ -631,6 +640,7 @@ mod retained_resilience_tests {
                 child: None,
                 stop_requested: Arc::new(AtomicBool::new(false)),
                 slot_reserved: false,
+                unacknowledged_terminal_seq: Some(5),
             },
         );
         lock_unpoison(&manager.pending_job_updates)
@@ -666,5 +676,50 @@ mod retained_resilience_tests {
         assert_eq!(found.status, "completed");
         assert_eq!(found.exit_code, Some(0));
         assert_eq!(found.update_seq, 5);
+    }
+
+    #[test]
+    fn inventory_enforces_hard_serialized_cap_when_priority_terminal_metadata_exceeds_budget() {
+        let manager = JobManager::new(1);
+        let now = chrono::Utc::now().timestamp();
+        for i in 0..20 {
+            let id = format!("priority-meta-{i:02}");
+            let mut snap = test_job_snapshot(&id);
+            snap.status = "completed".to_string();
+            snap.exit_code = Some(0);
+            snap.ended_at = Some(now - 100 + i as i64);
+            snap.update_seq = 2;
+            lock_unpoison(&manager.jobs).insert(
+                id,
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: snap,
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: false,
+                    unacknowledged_terminal_seq: Some(2),
+                },
+            );
+        }
+
+        // Tight serialized byte budget forces eviction of oldest priority
+        // terminal metadata so `register` never exceeds the server cap.
+        let tight_budget = 2500;
+        let inv = manager.build_inventory_within_budget(tight_budget);
+        let encoded = serde_json::to_vec(&inv).unwrap();
+        assert!(
+            encoded.len() <= tight_budget,
+            "inventory must stay within hard serialized budget {tight_budget}, got {}",
+            encoded.len()
+        );
+        assert!(
+            !inv.jobs.is_empty(),
+            "newest priority terminal jobs should still fit"
+        );
+        assert_eq!(
+            inv.jobs[0].job_id, "priority-meta-19",
+            "newest priority terminal job must be retained first"
+        );
     }
 }

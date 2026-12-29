@@ -28,6 +28,7 @@ fn retained_terminal_job(job_id: &str, ended_at: i64) -> RunningJob {
         child: None,
         stop_requested: Arc::new(AtomicBool::new(false)),
         slot_reserved: false,
+        unacknowledged_terminal_seq: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn retained_job_timestamps_preserve_causal_order_across_clocks() {
                 child: None,
                 stop_requested: Arc::new(AtomicBool::new(false)),
                 slot_reserved: true,
+                unacknowledged_terminal_seq: None,
             },
         );
         if !prestart_failure {
@@ -204,6 +206,7 @@ fn heartbeat_batch_advances_only_runner_owned_active_lifecycles() {
                 child: None,
                 stop_requested: Arc::new(AtomicBool::new(status == "stop_requested")),
                 slot_reserved: runner_job_is_active(status),
+                unacknowledged_terminal_seq: None,
             },
         );
     }
@@ -286,6 +289,7 @@ fn heartbeat_delivery_is_minimal_liveness_only_payload() {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
 
@@ -332,6 +336,7 @@ fn heartbeat_delivery_stays_behind_meaningful_updates_and_stops_at_terminal() {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
 
@@ -557,6 +562,7 @@ fn delivery_worker_waits_for_sequence_barrier_before_selecting_candidate() {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
 
@@ -635,6 +641,7 @@ fn job_reconciliation_inventory_prioritizes_active_and_bounds_terminal_history()
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
     for index in 0..(JOB_INVENTORY_MAX_TERMINAL_JOBS + 8) {
@@ -755,6 +762,7 @@ fn job_reconciliation_inventory_drops_terminal_payload_before_active_jobs() {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
     let tail = "x\n".repeat(JOB_SNAPSHOT_STREAM_MAX_BYTES / 2);
@@ -799,6 +807,7 @@ fn job_reconciliation_local_snapshot_advances_before_best_effort_send() {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
 
@@ -1016,6 +1025,7 @@ fn job_manager_stop_terminates_the_process_group() {
             child: Some(child.clone()),
             stop_requested: stop_requested.clone(),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
     manager.stop("process-group-job").unwrap();
@@ -1063,6 +1073,7 @@ fn job_shutdown_reaps_a_sigterm_responsive_child() {
             child: Some(Arc::clone(&child)),
             stop_requested: Arc::clone(&stop_requested),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
 
@@ -1111,6 +1122,7 @@ fn job_shutdown_escalates_ignored_sigterm_for_parent_and_descendant() {
             child: Some(Arc::clone(&child)),
             stop_requested: Arc::clone(&stop_requested),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
     let started = Instant::now();
@@ -1354,6 +1366,7 @@ fn enqueue_structured_process_job_with_policy(
     policy: RunnerPolicy,
 ) {
     let context = structured_process_context(cwd, args.len(), stdin.is_some());
+    manager.install_sink(sink.clone());
     manager.enqueue(
         sink,
         PendingJobStart::from_wire(
@@ -1872,6 +1885,7 @@ fn phase_e2_prestart_structured_failure_releases_slot_for_queued_job() {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
 
@@ -2130,6 +2144,7 @@ fn output_only_delivery_coalescing_preserves_authoritative_snapshot_invariants()
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
@@ -2765,6 +2780,7 @@ fn structured_script_job_keeps_its_temporary_file_until_terminal_then_removes_it
     );
     let (sink, mut rx) = structured_test_sink("structured-agent", "structured-instance");
     let manager = JobManager::new(1);
+    manager.install_sink(sink.clone());
     let request: RunnerRequest = serde_json::from_value(json!({
         "request_id": "request-structured-script",
         "client_id": "structured-agent",
@@ -2966,6 +2982,7 @@ fn structured_job_snapshot_preserves_post_spawn_outcome_unknown() {
             child: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
     manager.update_and_send(
@@ -3333,9 +3350,11 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
             child: Some(Arc::clone(&running_child)),
             stop_requested: stop_requested.clone(),
             slot_reserved: true,
+            unacknowledged_terminal_seq: None,
         },
     );
     let (sink, mut rx) = ws_sink("ws-client");
+    let session_token = jobs.install_sink(sink.clone());
     let request = RunnerRequest {
         sub_repo: None,
         computer_control_epoch: None,
@@ -3394,6 +3413,12 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
 
     jobs.stop_all();
 
+    // Neither `enqueue` nor `stop_all` may replace or mint a new session sink token.
+    assert!(
+        jobs.uninstall_sink(session_token),
+        "job dispatch must not replace the transport session sink token"
+    );
+
     assert!(stop_requested.load(Ordering::SeqCst));
     assert!(jobs.queued.lock().unwrap().is_empty());
     assert!(lock_unpoison(&running_child).try_wait().unwrap().is_some());
@@ -3404,6 +3429,7 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
     );
 
     let (rejected_sink, mut rejected_rx) = ws_sink("ws-client");
+    let rejected_token = jobs.install_sink(rejected_sink.clone());
     jobs.enqueue(
         rejected_sink,
         PendingJobStart::from_wire(
@@ -3428,6 +3454,7 @@ fn job_manager_stop_all_clears_queue_and_requests_running_stop() {
     assert_eq!(rejected.status, "failed");
     assert!(rejected.finished);
     assert_eq!(rejected.error.as_deref(), Some("runner is shutting down"));
+    assert!(jobs.uninstall_sink(rejected_token));
 }
 
 fn decoded_job_operation(request: RunnerRequest) -> RunnerJobOperation {

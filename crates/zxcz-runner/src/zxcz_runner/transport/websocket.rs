@@ -163,6 +163,7 @@ where
         sink,
         out_rx,
         STREAM_FRAME_WRITE_TIMEOUT,
+        Some(runtime.jobs.clone()),
     )));
     serve_registered_stream(
         StreamTransport::WebSocket,
@@ -184,6 +185,7 @@ async fn run_ws_writer<S, E>(
     mut sink: S,
     mut out_rx: tokio::sync::mpsc::Receiver<RunnerEnvelope>,
     frame_write_timeout: Duration,
+    jobs: Option<JobManager>,
 ) -> StreamWriterExit
 where
     S: futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error = E> + Unpin,
@@ -194,6 +196,13 @@ where
     while let Some(env) = out_rx.recv().await {
         let envelope_kind = env.kind();
         let is_goodbye = matches!(env, RunnerEnvelope::Goodbye { .. });
+        let terminal_ack = match &env {
+            RunnerEnvelope::JobUpdate { payload } if payload.finished => Some((
+                payload.job_id.clone(),
+                payload.update_seq.unwrap_or(u64::MAX),
+            )),
+            _ => None,
+        };
         let send_started = Instant::now();
         let Ok(json) = serde_json::to_string(&env) else {
             observe_runner_stream_writer_send(
@@ -208,6 +217,9 @@ where
             .await
         {
             Ok(Ok(())) => {
+                if let (Some(jobs), Some((job_id, seq))) = (&jobs, terminal_ack) {
+                    jobs.acknowledge_terminal_delivered(&job_id, seq);
+                }
                 observe_runner_stream_writer_send(
                     StreamTransport::WebSocket,
                     envelope_kind,
@@ -296,7 +308,7 @@ mod tests {
     async fn ws_writer_times_out_promptly_on_half_open_stalled_socket() {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         tx.send(RunnerEnvelope::Ping { ts: 1 }).await.unwrap();
-        let exit = run_ws_writer(StalledSink, rx, Duration::from_secs(30)).await;
+        let exit = run_ws_writer(StalledSink, rx, Duration::from_secs(30), None).await;
         assert!(
             matches!(exit, StreamWriterExit::TransportError(ref msg) if msg.contains("timed out")),
             "expected write timeout exit, got {exit:?}"

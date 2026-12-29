@@ -17,7 +17,7 @@ use super::shell::{
 };
 use super::shutdown::{lock_unpoison, ActivityTracker};
 use super::transport::{JobUpdateSendOutcome, RunnerSink};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -214,6 +214,11 @@ struct RunningJob {
     child: Option<Arc<Mutex<ManagedChild>>>,
     stop_requested: Arc<AtomicBool>,
     slot_reserved: bool,
+    /// Sequence number of the latest terminal state that has not yet been
+    /// confirmed delivered to the Server (HTTP `job_update` acceptance, stream
+    /// writer wire completion, or `register` reconciliation). Protected by the
+    /// same `self.jobs` mutex as `snapshot` for atomic inventory observation.
+    unacknowledged_terminal_seq: Option<u64>,
 }
 
 impl Drop for RunningJob {
@@ -402,6 +407,7 @@ mod utf8_truncation_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }
@@ -501,6 +507,7 @@ mod utf8_truncation_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }

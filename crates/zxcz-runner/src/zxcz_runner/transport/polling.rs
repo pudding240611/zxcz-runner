@@ -206,6 +206,29 @@ pub(super) fn run_polling_session(
         .build()
         .map_err(|e| format!("failed to create http client: {}", e))?;
     let jobs = runtime.jobs.clone();
+    struct PollingSinkGuard {
+        jobs: JobManager,
+        token: Option<u64>,
+    }
+    impl PollingSinkGuard {
+        fn replace(&mut self, token: u64) {
+            self.token = Some(token);
+        }
+        fn uninstall(&mut self) {
+            if let Some(token) = self.token.take() {
+                self.jobs.uninstall_sink(token);
+            }
+        }
+    }
+    impl Drop for PollingSinkGuard {
+        fn drop(&mut self) {
+            self.uninstall();
+        }
+    }
+    let mut polling_sink_guard = PollingSinkGuard {
+        jobs: jobs.clone(),
+        token: None,
+    };
     let mut project_cache = RunnerProjectCache::default();
     let mut idle_backoff = PollingIdleBackoff::new(Duration::from_millis(cfg.poll_interval_ms));
     let mut project_refresh = PollingProjectRefresh::new(Instant::now());
@@ -269,6 +292,7 @@ pub(super) fn run_polling_session(
             return Ok(PollingSessionExit::RetryStream);
         }
         if !registered {
+            polling_sink_guard.uninstall();
             match register(
                 &client,
                 &cfg,
@@ -298,7 +322,8 @@ pub(super) fn run_polling_session(
                         runner_instance_id: runner_instance_id.to_string(),
                         shutdown: Arc::clone(&shutdown),
                     });
-                    let _ = jobs.install_sink_and_replay(sink, &registered_jobs);
+                    let sink_token = jobs.install_sink_and_replay(sink, &registered_jobs);
+                    polling_sink_guard.replace(sink_token);
                     if recovering {
                         eprintln!(
                             "zxcz-runner polling session refreshed during recovery client_id={}",

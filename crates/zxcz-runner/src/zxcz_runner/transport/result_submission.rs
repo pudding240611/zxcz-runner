@@ -72,24 +72,48 @@ pub(crate) enum RunnerSink {
     },
 }
 
+/// Fixed, sanitized classification for permanent per-job server rejections.
+/// Logged instead of raw server error text so logs remain bounded and redacted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PermanentJobRejectionReason {
+    UnknownShellJob,
+}
+
+impl PermanentJobRejectionReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownShellJob => "unknown_shell_job",
+        }
+    }
+}
+
+fn is_unknown_shell_job_error(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("unknown shell job")
+}
+
 /// Classified outcome of a single non-blocking (WS/QUIC) or bounded-HTTP
-/// `job_update` delivery attempt. Distinguishes permanent per-job server
-/// rejections (e.g. `unknown shell job`) from transient transport failures and
-/// channel backpressure so one stale/rejected job can never head-of-line block
-/// the delivery queue.
+/// `job_update` delivery attempt. Distinguishes authoritative HTTP acceptance,
+/// local stream-channel enqueue (awaiting wire flush by the writer), permanent
+/// per-job server rejections (`unknown shell job`), transient transport/session
+/// failures, and channel backpressure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JobUpdateSendOutcome {
-    /// Accepted by Server (HTTP) or enqueued onto the stream writer channel.
-    Sent,
+    /// Accepted by Server over HTTP (authoritatively delivered).
+    HttpAccepted,
+    /// Enqueued onto the local WS/QUIC stream writer channel; terminal
+    /// acknowledgement is deferred until the stream writer finishes writing the
+    /// frame or a subsequent `register` reconciles it.
+    StreamEnqueued,
     /// Bounded WS/QUIC outgoing channel is temporarily full; keep the update
     /// and retry without advancing the round-robin cursor.
     Backpressure,
-    /// Server permanently rejected this specific job update (e.g. HTTP 400
-    /// `unknown shell job`, HTTP 404 unknown job, or structured `success: false`).
-    RejectedPermanent { error: String, unknown_job: bool },
-    /// Transient transport/server error (5xx, timeout, disconnect, closed
-    /// stream channel); retry with per-job backoff while letting other jobs
-    /// make progress.
+    /// Server permanently rejected this specific job update (explicit
+    /// `unknown shell job`). Client/session registration errors such as
+    /// `unknown shell client` are NOT permanent per-job rejections.
+    RejectedPermanent { reason: PermanentJobRejectionReason },
+    /// Transient transport/server/session error (5xx, timeout, disconnect,
+    /// closed stream channel, `unknown shell client`); retry with per-job
+    /// backoff while letting other jobs make progress.
     RetryTransient(String),
 }
 
@@ -539,34 +563,39 @@ impl RunnerSink {
             ) {
                 Ok(resp) if resp.success => {
                     commit_published_job_update(body);
-                    JobUpdateSendOutcome::Sent
+                    JobUpdateSendOutcome::HttpAccepted
                 }
                 Ok(resp) => {
                     let error = resp
                         .error
                         .unwrap_or_else(|| "job_update failed without error".to_string());
-                    let unknown_job = error.to_ascii_lowercase().contains("unknown shell job");
-                    JobUpdateSendOutcome::RejectedPermanent { error, unknown_job }
+                    if is_unknown_shell_job_error(&error) {
+                        JobUpdateSendOutcome::RejectedPermanent {
+                            reason: PermanentJobRejectionReason::UnknownShellJob,
+                        }
+                    } else {
+                        // Session/client registration rejections (e.g. `unknown
+                        // shell client`) are recoverable via re-registration
+                        // and must NOT discard pending job updates.
+                        JobUpdateSendOutcome::RetryTransient(error)
+                    }
                 }
                 Err(error) => {
                     let unknown_job = error
                         .server_error
                         .as_deref()
-                        .is_some_and(|e| e.to_ascii_lowercase().contains("unknown shell job"));
-                    match error.kind {
-                        RunnerHttpErrorKind::ClientRejected => {
-                            JobUpdateSendOutcome::RejectedPermanent {
-                                error: error.to_string(),
-                                unknown_job,
-                            }
+                        .is_some_and(is_unknown_shell_job_error);
+                    if unknown_job
+                        && matches!(
+                            error.kind,
+                            RunnerHttpErrorKind::ClientRejected | RunnerHttpErrorKind::NotFound
+                        )
+                    {
+                        JobUpdateSendOutcome::RejectedPermanent {
+                            reason: PermanentJobRejectionReason::UnknownShellJob,
                         }
-                        RunnerHttpErrorKind::NotFound if unknown_job => {
-                            JobUpdateSendOutcome::RejectedPermanent {
-                                error: error.to_string(),
-                                unknown_job: true,
-                            }
-                        }
-                        _ => JobUpdateSendOutcome::RetryTransient(error.to_string()),
+                    } else {
+                        JobUpdateSendOutcome::RetryTransient(error.to_string())
                     }
                 }
             },
@@ -587,7 +616,7 @@ impl RunnerSink {
                             false,
                             RunnerStreamMetricOutcome::Success,
                         );
-                        JobUpdateSendOutcome::Sent
+                        JobUpdateSendOutcome::StreamEnqueued
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                         observe_runner_stream_outgoing_channel(
@@ -624,10 +653,10 @@ impl RunnerSink {
         body: &RunnerJobUpdateRequest,
     ) -> Result<bool, String> {
         match self.try_send_job_update_classified(body) {
-            JobUpdateSendOutcome::Sent => Ok(true),
+            JobUpdateSendOutcome::HttpAccepted | JobUpdateSendOutcome::StreamEnqueued => Ok(true),
             JobUpdateSendOutcome::Backpressure => Ok(false),
-            JobUpdateSendOutcome::RejectedPermanent { error, .. }
-            | JobUpdateSendOutcome::RetryTransient(error) => Err(error),
+            JobUpdateSendOutcome::RejectedPermanent { reason } => Err(reason.as_str().to_string()),
+            JobUpdateSendOutcome::RetryTransient(error) => Err(error),
         }
     }
 

@@ -219,6 +219,7 @@ fn prepared_profile_run_shell_and_run_job_see_same_env() {
     assert_eq!(shell_result.stdout.as_deref(), Some("same"));
 
     let (sink, mut rx) = ws_sink("ws-client");
+    jobs.install_sink(sink.clone());
     let mut cfg = test_config(project_registry_dir.clone());
     cfg.shell = shell.clone();
     let hot = runtime_config(&cfg);

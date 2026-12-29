@@ -89,10 +89,101 @@ struct VerifiedCheckpointProject {
     project_root: PathBuf,
     root_fd: OwnedFd,
     git_dir: PathBuf,
+    git_dir_fd: OwnedFd,
     common_dir: PathBuf,
     common_dir_fd: OwnedFd,
     objects_dir: PathBuf,
     objects_dir_fd: OwnedFd,
+}
+
+impl VerifiedCheckpointProject {
+    /// Re-verify that `project_root`, `git_dir`, and `common_dir` still point
+    /// to the exact `(st_dev, st_ino)` inodes pinned at verification time.
+    fn verify_dir_identities(&self) -> Result<(), &'static str> {
+        for (path, fd) in [
+            (&self.project_root, &self.root_fd),
+            (&self.git_dir, &self.git_dir_fd),
+            (&self.common_dir, &self.common_dir_fd),
+        ] {
+            let meta = std::fs::symlink_metadata(path)
+                .map_err(|_| "checkpoint_project_identity_changed")?;
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+                return Err("checkpoint_project_identity_changed");
+            }
+            #[allow(clippy::unnecessary_cast)]
+            if (st.st_dev as u64) != meta.dev() || (st.st_ino as u64) != meta.ino() {
+                return Err("checkpoint_project_identity_changed");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Open and read a regular (non-symlink) file directly beneath `dir_fd` via
+/// `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC)`. Returns `Ok(None)` on `ENOENT`,
+/// `Err("git_dir_outside_project")` on symlink (`ELOOP`) or non-regular file,
+/// and `Ok(Some((bytes, mode_0777)))` on success.
+fn read_regular_file_at_nofollow(
+    dir_fd: &OwnedFd,
+    name: &str,
+) -> Result<Option<(Vec<u8>, u32)>, &'static str> {
+    let c_name = CString::new(name).map_err(|_| "checkpoint_git_failed")?;
+    let fd = unsafe {
+        libc::openat(
+            dir_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            Some(libc::ELOOP) => Err("git_dir_outside_project"),
+            _ => Err("checkpoint_git_failed"),
+        };
+    }
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } != 0 {
+        return Err("checkpoint_git_failed");
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err("git_dir_outside_project");
+    }
+    let mode = (st.st_mode & 0o777) as u32;
+    let mut buf = Vec::new();
+    const MAX_META_FILE_BYTES: u64 = 16 * 1024 * 1024;
+    let mut limited = file.take(MAX_META_FILE_BYTES + 1);
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|_| "checkpoint_git_failed")?;
+    if buf.len() as u64 > MAX_META_FILE_BYTES {
+        return Err("checkpoint_git_failed");
+    }
+    Ok(Some((buf, mode)))
+}
+
+/// Check via `fstatat(AT_SYMLINK_NOFOLLOW)` whether `name` under `dir_fd` is a
+/// real (non-symlink) directory.
+fn is_real_dir_at_nofollow(dir_fd: &OwnedFd, name: &str) -> bool {
+    let Ok(c_name) = CString::new(name) else {
+        return false;
+    };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            dir_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return false;
+    }
+    (st.st_mode & libc::S_IFMT) == libc::S_IFDIR
 }
 
 /// Bind a verified directory `OwnedFd` to `/proc/<runner_pid>/fd/<raw_fd>` on
@@ -150,12 +241,16 @@ impl PackedRefsLockGuard {
         })
     }
 
-    fn commit_bytes(&mut self, new_bytes: &[u8]) -> Result<(), &'static str> {
+    fn commit_bytes(&mut self, new_bytes: &[u8], mode: u32) -> Result<(), &'static str> {
         let Some(mut file) = self.lock_file.take() else {
             return Err("checkpoint_git_failed");
         };
         file.write_all(new_bytes)
             .map_err(|_| "checkpoint_git_failed")?;
+        #[allow(clippy::unnecessary_cast)]
+        if unsafe { libc::fchmod(file.as_raw_fd(), (mode & 0o777) as libc::mode_t) } != 0 {
+            return Err("checkpoint_git_failed");
+        }
         file.sync_all().map_err(|_| "checkpoint_git_failed")?;
         drop(file);
         let lock_name = CString::new("packed-refs.lock").map_err(|_| "checkpoint_git_failed")?;
@@ -207,41 +302,45 @@ impl SafeGitDir {
             .map_err(|_| "checkpoint_git_failed")?;
         let safe_gd = tempdir.path().to_path_buf();
 
-        // Read only safe format extensions from the verified common config via --no-includes.
-        let common_cfg = verified.common_dir.join("config");
-        let obj_fmt = if common_cfg.is_file() {
-            run_git_text_bounded(
+        // Read only safe format extensions from `common_dir_fd/config` via
+        // `openat(O_NOFOLLOW)` (never opening string paths) and parse via a
+        // short-lived private copy with `--no-includes`.
+        let (obj_fmt, ref_st) = if let Some((cfg_bytes, _)) =
+            read_regular_file_at_nofollow(&verified.common_dir_fd, "config")?
+        {
+            let probe_cfg = safe_gd.join("config.probe");
+            std::fs::write(&probe_cfg, &cfg_bytes).map_err(|_| "checkpoint_git_failed")?;
+            let probe_str = probe_cfg.to_str().ok_or("checkpoint_git_failed")?;
+            let obj = run_git_text_bounded(
                 &verified.project_root,
                 &[],
                 &[
                     "config",
                     "--file",
-                    common_cfg.to_str().ok_or("checkpoint_git_failed")?,
+                    probe_str,
                     "--no-includes",
                     "--get",
                     "extensions.objectformat",
                 ],
             )
-            .ok()
-        } else {
-            None
-        };
-        let ref_st = if common_cfg.is_file() {
-            run_git_text_bounded(
+            .ok();
+            let refs = run_git_text_bounded(
                 &verified.project_root,
                 &[],
                 &[
                     "config",
                     "--file",
-                    common_cfg.to_str().ok_or("checkpoint_git_failed")?,
+                    probe_str,
                     "--no-includes",
                     "--get",
                     "extensions.refstorage",
                 ],
             )
-            .ok()
+            .ok();
+            let _ = std::fs::remove_file(&probe_cfg);
+            (obj, refs)
         } else {
-            None
+            (None, None)
         };
 
         let mut cfg_text = String::from("[core]\n");
@@ -260,42 +359,47 @@ impl SafeGitDir {
         }
         std::fs::write(safe_gd.join("config"), cfg_text).map_err(|_| "checkpoint_git_failed")?;
 
-        // Copy HEAD (must be a non-symlink regular file).
-        let head_src = verified.git_dir.join("HEAD");
-        let head_meta =
-            std::fs::symlink_metadata(&head_src).map_err(|_| "git_dir_outside_project")?;
-        if head_meta.file_type().is_symlink() || !head_meta.is_file() {
+        // Read HEAD directly from verified `git_dir_fd` via `openat(O_NOFOLLOW)`.
+        let Some((head_bytes, _)) = read_regular_file_at_nofollow(&verified.git_dir_fd, "HEAD")?
+        else {
             return Err("git_dir_outside_project");
-        }
-        std::fs::copy(&head_src, safe_gd.join("HEAD")).map_err(|_| "checkpoint_git_failed")?;
+        };
+        std::fs::write(safe_gd.join("HEAD"), &head_bytes).map_err(|_| "checkpoint_git_failed")?;
 
-        // Symlink refs / reftable from verified common_dir.
+        // Symlink refs / reftable through FD-bound `common_dir_fd` path on Linux.
+        let common_dir_bound = fd_bound_dir_path(&verified.common_dir_fd, &verified.common_dir);
         for name in ["refs", "reftable"] {
-            let src = verified.common_dir.join(name);
-            if let Ok(meta) = std::fs::symlink_metadata(&src) {
-                if !meta.file_type().is_symlink() && meta.is_dir() {
-                    std::os::unix::fs::symlink(&src, safe_gd.join(name))
-                        .map_err(|_| "checkpoint_git_failed")?;
-                }
+            if is_real_dir_at_nofollow(&verified.common_dir_fd, name) {
+                std::os::unix::fs::symlink(common_dir_bound.join(name), safe_gd.join(name))
+                    .map_err(|_| "checkpoint_git_failed")?;
             }
         }
         for name in ["packed-refs", "shallow"] {
-            let src = verified.common_dir.join(name);
-            if let Ok(meta) = std::fs::symlink_metadata(&src) {
-                if !meta.file_type().is_symlink() && meta.is_file() {
-                    std::fs::copy(&src, safe_gd.join(name)).map_err(|_| "checkpoint_git_failed")?;
-                }
+            if let Some((bytes, _)) = read_regular_file_at_nofollow(&verified.common_dir_fd, name)?
+            {
+                std::fs::write(safe_gd.join(name), &bytes).map_err(|_| "checkpoint_git_failed")?;
             }
         }
 
-        // Write info/exclude (copied from repo) AND highest-precedence info/attributes
-        // disabling all custom clean/smudge/process filters, diff, merge, and text drivers.
+        // Write info/exclude (read via O_NOFOLLOW from common_dir_fd/info) AND
+        // highest-precedence info/attributes disabling all custom filters/encodings.
         let info_dir = safe_gd.join("info");
         std::fs::create_dir_all(&info_dir).map_err(|_| "checkpoint_git_failed")?;
-        let exclude_src = verified.common_dir.join("info").join("exclude");
-        if let Ok(meta) = std::fs::symlink_metadata(&exclude_src) {
-            if !meta.file_type().is_symlink() && meta.is_file() {
-                let _ = std::fs::copy(&exclude_src, info_dir.join("exclude"));
+        if let Ok(c_info) = CString::new("info") {
+            let info_fd = unsafe {
+                libc::openat(
+                    verified.common_dir_fd.as_raw_fd(),
+                    c_info.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if info_fd >= 0 {
+                let owned_info = unsafe { OwnedFd::from_raw_fd(info_fd) };
+                if let Ok(Some((exclude_bytes, _))) =
+                    read_regular_file_at_nofollow(&owned_info, "exclude")
+                {
+                    let _ = std::fs::write(info_dir.join("exclude"), &exclude_bytes);
+                }
             }
         }
         std::fs::write(
@@ -712,6 +816,17 @@ fn verify_checkpoint_project(
         (expected_git.clone(), expected_git)
     };
 
+    let git_dir_fd = open_root_dir_fd_nofollow(&git_dir)?;
+    let gd_meta = std::fs::symlink_metadata(&git_dir).map_err(|_| "git_dir_outside_project")?;
+    let mut gd_stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(git_dir_fd.as_raw_fd(), &mut gd_stat) } != 0 {
+        return Err("git_dir_outside_project");
+    }
+    #[allow(clippy::unnecessary_cast)]
+    if (gd_stat.st_dev as u64) != gd_meta.dev() || (gd_stat.st_ino as u64) != gd_meta.ino() {
+        return Err("git_dir_outside_project");
+    }
+
     let common_dir_fd = open_root_dir_fd_nofollow(&common_dir)?;
     let common_meta =
         std::fs::symlink_metadata(&common_dir).map_err(|_| "git_dir_outside_project")?;
@@ -751,6 +866,7 @@ fn verify_checkpoint_project(
         project_root,
         root_fd,
         git_dir,
+        git_dir_fd,
         common_dir,
         common_dir_fd,
         objects_dir,
@@ -1297,6 +1413,9 @@ pub(crate) fn handle_checkpoint_capture_operation(
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
+    if let Err(code) = verified.verify_dir_identities() {
+        return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+    }
 
     let (tree_oid, skipped_files_count) =
         match build_filtered_workspace_tree(&verified, &safe, max_bytes) {
@@ -1420,6 +1539,9 @@ pub(crate) fn handle_checkpoint_restore_operation(
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
+    if let Err(code) = verified.verify_dir_identities() {
+        return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+    }
 
     let ref_name = format!("refs/zxcz/checkpoints/{}/{turn_id}", verified.project_id);
     let commit_spec = format!("{ref_name}^{{commit}}");
@@ -1663,15 +1785,22 @@ pub(crate) fn handle_checkpoint_delete_operation(
     };
 
     // Acquire Git's standard `packed-refs.lock` in `common_dir_fd` BEFORE
-    // snapshotting `packed-refs` into `SafeGitDir`, so deletions of packed
-    // checkpoint refs are atomically committed back to the real `packed-refs`.
+    // reading `packed-refs` via `openat(O_NOFOLLOW)` (rejecting symlinks and
+    // recording the original file mode so `fchmod` preserves it on commit).
     let mut packed_lock = match PackedRefsLockGuard::acquire(&verified.common_dir_fd) {
         Ok(lock) => lock,
         Err(code) => {
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
-    let initial_packed_refs = std::fs::read(verified.common_dir.join("packed-refs")).ok();
+    let (initial_packed_refs, orig_packed_mode) =
+        match read_regular_file_at_nofollow(&verified.common_dir_fd, "packed-refs") {
+            Ok(Some((bytes, mode))) => (Some(bytes), mode),
+            Ok(None) => (None, 0o644),
+            Err(code) => {
+                return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+            }
+        };
 
     let safe = match SafeGitDir::create(&verified) {
         Ok(s) => s,
@@ -1679,6 +1808,12 @@ pub(crate) fn handle_checkpoint_delete_operation(
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
+    if let Err(code) = verified.verify_dir_identities() {
+        return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+    }
+    if let Err(code) = verified.verify_dir_identities() {
+        return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+    }
 
     let prefix = format!("refs/zxcz/checkpoints/{}/", verified.project_id);
     let refs_text = match run_git_text_bounded(
@@ -1734,34 +1869,63 @@ pub(crate) fn handle_checkpoint_delete_operation(
         }
     }
 
+    if let Err(code) = verified.verify_dir_identities() {
+        return structured_project_error_cmd(
+            start,
+            code,
+            deleted_count > 0,
+            serde_json::json!({ "deleted_count": deleted_count }),
+        );
+    }
+
     if deleted_count > 0 {
-        let updated_packed_refs = std::fs::read(safe.git_dir.join("packed-refs")).ok();
-        if updated_packed_refs != initial_packed_refs {
-            if let Some(new_bytes) = updated_packed_refs {
-                if let Err(code) = packed_lock.commit_bytes(&new_bytes) {
-                    return structured_project_error_cmd(
-                        start,
-                        code,
-                        true,
-                        serde_json::json!({ "deleted_count": deleted_count }),
-                    );
-                }
-            } else if initial_packed_refs.is_some() {
-                if let Ok(target_name) = CString::new("packed-refs") {
-                    let rc = unsafe {
-                        libc::unlinkat(verified.common_dir_fd.as_raw_fd(), target_name.as_ptr(), 0)
-                    };
-                    if rc != 0
-                        && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
-                    {
+        match std::fs::read(safe.git_dir.join("packed-refs")) {
+            Ok(new_bytes) => {
+                if initial_packed_refs.as_deref() != Some(new_bytes.as_slice()) {
+                    if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
                         return structured_project_error_cmd(
                             start,
-                            "checkpoint_git_failed",
+                            code,
                             true,
                             serde_json::json!({ "deleted_count": deleted_count }),
                         );
                     }
                 }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Only unlink real `packed-refs` when Git genuinely deleted
+                // the temporary `packed-refs` (`ErrorKind::NotFound`).
+                if initial_packed_refs.is_some() {
+                    if let Ok(target_name) = CString::new("packed-refs") {
+                        let rc = unsafe {
+                            libc::unlinkat(
+                                verified.common_dir_fd.as_raw_fd(),
+                                target_name.as_ptr(),
+                                0,
+                            )
+                        };
+                        if rc != 0
+                            && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
+                        {
+                            return structured_project_error_cmd(
+                                start,
+                                "checkpoint_git_failed",
+                                true,
+                                serde_json::json!({ "deleted_count": deleted_count }),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                // Any non-NotFound I/O error MUST fail closed without touching
+                // the real repository's `packed-refs`.
+                return structured_project_error_cmd(
+                    start,
+                    "checkpoint_git_failed",
+                    true,
+                    serde_json::json!({ "deleted_count": deleted_count }),
+                );
             }
         }
     }
@@ -2100,11 +2264,17 @@ mod tests {
             serde_json::from_str(cap.stdout.as_deref().unwrap()).unwrap();
         let ref_name = cap_json["ref_name"].as_str().unwrap().to_string();
 
-        // Pack all refs into `packed-refs` so the checkpoint ref is no longer loose.
+        // Pack all refs into `packed-refs` so the checkpoint ref is no longer loose,
+        // and explicitly set mode 0644 to verify `fchmod` preserves original permissions.
         git_ok(&repo, &["pack-refs", "--all"]);
+        let packed_path = repo.join(".git").join("packed-refs");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&packed_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
 
         // Delete checkpoints with a future cutoff and verify the packed ref is
-        // genuinely removed from the real repository's `git show-ref`.
+        // genuinely removed from the real repository's `git show-ref` and mode preserved.
         let del = handle_checkpoint_delete_operation(
             &policy,
             &registry,
@@ -2123,6 +2293,15 @@ mod tests {
         let del_json: serde_json::Value =
             serde_json::from_str(del.stdout.as_deref().unwrap()).unwrap();
         assert_eq!(del_json["deleted_count"], 1);
+        if packed_path.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&packed_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o644, "packed-refs permissions must be preserved");
+        }
 
         let show_ref = Command::new("git")
             .current_dir(&repo)
@@ -2133,5 +2312,29 @@ mod tests {
             !show_ref.success(),
             "packed checkpoint ref {ref_name} must be removed from real repo"
         );
+
+        // Symlinked `packed-refs` must be rejected fail-closed (`O_NOFOLLOW`).
+        let outside_target = tmp.path().join("outside-packed");
+        std::fs::write(&outside_target, "# decoy\n").unwrap();
+        let _ = std::fs::remove_file(&packed_path);
+        std::os::unix::fs::symlink(&outside_target, &packed_path).unwrap();
+        let sym_del = handle_checkpoint_delete_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointDelete,
+                serde_json::json!({
+                    "project_id": "sha256proj",
+                    "keep_newer_than_unix": chrono::Utc::now().timestamp() + 3600,
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_ne!(sym_del.exit_code, Some(0));
+        let sym_json: serde_json::Value =
+            serde_json::from_str(sym_del.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(sym_json["error_code"], "git_dir_outside_project");
     }
 }

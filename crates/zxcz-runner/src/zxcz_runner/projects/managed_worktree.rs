@@ -152,10 +152,18 @@ fn run_git_cmd_pgid_bounded(
         .take()
         .ok_or("worktree_git_failed")?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    const MAX_GIT_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
     std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let mut limited = stdout_pipe.take((8 * 1024 * 1024) + 1);
-        let res = limited.read_to_end(&mut buf).map(|_| buf);
+        let mut limited = stdout_pipe.take((MAX_GIT_OUTPUT_BYTES as u64) + 1);
+        let res = match limited.read_to_end(&mut buf) {
+            Ok(_) if buf.len() > MAX_GIT_OUTPUT_BYTES => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "git stdout truncated",
+            )),
+            Ok(_) => Ok(buf),
+            Err(e) => Err(e),
+        };
         let _ = tx.send(res);
     });
     let status = loop {

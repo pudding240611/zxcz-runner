@@ -1579,6 +1579,82 @@ fn unlink_rel_nofollow(root_fd: &OwnedFd, raw_rel: &[u8]) -> Result<(), &'static
 
 /// Stream a blob or symlink from Git directly into `root_fd` without
 /// `checkout-index -f` and without following symlinks on any path component.
+/// Recursively remove an empty directory tree beneath `parent_fd`/`leaf`
+/// bottom-up using ONLY `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW)` and
+/// `unlinkat(..., AT_REMOVEDIR)`. Never deletes any file or symlink; fails
+/// closed with `restore_non_empty_dir_conflict` if any non-directory entry
+/// remains.
+fn remove_empty_dir_tree_nofollow(parent_fd: &OwnedFd, leaf: &CString) -> Result<(), &'static str> {
+    let dir_fd = unsafe {
+        libc::openat(
+            parent_fd.as_raw_fd(),
+            leaf.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if dir_fd < 0 {
+        return Err("restore_non_empty_dir_conflict");
+    }
+    let owned_dir = unsafe { OwnedFd::from_raw_fd(dir_fd) };
+    let dup_fd = unsafe { libc::fcntl(owned_dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err("checkpoint_restore_failed");
+    }
+    let dirp = unsafe { libc::fdopendir(dup_fd) };
+    if dirp.is_null() {
+        unsafe { libc::close(dup_fd) };
+        return Err("checkpoint_restore_failed");
+    }
+
+    let subdirs_res = (|| -> Result<Vec<CString>, &'static str> {
+        let mut subdirs = Vec::new();
+        loop {
+            unsafe { clear_thread_errno() };
+            let entry = unsafe { libc::readdir(dirp) };
+            if entry.is_null() {
+                if std::io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
+                    return Err("checkpoint_restore_failed");
+                }
+                break;
+            }
+            let name_cstr = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let name_bytes = name_cstr.to_bytes();
+            if name_bytes == b"." || name_bytes == b".." {
+                continue;
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe {
+                libc::fstatat(
+                    owned_dir.as_raw_fd(),
+                    name_cstr.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } != 0
+            {
+                return Err("checkpoint_restore_failed");
+            }
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                return Err("restore_non_empty_dir_conflict");
+            }
+            subdirs.push(name_cstr.to_owned());
+        }
+        Ok(subdirs)
+    })();
+    unsafe { libc::closedir(dirp) };
+
+    for child in subdirs_res? {
+        remove_empty_dir_tree_nofollow(&owned_dir, &child)?;
+    }
+    drop(owned_dir);
+
+    let rm = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), leaf.as_ptr(), libc::AT_REMOVEDIR) };
+    if rm != 0 {
+        return Err("restore_non_empty_dir_conflict");
+    }
+    Ok(())
+}
+
 fn materialize_entry_nofollow(
     safe: &SafeGitDir,
     root_fd: &OwnedFd,
@@ -1601,11 +1677,7 @@ fn materialize_entry_nofollow(
         )
     };
     if stat_ret == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
-        let rm =
-            unsafe { libc::unlinkat(parent_fd.as_raw_fd(), leaf.as_ptr(), libc::AT_REMOVEDIR) };
-        if rm != 0 {
-            return Err("restore_non_empty_dir_conflict");
-        }
+        remove_empty_dir_tree_nofollow(&parent_fd, &leaf)?;
     }
 
     if dst_mode == "120000" {
@@ -2306,11 +2378,15 @@ pub(crate) fn handle_checkpoint_delete_operation(
         // `files` backend: follow Git's exact lock protocol:
         // 1) Acquire per-ref `<turn_id>.lock` under `refs_fd` while holding
         //    `packed-refs.lock`.
-        // 2) Verify current effective OID still matches `oid`.
-        // 3) Remove ALL `packed-refs` lines for `ref_name` (regardless of
-        //    shadowed older OID) and commit `packed-refs` FIRST.
-        // 4) Unlink loose ref and release `<turn_id>.lock`.
-        let mut locked_refs: Vec<LooseRefLockGuard> = Vec::new();
+        // 2) Verify current effective OID still matches `oid`, and filter ALL
+        //    matching `ref_name` lines (including shadowed older OIDs) from
+        //    the in-memory `packed-refs` buffer.
+        // 3) While STILL holding `packed-refs.lock` and `<turn_id>.lock`, unlink
+        //    all loose refs FIRST (propagating any non-ENOENT error).
+        // 4) Commit `packed-refs` via `renameat("packed-refs.lock", "packed-refs")`,
+        //    then release per-ref `<turn_id>.lock`s.
+        let mut locked_refs: Vec<(LooseRefLockGuard, bool)> = Vec::new();
+        let mut packed_target_count: u64 = 0;
         for line in refs_text.lines() {
             let mut parts = line.split_whitespace();
             let (Some(ref_name), Some(oid), Some(ts_str)) =
@@ -2370,8 +2446,10 @@ pub(crate) fn handle_checkpoint_delete_operation(
                     false
                 };
                 if lock_guard.has_loose || packed_removed {
-                    locked_refs.push(lock_guard);
-                    deleted_count += 1;
+                    if packed_removed {
+                        packed_target_count += 1;
+                    }
+                    locked_refs.push((lock_guard, packed_removed));
                 } else {
                     kept_count += 1;
                 }
@@ -2380,39 +2458,44 @@ pub(crate) fn handle_checkpoint_delete_operation(
             }
         }
 
-        // While STILL holding `packed-refs.lock` AND every per-ref `<turn_id>.lock`:
-        // 1) Unlink all loose refs FIRST (propagating any non-ENOENT error
-        //    without committing `packed-refs.lock` or over-reporting `deleted_count`).
-        // 2) Only after all loose refs are removed, atomically commit `packed-refs`
-        //    via `renameat("packed-refs.lock", "packed-refs")` so a concurrent
-        //    `git pack-refs --all` can never re-pack a loose ref before unlink.
-        let mut unlinked_loose_count: u64 = 0;
-        for lock_guard in &locked_refs {
+        // Unlink all loose refs FIRST while still holding `packed-refs.lock`
+        // and every per-ref `<turn_id>.lock`. Track `only_loose_deleted`
+        // separately from `exists_in_packed` because a ref with a shadowed
+        // `packed-refs` entry is only truly deleted once `renameat` commits.
+        let mut only_loose_deleted: u64 = 0;
+        let mut any_loose_unlinked = false;
+        for (lock_guard, exists_in_packed) in &locked_refs {
             match lock_guard.unlink_loose_if_present() {
-                Ok(true) => unlinked_loose_count += 1,
+                Ok(true) => {
+                    any_loose_unlinked = true;
+                    if !*exists_in_packed {
+                        only_loose_deleted += 1;
+                    }
+                }
                 Ok(false) => {}
                 Err(code) => {
                     return structured_project_error_cmd(
                         start,
                         code,
-                        unlinked_loose_count > 0,
-                        serde_json::json!({ "deleted_count": unlinked_loose_count }),
+                        any_loose_unlinked,
+                        serde_json::json!({ "deleted_count": only_loose_deleted }),
                     );
                 }
             }
         }
-        if deleted_count > 0 && packed_refs_changed {
+        if packed_refs_changed {
             if let Some(new_bytes) = working_packed_refs.take() {
                 if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
                     return structured_project_error_cmd(
                         start,
                         code,
-                        unlinked_loose_count > 0,
-                        serde_json::json!({ "deleted_count": unlinked_loose_count }),
+                        any_loose_unlinked,
+                        serde_json::json!({ "deleted_count": only_loose_deleted }),
                     );
                 }
             }
         }
+        deleted_count = only_loose_deleted + packed_target_count;
         drop(locked_refs);
     }
 
@@ -3068,6 +3151,74 @@ mod tests {
         assert!(
             !show.success(),
             "shadowed older packed ref must not resurface after deleting loose ref"
+        );
+    }
+
+    #[test]
+    fn native_checkpoints_restore_dir_with_empty_subdir_to_regular_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo-dir-to-file");
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        git_ok(&repo, &["init"]);
+        git_ok(&repo, &["config", "user.email", "t@example.com"]);
+        git_ok(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("foo"), "regular-file-content\n").unwrap();
+        git_ok(&repo, &["add", "foo"]);
+        git_ok(&repo, &["commit", "-m", "foo as regular file"]);
+
+        let inc = "77777777-7777-4777-8777-777777777777";
+        write_project_record(&registry, "d2fproj", &repo, inc);
+        let fp = project_root_fingerprint(&repo.canonicalize().unwrap());
+        let policy = policy_no_raw_shell(tmp.path());
+
+        let cap = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({
+                    "project_id": "d2fproj",
+                    "turn_id": "turn-file",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(cap.exit_code, Some(0));
+
+        // Replace `foo` with a directory containing tracked file `foo/a.txt`
+        // AND an empty nested subdirectory `foo/empty/nested/`.
+        std::fs::remove_file(repo.join("foo")).unwrap();
+        std::fs::create_dir_all(repo.join("foo").join("empty").join("nested")).unwrap();
+        std::fs::write(repo.join("foo").join("a.txt"), "inside-dir\n").unwrap();
+
+        let res = handle_checkpoint_restore_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointRestore,
+                serde_json::json!({
+                    "project_id": "d2fproj",
+                    "turn_id": "turn-file",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(
+            res.exit_code,
+            Some(0),
+            "dir-to-file restore: {:?}",
+            res.stdout
+        );
+        assert!(repo.join("foo").is_file());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("foo")).unwrap(),
+            "regular-file-content\n"
         );
     }
 }

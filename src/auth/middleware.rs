@@ -103,9 +103,11 @@ pub(crate) fn render_scope_forbidden(
 }
 
 /// Gate Hub-only internal control-plane operations (remote checkpoints,
-/// managed worktree lifecycle) using a positive caller-kind allowlist.
-/// Model-facing `ProjectCredential`, Runner `AgentToken`, and `AccountCredential`
-/// principals are explicitly denied on both HTTP and MCP surfaces.
+/// managed worktree lifecycle) using a strict positive caller-kind allowlist.
+/// Only true control-plane principals (`Bootstrap`, `ApiToken`, or local
+/// unauthenticated mode with no `AuthContext`) are permitted; model-facing
+/// `ProjectCredential`, `SharedKey`, `OpenAnonymous` (`--open`), Runner
+/// `AgentToken`, and `AccountCredential` are explicitly denied.
 pub(crate) fn require_hub_control_plane_caller(
     auth: Option<&AuthContext>,
 ) -> Result<(), &'static str> {
@@ -113,14 +115,43 @@ pub(crate) fn require_hub_control_plane_caller(
         return Ok(());
     };
     match auth.kind {
-        super::context::AuthKind::Bootstrap
-        | super::context::AuthKind::ApiToken
-        | super::context::AuthKind::SharedKey
-        | super::context::AuthKind::OpenAnonymous => Ok(()),
-        super::context::AuthKind::ProjectCredential
+        super::context::AuthKind::Bootstrap | super::context::AuthKind::ApiToken => Ok(()),
+        super::context::AuthKind::SharedKey
+        | super::context::AuthKind::OpenAnonymous
+        | super::context::AuthKind::ProjectCredential
         | super::context::AuthKind::AgentToken
         | super::context::AuthKind::AccountCredential => {
             Err("hub-only internal operation is only permitted for control-plane callers")
+        }
+    }
+}
+
+#[cfg(test)]
+mod hub_control_plane_tests {
+    use super::*;
+    use crate::auth::context::{AuthContext, AuthKind};
+
+    #[test]
+    fn hub_control_plane_allowlist_rejects_shared_key_open_anonymous_and_model_credentials() {
+        assert!(require_hub_control_plane_caller(None).is_ok());
+        assert!(
+            require_hub_control_plane_caller(Some(&AuthContext::new(AuthKind::Bootstrap))).is_ok()
+        );
+        assert!(
+            require_hub_control_plane_caller(Some(&AuthContext::new(AuthKind::ApiToken))).is_ok()
+        );
+
+        for denied in [
+            AuthKind::SharedKey,
+            AuthKind::OpenAnonymous,
+            AuthKind::ProjectCredential,
+            AuthKind::AgentToken,
+            AuthKind::AccountCredential,
+        ] {
+            assert!(
+                require_hub_control_plane_caller(Some(&AuthContext::new(denied))).is_err(),
+                "{denied:?} must not be allowed to invoke Hub-only internal RPCs"
+            );
         }
     }
 }

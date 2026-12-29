@@ -252,9 +252,11 @@ fn safe_git_command(work_tree: &Path) -> Command {
     cmd
 }
 
-/// Run a bounded Git command with a SINGLE unified deadline covering stdin
-/// writing, stdout reading, and child exit, plus a stdout size cap so slow or
-/// stalled Git pipes can never hang the Runner or exhaust memory.
+/// Run a bounded Git command in its own private process group (`ManagedChild`)
+/// with a SINGLE unified deadline covering stdin writing, stdout reading, and
+/// child exit. On timeout, terminates the entire process group (`-pgid`) and
+/// uses bounded channel `recv_timeout` so inherited pipe FDs can never hang
+/// the Runner.
 fn run_git_bytes_bounded(
     work_tree: &Path,
     extra_envs: &[(&str, &OsStr)],
@@ -269,32 +271,46 @@ fn run_git_bytes_bounded(
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     }
-    let mut child = cmd.spawn().map_err(|_| "checkpoint_git_failed")?;
+    let mut child =
+        zxcz_process::ManagedChild::spawn(&mut cmd).map_err(|_| "checkpoint_git_failed")?;
     let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
 
-    let writer_handle = if let Some(input) = stdin_bytes {
-        let mut stdin = child.stdin.take().ok_or("checkpoint_git_failed")?;
+    let writer_rx = if let Some(input) = stdin_bytes {
+        let mut stdin = child
+            .child_mut()
+            .stdin
+            .take()
+            .ok_or("checkpoint_git_failed")?;
         let owned_input = input.to_vec();
-        Some(std::thread::spawn(move || -> Result<(), &'static str> {
-            stdin
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let res = stdin
                 .write_all(&owned_input)
-                .map_err(|_| "checkpoint_git_failed")
-        }))
+                .map_err(|_| "checkpoint_git_failed");
+            let _ = tx.send(res);
+        });
+        Some(rx)
     } else {
         None
     };
 
-    let stdout_pipe = child.stdout.take().ok_or("checkpoint_git_failed")?;
-    let reader_handle = std::thread::spawn(move || -> Result<Vec<u8>, &'static str> {
+    let stdout_pipe = child
+        .child_mut()
+        .stdout
+        .take()
+        .ok_or("checkpoint_git_failed")?;
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut limited = stdout_pipe.take((CHECKPOINT_GIT_STDOUT_CAP as u64) + 1);
-        limited
-            .read_to_end(&mut buf)
-            .map_err(|_| "checkpoint_git_failed")?;
-        if buf.len() > CHECKPOINT_GIT_STDOUT_CAP {
-            return Err("checkpoint_git_output_too_large");
-        }
-        Ok(buf)
+        let res = match limited.read_to_end(&mut buf) {
+            Ok(_) if buf.len() > CHECKPOINT_GIT_STDOUT_CAP => {
+                Err("checkpoint_git_output_too_large")
+            }
+            Ok(_) => Ok(buf),
+            Err(_) => Err("checkpoint_git_failed"),
+        };
+        let _ = stdout_tx.send(res);
     });
 
     let status = loop {
@@ -302,33 +318,30 @@ fn run_git_bytes_bounded(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(wh) = writer_handle {
-                        let _ = wh.join();
-                    }
-                    let _ = reader_handle.join();
+                    let _ = child.terminate_tree();
+                    let _ = child.wait_tree_exit(Duration::from_millis(500));
+                    let _ = child.try_wait();
                     return Err("checkpoint_git_timeout");
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(wh) = writer_handle {
-                    let _ = wh.join();
-                }
-                let _ = reader_handle.join();
+                let _ = child.terminate_tree();
+                let _ = child.wait_tree_exit(Duration::from_millis(500));
                 return Err("checkpoint_git_failed");
             }
         }
     };
-    if let Some(wh) = writer_handle {
-        wh.join().map_err(|_| "checkpoint_git_failed")??;
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(200));
+    if let Some(rx) = writer_rx {
+        rx.recv_timeout(remaining)
+            .map_err(|_| "checkpoint_git_timeout")??;
     }
-    let stdout = reader_handle
-        .join()
-        .map_err(|_| "checkpoint_git_failed")??;
+    let stdout = stdout_rx
+        .recv_timeout(remaining)
+        .map_err(|_| "checkpoint_git_timeout")??;
     if !status.success() {
         return Err("checkpoint_git_failed");
     }
@@ -348,8 +361,8 @@ fn run_git_text_bounded(
 }
 
 /// Stream a Git blob directly from `git cat-file blob <oid>` into `dest_file`
-/// under a SINGLE unified deadline covering both streaming I/O and child exit,
-/// with a bounded size cap (no full-blob RAM buffering).
+/// in its own private process group (`ManagedChild`) under a SINGLE unified
+/// deadline covering both streaming I/O and child exit, with a bounded size cap.
 fn stream_git_blob_to_file(
     safe: &SafeGitDir,
     oid: &str,
@@ -360,18 +373,26 @@ fn stream_git_blob_to_file(
         cmd.env(k, v);
     }
     cmd.args(["cat-file", "blob", oid]);
-    let mut child = cmd.spawn().map_err(|_| "checkpoint_git_failed")?;
+    let mut child =
+        zxcz_process::ManagedChild::spawn(&mut cmd).map_err(|_| "checkpoint_git_failed")?;
     let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
 
-    let stdout = child.stdout.take().ok_or("checkpoint_git_failed")?;
+    let stdout = child
+        .child_mut()
+        .stdout
+        .take()
+        .ok_or("checkpoint_git_failed")?;
     let mut dest_clone = dest_file.try_clone().map_err(|_| {
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = child.terminate_tree();
+        let _ = child.wait_tree_exit(Duration::from_millis(500));
         "checkpoint_restore_failed"
     })?;
-    let copy_handle = std::thread::spawn(move || -> Result<u64, &'static str> {
+    let (copy_tx, copy_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
         let mut limited = stdout.take(MAX_ALLOWED_NEW_FILE_SIZE_BYTES + 1);
-        std::io::copy(&mut limited, &mut dest_clone).map_err(|_| "checkpoint_restore_failed")
+        let res =
+            std::io::copy(&mut limited, &mut dest_clone).map_err(|_| "checkpoint_restore_failed");
+        let _ = copy_tx.send(res);
     });
 
     let status = loop {
@@ -379,24 +400,26 @@ fn stream_git_blob_to_file(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = copy_handle.join();
+                    let _ = child.terminate_tree();
+                    let _ = child.wait_tree_exit(Duration::from_millis(500));
+                    let _ = child.try_wait();
                     return Err("checkpoint_git_timeout");
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = copy_handle.join();
+                let _ = child.terminate_tree();
+                let _ = child.wait_tree_exit(Duration::from_millis(500));
                 return Err("checkpoint_git_failed");
             }
         }
     };
-    let copied = copy_handle
-        .join()
-        .map_err(|_| "checkpoint_restore_failed")??;
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(200));
+    let copied = copy_rx
+        .recv_timeout(remaining)
+        .map_err(|_| "checkpoint_git_timeout")??;
     if copied > MAX_ALLOWED_NEW_FILE_SIZE_BYTES {
         return Err("checkpoint_blob_too_large");
     }
@@ -1192,10 +1215,13 @@ pub(crate) fn handle_checkpoint_capture_operation(
         }
     };
 
+    // Publish checkpoint ref through the isolated `SafeGitDir` (clean empty
+    // `config`, symlinked `refs`/`reftable` -> verified `common_dir`) so repo-local
+    // `.git/config` is never read during `update-ref`.
     let ref_name = format!("refs/zxcz/checkpoints/{}/{turn_id}", verified.project_id);
     if run_git_text_bounded(
-        &verified.project_root,
-        &[("GIT_DIR", verified.common_dir.as_os_str())],
+        &safe.work_tree,
+        &safe.base_envs(),
         &[
             "-c",
             "gc.auto=0",
@@ -1515,10 +1541,17 @@ pub(crate) fn handle_checkpoint_delete_operation(
         }
     };
 
+    let safe = match SafeGitDir::create(&verified) {
+        Ok(s) => s,
+        Err(code) => {
+            return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+        }
+    };
+
     let prefix = format!("refs/zxcz/checkpoints/{}/", verified.project_id);
     let refs_text = match run_git_text_bounded(
-        &verified.project_root,
-        &[("GIT_DIR", verified.common_dir.as_os_str())],
+        &safe.work_tree,
+        &safe.base_envs(),
         &[
             "for-each-ref",
             "--format=%(refname) %(objectname) %(committerdate:unix)",
@@ -1544,8 +1577,8 @@ pub(crate) fn handle_checkpoint_delete_operation(
         };
         if ts < cutoff_unix {
             if run_git_text_bounded(
-                &verified.project_root,
-                &[("GIT_DIR", verified.common_dir.as_os_str())],
+                &safe.work_tree,
+                &safe.base_envs(),
                 &[
                     "-c",
                     "gc.auto=0",

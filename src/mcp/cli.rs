@@ -168,6 +168,12 @@ pub(super) fn tools_list_with_exposure(
         }
         if default_project {
             project_default_schema(&name, &mut tool["inputSchema"]);
+            if let Some(prop) = tool
+                .pointer_mut("/inputSchema/properties/project")
+                .and_then(Value::as_object_mut)
+            {
+                prop.remove("description");
+            }
         }
         if let Some(annotations) = tool.get_mut("annotations").and_then(Value::as_object_mut) {
             annotations.remove("idempotentHint");
@@ -182,28 +188,28 @@ pub(super) fn tools_list_with_exposure(
 /// (`read_tool_manifest`) keeps the fuller `manifest_description` contract.
 fn direct_list_description(name: &str) -> Option<&'static str> {
     match name {
-        "run_shell" => Some("Run shell command on Runner (prefer dedicated file/search/edit tools). Wait 50s (sync_wait_secs shortens); timeout 600s kills tree. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
+        "run_shell" => Some("Run shell on Runner (prefer dedicated file/search/edit tools). Wait 50s (sync_wait_secs shortens); 600s timeout kills tree. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
         "run_process" => Some("Run literal executable+args on Runner without shell. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
-        "stop_job" => Some("Cancel owned Job by job_id. Acceptance is not completion; confirm with observe_jobs."),
-        "observe_jobs" => Some("Read/wait for owned Jobs (never rerun to observe). wake_on default terminal; reuse after_observation_token; page=true reads forward."),
+        "stop_job" => Some("Cancel owned Job by job_id; confirm completion with observe_jobs."),
+        "observe_jobs" => Some("Read/wait for owned Jobs (never rerun). wake_on default terminal; reuse after_observation_token; page=true reads forward."),
         "list_jobs" => Some("Inventory visible Jobs for recovery (use observe_jobs for known job_id). No logs."),
-        "fence_execution_requests" => Some("Inspect and tombstone-fence 1..32 execution client_request_id entries for one Project. Never dispatches commands."),
-        "read_files" => Some("Batch-read bounded UTF-8 file ranges (prefer over shell); project-relative paths. Returns read_revision for edits; follow continuations."),
-        "edit_project_files" => Some("Transactional batch edits (1/file, prefer over shell); project-relative paths. Kinds: edit(edits), create(content), write(content+rev), delete(rev), rename(to_path+rev). Unique exact edit may omit expected_read_revision; stale fails closed; unknown effects: inspect first."),
-        "write_project_file" => Some("Create or whole-file replace one project-relative file; replacing existing requires expected_read_revision from read_files."),
-        "apply_patch" => Some("Transactional Codex patch apply; project-relative paths. Default matching_mode=unique; never weaken guard on rejection."),
+        "fence_execution_requests" => Some("Inspect and tombstone-fence 1..32 execution client_request_id entries for one Project. Never dispatches."),
+        "read_files" => Some("Batch-read bounded UTF-8 file ranges (prefer over shell); project-relative paths. Returns read_revision; follow continuations."),
+        "edit_project_files" => Some("Transactional batch edits (1/file, prefer over shell); project-relative paths. Kinds: edit(edits), create(content), write(content+rev), delete(rev), rename(to_path+rev). Unique exact edit may omit revision; stale fails closed; unknown effects: inspect first."),
+        "write_project_file" => Some("Create or replace one project-relative file; replacing existing requires expected_read_revision."),
+        "apply_patch" => Some("Transactional Codex patch apply; project-relative paths. Default matching_mode=unique; never weaken guard."),
         "search_project_texts" => Some("Batch-search project text (1..8 queries, prefer over shell); regex default, literal for exact. Follow continuations; partial results do not prove absence."),
-        "list_project_files" => Some("List one Project directory (sorted project-relative paths/kinds). Follow next_call; use read_files/search_project_texts for known targets."),
-        "read_project_overview" => Some("Bounded metadata-only Project overview (types, manifests, roots, children). Read-only; use read_files for file contents."),
+        "list_project_files" => Some("List one Project directory (sorted project-relative paths). Follow next_call; use read_files/search_project_texts for known targets."),
+        "read_project_overview" => Some("Bounded metadata-only Project overview (types, manifests, roots, children). Read-only."),
         "get_git_status" => Some("Read Project Git dirty/staged/untracked status without diffs; use review_changes for patches."),
-        "review_changes" => Some("Fenced Git diff snapshot (workspace=HEAD-to-worktree, committed=base_commit..head_commit, commit=single commit). Follow next_call unchanged."),
-        "read_workspace_changes" => Some("Structured Git workspace summary (branch, HEAD, changed files/stats); include_diff adds bounded hunks. Read-only."),
-        "read_git_log" => Some("Bounded Git commit history pinned to head_commit across pages via suggested_call. Read-only."),
-        "read_git_blob" => Some("Read bounded UTF-8 file from an exact Git commit (HEAD or SHA); project-relative path. Read-only."),
-        "read_git_refs" => Some("List bounded local/remote Git refs (optional prefix/query). Read-only."),
-        "read_tool_manifest" => Some("Discover admitted tools by query/category/intent, or get full contract with tool_name. Grants no authority."),
-        "list_projects" => Some("List authorized Projects (use returned project_ref or full id). Follow next_offset."),
-        "call_runtime_tool" => Some("Call an admitted tool with its full read_tool_manifest contract under normal authorization. Never replay uncertain effects."),
+        "review_changes" => Some("Fenced Git diff snapshot (workspace=HEAD-to-worktree, committed=base_commit..head_commit, commit=single). Follow next_call unchanged."),
+        "read_workspace_changes" => Some("Structured Git workspace summary (branch, HEAD, changed files/stats); include_diff adds bounded hunks."),
+        "read_git_log" => Some("Bounded Git commit history pinned to head_commit across pages via suggested_call."),
+        "read_git_blob" => Some("Read bounded UTF-8 file from an exact Git commit (HEAD or SHA); project-relative path."),
+        "read_git_refs" => Some("List bounded local/remote Git refs (optional prefix/query)."),
+        "read_tool_manifest" => Some("Discover admitted tools by query/category/intent, or exact contract with tool_name. Grants no authority."),
+        "list_projects" => Some("List authorized Projects (use project_ref or full id). Follow next_offset."),
+        "call_runtime_tool" => Some("Call an admitted tool with its read_tool_manifest contract. Never replay uncertain effects."),
         _ => None,
     }
 }
@@ -287,83 +293,98 @@ fn retain_properties(schema: &mut Value, keys: &[&str]) {
     }
 }
 
-/// Compact `tools/list` JSON Schema presentation without removing any
-/// property, enum value, type definition (including nullable `null`),
-/// `required` field, `oneOf` branch, or `allOf` cross-field constraint.
-/// Canonical runtime deserialization still enforces length/numeric/pattern bounds.
-fn compact_direct_schema_node(node: &mut Value, is_root: bool) {
+/// Compact `tools/list` JSON Schema presentation without altering the JSON
+/// Schema validation acceptance set: every property, enum, type, `required`,
+/// `oneOf`/`allOf` constraint, `additionalProperties: false`, and numeric/
+/// length/item/pattern bound is preserved verbatim. Only provably validation-
+/// equivalent nullable scalar `anyOf: [{"type": T, ...}, {"type": "null"}]`
+/// nodes (with no outer constraints and no `enum`/`const`/combinator on the
+/// non-null branch) are folded into `{"type": [T, "null"], ...}`.
+pub(in crate::mcp) fn compact_direct_schema_node(node: &mut Value) {
     let Some(object) = node.as_object_mut() else {
         return;
     };
-    // Rewrite `anyOf: [{"type": T, ...}, {"type": "null"}]` into the equivalent
-    // compact JSON Schema `{"type": [T, "null"], ...}` so explicit `null` remains valid.
+    // Pure non-validating zero-value defaults (`default: false`, `default: []`)
+    // carry zero validation semantics in JSON Schema; omit them in tools/list
+    // while retaining explicit non-obvious defaults (e.g. 600, 45000, "unique").
+    if matches!(object.get("default"), Some(Value::Bool(false)))
+        || object
+            .get("default")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        object.remove("default");
+    }
     if let Some(any_of) = object.get("anyOf").and_then(Value::as_array) {
-        if any_of.len() == 2 {
-            let non_null = any_of.iter().find(|branch| {
+        let outer_only_annotations = object
+            .keys()
+            .all(|k| matches!(k.as_str(), "anyOf" | "description" | "default"));
+        if outer_only_annotations && any_of.len() == 2 {
+            let null_idx = any_of.iter().position(|branch| {
                 branch
                     .as_object()
-                    .is_some_and(|m| m.get("type") != Some(&json!("null")))
+                    .is_some_and(|m| m.len() == 1 && m.get("type") == Some(&json!("null")))
             });
-            let has_null = any_of.iter().any(|branch| {
-                branch
-                    .as_object()
-                    .is_some_and(|m| m.get("type") == Some(&json!("null")))
-            });
-            if has_null {
-                if let Some(mut inner) = non_null.cloned() {
-                    if let Some(ty) = inner.get("type").and_then(Value::as_str).map(str::to_owned) {
-                        inner["type"] = json!([ty, "null"]);
+            if let Some(null_idx) = null_idx {
+                let other = &any_of[1 - null_idx];
+                if let Some(other_obj) = other.as_object() {
+                    let scalar_ty = other_obj
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .filter(|t| matches!(*t, "string" | "integer" | "number" | "boolean"));
+                    // Only type-scoped validation keywords (ignored for `null`
+                    // by JSON Schema) plus annotations may appear on the
+                    // non-null branch; `enum`/`const`/combinators keep `anyOf`.
+                    let safe_keywords = other_obj.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "type"
+                                | "minLength"
+                                | "maxLength"
+                                | "pattern"
+                                | "minimum"
+                                | "maximum"
+                                | "exclusiveMinimum"
+                                | "exclusiveMaximum"
+                                | "multipleOf"
+                                | "description"
+                                | "default"
+                        )
+                    });
+                    if let (Some(ty), true) = (scalar_ty, safe_keywords) {
+                        let mut folded = other_obj.clone();
+                        folded.insert("type".to_string(), json!([ty, "null"]));
                         if let Some(desc) = object.get("description").cloned() {
-                            inner["description"] = desc;
+                            folded.entry("description".to_string()).or_insert(desc);
                         }
                         if let Some(default) = object.get("default").cloned() {
-                            inner["default"] = default;
+                            folded.entry("default".to_string()).or_insert(default);
                         }
-                        *node = inner;
-                        compact_direct_schema_node(node, is_root);
+                        *node = Value::Object(folded);
                         return;
                     }
                 }
             }
         }
     }
-    for keyword in [
-        "minLength",
-        "maxLength",
-        "minimum",
-        "maximum",
-        "minItems",
-        "maxItems",
-        "pattern",
-    ] {
-        object.remove(keyword);
-    }
-    if !is_root {
-        object.remove("additionalProperties");
-    }
     if let Some(props) = object.get_mut("properties").and_then(Value::as_object_mut) {
         for prop in props.values_mut() {
-            compact_direct_schema_node(prop, false);
+            compact_direct_schema_node(prop);
         }
     }
     if let Some(items) = object.get_mut("items") {
-        compact_direct_schema_node(items, false);
+        compact_direct_schema_node(items);
     }
-    if let Some(branches) = object.get_mut("oneOf").and_then(Value::as_array_mut) {
-        for branch in branches {
-            compact_direct_schema_node(branch, true);
-        }
-    }
-    for keyword in ["anyOf", "allOf"] {
+    for keyword in ["oneOf", "anyOf", "allOf"] {
         if let Some(branches) = object.get_mut(keyword).and_then(Value::as_array_mut) {
             for branch in branches {
-                compact_direct_schema_node(branch, false);
+                compact_direct_schema_node(branch);
             }
         }
     }
     for keyword in ["if", "then", "else", "not"] {
         if let Some(sub) = object.get_mut(keyword) {
-            compact_direct_schema_node(sub, false);
+            compact_direct_schema_node(sub);
         }
     }
 }
@@ -377,11 +398,7 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
         schema["properties"]["login"]["description"] = json!("bash only.");
     }
     if name == "observe_jobs" {
-        schema["properties"]["tail_lines"]["description"] = json!("Per-stream lines (max 200).");
         schema["properties"]["wait_secs"]["description"] = json!("Shared wait deadline.");
-    }
-    if name == "read_tool_manifest" {
-        schema["properties"]["limit"]["description"] = json!("Limit 1..100.");
     }
     match name {
         "edit_project_files" => {
@@ -428,12 +445,6 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
                     "result_mode",
                 ],
             );
-            query["properties"]["context_before"]["description"] = json!("Max 80.");
-            query["properties"]["context_after"]["description"] = json!("Max 80.");
-        }
-        "read_files" => {
-            schema["properties"]["items"]["items"]["properties"]["start_line"]["description"] =
-                json!("1-based.");
         }
         "read_tool_manifest" => retain_properties(
             schema,
@@ -441,7 +452,7 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
         ),
         _ => {}
     }
-    compact_direct_schema_node(schema, true);
+    compact_direct_schema_node(schema);
 }
 
 pub(super) fn project_can_default(tool: &str) -> bool {

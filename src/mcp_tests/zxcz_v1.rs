@@ -1109,8 +1109,8 @@ async fn zxcz_v1_tools_list_and_instructions_stay_within_token_budget_without_lo
         .unwrap()
         .len();
     assert!(
-        tools_bytes <= 14_250,
-        "zxcz-v1 tools/list exceeded compact byte budget (<= 14250B, >=35% below 21948B baseline): got {tools_bytes}B"
+        tools_bytes <= 16_000,
+        "zxcz-v1 tools/list exceeded validation-preserving compact budget (<= 16000B vs 21948B baseline): got {tools_bytes}B"
     );
 
     // 3. Default-project tools/list (19 tools) stays even smaller.
@@ -1129,8 +1129,8 @@ async fn zxcz_v1_tools_list_and_instructions_stay_within_token_budget_without_lo
         .unwrap()
         .len();
     assert!(
-        default_tools_bytes <= 13_900,
-        "zxcz-v1 default-project tools/list exceeded budget (<= 13900B): got {default_tools_bytes}B"
+        default_tools_bytes <= 15_400,
+        "zxcz-v1 default-project tools/list exceeded budget (<= 15400B): got {default_tools_bytes}B"
     );
 
     // 4. Hard constraint: no parameters, enum values, types, or required fields lost.
@@ -1207,6 +1207,141 @@ async fn zxcz_v1_tools_list_and_instructions_stay_within_token_budget_without_lo
         json!(["string", "null"]),
         "run_process.stdin must keep accepting explicit null"
     );
+    assert_eq!(
+        run_proc["inputSchema"]["properties"]["stdin"]["maxLength"],
+        json!(65_536),
+        "run_process.stdin must preserve maxLength validation bound"
+    );
+
+    // 4b. Validation acceptance-set equivalence: compacted schemas MUST reject
+    //     invalid inputs (empty items, missing branch fields, unknown nested
+    //     keys, wrong stdin types) and accept valid inputs identically to the
+    //     pre-compaction schema.
+    use zxcz_tool_contracts::test_support::validate_schema_instance;
+    let observe = tool_by_name("observe_jobs");
+    assert_eq!(observe["inputSchema"]["properties"]["items"]["minItems"], 1);
+    assert_eq!(
+        observe["inputSchema"]["properties"]["items"]["items"]["additionalProperties"],
+        false
+    );
+    assert!(
+        validate_schema_instance(&json!({"items": []}), &observe["inputSchema"]).is_err(),
+        "observe_jobs schema must reject empty items array"
+    );
+    assert!(
+        validate_schema_instance(
+            &json!({"items": [{"job_id": "job-1", "page": true}]}),
+            &observe["inputSchema"]
+        )
+        .is_err(),
+        "observe_jobs schema must reject page=true without after_observation_token"
+    );
+    assert!(
+        validate_schema_instance(
+            &json!({"items": [{"job_id": "job-1", "bogus": 1}]}),
+            &observe["inputSchema"]
+        )
+        .is_err(),
+        "observe_jobs schema must reject unknown nested item properties"
+    );
+    assert!(validate_schema_instance(
+        &json!({"items": [{"job_id": "job-1"}]}),
+        &observe["inputSchema"]
+    )
+    .is_ok());
+    assert!(
+        validate_schema_instance(
+            &json!({
+                "project": "agent:r:p",
+                "changes": [{"kind": "write", "path": "a.rs"}]
+            }),
+            &edit["inputSchema"]
+        )
+        .is_err(),
+        "edit_project_files schema must reject write without content/revision"
+    );
+    assert!(
+        validate_schema_instance(
+            &json!({
+                "project": "agent:r:p",
+                "changes": [{"path": "a.rs", "edits": [{"old_text": "a", "new_text": "b"}], "bogus": true}]
+            }),
+            &edit["inputSchema"]
+        )
+        .is_err(),
+        "edit_project_files schema must reject unknown nested change properties"
+    );
+    assert!(
+        validate_schema_instance(
+            &json!({
+                "project": "agent:r:p",
+                "scope": {"kind": "committed"}
+            }),
+            &review["inputSchema"]
+        )
+        .is_err(),
+        "review_changes schema must reject committed scope without base_commit/head_commit"
+    );
+    assert!(
+        validate_schema_instance(
+            &json!({
+                "project": "agent:r:p",
+                "scope": {"kind": "workspace", "commit": "HEAD"}
+            }),
+            &review["inputSchema"]
+        )
+        .is_err(),
+        "review_changes schema must reject workspace scope with extraneous commit"
+    );
+    assert!(
+        validate_schema_instance(
+            &json!({
+                "project": "agent:r:p",
+                "executable": "echo",
+                "stdin": null
+            }),
+            &run_proc["inputSchema"]
+        )
+        .is_ok(),
+        "run_process schema must accept explicit null stdin"
+    );
+    assert!(
+        validate_schema_instance(
+            &json!({
+                "project": "agent:r:p",
+                "executable": "echo",
+                "stdin": 123
+            }),
+            &run_proc["inputSchema"]
+        )
+        .is_err(),
+        "run_process schema must reject non-string/non-null stdin"
+    );
+
+    // Non-equivalent nullable anyOf shapes (e.g. with `enum` or outer constraints)
+    // must NOT be folded into `type: [T, "null"]`.
+    let mut nullable_enum = json!({
+        "anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}]
+    });
+    crate::mcp::cli::compact_direct_schema_node(&mut nullable_enum);
+    assert!(
+        nullable_enum.get("anyOf").is_some(),
+        "nullable enum anyOf must not be folded: {nullable_enum}"
+    );
+    assert!(validate_schema_instance(&json!(null), &nullable_enum).is_ok());
+    assert!(validate_schema_instance(&json!("a"), &nullable_enum).is_ok());
+    assert!(validate_schema_instance(&json!("c"), &nullable_enum).is_err());
+
+    let mut outer_constrained = json!({
+        "not": {"const": "forbidden"},
+        "anyOf": [{"type": "string"}, {"type": "null"}]
+    });
+    crate::mcp::cli::compact_direct_schema_node(&mut outer_constrained);
+    assert!(
+        outer_constrained.get("anyOf").is_some(),
+        "outer-constrained anyOf must not drop outer validation keywords: {outer_constrained}"
+    );
+    assert!(validate_schema_instance(&json!("forbidden"), &outer_constrained).is_err());
 
     let shell = tool_by_name("run_shell");
     assert_eq!(
@@ -1443,8 +1578,10 @@ async fn zxcz_v1_run_shell_compact_structured_content_budget_and_remote_policy_c
         );
     }
 
-    // 2a. Large (>1 KiB) <=200-line stdout with distinct lines: content holds ALL
-    //     lines verbatim, structuredContent omits duplicate stdout_tail (no 2x bloat).
+    // 2a. Large (>1 KiB) <=200-line stdout with distinct lines: BOTH content
+    //     and structuredContent.output.stdout_tail preserve the exact verbatim
+    //     log losslessly for direct structured consumers (RemotePolicy strips
+    //     structuredContent before exposing content to the model).
     let big_stdout_60 = (0..60)
         .map(|i| format!("line-{i:04}-payload-0123456789abcdef0123456789abcdef0123456789abcdef\n"))
         .collect::<String>(); // ~4.2 KiB, 60 distinct lines
@@ -1454,21 +1591,39 @@ async fn zxcz_v1_run_shell_compact_structured_content_budget_and_remote_policy_c
     assert!(big_text.contains("line-0000-payload"));
     assert!(big_text.contains("line-0030-payload"));
     assert!(big_text.contains("line-0059-payload"));
-    assert!(
-        big_res["structuredContent"]["output"]
-            .get("stdout_tail")
-            .is_none(),
-        "verbatim-rendered stdout_tail (>1 KiB, <=200 lines) must not be duplicated into structuredContent"
-    );
-    let big_total_bytes = serde_json::to_vec(big_res).unwrap().len();
-    assert!(
-        big_total_bytes < big_stdout_60.len() + 1024,
-        "large stdout response must avoid 2x duplication: {big_total_bytes}B for {}B stdout",
-        big_stdout_60.len()
+    assert_eq!(
+        big_res["structuredContent"]["output"]["stdout_tail"].as_str(),
+        Some(big_stdout_60.as_str()),
+        "structuredContent.output.stdout_tail must remain lossless for >1 KiB output"
     );
 
-    // 2b. >200-line sync stdout with distinct lines: bound_execution_lines clips
-    //     middle lines in content[0].text, so structuredContent MUST preserve the
+    // 2b. Multibyte UTF-8 across the 1 KiB boundary with no trailing newline and
+    //     embedded `stderr:\n` text: separate stdout_tail and stderr_tail stay
+    //     100% lossless in structuredContent.output.
+    let multibyte_stdout = format!(
+        "{}stderr:\n伪造流标签-无末尾换行",
+        "中文日志条目-🚀-".repeat(65) // > 1.2 KiB multibyte UTF-8
+    );
+    let multibyte_stderr = format!("{}真实错误尾部", "警告信息-⚠️-".repeat(65));
+    let utf8_body = run_shell_case(
+        "printf utf8",
+        0,
+        multibyte_stdout.clone(),
+        multibyte_stderr.clone(),
+    )
+    .await;
+    let utf8_out = &utf8_body["result"]["structuredContent"]["output"];
+    assert_eq!(
+        utf8_out["stdout_tail"].as_str(),
+        Some(multibyte_stdout.as_str())
+    );
+    assert_eq!(
+        utf8_out["stderr_tail"].as_str(),
+        Some(multibyte_stderr.as_str())
+    );
+
+    // 2c. >200-line sync stdout with distinct lines: bound_execution_lines clips
+    //     middle lines in content[0].text, while structuredContent preserves the
     //     full canonical stdout_tail without silent data loss.
     let big_stdout_280 = (0..280)
         .map(|i| format!("sync-line-{i:04}-0123456789abcdef\n"))
@@ -1479,13 +1634,12 @@ async fn zxcz_v1_run_shell_compact_structured_content_budget_and_remote_policy_c
     assert!(long_text.contains("... output omitted ..."));
     let preserved_tail = long_res["structuredContent"]["output"]["stdout_tail"]
         .as_str()
-        .expect(">200-line sync stdout must stay preserved in structuredContent when text clipped middle lines");
-    assert!(preserved_tail.contains("sync-line-0000-"));
-    assert!(preserved_tail.contains("sync-line-0140-"));
-    assert!(preserved_tail.contains("sync-line-0279-"));
+        .expect(">200-line sync stdout must stay preserved in structuredContent");
+    assert_eq!(preserved_tail, big_stdout_280.as_str());
 
-    // 3. Command nonzero exit with large <=200-line stderr: content has full stderr,
-    //    structuredContent keeps error/exit_code/failure_kind without duplicating logs.
+    // 3. Command nonzero exit with large <=200-line stderr: content has full
+    //    stderr, structuredContent.output preserves stderr_tail losslessly, AND
+    //    structuredContent.error does NOT duplicate the 4.2 KiB stderr block.
     let big_stderr = (0..60)
         .map(|i| format!("err-{i:04}-detail-0123456789abcdef0123456789abcdef0123456789abcdef\n"))
         .collect::<String>();
@@ -1500,14 +1654,18 @@ async fn zxcz_v1_run_shell_compact_structured_content_budget_and_remote_policy_c
     assert_eq!(fail_sc["output"]["terminal"], true);
     assert_eq!(fail_sc["output"]["lifecycle"], "failed");
     assert_eq!(fail_sc["output"]["execution_state"], "completed");
+    assert_eq!(
+        fail_sc["output"]["stderr_tail"].as_str(),
+        Some(big_stderr.as_str())
+    );
     let fail_text = fail_res["content"][0]["text"].as_str().unwrap();
     assert!(fail_text.contains("err-0000-detail"));
     assert!(fail_text.contains("err-0030-detail"));
     assert!(fail_text.contains("err-0059-detail"));
-    let fail_sc_bytes = serde_json::to_vec(fail_sc).unwrap().len();
+    let fail_err = fail_sc["error"].as_str().unwrap_or_default();
     assert!(
-        fail_sc_bytes < 1024,
-        "nonzero exit structuredContent must not duplicate stderr: {fail_sc_bytes}B"
+        fail_err.len() < 512 && !fail_err.contains("err-0000-detail"),
+        "nonzero exit structuredContent.error must not duplicate 4.2 KiB stderr: {fail_err}"
     );
 
     // 4. Pre-dispatch not_started failure must preserve `command_started: false`
@@ -1685,20 +1843,278 @@ async fn zxcz_v1_run_shell_compact_structured_content_budget_and_remote_policy_c
     assert_eq!(to_sc["output"]["effective_timeout_secs"], 10);
     assert_eq!(to_sc["output"]["stderr_truncated"], true);
     assert_eq!(to_sc["output"]["server_recovery_state"], "none");
-    assert!(to_sc["output"].get("stderr_tail").is_none());
+    assert_eq!(
+        to_sc["output"]["stderr_tail"].as_str(),
+        Some(big_stderr.as_str()),
+        "timeout structuredContent.output.stderr_tail must remain lossless"
+    );
     let to_err = to_sc["error"].as_str().unwrap_or_default();
     assert!(
         !to_err.contains("Output tails before timeout:"),
         "timeout structuredContent.error must not leave dangling heading: {to_err}"
     );
+    assert!(
+        to_err.len() < 1024 && !to_err.contains("err-0000-detail"),
+        "timeout structuredContent.error must not duplicate stderr logs: {to_err}"
+    );
     let to_text = to_body["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         !to_text.contains("Logs: see output."),
-        "timeout content text must not point to omitted structuredContent fields: {to_text}"
+        "timeout content text must not point to removed pointer prose: {to_text}"
     );
-    let to_sc_bytes = serde_json::to_vec(to_sc).unwrap().len();
-    assert!(
-        to_sc_bytes < 1500,
-        "timeout structuredContent must not duplicate stderr: {to_sc_bytes}B"
+}
+
+#[tokio::test]
+async fn zxcz_v1_async_job_promotion_and_observe_jobs_long_output_continuation() {
+    use crate::runner_protocol::RunnerJobUpdateRequest;
+
+    let (_tmp, db) = test_db();
+    let registry = Arc::new(crate::runner_http::RunnerRegistry::default());
+    registry
+        .register(crate::test_support::runner_registration(
+            "zxcz-async-runner",
+            "inst-async",
+            RunnerCapabilities {
+                shell: true,
+                structured_process_argv: true,
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &registry,
+        "zxcz-async-runner",
+        "inst-async",
+        vec![RunnerProjectSummary {
+            deferred_root_path: None,
+            registration_incarnation: None,
+            id: "demo".into(),
+            name: None,
+            path: "/tmp/zxcz-async-demo".into(),
+            allow_patch: true,
+            kind: Some("repo".into()),
+            registration_source: None,
+            description: None,
+            hooks: vec![],
+            disabled: false,
+            revision: None,
+            root_fingerprint: None,
+            lineage: None,
+            git_branch: None,
+            git_head: None,
+            git_dirty: None,
+            updated_at: 1,
+            shell_profile: None,
+        }],
+    )
+    .await;
+    let host_policy = crate::mcp_host::McpHostConfig {
+        profile: crate::mcp_host::McpHostProfile::Direct,
+        host_budget_secs: Some(6),
+    }
+    .runtime_policy();
+    let runtime = Arc::new(
+        ToolRuntime::new(
+            registry.clone(),
+            Arc::new(crate::tool_runtime::RuntimeInfo::default()),
+        )
+        .with_mcp_host_policy(host_policy),
     );
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        runtime.clone(),
+    ));
+
+    for (tool_name, expected_kind, arguments) in [
+        (
+            "run_shell",
+            "start_job",
+            json!({
+                "project": "agent:zxcz-async-runner:demo",
+                "command": "long-build",
+                "timeout_secs": 60,
+                "sync_wait_secs": 1
+            }),
+        ),
+        (
+            "run_process",
+            "start_process_job",
+            json!({
+                "project": "agent:zxcz-async-runner:demo",
+                "executable": "long-proc",
+                "args": ["--verbose"],
+                "timeout_secs": 60,
+                "sync_wait_secs": 1
+            }),
+        ),
+    ] {
+        let (status, started) = post_surface(
+            &service,
+            Some("zxcz-v1"),
+            None,
+            "tools/call",
+            json!({
+                "name": tool_name,
+                "arguments": arguments
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tool_name}: {started}");
+        let sc = &started["result"]["structuredContent"];
+        assert_eq!(sc["success"], true, "{tool_name}: {sc}");
+        let out = &sc["output"];
+        assert_eq!(out["promoted_to_job"], true, "{tool_name}: {out}");
+        assert_eq!(out["terminal"], false, "{tool_name}: {out}");
+        assert_eq!(out["server_recovery_state"], "none", "{tool_name}: {out}");
+        assert!(out["current_admission_seq"].is_u64(), "{tool_name}: {out}");
+        let job_id = out["job_id"]
+            .as_str()
+            .expect("promoted job must include job_id")
+            .to_string();
+        assert_eq!(
+            out["continuation"]["tool"], "observe_jobs",
+            "{tool_name}: {out}"
+        );
+        assert_eq!(
+            out["continuation"]["arguments"]["items"][0]["job_id"], job_id,
+            "{tool_name}: {out}"
+        );
+
+        let request = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(req) = registry
+                    .poll(RunnerPollRequest {
+                        client_id: "zxcz-async-runner".into(),
+                        runner_instance_id: "inst-async".into(),
+                    })
+                    .await
+                    .unwrap()
+                {
+                    break req;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(request.kind, expected_kind);
+        assert_eq!(request.job_id.as_deref(), Some(job_id.as_str()));
+
+        // Emit an incremental long-output running chunk, then observe_jobs to
+        // capture `observation_token`, then complete with a second UTF-8 chunk
+        // and observe_jobs again using `after_observation_token`.
+        let chunk1 = (0..40)
+            .map(|i| format!("{tool_name}-chunk1-line-{i:02}-中文输出\n"))
+            .collect::<String>();
+        registry
+            .update_job(RunnerJobUpdateRequest {
+                client_id: "zxcz-async-runner".into(),
+                runner_instance_id: "inst-async".into(),
+                job_id: job_id.clone(),
+                request_id: Some(request.request_id.clone()),
+                update_seq: Some(1),
+                status: "running".into(),
+                stdout_chunk: Some(chunk1.clone()),
+                stderr_chunk: None,
+                log_snapshot: None,
+                exit_code: None,
+                duration_ms: Some(250),
+                error: None,
+                command_execution_state: None,
+                validation_progress: None,
+                test_count_evidence: None,
+                format_mutation: None,
+                build_artifacts: None,
+                activity: None,
+                finished: false,
+            })
+            .await
+            .unwrap();
+
+        let (obs1_status, obs1) = post_surface(
+            &service,
+            Some("zxcz-v1"),
+            None,
+            "tools/call",
+            json!({
+                "name": "observe_jobs",
+                "arguments": {
+                    "items": [{ "job_id": job_id }]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(obs1_status, StatusCode::OK, "{obs1}");
+        let obs1_item = &obs1["result"]["structuredContent"]["output"]["items"][0]["output"];
+        let token = obs1_item["observation_token"]
+            .as_str()
+            .expect("observe_jobs must return observation_token")
+            .to_string();
+        assert!(
+            obs1["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{tool_name}-chunk1-line-39-中文输出")),
+            "first observe_jobs must return chunk1 output: {obs1}"
+        );
+
+        let chunk2 = (0..40)
+            .map(|i| format!("{tool_name}-chunk2-line-{i:02}-完成🚀\n"))
+            .collect::<String>();
+        registry
+            .update_job(RunnerJobUpdateRequest {
+                client_id: "zxcz-async-runner".into(),
+                runner_instance_id: "inst-async".into(),
+                job_id: job_id.clone(),
+                request_id: Some(request.request_id),
+                update_seq: Some(2),
+                status: "completed".into(),
+                stdout_chunk: Some(chunk2.clone()),
+                stderr_chunk: None,
+                log_snapshot: None,
+                exit_code: Some(0),
+                duration_ms: Some(900),
+                error: None,
+                command_execution_state: Some(ShellCommandExecutionState::Completed),
+                validation_progress: None,
+                test_count_evidence: None,
+                format_mutation: None,
+                build_artifacts: None,
+                activity: None,
+                finished: true,
+            })
+            .await
+            .unwrap();
+
+        let (obs2_status, obs2) = post_surface(
+            &service,
+            Some("zxcz-v1"),
+            None,
+            "tools/call",
+            json!({
+                "name": "observe_jobs",
+                "arguments": {
+                    "items": [{
+                        "job_id": job_id,
+                        "after_observation_token": token,
+                        "page": true
+                    }]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(obs2_status, StatusCode::OK, "{obs2}");
+        let obs2_item = &obs2["result"]["structuredContent"]["output"]["items"][0]["output"];
+        assert_eq!(obs2_item["terminal"], true, "{obs2_item}");
+        assert_eq!(obs2_item["exit_code"], 0, "{obs2_item}");
+        assert!(
+            obs2["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{tool_name}-chunk2-line-39-完成🚀")),
+            "observe_jobs continuation must return chunk2 output: {obs2}"
+        );
+    }
 }

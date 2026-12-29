@@ -30,39 +30,34 @@ pub(in crate::mcp) fn project_response_for_zxcz_v1(
     } else {
         raw_error.to_string()
     };
-    let (mut text, rendered_native_output) =
-        if let Some(rendered) = native::render(tool, success, &display_error, &output) {
-            (rendered, Some(output))
-        } else {
-            let mut text = String::new();
-            if !success {
-                let _ = writeln!(text, "ERROR: {display_error}");
-            }
-            match tool {
-                "read_tool_manifest" if success => render_manifest(&mut text, output),
-                "list_project_files" if success => compact::files(&mut text, output),
-                "list_jobs" if success => compact::inventory(&mut text, output, "jobs"),
-                "list_projects" if success => compact::inventory(&mut text, output, "projects"),
-                "search_project_texts" => render_search_batch(&mut text, output),
-                _ => render_fields(&mut text, &output),
-            }
-            (text, None)
-        };
+    let mut text = if let Some(rendered) = native::render(tool, success, &display_error, &output) {
+        rendered
+    } else {
+        let mut text = String::new();
+        if !success {
+            let _ = writeln!(text, "ERROR: {display_error}");
+        }
+        match tool {
+            "read_tool_manifest" if success => render_manifest(&mut text, output),
+            "list_project_files" if success => compact::files(&mut text, output),
+            "list_jobs" if success => compact::inventory(&mut text, output, "jobs"),
+            "list_projects" if success => compact::inventory(&mut text, output, "projects"),
+            "search_project_texts" => render_search_batch(&mut text, output),
+            _ => render_fields(&mut text, &output),
+        }
+        text
+    };
     if text.is_empty() {
         text.push_str("OK\n");
     }
     // A compact, lossless fallback bounds formatting overhead without inventing
     // a new truncation cursor or hiding recovery/effect facts.
     let canonical_bytes = crate::json_measurement::serialized_json_len(structured).unwrap_or(0);
-    let fell_back_to_json = text.len() > canonical_bytes.saturating_add(1024);
-    if fell_back_to_json {
+    if text.len() > canonical_bytes.saturating_add(1024) {
         text = ordered_json(structured);
     }
     if let Some(mut canonical) = canonical_result {
-        let rendered_output = (!fell_back_to_json)
-            .then_some(rendered_native_output.as_ref())
-            .flatten();
-        compact_zxcz_v1_execution_structured_output(tool, &mut canonical, rendered_output);
+        compact_zxcz_v1_execution_structured_output(tool, &mut canonical);
         let mut sc = serde_json::Map::new();
         sc.insert("success".into(), json!(canonical.success));
         sc.insert("output".into(), canonical.output);
@@ -98,17 +93,12 @@ fn strip_redundant_log_pointer(error: &str) -> String {
     cleaned.trim_end().to_string()
 }
 
-/// Inline stdio ceiling for `zxcz-v1` `structuredContent.output.{stdout_tail,stderr_tail}`.
-/// Small outputs stay inline for convenience; larger logs are omitted from
-/// `structuredContent` ONLY when `content[0].text` rendered the exact verbatim
-/// log (no line omission by `bound_execution_lines`), preventing both 2x wire
-/// duplication and silent loss of >200-line synchronous command output.
-const ZXCZ_V1_INLINE_STDIO_MAX_BYTES: usize = 1024;
-
 /// Compact `zxcz-v1` `structuredContent.output` for high-frequency command
 /// execution tools (`run_shell`, `run_process`) while preserving 100% of
-/// orthogonal lifecycle/authority fields required by `zxcz-code`
-/// (`RemoteJobBridge.ts` & `RemotePolicy.ts`):
+/// non-empty `stdout_tail`/`stderr_tail` (lossless for direct structured
+/// consumers; `zxcz-code`'s `RemotePolicy.ts` strips `structuredContent` before
+/// exposing `content` to the model) and 100% of orthogonal lifecycle/authority
+/// fields required by `zxcz-code` (`RemoteJobBridge.ts` & `RemotePolicy.ts`):
 /// - `current_admission_seq`, `server_recovery_state`, `terminal`, `lifecycle`,
 ///   `execution_state`, `exit_code` (when present)
 /// - `command_started` when `execution_state == "not_started"`
@@ -121,7 +111,6 @@ const ZXCZ_V1_INLINE_STDIO_MAX_BYTES: usize = 1024;
 fn compact_zxcz_v1_execution_structured_output(
     tool: &str,
     canonical: &mut crate::tool_runtime::ToolResult,
-    rendered_output: Option<&Value>,
 ) {
     if !matches!(tool, "run_shell" | "run_process") {
         return;
@@ -144,9 +133,10 @@ fn compact_zxcz_v1_execution_structured_output(
         );
 
     // Strip any embedded stdout_tail/stderr_tail log block repeated inside
-    // `canonical.error` on command failures (including timeout heading) so large
-    // logs are never duplicated in `structuredContent.error`.
-    if !canonical.success && rendered_output.is_some() {
+    // `canonical.error` on command failures (including timeout heading) so
+    // logs appear once in `structuredContent.output.{stdout_tail,stderr_tail}`
+    // instead of being duplicated inside `structuredContent.error`.
+    if !canonical.success {
         let log_source = output
             .get("details")
             .and_then(Value::as_object)
@@ -222,20 +212,10 @@ fn compact_zxcz_v1_execution_structured_output(
         }
     }
 
-    // Omit empty stdio tails, and avoid double-serializing large logs (> 1 KiB)
-    // ONLY when `content[0].text` already rendered the exact verbatim tail (so
-    // >200-line sync logs omitted by `bound_execution_lines` are never lost).
-    let rendered_details = rendered_output.map(|v| v.get("details").unwrap_or(v));
+    // Omit empty stdio tails, while preserving every non-empty `stdout_tail`
+    // and `stderr_tail` losslessly for direct `structuredContent` consumers.
     for key in ["stdout_tail", "stderr_tail"] {
-        let should_remove = match output.get(key).and_then(Value::as_str) {
-            Some("") => true,
-            Some(s) if s.len() > ZXCZ_V1_INLINE_STDIO_MAX_BYTES => rendered_details
-                .and_then(|rendered| rendered.get(key))
-                .and_then(Value::as_str)
-                .is_some_and(|rendered_s| rendered_s == s),
-            _ => false,
-        };
-        if should_remove {
+        if output.get(key).and_then(Value::as_str) == Some("") {
             output.remove(key);
         }
     }

@@ -2540,6 +2540,27 @@ fn managed_worktree_remove_enforces_guards_and_unregisters() {
     assert_eq!(err_dirty["state_changed"], false);
     assert!(worktree.exists());
 
+    // Mismatched expected_registration_incarnation must fail closed without mutating.
+    let err_stale_identity = project_error_value(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({
+                "project_id": managed_id,
+                "force": true,
+                "expected_registration_incarnation": "00000000-0000-4000-8000-000000000000",
+            }),
+        ),
+    ));
+    assert_eq!(
+        err_stale_identity["error_code"],
+        "managed_worktree_identity_changed"
+    );
+    assert_eq!(err_stale_identity["state_changed"], false);
+    assert!(worktree.exists());
+
     let removed = project_ok(handle_remove_managed_worktree(
         &policy,
         &registry,

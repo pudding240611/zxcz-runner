@@ -892,6 +892,30 @@ impl ToolRuntime {
             Ok(pair) => pair,
             Err(denied) => return denied,
         };
+        // Project-scoped credentials must prove the source path belongs to an
+        // already visible registered project under their ProjectGrant, and bind
+        // the source identity so the Runner cannot resolve an unauthorized sibling.
+        let mut expected_source_identity = expected_source_identity;
+        if auth.is_some_and(AuthContext::is_project_scoped_model_subject) {
+            match self
+                .project_scoped_visible_project_for_exact_path(&client_id, &canonical_source, auth)
+                .await
+            {
+                Ok(Some(source_project)) => {
+                    if let Some(fp) = source_project.root_fingerprint {
+                        if let Some((ref exp_id, ref exp_fp)) = expected_source_identity {
+                            if exp_id != &source_project.id || exp_fp != &fp {
+                                return project_registry_scope_denied("managed worktree source");
+                            }
+                        } else {
+                            expected_source_identity = Some((source_project.id, fp));
+                        }
+                    }
+                }
+                Ok(None) => return project_registry_scope_denied("managed worktree source"),
+                Err(denied) => return denied,
+            }
+        }
         let access = crate::runner_http::runner_access_from_auth(auth);
         if let Some(client) = self
             .runner_registry
@@ -979,10 +1003,16 @@ impl ToolRuntime {
         {
             return ToolResult::err(error);
         }
-        let payload = json!({
+        let mut payload = json!({
             "project_id": local_project_id,
             "force": force,
         });
+        if let Some(incarnation) = resolved.registration_incarnation.as_deref() {
+            payload["expected_registration_incarnation"] = json!(incarnation);
+        }
+        if let Some(fp) = resolved.root_fingerprint.as_deref() {
+            payload["expected_root_fingerprint"] = json!(fp);
+        }
         let payload_str = match serde_json::to_string(&payload) {
             Ok(s) => s,
             Err(error) => {
@@ -1070,14 +1100,26 @@ impl ToolRuntime {
                 .to_string();
             return ToolResult::err_with_output(code, result);
         }
-        let _ = self
+        if let Err(error) = self
             .runner_registry
             .remove_runner_project_for_instance(
                 &client_id,
                 &expected_runner_instance_id,
                 &local_project_id,
             )
-            .await;
+            .await
+        {
+            return project_projection_reconcile_required(
+                &client_id,
+                &expected_runner_instance_id,
+                &result,
+                if error.contains("stale or replaced") {
+                    "runner_instance_changed_before_projection"
+                } else {
+                    "server_project_projection_failed"
+                },
+            );
+        }
         ToolResult::ok(result)
     }
 

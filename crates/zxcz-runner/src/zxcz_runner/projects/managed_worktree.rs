@@ -90,7 +90,15 @@ fn managed_worktree_error(
 }
 
 fn managed_worktree_git_text(path: &Path, args: &[&str]) -> Result<String, &'static str> {
-    let output = run_git_bounded(path, args, MANAGED_WORKTREE_GIT_TIMEOUT, None)
+    let mut safe_args = Vec::with_capacity(args.len() + 4);
+    safe_args.extend_from_slice(&[
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]);
+    safe_args.extend_from_slice(args);
+    let output = run_git_bounded(path, &safe_args, MANAGED_WORKTREE_GIT_TIMEOUT, None)
         .map_err(|_| "worktree_git_failed")?;
     if !output.status.success() || output.stdout_capped || output.stderr_capped {
         return Err("worktree_git_failed");
@@ -1280,10 +1288,24 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
                     }
                 }
             }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                // Non-dumpable direct children of this Runner (PR_SET_DUMPABLE=0)
+                // must fail closed; unrelated non-dumpable user daemons (such as
+                // ssh-agent) or other-UID processes are skipped while active
+                // Runner jobs remain guarded by JobManager.
+                if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+                    let is_direct_child = status.lines().any(|line| {
+                        line.strip_prefix("PPid:")
+                            .and_then(|v| v.trim().parse::<u32>().ok())
+                            == Some(self_pid)
+                    });
+                    if is_direct_child {
+                        return LiveProcessCwdCheck::ScanFailed;
+                    }
+                }
+            }
             Err(_) => {
-                // ENOENT/ESRCH (exited process) or EACCES (other UID or
-                // PR_SET_DUMPABLE=0 daemon such as ssh-agent). Active Runner
-                // jobs are already guarded by JobManager above.
+                // ENOENT/ESRCH: process exited between readdir and readlink.
             }
         }
     }
@@ -1346,8 +1368,40 @@ pub(crate) fn handle_remove_managed_worktree_operation(
             );
         }
     };
+    let expected_registration_incarnation = match payload.get("expected_registration_incarnation") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value)) if !value.trim().is_empty() => Some(value.as_str()),
+        Some(_) => {
+            return structured_project_error_cmd(
+                start,
+                "invalid_request",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    };
+    let expected_root_fingerprint = match payload.get("expected_root_fingerprint") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value)) if valid_project_root_fingerprint(value) => {
+            Some(value.as_str())
+        }
+        Some(_) => {
+            return structured_project_error_cmd(
+                start,
+                "invalid_request",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    };
     for key in payload.keys() {
-        if !matches!(key.as_str(), "project_id" | "force") {
+        if !matches!(
+            key.as_str(),
+            "project_id"
+                | "force"
+                | "expected_registration_incarnation"
+                | "expected_root_fingerprint"
+        ) {
             return structured_project_error_cmd(
                 start,
                 "invalid_request",
@@ -1406,6 +1460,16 @@ pub(crate) fn handle_remove_managed_worktree_operation(
             serde_json::json!({ "project_id": project_id }),
         );
     }
+    if let Some(expected_incarnation) = expected_registration_incarnation {
+        if project.registration_incarnation.as_deref() != Some(expected_incarnation) {
+            return structured_project_error_cmd(
+                start,
+                "managed_worktree_identity_changed",
+                false,
+                serde_json::json!({ "project_id": project_id }),
+            );
+        }
+    }
     let Some(source_raw) = project.managed_source.as_deref() else {
         return structured_project_error_cmd(
             start,
@@ -1455,6 +1519,18 @@ pub(crate) fn handle_remove_managed_worktree_operation(
             serde_json::json!({ "project_id": project_id }),
         );
     }
+    if worktree_exists {
+        if let Some(expected_fp) = expected_root_fingerprint {
+            if project_root_fingerprint(&worktree_canonical) != expected_fp {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_identity_changed",
+                    false,
+                    serde_json::json!({ "project_id": project_id }),
+                );
+            }
+        }
+    }
 
     // 1. Refuse removal if any active or queued Runner job targets this worktree.
     if jobs.has_active_job_for_project_or_path(client_id, project_id, &worktree_canonical) {
@@ -1501,8 +1577,18 @@ pub(crate) fn handle_remove_managed_worktree_operation(
     }
 
     // 3. When force == false and the worktree still exists, check cleanliness before mutating.
+    // Force status.showUntrackedFiles=all so repo-local config cannot hide untracked files.
     if worktree_exists && !force {
-        match managed_worktree_git_text(&worktree_canonical, &["status", "--porcelain"]) {
+        match managed_worktree_git_text(
+            &worktree_canonical,
+            &[
+                "-c",
+                "status.showUntrackedFiles=all",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+            ],
+        ) {
             Ok(status) if !status.is_empty() => {
                 return structured_project_error_cmd(
                     start,
@@ -1529,50 +1615,16 @@ pub(crate) fn handle_remove_managed_worktree_operation(
         }
     }
 
-    // 4. Remove the Git worktree (or prune stale metadata if directory is already absent).
-    let mut git_removed = false;
-    if worktree_exists {
-        let cli_path = managed_worktree_git_cli_path(&worktree_canonical);
-        let args: Vec<&str> = if force {
-            vec!["worktree", "remove", "--force", cli_path.as_str()]
-        } else {
-            vec!["worktree", "remove", cli_path.as_str()]
-        };
-        let remove_res = run_git_bounded(&source_root, &args, MANAGED_WORKTREE_GIT_TIMEOUT, None);
-        match remove_res {
-            Ok(output) if output.status.success() => {
-                git_removed = true;
-            }
-            _ => {
-                let state_changed = !worktree_canonical.exists();
-                return structured_project_error_cmd(
-                    start,
-                    "worktree_removal_failed",
-                    state_changed,
-                    serde_json::json!({
-                        "project_id": project_id,
-                        "path": worktree_canonical.to_string_lossy(),
-                    }),
-                );
-            }
-        }
-    } else {
-        let _ = run_git_bounded(
-            &source_root,
-            &["worktree", "prune"],
-            MANAGED_WORKTREE_GIT_TIMEOUT,
-            None,
-        );
-    }
-
-    // 5. Atomically unregister the Runner project TOML.
+    // 4. Atomically unregister the Runner project TOML BEFORE removing the
+    // worktree so no concurrent job dispatch can resolve this project while
+    // `git worktree remove` runs, then re-verify no active job slipped in.
     match unregister_project_config(&config_path) {
         Ok(()) => {}
         Err(ProjectUnregisterError::BeforeRename) => {
             return structured_project_error_cmd(
                 start,
                 "worktree_unregister_failed",
-                git_removed,
+                false,
                 serde_json::json!({
                     "project_id": project_id,
                     "path": worktree_canonical.to_string_lossy(),
@@ -1590,6 +1642,88 @@ pub(crate) fn handle_remove_managed_worktree_operation(
                 }),
             );
         }
+    }
+
+    // Re-check active jobs after TOML unregistration to close the TOCTOU window.
+    if jobs.has_active_job_for_project_or_path(client_id, project_id, &worktree_canonical) {
+        let _ = write_project_toml_atomic(project_registry_dir, project_id, &config_content, true);
+        return structured_project_error_cmd(
+            start,
+            "managed_worktree_busy_active_jobs",
+            false,
+            serde_json::json!({
+                "project_id": project_id,
+                "path": worktree_canonical.to_string_lossy(),
+            }),
+        );
+    }
+
+    // 5. Remove the Git worktree (or prune stale metadata if directory is already absent).
+    let mut git_removed = false;
+    if worktree_exists {
+        let cli_path = managed_worktree_git_cli_path(&worktree_canonical);
+        let args: Vec<&str> = if force {
+            vec![
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "remove",
+                "--force",
+                cli_path.as_str(),
+            ]
+        } else {
+            vec![
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "status.showUntrackedFiles=all",
+                "worktree",
+                "remove",
+                cli_path.as_str(),
+            ]
+        };
+        let remove_res = run_git_bounded(&source_root, &args, MANAGED_WORKTREE_GIT_TIMEOUT, None);
+        match remove_res {
+            Ok(output) if output.status.success() => {
+                git_removed = true;
+            }
+            _ => {
+                let _ = write_project_toml_atomic(
+                    project_registry_dir,
+                    project_id,
+                    &config_content,
+                    true,
+                );
+                let state_changed = !worktree_canonical.exists();
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_removal_failed",
+                    state_changed,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        }
+    } else {
+        let _ = run_git_bounded(
+            &source_root,
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "prune",
+            ],
+            MANAGED_WORKTREE_GIT_TIMEOUT,
+            None,
+        );
     }
 
     ok_cmd(

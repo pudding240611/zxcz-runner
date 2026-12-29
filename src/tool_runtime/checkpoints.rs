@@ -23,7 +23,7 @@ const CHECKPOINT_SCRIPT_TIMEOUT_SECS: u64 = 60;
 fn checkpoint_error(
     error_kind: &str,
     message: impl Into<String>,
-    state_changed: bool,
+    state_changed: Option<bool>,
 ) -> ToolResult {
     let message = message.into();
     ToolResult::err_with_output(
@@ -83,8 +83,14 @@ fn capture_checkpoint_script(
         r#"set -eu
 LC_ALL=C; export LC_ALL
 GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
+GIT_LITERAL_PATHSPECS=1; export GIT_LITERAL_PATHSPECS
 umask 077
+project_root_phys=$(pwd -P)
 {safe_config_setup}
+if [ "$changes_real_top" != "$project_root_phys" ]; then
+  printf 'ZXCZ_CHECKPOINT_ERROR=project_not_git_root\n'
+  exit 0
+fi
 changes_git_tmp_index=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-checkpoint-index.XXXXXX")
 rm -f "$changes_git_tmp_index"
 head=""
@@ -135,6 +141,7 @@ fi
 
 tree=$(changes_git write-tree)
 created_at=$(date +%s)
+commit_msg=$(printf 'zxcz checkpoint %s\nmax-new-file-size-bytes: %s\n' "{turn_id}" "$max_bytes")
 commit_oid=$(
   GIT_AUTHOR_NAME="zxcz" \
   GIT_AUTHOR_EMAIL="checkpoint@zxcz.local" \
@@ -142,9 +149,9 @@ commit_oid=$(
   GIT_COMMITTER_EMAIL="checkpoint@zxcz.local" \
   GIT_AUTHOR_DATE="${{created_at}} +0000" \
   GIT_COMMITTER_DATE="${{created_at}} +0000" \
-  changes_git commit-tree "$tree" -m "zxcz checkpoint {turn_id}"
+  changes_git commit-tree "$tree" -m "$commit_msg"
 )
-GIT_DIR="$changes_real_cd" changes_git update-ref "{ref_name}" "$commit_oid"
+GIT_DIR="$changes_real_cd" changes_git update-ref --no-deref "{ref_name}" "$commit_oid"
 printf 'ZXCZ_CHECKPOINT_REF=%s\nZXCZ_CHECKPOINT_TREE=%s\nZXCZ_CHECKPOINT_COMMIT=%s\nZXCZ_CHECKPOINT_SKIPPED=%s\nZXCZ_CHECKPOINT_CREATED_AT=%s\n' \
   "{ref_name}" "$tree" "$commit_oid" "$skipped_files" "$created_at"
 "#,
@@ -161,21 +168,38 @@ fn restore_checkpoint_script(project_key: &str, turn_id: &str) -> String {
         r#"set -eu
 LC_ALL=C; export LC_ALL
 GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
+GIT_LITERAL_PATHSPECS=1; export GIT_LITERAL_PATHSPECS
 umask 077
+project_root_phys=$(pwd -P)
 {safe_config_setup}
+if [ "$changes_real_top" != "$project_root_phys" ]; then
+  printf 'ZXCZ_CHECKPOINT_ERROR=project_not_git_root\n'
+  exit 0
+fi
 changes_git_tmp_index=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-checkpoint-restore-idx.XXXXXX")
 rm -f "$changes_git_tmp_index"
 tmp_diff=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-checkpoint-diff.XXXXXX")
+tmp_untracked=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-checkpoint-restore-untracked.XXXXXX")
+tmp_to_add=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-checkpoint-restore-add.XXXXXX")
 restore_cleanup() {{
-  rm -f -- "$tmp_diff"
+  rm -f -- "$tmp_diff" "$tmp_untracked" "$tmp_to_add"
   changes_git_cleanup
 }}
 trap restore_cleanup 0 HUP INT TERM
 
-if ! target_tree=$(GIT_DIR="$changes_real_cd" changes_git rev-parse --verify "{ref_name}^{{tree}}" 2>/dev/null); then
+if ! target_commit=$(GIT_DIR="$changes_real_cd" changes_git rev-parse --verify "{ref_name}^{{commit}}" 2>/dev/null); then
   printf 'ZXCZ_CHECKPOINT_NOT_FOUND=1\n'
   exit 0
 fi
+target_tree=$(GIT_DIR="$changes_real_cd" changes_git rev-parse --verify "${{target_commit}}^{{tree}}")
+
+# Read max-new-file-size-bytes recorded at capture time so oversized untracked
+# files that were intentionally skipped at capture time are also excluded from
+# current_tree and never deleted during restore.
+max_bytes=$(GIT_DIR="$changes_real_cd" changes_git log -1 --format=%B "$target_commit" | sed -n 's/^max-new-file-size-bytes: //p' | head -n 1)
+case "$max_bytes" in
+  ''|*[!0-9]*) max_bytes={default_max_bytes} ;;
+esac
 
 head=""
 if changes_git rev-parse --verify HEAD >/dev/null 2>&1; then
@@ -188,7 +212,30 @@ if [ -n "$head" ]; then
 else
   changes_git read-tree --empty
 fi
-changes_git add -A -- .
+changes_git add -u -- .
+
+changes_git -c core.quotepath=false ls-files --others --exclude-standard >"$tmp_untracked"
+: >"$tmp_to_add"
+while IFS= read -r rel_path; do
+  [ -n "$rel_path" ] || continue
+  full_path="$changes_real_top/$rel_path"
+  if [ -L "$full_path" ]; then
+    printf '%s\n' "$rel_path" >>"$tmp_to_add"
+  elif [ -f "$full_path" ]; then
+    file_size=$(wc -c <"$full_path" | tr -d '[:space:]')
+    if [ "$file_size" -le "$max_bytes" ]; then
+      printf '%s\n' "$rel_path" >>"$tmp_to_add"
+    fi
+  fi
+done <"$tmp_untracked"
+
+if [ -s "$tmp_to_add" ]; then
+  while IFS= read -r rel_path; do
+    [ -n "$rel_path" ] || continue
+    changes_git add -- "$rel_path"
+  done <"$tmp_to_add"
+fi
+
 current_tree=$(changes_git write-tree)
 
 changes_git -c core.quotepath=false diff-tree -r --name-status --no-renames "$current_tree" "$target_tree" >"$tmp_diff"
@@ -196,28 +243,68 @@ changes_git -c core.quotepath=false diff-tree -r --name-status --no-renames "$cu
 rm -f -- "$changes_git_tmp_index"
 changes_git read-tree "$target_tree"
 
+# Helper: fail closed if any parent directory component of $1 is a symlink.
+has_symlink_parent() {{
+  _check_dir=$(dirname -- "$1")
+  while [ "$_check_dir" != "." ] && [ "$_check_dir" != "/" ]; do
+    if [ -L "$changes_real_top/$_check_dir" ]; then
+      return 0
+    fi
+    _check_dir=$(dirname -- "$_check_dir")
+  done
+  return 1
+}}
+
 files_restored=0
 files_deleted=0
 tab=$(printf '\t')
+
+# Pass 1: apply all deletions BEFORE any additions/modifications/type-changes so
+# replacing a directory with a symlink can never redirect subsequent `rm` calls.
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   status=${{line%%"$tab"*}}
   rel_path=${{line#*"$tab"}}
   [ -n "$rel_path" ] || continue
-  full_path="$changes_real_top/$rel_path"
+  if [ "$status" = "D" ]; then
+    if has_symlink_parent "$rel_path"; then
+      printf 'ZXCZ_CHECKPOINT_ERROR=symlink_parent_escape\n'
+      exit 0
+    fi
+    full_path="$changes_real_top/$rel_path"
+    rm -f -- "$full_path"
+    dir=$(dirname -- "$full_path")
+    while [ "$dir" != "$changes_real_top" ] && [ "$dir" != "/" ]; do
+      rmdir -- "$dir" 2>/dev/null || break
+      dir=$(dirname -- "$dir")
+    done
+    files_deleted=$((files_deleted + 1))
+  fi
+done <"$tmp_diff"
+
+# Pass 2: apply all additions, modifications, and type changes.
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  status=${{line%%"$tab"*}}
+  rel_path=${{line#*"$tab"}}
+  [ -n "$rel_path" ] || continue
   case "$status" in
-    D)
-      rm -f -- "$full_path"
-      dir=$(dirname -- "$full_path")
-      while [ "$dir" != "$changes_real_top" ] && [ "$dir" != "/" ]; do
-        rmdir -- "$dir" 2>/dev/null || break
-        dir=$(dirname -- "$dir")
-      done
-      files_deleted=$((files_deleted + 1))
-      ;;
     A|M|T)
+      if has_symlink_parent "$rel_path"; then
+        printf 'ZXCZ_CHECKPOINT_ERROR=symlink_parent_escape\n'
+        exit 0
+      fi
+      full_path="$changes_real_top/$rel_path"
       if [ "$status" = "T" ]; then
-        rm -rf -- "$full_path"
+        if [ -d "$full_path" ] && [ ! -L "$full_path" ]; then
+          # Never recursively wipe a non-empty directory that may hold .gitignored caches.
+          if ! rmdir -- "$full_path" 2>/dev/null; then
+            printf 'ZXCZ_CHECKPOINT_ERROR=type_change_non_empty_dir\n'
+            exit 0
+          fi
+        else
+          rm -f -- "$full_path"
+        fi
       fi
       changes_git checkout-index -f -- "$rel_path"
       files_restored=$((files_restored + 1))
@@ -230,6 +317,7 @@ printf 'ZXCZ_CHECKPOINT_REF=%s\nZXCZ_CHECKPOINT_TARGET_TREE=%s\nZXCZ_CHECKPOINT_
 "#,
         safe_config_setup = CHANGES_GIT_SAFE_CONFIG_SETUP,
         ref_name = ref_name,
+        default_max_bytes = DEFAULT_MAX_NEW_FILE_SIZE_BYTES,
     )
 }
 
@@ -239,8 +327,14 @@ fn delete_checkpoints_script(project_key: &str, keep_newer_than_unix: i64) -> St
         r#"set -eu
 LC_ALL=C; export LC_ALL
 GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
+GIT_LITERAL_PATHSPECS=1; export GIT_LITERAL_PATHSPECS
 umask 077
+project_root_phys=$(pwd -P)
 {safe_config_setup}
+if [ "$changes_real_top" != "$project_root_phys" ]; then
+  printf 'ZXCZ_CHECKPOINT_ERROR=project_not_git_root\n'
+  exit 0
+fi
 tmp_refs=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-checkpoint-refs.XXXXXX")
 delete_cleanup() {{
   rm -f -- "$tmp_refs"
@@ -248,18 +342,24 @@ delete_cleanup() {{
 }}
 trap delete_cleanup 0 HUP INT TERM
 
-GIT_DIR="$changes_real_cd" changes_git for-each-ref --format='%(refname) %(committerdate:unix)' "{prefix}" >"$tmp_refs"
+GIT_DIR="$changes_real_cd" changes_git for-each-ref --format='%(refname) %(objectname) %(committerdate:unix)' "{prefix}" >"$tmp_refs"
 cutoff={cutoff}
 deleted_count=0
 kept_count=0
-while IFS=' ' read -r ref_name ts; do
+while IFS=' ' read -r ref_name oid ts; do
   [ -n "$ref_name" ] || continue
+  [ -n "$oid" ] || continue
   case "$ts" in
     ''|*[!0-9-]*) continue ;;
   esac
   if [ "$ts" -lt "$cutoff" ]; then
-    GIT_DIR="$changes_real_cd" changes_git update-ref -d "$ref_name"
-    deleted_count=$((deleted_count + 1))
+    # Compare-and-swap + --no-deref so a concurrently recaptured checkpoint with
+    # the same turn_id is not deleted and symbolic refs are never dereferenced.
+    if GIT_DIR="$changes_real_cd" changes_git update-ref --no-deref -d "$ref_name" "$oid" 2>/dev/null; then
+      deleted_count=$((deleted_count + 1))
+    else
+      kept_count=$((kept_count + 1))
+    fi
   else
     kept_count=$((kept_count + 1))
   fi
@@ -317,7 +417,7 @@ impl ToolRuntime {
     ) -> ToolResult {
         let turn_id = match validate_checkpoint_ref_segment("turn_id", turn_id) {
             Ok(id) => id,
-            Err(error) => return checkpoint_error("invalid_arguments", error, false),
+            Err(error) => return checkpoint_error("invalid_arguments", error, Some(false)),
         };
         let max_bytes = max_new_file_size_bytes.unwrap_or(DEFAULT_MAX_NEW_FILE_SIZE_BYTES);
         if max_bytes == 0 || max_bytes > MAX_ALLOWED_NEW_FILE_SIZE_BYTES {
@@ -326,16 +426,16 @@ impl ToolRuntime {
                 format!(
                     "max_new_file_size_bytes must be between 1 and {MAX_ALLOWED_NEW_FILE_SIZE_BYTES}"
                 ),
-                false,
+                Some(false),
             );
         }
         let resolved = match self.resolve_project_input_for_auth(project, auth).await {
             Ok(resolved) => resolved,
-            Err(error) => return checkpoint_error("project_resolution_failed", error, false),
+            Err(error) => return checkpoint_error("project_resolution_failed", error, Some(false)),
         };
         let project_key = match project_ref_key(&resolved.resolved_id) {
             Ok(key) => key,
-            Err(error) => return checkpoint_error("invalid_arguments", error, false),
+            Err(error) => return checkpoint_error("invalid_arguments", error, Some(false)),
         };
         let script = capture_checkpoint_script(&project_key, &turn_id, max_bytes);
         let output = match self
@@ -349,8 +449,15 @@ impl ToolRuntime {
             .await
         {
             Ok(output) => output,
-            Err(error) => return checkpoint_error("checkpoint_capture_failed", error, false),
+            Err(error) => return checkpoint_error("checkpoint_capture_failed", error, None),
         };
+        if let Some(script_err) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_ERROR=") {
+            return checkpoint_error(
+                script_err,
+                format!("checkpoint capture refused: {script_err}"),
+                Some(false),
+            );
+        }
         if output.exit_code != Some(0) || output.stdout_truncated {
             return checkpoint_error(
                 "checkpoint_capture_failed",
@@ -358,14 +465,14 @@ impl ToolRuntime {
                     "Git could not capture checkpoint (exit_code={:?})",
                     output.exit_code
                 ),
-                false,
+                None,
             );
         }
         let Some(ref_name) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_REF=") else {
             return checkpoint_error(
                 "checkpoint_capture_failed",
                 "Git did not return checkpoint ref name",
-                false,
+                None,
             );
         };
         let Some(tree_oid) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_TREE=")
@@ -374,7 +481,7 @@ impl ToolRuntime {
             return checkpoint_error(
                 "checkpoint_capture_failed",
                 "Git did not return a valid checkpoint tree id",
-                false,
+                None,
             );
         };
         let Some(commit_oid) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_COMMIT=")
@@ -383,7 +490,7 @@ impl ToolRuntime {
             return checkpoint_error(
                 "checkpoint_capture_failed",
                 "Git did not return a valid checkpoint commit id",
-                false,
+                None,
             );
         };
         let skipped_files_count = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_SKIPPED=")
@@ -415,15 +522,15 @@ impl ToolRuntime {
     ) -> ToolResult {
         let turn_id = match validate_checkpoint_ref_segment("turn_id", turn_id) {
             Ok(id) => id,
-            Err(error) => return checkpoint_error("invalid_arguments", error, false),
+            Err(error) => return checkpoint_error("invalid_arguments", error, Some(false)),
         };
         let resolved = match self.resolve_project_input_for_auth(project, auth).await {
             Ok(resolved) => resolved,
-            Err(error) => return checkpoint_error("project_resolution_failed", error, false),
+            Err(error) => return checkpoint_error("project_resolution_failed", error, Some(false)),
         };
         let project_key = match project_ref_key(&resolved.resolved_id) {
             Ok(key) => key,
-            Err(error) => return checkpoint_error("invalid_arguments", error, false),
+            Err(error) => return checkpoint_error("invalid_arguments", error, Some(false)),
         };
         let script = restore_checkpoint_script(&project_key, &turn_id);
         let output = match self
@@ -437,8 +544,20 @@ impl ToolRuntime {
             .await
         {
             Ok(output) => output,
-            Err(error) => return checkpoint_error("checkpoint_restore_failed", error, false),
+            Err(error) => return checkpoint_error("checkpoint_restore_failed", error, None),
         };
+        if let Some(script_err) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_ERROR=") {
+            let state_changed = if script_err == "project_not_git_root" {
+                Some(false)
+            } else {
+                None
+            };
+            return checkpoint_error(
+                script_err,
+                format!("checkpoint restore refused: {script_err}"),
+                state_changed,
+            );
+        }
         if output.exit_code != Some(0) || output.stdout_truncated {
             return checkpoint_error(
                 "checkpoint_restore_failed",
@@ -446,21 +565,21 @@ impl ToolRuntime {
                     "Git could not restore checkpoint (exit_code={:?})",
                     output.exit_code
                 ),
-                true,
+                None,
             );
         }
         if parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_NOT_FOUND=") == Some("1") {
             return checkpoint_error(
                 "checkpoint_not_found",
                 format!("checkpoint for turn_id '{turn_id}' not found"),
-                false,
+                Some(false),
             );
         }
         let Some(ref_name) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_REF=") else {
             return checkpoint_error(
                 "checkpoint_restore_failed",
                 "Git did not return restored checkpoint ref name",
-                true,
+                None,
             );
         };
         let Some(target_tree) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_TARGET_TREE=")
@@ -469,7 +588,7 @@ impl ToolRuntime {
             return checkpoint_error(
                 "checkpoint_restore_failed",
                 "Git did not return a valid target tree id",
-                true,
+                None,
             );
         };
         let previous_tree = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_PREVIOUS_TREE=")
@@ -504,16 +623,16 @@ impl ToolRuntime {
             return checkpoint_error(
                 "invalid_arguments",
                 "keep_newer_than must be a non-negative Unix timestamp",
-                false,
+                Some(false),
             );
         }
         let resolved = match self.resolve_project_input_for_auth(project, auth).await {
             Ok(resolved) => resolved,
-            Err(error) => return checkpoint_error("project_resolution_failed", error, false),
+            Err(error) => return checkpoint_error("project_resolution_failed", error, Some(false)),
         };
         let project_key = match project_ref_key(&resolved.resolved_id) {
             Ok(key) => key,
-            Err(error) => return checkpoint_error("invalid_arguments", error, false),
+            Err(error) => return checkpoint_error("invalid_arguments", error, Some(false)),
         };
         let script = delete_checkpoints_script(&project_key, keep_newer_than_unix);
         let output = match self
@@ -527,8 +646,15 @@ impl ToolRuntime {
             .await
         {
             Ok(output) => output,
-            Err(error) => return checkpoint_error("checkpoint_delete_failed", error, false),
+            Err(error) => return checkpoint_error("checkpoint_delete_failed", error, None),
         };
+        if let Some(script_err) = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_ERROR=") {
+            return checkpoint_error(
+                script_err,
+                format!("checkpoint delete refused: {script_err}"),
+                Some(false),
+            );
+        }
         if output.exit_code != Some(0) || output.stdout_truncated {
             return checkpoint_error(
                 "checkpoint_delete_failed",
@@ -536,7 +662,7 @@ impl ToolRuntime {
                     "Git could not delete checkpoints (exit_code={:?})",
                     output.exit_code
                 ),
-                false,
+                None,
             );
         }
         let deleted_count = parse_marker(&output.stdout, "ZXCZ_CHECKPOINT_DELETED=")
@@ -643,9 +769,9 @@ mod tests {
         std::fs::write(repo.join("small.txt"), "small-v1\n").unwrap();
         std::fs::write(repo.join("big.bin"), vec![0u8; 2048]).unwrap();
 
-        let run_sh = |script: String| -> String {
+        let run_sh = |dir: &std::path::Path, script: String| -> String {
             let out = Command::new("sh")
-                .current_dir(repo)
+                .current_dir(dir)
                 .arg("-c")
                 .arg(script)
                 .stdin(Stdio::null())
@@ -661,8 +787,20 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).to_string()
         };
 
+        // Subdirectory inside a parent Git repo must fail closed as project_not_git_root.
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        let sub_out = run_sh(
+            &repo.join("sub"),
+            capture_checkpoint_script("demo", "turn-sub", 1024),
+        );
+        assert_eq!(
+            parse_marker(&sub_out, "ZXCZ_CHECKPOINT_ERROR="),
+            Some("project_not_git_root")
+        );
+        std::fs::remove_dir(repo.join("sub")).unwrap();
+
         // 1. Capture checkpoint with max_new_file_size_bytes = 1024.
-        let capture_out = run_sh(capture_checkpoint_script("demo", "turn-1", 1024));
+        let capture_out = run_sh(repo, capture_checkpoint_script("demo", "turn-1", 1024));
         assert_eq!(
             parse_marker(&capture_out, "ZXCZ_CHECKPOINT_REF="),
             Some("refs/zxcz/checkpoints/demo/turn-1")
@@ -687,14 +825,15 @@ mod tests {
         std::fs::write(repo.join("nested/tmp.txt"), "remove-me\n").unwrap();
 
         // 3. Restore checkpoint via tree-to-tree diff.
-        let restore_out = run_sh(restore_checkpoint_script("demo", "turn-1"));
+        let restore_out = run_sh(repo, restore_checkpoint_script("demo", "turn-1"));
         assert_eq!(
             parse_marker(&restore_out, "ZXCZ_CHECKPOINT_FILES_RESTORED="),
             Some("2")
         );
+        // Only extra.txt and nested/tmp.txt are deleted; big.bin was skipped at capture and MUST survive!
         assert_eq!(
             parse_marker(&restore_out, "ZXCZ_CHECKPOINT_FILES_DELETED="),
-            Some("3")
+            Some("2")
         );
         assert_eq!(
             std::fs::read_to_string(repo.join("src.txt")).unwrap(),
@@ -703,6 +842,10 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.join("small.txt")).unwrap(),
             "small-v1\n"
+        );
+        assert!(
+            repo.join("big.bin").exists(),
+            "oversized untracked file skipped during capture must NOT be deleted on restore"
         );
         assert!(!repo.join("extra.txt").exists());
         assert!(!repo.join("nested").exists());
@@ -717,14 +860,14 @@ mod tests {
         );
 
         // 4. Delete checkpoints older than created_at + 10.
-        let keep_out = run_sh(delete_checkpoints_script("demo", created_at));
+        let keep_out = run_sh(repo, delete_checkpoints_script("demo", created_at));
         assert_eq!(
             parse_marker(&keep_out, "ZXCZ_CHECKPOINT_DELETED="),
             Some("0")
         );
         assert_eq!(parse_marker(&keep_out, "ZXCZ_CHECKPOINT_KEPT="), Some("1"));
 
-        let delete_out = run_sh(delete_checkpoints_script("demo", created_at + 10));
+        let delete_out = run_sh(repo, delete_checkpoints_script("demo", created_at + 10));
         assert_eq!(
             parse_marker(&delete_out, "ZXCZ_CHECKPOINT_DELETED="),
             Some("1")
@@ -735,7 +878,7 @@ mod tests {
         );
 
         // Restoring after deletion reports not found cleanly.
-        let missing_out = run_sh(restore_checkpoint_script("demo", "turn-1"));
+        let missing_out = run_sh(repo, restore_checkpoint_script("demo", "turn-1"));
         assert_eq!(
             parse_marker(&missing_out, "ZXCZ_CHECKPOINT_NOT_FOUND="),
             Some("1")

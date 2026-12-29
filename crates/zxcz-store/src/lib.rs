@@ -28,7 +28,8 @@ pub use self::connection_observation::with_connection_trace;
 pub(crate) use self::connection_observation::StoreDomain;
 pub use self::execution_admissions::{
     AdmitExecutionRejection, ExistingExecutionAdmission, FenceExecutionRequestItemOutcome,
-    FenceExecutionRequestsOutcome, MAX_RETAINED_EXECUTION_ADMISSIONS,
+    FenceExecutionRequestsOutcome, EXECUTION_ADMISSION_TTL_MS, MAX_RETAINED_EXECUTION_ADMISSIONS,
+    PER_SCOPE_MAX_RETAINED_EXECUTION_ADMISSIONS, PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS,
 };
 pub use self::history_budget::{HistoryReadBudget, HistoryReadDiagnostics};
 pub use self::project_reference::{ProjectReferenceRecord, ProjectReferenceStoreError};

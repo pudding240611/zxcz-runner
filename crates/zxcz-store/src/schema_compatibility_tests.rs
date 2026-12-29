@@ -546,3 +546,106 @@ fn pre_zxcz_backup_preserves_restrictive_owner_permissions() {
         );
     }
 }
+
+#[test]
+fn legacy_v1001_database_without_admission_scopes_upgrades_in_place_without_data_loss() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("legacy-1001.db");
+
+    // Start from a valid v1001 DB, then drop `wc_execution_admission_scopes` and
+    // seed pre-upgrade admission rows + legacy global watermark to simulate an
+    // existing deployment upgrading in place.
+    {
+        let db = Database::open(&path).unwrap();
+        drop(db);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "
+            DROP TABLE wc_execution_admission_scopes;
+            UPDATE wc_execution_admission_meta
+               SET next_seq = 12, min_retained_seq = 5
+             WHERE singleton_id = 1;
+            INSERT INTO wc_execution_admissions (
+                principal_partition, project_id, client_request_id,
+                admission_seq, request_fingerprint, state, job_id,
+                created_at_ms, updated_at_ms
+            ) VALUES
+                ('p-1', 'proj-alpha', 'req-alpha-1', 10, 'fp-a1', 'job_assigned', 'job-a1', 1000, 1010),
+                ('p-1', 'proj-beta',  'req-beta-1',  11, 'fp-b1', 'completed_sync', NULL, 2000, 2020);
+            ",
+        )
+        .unwrap();
+        assert!(
+            !list_sqlite_objects(&conn, "table").contains("wc_execution_admission_scopes"),
+            "fixture must omit wc_execution_admission_scopes before upgrade"
+        );
+    }
+
+    let db = Database::open(&path).unwrap();
+    assert!(
+        list_pre_zxcz_backups(temp.path(), "legacy-1001.db").is_empty(),
+        "in-place v1001 additive table migration must not create redundant backups"
+    );
+
+    // Verify table created, both scopes backfilled with legacy global min_retained_seq=5,
+    // and existing admission rows preserved verbatim.
+    {
+        let conn = db.conn_for_tests();
+        assert!(list_sqlite_objects(&conn, "table").contains("wc_execution_admission_scopes"));
+        let mut stmt = conn
+            .prepare(
+                "SELECT principal_partition, project_id, min_retained_seq, updated_at_ms
+                 FROM wc_execution_admission_scopes
+                 ORDER BY project_id ASC",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, i64, i64)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("p-1".to_string(), "proj-alpha".to_string(), 5, 1010),
+                ("p-1".to_string(), "proj-beta".to_string(), 5, 2020),
+            ]
+        );
+    }
+
+    let alpha = db
+        .lookup_execution_admission("p-1", "proj-alpha", "req-alpha-1")
+        .unwrap()
+        .expect("proj-alpha row preserved");
+    assert_eq!(alpha.state, "job_assigned");
+    assert_eq!(alpha.job_id.as_deref(), Some("job-a1"));
+    assert_eq!(alpha.admission_seq, 10);
+
+    let beta = db
+        .lookup_execution_admission("p-1", "proj-beta", "req-beta-1")
+        .unwrap()
+        .expect("proj-beta row preserved");
+    assert_eq!(beta.state, "completed_sync");
+    assert_eq!(beta.admission_seq, 11);
+
+    // Legacy pre-upgrade watermark (5) is strictly respected (fail-closed for seq < 5),
+    // while seq >= 5 fences cleanly as fenced_not_admitted.
+    let stale_fence = db
+        .fence_execution_requests("p-1", "proj-beta", &[("missing-old".to_string(), 4)], 3000)
+        .unwrap();
+    assert_eq!(stale_fence.min_retained_seq, 5);
+    assert_eq!(stale_fence.items[0].status, "evicted_unknown");
+
+    let fresh_fence = db
+        .fence_execution_requests(
+            "p-1",
+            "proj-beta",
+            &[("missing-fresh".to_string(), 5)],
+            3001,
+        )
+        .unwrap();
+    assert_eq!(fresh_fence.min_retained_seq, 5);
+    assert_eq!(fresh_fence.items[0].status, "fenced_not_admitted");
+}

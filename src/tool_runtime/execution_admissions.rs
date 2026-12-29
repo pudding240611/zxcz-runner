@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use zxcz_core::runner_job_lifecycle::RunnerJobLifecycle;
 use zxcz_store::{
     AdmitExecutionRejection, ExistingExecutionAdmission, FenceExecutionRequestItemOutcome,
-    FenceExecutionRequestsOutcome, MAX_RETAINED_EXECUTION_ADMISSIONS,
+    FenceExecutionRequestsOutcome, EXECUTION_ADMISSION_TTL_MS, MAX_RETAINED_EXECUTION_ADMISSIONS,
+    PER_SCOPE_MAX_RETAINED_EXECUTION_ADMISSIONS, PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS,
 };
 use zxcz_tool_contracts::tool_call::{is_valid_execution_client_request_id, ExecutionFenceItem};
 
@@ -61,43 +62,179 @@ struct InMemoryAdmissionRow {
     updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct InMemoryScopeWatermark {
+    min_retained_seq: i64,
+    updated_at_ms: i64,
+}
+
 #[derive(Default)]
 struct InMemoryAdmissionsState {
     next_seq: i64,
-    min_retained_seq: i64,
+    scopes: HashMap<(String, String), InMemoryScopeWatermark>,
     rows: HashMap<(String, String, String), InMemoryAdmissionRow>,
 }
 
+fn is_evictable_admission_state(state: &str) -> bool {
+    matches!(
+        state,
+        "job_assigned" | "completed_sync" | "rejected_pre_dispatch" | "fenced_cancelled"
+    )
+}
+
 impl InMemoryAdmissionsState {
-    fn evict_excess(&mut self, max_retained: usize) {
-        if self.rows.len() <= max_retained {
+    fn scope_min_retained_seq(&self, principal_partition: &str, project_id: &str) -> i64 {
+        self.scopes
+            .get(&(principal_partition.to_string(), project_id.to_string()))
+            .map(|entry| entry.min_retained_seq)
+            .unwrap_or(0)
+    }
+
+    fn touch_scope(&mut self, principal_partition: &str, project_id: &str, now_ms: i64) {
+        let entry = self
+            .scopes
+            .entry((principal_partition.to_string(), project_id.to_string()))
+            .or_default();
+        entry.updated_at_ms = entry.updated_at_ms.max(now_ms);
+    }
+
+    fn record_eviction(&mut self, key: &(String, String, String), seq: i64) {
+        let entry = self
+            .scopes
+            .entry((key.0.clone(), key.1.clone()))
+            .or_default();
+        entry.min_retained_seq = entry.min_retained_seq.max(seq.saturating_add(1));
+    }
+
+    fn evict_for_insert(
+        &mut self,
+        target_principal: &str,
+        target_project: &str,
+        now_ms: i64,
+        global_max_retained: usize,
+        per_scope_floor: usize,
+        per_scope_max_retained: usize,
+    ) {
+        let cutoff_ms = (EXECUTION_ADMISSION_TTL_MS > 0 && now_ms > EXECUTION_ADMISSION_TTL_MS)
+            .then(|| now_ms - EXECUTION_ADMISSION_TTL_MS);
+
+        // Step 0: target-scope TTL cleanup above floor and per-scope cap.
+        let mut scope_count = self
+            .rows
+            .keys()
+            .filter(|(p, proj, _)| p == target_principal && proj == target_project)
+            .count();
+        if scope_count > per_scope_floor {
+            if let Some(cutoff) = cutoff_ms {
+                let mut expired = self
+                    .rows
+                    .iter()
+                    .filter(|((p, proj, _), row)| {
+                        p == target_principal
+                            && proj == target_project
+                            && is_evictable_admission_state(&row.state)
+                            && row.updated_at_ms < cutoff
+                    })
+                    .map(|(k, row)| (row.admission_seq, k.clone()))
+                    .collect::<Vec<_>>();
+                expired.sort_by_key(|(seq, _)| *seq);
+                for (seq, key) in expired.into_iter().take(scope_count - per_scope_floor) {
+                    self.rows.remove(&key);
+                    self.record_eviction(&key, seq);
+                    scope_count -= 1;
+                }
+            }
+        }
+        let target_scope_cap = per_scope_max_retained.saturating_sub(1);
+        if scope_count > target_scope_cap {
+            let mut victims = self
+                .rows
+                .iter()
+                .filter(|((p, proj, _), row)| {
+                    p == target_principal
+                        && proj == target_project
+                        && is_evictable_admission_state(&row.state)
+                })
+                .map(|(k, row)| (row.admission_seq, k.clone()))
+                .collect::<Vec<_>>();
+            victims.sort_by_key(|(seq, _)| *seq);
+            for (seq, key) in victims.into_iter().take(scope_count - target_scope_cap) {
+                self.rows.remove(&key);
+                self.record_eviction(&key, seq);
+            }
+        }
+
+        // Steps 1-3: global hard cap across all scopes.
+        let target_global_cap = global_max_retained.saturating_sub(1);
+        if self.rows.len() <= target_global_cap {
             return;
         }
-        let excess = self.rows.len() - max_retained;
-        let mut evictable = self
-            .rows
-            .iter()
-            .filter(|(_, row)| {
-                matches!(
-                    row.state.as_str(),
-                    "job_assigned"
-                        | "completed_sync"
-                        | "rejected_pre_dispatch"
-                        | "fenced_cancelled"
-                )
-            })
-            .map(|(key, row)| (row.admission_seq, key.clone()))
-            .collect::<Vec<_>>();
-        evictable.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut max_evicted_seq = 0_i64;
-        for (seq, key) in evictable.into_iter().take(excess) {
-            if seq > max_evicted_seq {
-                max_evicted_seq = seq;
-            }
-            self.rows.remove(&key);
+        let mut remaining_excess = self.rows.len() - target_global_cap;
+        let mut scope_counts: HashMap<(String, String), usize> = HashMap::new();
+        for (p, proj, _) in self.rows.keys() {
+            *scope_counts.entry((p.clone(), proj.clone())).or_insert(0) += 1;
         }
-        if max_evicted_seq > 0 {
-            self.min_retained_seq = self.min_retained_seq.max(max_evicted_seq.saturating_add(1));
+
+        // Tier 1 (TTL expired in over-floor scopes) then Tier 2 (over-floor scopes).
+        for expired_only in [true, false] {
+            if remaining_excess == 0 {
+                break;
+            }
+            if expired_only && cutoff_ms.is_none() {
+                continue;
+            }
+            let mut candidates = self
+                .rows
+                .iter()
+                .filter(|((p, proj, _), row)| {
+                    let count = scope_counts
+                        .get(&(p.clone(), proj.clone()))
+                        .copied()
+                        .unwrap_or(0);
+                    count > per_scope_floor
+                        && is_evictable_admission_state(&row.state)
+                        && (!expired_only
+                            || cutoff_ms.is_some_and(|cutoff| row.updated_at_ms < cutoff))
+                })
+                .map(|(k, row)| (row.admission_seq, k.clone()))
+                .collect::<Vec<_>>();
+            candidates.sort_by_key(|(seq, _)| *seq);
+            for (seq, key) in candidates {
+                if remaining_excess == 0 {
+                    break;
+                }
+                let scope_key = (key.0.clone(), key.1.clone());
+                let count = scope_counts.get(&scope_key).copied().unwrap_or(0);
+                if count <= per_scope_floor {
+                    continue;
+                }
+                self.rows.remove(&key);
+                self.record_eviction(&key, seq);
+                scope_counts.insert(scope_key, count - 1);
+                remaining_excess -= 1;
+            }
+        }
+
+        // Tier 3: global hard-cap LRU fallback when every scope is <= floor.
+        if remaining_excess > 0 {
+            let mut lru_candidates = self
+                .rows
+                .iter()
+                .filter(|(_, row)| is_evictable_admission_state(&row.state))
+                .map(|(k, row)| {
+                    let scope_updated = self
+                        .scopes
+                        .get(&(k.0.clone(), k.1.clone()))
+                        .map(|s| s.updated_at_ms)
+                        .unwrap_or(row.updated_at_ms);
+                    ((scope_updated, row.admission_seq), k.clone())
+                })
+                .collect::<Vec<_>>();
+            lru_candidates.sort_by_key(|(order_key, _)| *order_key);
+            for ((_, seq), key) in lru_candidates.into_iter().take(remaining_excess) {
+                self.rows.remove(&key);
+                self.record_eviction(&key, seq);
+            }
         }
     }
 }
@@ -207,7 +344,7 @@ impl InMemoryExecutionAdmissions {
         request_fingerprint: &str,
         now_ms: i64,
     ) -> Result<i64, AdmitExecutionRejection> {
-        self.admit_with_cap(
+        self.admit_with_limits(
             principal_partition,
             project_id,
             client_request_id,
@@ -215,9 +352,12 @@ impl InMemoryExecutionAdmissions {
             request_fingerprint,
             now_ms,
             MAX_RETAINED_EXECUTION_ADMISSIONS as usize,
+            PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS as usize,
+            PER_SCOPE_MAX_RETAINED_EXECUTION_ADMISSIONS as usize,
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn admit_with_cap(
         &self,
@@ -228,6 +368,33 @@ impl InMemoryExecutionAdmissions {
         request_fingerprint: &str,
         now_ms: i64,
         max_retained: usize,
+    ) -> Result<i64, AdmitExecutionRejection> {
+        let floor = (PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS as usize).min(max_retained);
+        self.admit_with_limits(
+            principal_partition,
+            project_id,
+            client_request_id,
+            sent_after_seq,
+            request_fingerprint,
+            now_ms,
+            max_retained,
+            floor,
+            max_retained,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn admit_with_limits(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+        sent_after_seq: Option<i64>,
+        request_fingerprint: &str,
+        now_ms: i64,
+        max_retained: usize,
+        per_scope_floor: usize,
+        per_scope_max_retained: usize,
     ) -> Result<i64, AdmitExecutionRejection> {
         let mut state = self.state.lock().unwrap();
         let key = (
@@ -253,10 +420,11 @@ impl InMemoryExecutionAdmissions {
                 current_admission_seq: state.next_seq,
             });
         }
-        if effective_sent_after < state.min_retained_seq {
+        let scope_min_retained_seq = state.scope_min_retained_seq(principal_partition, project_id);
+        if effective_sent_after < scope_min_retained_seq {
             return Err(AdmitExecutionRejection::EvictedWindow {
                 sent_after_seq: effective_sent_after,
-                min_retained_seq: state.min_retained_seq,
+                min_retained_seq: scope_min_retained_seq,
                 current_admission_seq: state.next_seq,
             });
         }
@@ -265,16 +433,49 @@ impl InMemoryExecutionAdmissions {
             .values()
             .filter(|row| row.state == "admitted_uncertain")
             .count();
-        if max_retained == 0 || unresolved >= max_retained {
+        let scope_unresolved = state
+            .rows
+            .iter()
+            .filter(|((p, proj, _), row)| {
+                p == principal_partition && proj == project_id && row.state == "admitted_uncertain"
+            })
+            .count();
+        if max_retained == 0
+            || per_scope_max_retained == 0
+            || unresolved >= max_retained
+            || scope_unresolved >= per_scope_max_retained
+        {
+            let cap = if scope_unresolved >= per_scope_max_retained {
+                per_scope_max_retained
+            } else {
+                max_retained
+            };
             return Err(AdmitExecutionRejection::CapacityExhausted {
-                max_retained: max_retained as i64,
+                max_retained: cap as i64,
                 current_admission_seq: state.next_seq,
             });
         }
-        state.evict_excess(max_retained - 1);
-        if state.rows.len() >= max_retained {
+        state.evict_for_insert(
+            principal_partition,
+            project_id,
+            now_ms,
+            max_retained,
+            per_scope_floor,
+            per_scope_max_retained,
+        );
+        let scope_count_after = state
+            .rows
+            .keys()
+            .filter(|(p, proj, _)| p == principal_partition && proj == project_id)
+            .count();
+        if state.rows.len() >= max_retained || scope_count_after >= per_scope_max_retained {
+            let cap = if scope_count_after >= per_scope_max_retained {
+                per_scope_max_retained
+            } else {
+                max_retained
+            };
             return Err(AdmitExecutionRejection::CapacityExhausted {
-                max_retained: max_retained as i64,
+                max_retained: cap as i64,
                 current_admission_seq: state.next_seq,
             });
         }
@@ -290,6 +491,7 @@ impl InMemoryExecutionAdmissions {
                 updated_at_ms: now_ms,
             },
         );
+        state.touch_scope(principal_partition, project_id, now_ms);
         Ok(seq)
     }
 
@@ -307,12 +509,17 @@ impl InMemoryExecutionAdmissions {
             project_id.to_string(),
             client_request_id.to_string(),
         );
+        let mut updated = false;
         if let Some(row) = state.rows.get_mut(&key) {
             if row.state == "admitted_uncertain" {
                 row.state = "job_assigned".to_string();
                 row.job_id = Some(job_id.to_string());
                 row.updated_at_ms = now_ms;
+                updated = true;
             }
+        }
+        if updated {
+            state.touch_scope(principal_partition, project_id, now_ms);
         }
         state.next_seq
     }
@@ -330,12 +537,17 @@ impl InMemoryExecutionAdmissions {
             project_id.to_string(),
             client_request_id.to_string(),
         );
+        let mut updated = false;
         if let Some(row) = state.rows.get_mut(&key) {
             if matches!(row.state.as_str(), "admitted_uncertain" | "job_assigned") {
                 row.state = "completed_sync".to_string();
                 row.job_id = None;
                 row.updated_at_ms = now_ms;
+                updated = true;
             }
+        }
+        if updated {
+            state.touch_scope(principal_partition, project_id, now_ms);
         }
         state.next_seq
     }
@@ -353,11 +565,16 @@ impl InMemoryExecutionAdmissions {
             project_id.to_string(),
             client_request_id.to_string(),
         );
+        let mut updated = false;
         if let Some(row) = state.rows.get_mut(&key) {
             if row.state == "admitted_uncertain" {
                 row.state = "rejected_pre_dispatch".to_string();
                 row.updated_at_ms = now_ms;
+                updated = true;
             }
+        }
+        if updated {
+            state.touch_scope(principal_partition, project_id, now_ms);
         }
         state.next_seq
     }
@@ -369,15 +586,18 @@ impl InMemoryExecutionAdmissions {
         items: &[(String, i64)],
         now_ms: i64,
     ) -> Result<FenceExecutionRequestsOutcome, String> {
-        self.fence_with_cap(
+        self.fence_with_limits(
             principal_partition,
             project_id,
             items,
             now_ms,
             MAX_RETAINED_EXECUTION_ADMISSIONS as usize,
+            PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS as usize,
+            PER_SCOPE_MAX_RETAINED_EXECUTION_ADMISSIONS as usize,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn fence_with_cap(
         &self,
         principal_partition: &str,
@@ -386,9 +606,33 @@ impl InMemoryExecutionAdmissions {
         now_ms: i64,
         max_retained: usize,
     ) -> Result<FenceExecutionRequestsOutcome, String> {
+        let floor = (PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS as usize).min(max_retained);
+        self.fence_with_limits(
+            principal_partition,
+            project_id,
+            items,
+            now_ms,
+            max_retained,
+            floor,
+            max_retained,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fence_with_limits(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        items: &[(String, i64)],
+        now_ms: i64,
+        max_retained: usize,
+        per_scope_floor: usize,
+        per_scope_max_retained: usize,
+    ) -> Result<FenceExecutionRequestsOutcome, String> {
         let mut state = self.state.lock().unwrap();
         let initial_next_seq = state.next_seq;
-        let initial_min_retained_seq = state.min_retained_seq;
+        let initial_scope_min_retained_seq =
+            state.scope_min_retained_seq(principal_partition, project_id);
         for (_, sent_after_seq) in items {
             if *sent_after_seq < 0 || *sent_after_seq > initial_next_seq {
                 return Err(format!(
@@ -396,9 +640,11 @@ impl InMemoryExecutionAdmissions {
                 ));
             }
         }
-        let mut staging_rows = state.rows.clone();
-        let mut staging_next_seq = state.next_seq;
-        let mut staging_min_retained_seq = state.min_retained_seq;
+        let mut staged = InMemoryAdmissionsState {
+            next_seq: state.next_seq,
+            scopes: state.scopes.clone(),
+            rows: state.rows.clone(),
+        };
         let mut outcomes = Vec::with_capacity(items.len());
         for (client_request_id, sent_after_seq) in items {
             let key = (
@@ -406,7 +652,7 @@ impl InMemoryExecutionAdmissions {
                 project_id.to_string(),
                 client_request_id.clone(),
             );
-            if let Some(existing) = staging_rows.get(&key) {
+            if let Some(existing) = staged.rows.get(&key) {
                 outcomes.push(FenceExecutionRequestItemOutcome {
                     client_request_id: client_request_id.clone(),
                     status: existing.state.clone(),
@@ -415,20 +661,26 @@ impl InMemoryExecutionAdmissions {
                 });
                 continue;
             }
-            let unresolved_count = staging_rows
+            let unresolved_count = staged
+                .rows
                 .values()
-                .filter(|row| {
-                    !matches!(
-                        row.state.as_str(),
-                        "job_assigned"
-                            | "completed_sync"
-                            | "rejected_pre_dispatch"
-                            | "fenced_cancelled"
-                    )
+                .filter(|row| !is_evictable_admission_state(&row.state))
+                .count();
+            let scope_unresolved_count = staged
+                .rows
+                .iter()
+                .filter(|((p, proj, _), row)| {
+                    p == principal_partition
+                        && proj == project_id
+                        && !is_evictable_admission_state(&row.state)
                 })
                 .count();
-            if max_retained == 0 || unresolved_count >= max_retained {
-                if *sent_after_seq < initial_min_retained_seq {
+            if max_retained == 0
+                || per_scope_max_retained == 0
+                || unresolved_count >= max_retained
+                || scope_unresolved_count >= per_scope_max_retained
+            {
+                if *sent_after_seq < initial_scope_min_retained_seq {
                     outcomes.push(FenceExecutionRequestItemOutcome {
                         client_request_id: client_request_id.clone(),
                         status: "evicted_unknown".to_string(),
@@ -437,27 +689,36 @@ impl InMemoryExecutionAdmissions {
                     });
                     continue;
                 }
-                if max_retained == 0 {
+                if max_retained == 0 || per_scope_max_retained == 0 {
                     return Err(
                         "execution_admission_capacity_exhausted: max_retained must be positive"
                             .to_string(),
                     );
                 }
+                let effective_cap = if scope_unresolved_count >= per_scope_max_retained {
+                    per_scope_max_retained
+                } else {
+                    max_retained
+                };
                 return Err(format!(
-                    "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
+                    "execution_admission_capacity_exhausted: all {effective_cap} admission slots are occupied by unresolved uncertain executions"
                 ));
             }
-            let mut staged = InMemoryAdmissionsState {
-                next_seq: staging_next_seq,
-                min_retained_seq: staging_min_retained_seq,
-                rows: std::mem::take(&mut staging_rows),
-            };
-            staged.evict_excess(max_retained - 1);
-            if staged.rows.len() >= max_retained {
-                if *sent_after_seq < initial_min_retained_seq {
-                    staging_next_seq = staged.next_seq;
-                    staging_min_retained_seq = staged.min_retained_seq;
-                    staging_rows = staged.rows;
+            staged.evict_for_insert(
+                principal_partition,
+                project_id,
+                now_ms,
+                max_retained,
+                per_scope_floor,
+                per_scope_max_retained,
+            );
+            let scope_count_after = staged
+                .rows
+                .keys()
+                .filter(|(p, proj, _)| p == principal_partition && proj == project_id)
+                .count();
+            if staged.rows.len() >= max_retained || scope_count_after >= per_scope_max_retained {
+                if *sent_after_seq < initial_scope_min_retained_seq {
                     outcomes.push(FenceExecutionRequestItemOutcome {
                         client_request_id: client_request_id.clone(),
                         status: "evicted_unknown".to_string(),
@@ -466,8 +727,13 @@ impl InMemoryExecutionAdmissions {
                     });
                     continue;
                 }
+                let effective_cap = if scope_count_after >= per_scope_max_retained {
+                    per_scope_max_retained
+                } else {
+                    max_retained
+                };
                 return Err(format!(
-                    "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
+                    "execution_admission_capacity_exhausted: all {effective_cap} admission slots are occupied by unresolved uncertain executions"
                 ));
             }
             staged.next_seq = staged.next_seq.saturating_add(1);
@@ -482,10 +748,8 @@ impl InMemoryExecutionAdmissions {
                     updated_at_ms: now_ms,
                 },
             );
-            staging_next_seq = staged.next_seq;
-            staging_min_retained_seq = staged.min_retained_seq;
-            staging_rows = staged.rows;
-            let status = if *sent_after_seq >= initial_min_retained_seq {
+            staged.touch_scope(principal_partition, project_id, now_ms);
+            let status = if *sent_after_seq >= initial_scope_min_retained_seq {
                 "fenced_not_admitted"
             } else {
                 "evicted_unknown"
@@ -497,12 +761,13 @@ impl InMemoryExecutionAdmissions {
                 job_id: None,
             });
         }
-        state.next_seq = staging_next_seq;
-        state.min_retained_seq = staging_min_retained_seq;
-        state.rows = staging_rows;
+        let final_min_retained_seq = staged.scope_min_retained_seq(principal_partition, project_id);
+        state.next_seq = staged.next_seq;
+        state.scopes = staged.scopes;
+        state.rows = staged.rows;
         Ok(FenceExecutionRequestsOutcome {
             current_admission_seq: state.next_seq,
-            min_retained_seq: state.min_retained_seq,
+            min_retained_seq: final_min_retained_seq,
             items: outcomes,
         })
     }
@@ -1217,5 +1482,54 @@ mod key_lock_tests {
         assert_eq!(outcome.items.len(), 1);
         assert_eq!(outcome.items[0].status, "completed_sync");
         assert_eq!(outcome.items[0].job_id, None);
+    }
+
+    #[test]
+    fn in_memory_multi_project_noise_isolation_matches_store_semantics() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let base_ts = 1_750_000_000_000_i64;
+
+        let b_seq = admissions
+            .admit("principal-a", "proj-b", "b-seed", Some(0), "fp-b", base_ts)
+            .expect("b seed admitted");
+        admissions.record_completed_sync("principal-a", "proj-b", "b-seed", base_ts + 1);
+
+        let mut cur = b_seq;
+        for idx in 0..5_000_i64 {
+            let id = format!("a-{idx}");
+            cur = admissions
+                .admit(
+                    "principal-a",
+                    "proj-a",
+                    &id,
+                    Some(cur),
+                    "fp-a",
+                    base_ts + 10 + idx,
+                )
+                .expect("a admitted");
+            admissions.record_completed_sync("principal-a", "proj-a", &id, base_ts + 10 + idx);
+        }
+
+        let fence_b = admissions
+            .fence(
+                "principal-a",
+                "proj-b",
+                &[("b-missing".to_string(), b_seq)],
+                base_ts + 10_000,
+            )
+            .expect("fence b ok");
+        assert_eq!(fence_b.min_retained_seq, 0);
+        assert_eq!(fence_b.items[0].status, "fenced_not_admitted");
+
+        let fence_a = admissions
+            .fence(
+                "principal-a",
+                "proj-a",
+                &[("a-0".to_string(), 1)],
+                base_ts + 10_001,
+            )
+            .expect("fence a ok");
+        assert!(fence_a.min_retained_seq > 1);
+        assert_eq!(fence_a.items[0].status, "evicted_unknown");
     }
 }

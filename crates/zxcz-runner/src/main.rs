@@ -176,6 +176,8 @@ where
 }
 
 fn main() {
+    #[cfg(unix)]
+    zxcz_process::pre_main_hardening();
     // Freeze startup host fingerprints before any timezone neutralization
     // occurs so the in-memory redactor captures the real original host TZ/IPs.
     zxcz_runner::host_privacy::init_host_privacy_fingerprints();

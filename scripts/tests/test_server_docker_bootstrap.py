@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP = ROOT / "deploy" / "docker" / "bootstrap.sh"
 COMPOSE = ROOT / "compose.yaml"
 BUILD_COMPOSE = ROOT / "compose.build.yaml"
+ISOLATED_BRIDGE_COMPOSE = ROOT / "deploy" / "docker" / "compose.isolated-bridge.yaml"
 DOCKERFILE = ROOT / "Dockerfile"
 DIGEST = "sha256:" + "a" * 64
 PINNED_IMAGE = f"{assets.SERVER_IMAGE}@{DIGEST}"
@@ -59,6 +60,50 @@ class DeploymentAssetTests(unittest.TestCase):
                     output_dir=Path(temp) / "out",
                     digest="latest",
                 )
+
+    def test_isolated_bridge_overlay_configures_host_gateway_isolation_and_validates(self) -> None:
+        overlay = ISOLATED_BRIDGE_COMPOSE.read_text(encoding="utf-8")
+        self.assertIn("internal: true", overlay)
+        self.assertIn('com.docker.network.bridge.gateway_mode_ipv4: "isolated"', overlay)
+        self.assertIn('com.docker.network.bridge.gateway_mode_ipv6: "isolated"', overlay)
+        self.assertIn('com.docker.network.bridge.inhibit_ipv4: "true"', overlay)
+        if shutil.which("docker"):
+            probe = subprocess.run(
+                ["docker", "compose", "version"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if probe.returncode == 0:
+                env = os.environ.copy()
+                env.update(
+                    {
+                        "ZXCZ_TOKEN": TOKEN,
+                        "ZXCZ_PUBLIC_URL": PUBLIC_URL,
+                    }
+                )
+                for args in (
+                    ["docker", "compose", "-f", str(COMPOSE), "config"],
+                    [
+                        "docker",
+                        "compose",
+                        "-f",
+                        str(COMPOSE),
+                        "-f",
+                        str(ISOLATED_BRIDGE_COMPOSE),
+                        "config",
+                    ],
+                ):
+                    result = subprocess.run(
+                        args,
+                        cwd=ROOT,
+                        env=env,
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class BootstrapTests(unittest.TestCase):

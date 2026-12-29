@@ -441,6 +441,46 @@ GitHub default; a maintainer must make that package public once before the
 workflow's anonymous-pull gate can succeed. End users do not need registry
 credentials after that one-time activation.
 
+### Host-gateway isolation (Docker isolated bridge)
+
+Docker's `--internal` (`internal: true`) network flag blocks internet and LAN
+routing, but by default Docker still assigns an IP address to the host bridge
+interface. A compromised container on a plain `--internal` network can still
+probe host services listening on `0.0.0.0` or the bridge gateway IP.
+
+To strip host gateway addresses from the bridge (Docker Engine 28+), layer the
+isolated-bridge overlay template
+[`deploy/docker/compose.isolated-bridge.yaml`](../deploy/docker/compose.isolated-bridge.yaml):
+
+```bash
+docker compose -f compose.yaml -f deploy/docker/compose.isolated-bridge.yaml up -d
+```
+
+The overlay configures an `internal: true` bridge network (`zxcz_isolated`) with:
+
+- `com.docker.network.bridge.gateway_mode_ipv4: "isolated"`
+- `com.docker.network.bridge.gateway_mode_ipv6: "isolated"`
+- `com.docker.network.bridge.inhibit_ipv4: "true"`
+- `enable_ipv6: false` by default (if dual-stack IPv6 is explicitly enabled on
+  the bridge, keep `gateway_mode_ipv6: "isolated"` so the host holds no IPv6
+  bridge gateway address)
+
+Because an isolated internal bridge removes host-to-container port publishing
+(`ports: !reset []`) and direct internet routing:
+
+- **Ingress**: attach your containerized reverse proxy or tunnel to
+  `zxcz_isolated` and forward HTTPS traffic to `http://zxcz:8080`.
+- **Fixed egress**: for isolated container workloads (including containerized
+  Runner deployments) that need controlled outbound connectivity, attach a
+  dedicated egress proxy container to both `zxcz_isolated` and an external
+  egress network, and route outbound traffic exclusively through that fixed
+  egress proxy.
+- **Docker Engine <= 27 fallback**: Docker Engine 27 rejects
+  `gateway_mode_ipv* = isolated`. Prefer upgrading to Docker Engine 28+; on
+  Engine <= 27, omit the two `gateway_mode_*` options while keeping
+  `inhibit_ipv4: "true"` and `enable_ipv6: false` to prevent IPv4 host-gateway
+  reachability.
+
 ## Runner configuration
 
 Client enrollment generates the Runner config. Important settings in

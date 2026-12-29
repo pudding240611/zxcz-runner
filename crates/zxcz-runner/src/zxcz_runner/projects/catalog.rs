@@ -631,7 +631,7 @@ fn warn_empty_hook_commands(source: &Path, project: &RunnerProjectFile) {
         for (idx, command) in commands.iter().enumerate() {
             if command.trim().is_empty() {
                 eprintln!(
-                    "webcodex-runner project warning: {} hook {} command {} is empty",
+                    "zxcz-runner project warning: {} hook {} command {} is empty",
                     source.display(),
                     hook,
                     idx
@@ -667,7 +667,7 @@ fn load_runner_project_with_incarnation(file: &Path) -> Result<RunnerProjectFile
     let upgraded = parse_runner_project_toml(&updated)?;
     super::lifecycle::write_existing_project_atomic(file, &updated)?;
     eprintln!(
-        "webcodex-runner project: migrated legacy registration {}",
+        "zxcz-runner project: migrated legacy registration {}",
         file.display()
     );
     Ok(upgraded)
@@ -683,7 +683,7 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(e) => {
             eprintln!(
-                "webcodex-runner project warning: failed to read {}: {}",
+                "zxcz-runner project warning: failed to read {}: {}",
                 dir.display(),
                 e
             );
@@ -710,7 +710,7 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
             Ok(project) => project,
             Err(e) => {
                 eprintln!(
-                    "webcodex-runner project warning: skipping {}: {}",
+                    "zxcz-runner project warning: skipping {}: {}",
                     file.display(),
                     e
                 );
@@ -719,7 +719,7 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
         };
         if !seen.insert(project.id.clone()) {
             eprintln!(
-                "webcodex-runner project warning: duplicate project id {} in {}; skipping",
+                "zxcz-runner project warning: duplicate project id {} in {}; skipping",
                 project.id,
                 file.display()
             );
@@ -769,7 +769,7 @@ fn load_runner_project_catalog(
     let dir = match project_registry_dir(cfg) {
         Ok(dir) => dir,
         Err(error) => {
-            eprintln!("webcodex-runner: {error}");
+            eprintln!("zxcz-runner: {error}");
             return Vec::new();
         }
     };

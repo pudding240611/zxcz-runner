@@ -92,7 +92,7 @@ pub(super) fn handle_stream_envelope(
         }
         other => {
             eprintln!(
-                "webcodex-runner {} ignoring unexpected envelope: {}",
+                "zxcz-runner {} ignoring unexpected envelope: {}",
                 transport.name(),
                 other.kind()
             );

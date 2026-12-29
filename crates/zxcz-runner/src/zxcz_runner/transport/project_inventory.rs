@@ -237,7 +237,7 @@ impl ProjectInventorySync {
 
 pub(super) fn log_project_inventory_degraded(transport: &str, projects: usize, reason_code: &str) {
     eprintln!(
-        "webcodex-runner project inventory sync degraded transport={} projects={} reason_code={}; runner remains online",
+        "zxcz-runner project inventory sync degraded transport={} projects={} reason_code={}; runner remains online",
         transport, projects, reason_code
     );
 }
@@ -401,7 +401,7 @@ pub(super) fn handle_project_inventory_status(
             let delay = retry_backoff.next_delay();
             log_project_inventory_degraded(transport.name(), projects, &reason_code);
             eprintln!(
-                "webcodex-runner project inventory retry scheduled transport={} reason_code={} delay={}",
+                "zxcz-runner project inventory retry scheduled transport={} reason_code={} delay={}",
                 transport.name(),
                 reason_code,
                 format_delay(delay)
@@ -494,7 +494,7 @@ impl StreamingProjectInventoryCoordinator {
         self.retry_backoff.reset();
         self.retry_at = None;
         eprintln!(
-            "webcodex-runner project inventory resnapshot transport={} projects={} reason_code={}",
+            "zxcz-runner project inventory resnapshot transport={} projects={} reason_code={}",
             transport.name(),
             projects_count,
             reason_code

@@ -33,7 +33,7 @@ fn runtime_shutdown_is_fast_ordered_and_runs_once_without_resources() {
     );
     let lines = first.log_lines();
     assert_eq!(lines.len(), 1, "idle shutdown should stay concise");
-    assert!(lines[0].starts_with("webcodex-runner shutdown complete "));
+    assert!(lines[0].starts_with("zxcz-runner shutdown complete "));
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn runtime_completion_log_follows_bounded_background_cleanup() {
         lines
             .last()
             .unwrap()
-            .starts_with("webcodex-runner shutdown complete "),
+            .starts_with("zxcz-runner shutdown complete "),
         "completion log was not last"
     );
 }
@@ -129,7 +129,7 @@ fn runtime_shutdown_global_budget_bounds_unjoinable_background_thread() {
             .log_lines()
             .last()
             .unwrap()
-            .starts_with("webcodex-runner shutdown complete "),
+            .starts_with("zxcz-runner shutdown complete "),
         "completion must be emitted after the timed-out cleanup attempt"
     );
 }

@@ -171,12 +171,12 @@ pub(super) async fn supervise_stream_transports(
                         tracing::debug!(
                             transport = transport.name(),
                             error = %log_error,
-                            "webcodex-runner stream transport transient error"
+                            "zxcz-runner stream transport transient error"
                         );
                         match log_throttle.record(&key) {
                             super::backoff::LogEmission::Emit { suppressed } => {
                                 eprintln!(
-                                    "webcodex-runner {} error: {}; reconnecting{}",
+                                    "zxcz-runner {} error: {}; reconnecting{}",
                                     transport.name(),
                                     log_error,
                                     super::backoff::format_suppressed_suffix(suppressed)
@@ -190,7 +190,7 @@ pub(super) async fn supervise_stream_transports(
                         match log_throttle.record(&key) {
                             super::backoff::LogEmission::Emit { suppressed } => {
                                 eprintln!(
-                                    "webcodex-runner {} connection closed; reconnecting{}",
+                                    "zxcz-runner {} connection closed; reconnecting{}",
                                     transport.name(),
                                     super::backoff::format_suppressed_suffix(suppressed)
                                 );
@@ -199,7 +199,7 @@ pub(super) async fn supervise_stream_transports(
                             super::backoff::LogEmission::Suppress => {
                                 tracing::debug!(
                                     transport = transport.name(),
-                                    "webcodex-runner stream connection closed; reconnecting"
+                                    "zxcz-runner stream connection closed; reconnecting"
                                 );
                                 false
                             }
@@ -216,18 +216,18 @@ pub(super) async fn supervise_stream_transports(
                     let log_error = concise_log_error(&error.to_string(), &cfg.token);
                     match transport {
                         StreamTransport::Quic => eprintln!(
-                            "webcodex-runner transport auto: quic unavailable: {}; trying websocket",
+                            "zxcz-runner transport auto: quic unavailable: {}; trying websocket",
                             log_error
                         ),
                         StreamTransport::WebSocket => eprintln!(
-                            "webcodex-runner transport auto: websocket failed: {}; falling back to polling",
+                            "zxcz-runner transport auto: websocket failed: {}; falling back to polling",
                             log_error
                         ),
                     }
                     tracing::debug!(
                         transport = transport.name(),
                         error = %log_error,
-                        "webcodex-runner auto transport attempt failed"
+                        "zxcz-runner auto transport attempt failed"
                     );
                 }
                 StreamSessionDecision::Fatal(error) => return Err(error),

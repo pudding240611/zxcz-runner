@@ -152,7 +152,7 @@ pub(super) fn permanent_result_rejection_log_line(
     token: &str,
 ) -> String {
     format!(
-        "webcodex-runner result permanently rejected request_id={} error={}; dropping this result and continuing to poll",
+        "zxcz-runner result permanently rejected request_id={} error={}; dropping this result and continuing to poll",
         concise_log_error(request_id, token),
         concise_log_error(error, token)
     )
@@ -168,7 +168,7 @@ pub(super) fn dropped_result_log_line(
     token: &str,
 ) -> String {
     format!(
-        "webcodex-runner result submission retries exhausted request_id={} attempts={} error={}; dropping this result and continuing to poll",
+        "zxcz-runner result submission retries exhausted request_id={} attempts={} error={}; dropping this result and continuing to poll",
         concise_log_error(request_id, token),
         attempts,
         concise_log_error(error, token)

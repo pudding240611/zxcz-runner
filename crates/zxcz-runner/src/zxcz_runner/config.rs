@@ -504,14 +504,14 @@ impl ReloadableRunnerConfig {
                 active.external_tools.configuration_status_changed();
                 if let (Some(field), Some(reason)) = (error_field, error_reason) {
                     eprintln!(
-                        "webcodex-runner config reload failed: {} field={} reason={}",
+                        "zxcz-runner config reload failed: {} field={} reason={}",
                         config_wire_atom(code),
                         config_wire_atom(field),
                         config_wire_atom(reason)
                     );
                 } else {
                     eprintln!(
-                        "webcodex-runner config reload failed: {}",
+                        "zxcz-runner config reload failed: {}",
                         config_wire_atom(code)
                     );
                 }
@@ -555,10 +555,7 @@ impl ReloadableRunnerConfig {
         // Activation is committed. Spawn/I/O must run outside configuration gates.
         drop(_reload_guard);
         self.jobs.start_available_queued();
-        eprintln!(
-            "webcodex-runner config reload {}",
-            status.last_reload_result
-        );
+        eprintln!("zxcz-runner config reload {}", status.last_reload_result);
         let mut fields = status.restart_required_fields.clone();
         fields.sort();
         let response = RunnerConfigOperationResponse {

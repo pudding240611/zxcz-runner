@@ -1426,16 +1426,18 @@ fn enqueue_shell_job(
 
 struct GatedStructuredJob {
     job_id: String,
-    started: PathBuf,
+    started_dir: PathBuf,
     active: PathBuf,
     release: PathBuf,
 }
 
 impl GatedStructuredJob {
     fn new(root: &Path, job_id: &str) -> Self {
+        let started_dir = root.join(format!("{job_id}.started.d"));
+        std::fs::create_dir_all(&started_dir).unwrap();
         Self {
             job_id: job_id.to_string(),
-            started: root.join(format!("{job_id}.started")),
+            started_dir,
             active: root.join(format!("{job_id}.active")),
             release: root.join(format!("{job_id}.release")),
         }
@@ -1444,11 +1446,29 @@ impl GatedStructuredJob {
     fn args(&self) -> Vec<String> {
         vec![
             "gate".to_string(),
-            self.started.to_string_lossy().into_owned(),
+            self.started_dir.to_string_lossy().into_owned(),
             self.active.to_string_lossy().into_owned(),
             self.release.to_string_lossy().into_owned(),
             self.job_id.clone(),
         ]
+    }
+
+    fn start_count(&self) -> usize {
+        let suffix = format!("-{}", self.job_id);
+        std::fs::read_dir(&self.started_dir)
+            .unwrap_or_else(|error| panic!("read start marker dir failed: {:?}", error.kind()))
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(&suffix))
+            })
+            .count()
+    }
+
+    fn has_started(&self) -> bool {
+        self.start_count() > 0
     }
 
     fn release(&self) {
@@ -1525,10 +1545,10 @@ fn wait_for_all_started(jobs: &[GatedStructuredJob]) {
     assert!(
         wait_until(Duration::from_secs(10), || jobs
             .iter()
-            .all(|job| job.started.exists())),
+            .all(GatedStructuredJob::has_started)),
         "gated children did not all start: {:?}",
         jobs.iter()
-            .map(|job| (&job.job_id, job.started.exists()))
+            .map(|job| (&job.job_id, job.has_started()))
             .collect::<Vec<_>>()
     );
 }
@@ -1541,14 +1561,12 @@ fn wait_for_job_workers(manager: &JobManager) {
 }
 
 fn assert_gated_job_started_once(job: &GatedStructuredJob) {
-    let starts = std::fs::read_to_string(&job.started).unwrap();
     assert_eq!(
-        starts.lines().count(),
+        job.start_count(),
         1,
-        "{} started more than once",
+        "{} expected exactly one start",
         job.job_id
     );
-    assert!(starts.contains(&job.job_id));
 }
 
 #[test]
@@ -1574,7 +1592,7 @@ fn phase_e2_default_32_gates_33rd_and_promotes_same_job_once() {
         "simultaneously started children failed to reach the default of 32"
     );
     assert!(
-        !jobs[32].started.exists(),
+        !jobs[32].has_started(),
         "the 33rd child started before a Job slot opened"
     );
     let queued = manager
@@ -1665,7 +1683,7 @@ fn runner_job_slots_are_shared_across_runtime_projects() {
         wait_until(Duration::from_secs(10), || project_a.active.exists()),
         "project A Job never became active"
     );
-    assert!(!project_b.started.exists());
+    assert!(!project_b.has_started());
     assert!(
         wait_until(Duration::from_secs(10), || manager
             .inventory()
@@ -1752,7 +1770,7 @@ fn phase_e2_explicit_limit_one_serializes_jobs_strictly() {
         "the first Job never became active"
     );
     assert!(!second.active.exists());
-    assert!(!second.started.exists());
+    assert!(!second.has_started());
 
     first.release();
     wait_for_all_started(std::slice::from_ref(&second));
@@ -1815,12 +1833,12 @@ fn phase_e2_single_client_queue_promotes_fifo() {
         enqueue_gated_structured_job(&manager, &sink, temp.path(), &helper, job);
     }
     wait_for_all_started(std::slice::from_ref(&first));
-    assert!(!second.started.exists());
-    assert!(!third.started.exists());
+    assert!(!second.has_started());
+    assert!(!third.has_started());
 
     first.release();
     wait_for_all_started(std::slice::from_ref(&second));
-    assert!(!third.started.exists(), "C started before queued B");
+    assert!(!third.has_started(), "C started before queued B");
     second.release();
     wait_for_all_started(std::slice::from_ref(&third));
     third.release();
@@ -1858,7 +1876,7 @@ fn phase_e2_prestart_structured_failure_releases_slot_for_queued_job() {
 
     let queued = GatedStructuredJob::new(temp.path(), "after-prestart-failure");
     enqueue_gated_structured_job(&manager, &sink, temp.path(), &helper, &queued);
-    assert!(!queued.started.exists());
+    assert!(!queued.has_started());
     let failed_request: RunnerRequest = serde_json::from_value(json!({
         "request_id": "request-prestart-failure",
         "client_id": "structured-agent",
@@ -1888,7 +1906,7 @@ fn phase_e2_prestart_structured_failure_releases_slot_for_queued_job() {
     ));
 
     assert!(
-        wait_until(Duration::from_secs(10), || queued.started.exists()),
+        wait_until(Duration::from_secs(10), || queued.has_started()),
         "queued Job stayed blocked after the reserved pre-start slot failed"
     );
     let failed = manager
@@ -1926,7 +1944,7 @@ fn phase_e2_stopped_queued_job_never_executes_after_slot_release() {
     enqueue_gated_structured_job(&manager, &sink, temp.path(), &helper, &first);
     enqueue_gated_structured_job(&manager, &sink, temp.path(), &helper, &stopped);
     wait_for_all_started(std::slice::from_ref(&first));
-    assert!(!stopped.started.exists());
+    assert!(!stopped.has_started());
     manager.stop(&stopped.job_id).unwrap();
     let stopped_snapshot = manager
         .inventory()
@@ -1943,7 +1961,7 @@ fn phase_e2_stopped_queued_job_never_executes_after_slot_release() {
     first.release();
     wait_for_job_workers(&manager);
     assert!(
-        !stopped.started.exists(),
+        !stopped.has_started(),
         "stopped queued Job spawned after a slot opened"
     );
     assert!(!stopped.active.exists());
@@ -3025,7 +3043,7 @@ fn wait_until(timeout: Duration, condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn wait_for_pid_marker(path: &Path, deadline: Instant, tag: &str) -> u32 {
     loop {
         let observed = std::fs::read_to_string(path)

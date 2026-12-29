@@ -2,8 +2,6 @@ use crate::auth::AuthContext;
 #[cfg(test)]
 use crate::auth::AuthKind;
 #[cfg(test)]
-use crate::db::AdminProjectAudit;
-#[cfg(test)]
 use crate::json_digest::update_sha256_with_json;
 use crate::runner_http::{RunnerFeature, RunnerRegistry};
 use crate::runner_protocol::RunnerProjectSummary;
@@ -11,81 +9,16 @@ use crate::runner_protocol::RunnerProjectSummary;
 use crate::tool_runtime::ToolResult;
 use crate::tool_runtime::ToolRuntime;
 #[cfg(test)]
-use crate::Database;
-#[cfg(test)]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 #[cfg(test)]
 use sha2::{Digest, Sha256};
-#[cfg(test)]
-use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::OnceLock;
 use std::time::Duration;
-#[cfg(test)]
-use tokio::sync::Mutex;
-#[cfg(test)]
-use zxcz_core::runtime_contract::validate_project_op_path;
 
 const WAIT_SECS: u64 = 30;
 #[cfg(test)]
 pub(crate) const IDEMPOTENCY_KEY_MAX: usize = 128;
-#[cfg(test)]
-type IdempotencyLocks = Mutex<HashMap<String, Arc<Mutex<()>>>>;
-#[cfg(test)]
-static IDEMPOTENCY_LOCKS: OnceLock<IdempotencyLocks> = OnceLock::new();
-
-#[cfg(test)]
-fn idempotency_locks() -> &'static IdempotencyLocks {
-    IDEMPOTENCY_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RegisterProjectRequest {
-    pub client_id: String,
-    pub project_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    pub path: String,
-    #[serde(default = "default_true")]
-    pub allow_patch: bool,
-    pub idempotency_key: String,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CreateProjectRequest {
-    pub client_id: String,
-    pub project_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    pub path: String,
-    #[serde(default = "default_true")]
-    pub allow_patch: bool,
-    #[serde(default)]
-    pub git_init: bool,
-    #[serde(default)]
-    pub template: Option<String>,
-    #[serde(default)]
-    pub adopt_existing_empty: bool,
-    pub idempotency_key: String,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectMutationRequest {
-    pub project: String,
-    pub expected_revision: String,
-    pub idempotency_key: String,
-    pub confirm: bool,
-}
 
 #[cfg(test)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -113,11 +46,6 @@ pub(crate) fn admin_project_mutation_authorized(auth: &AuthContext) -> bool {
         )
 }
 
-#[cfg(test)]
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct ServiceResponse {
     pub status: u16,
@@ -136,200 +64,6 @@ impl Drop for ProjectUnregisterFence {
         tokio::spawn(async move {
             registry.end_project_unregister(&project).await;
         });
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone)]
-pub(crate) struct AdminProjectLifecycleService {
-    runtime: Arc<ToolRuntime>,
-    db: Arc<Database>,
-}
-
-#[cfg(test)]
-impl AdminProjectLifecycleService {
-    pub(crate) fn new(runtime: Arc<ToolRuntime>, db: Arc<Database>) -> Self {
-        Self { runtime, db }
-    }
-
-    pub(crate) async fn register(
-        &self,
-        auth: &AuthContext,
-        request: RegisterProjectRequest,
-    ) -> ServiceResponse {
-        let target = format!("agent:{}:{}", request.client_id, request.project_id);
-        self.idempotent(
-            auth,
-            "register",
-            &target,
-            &request,
-            &request.idempotency_key,
-            || async {
-                validate_common(
-                    &request.client_id,
-                    &request.project_id,
-                    &request.name,
-                    request.description.as_deref(),
-                    &request.path,
-                )?;
-                require_online_client(&self.runtime, auth, &request.client_id).await?;
-                let result = self
-                    .runtime
-                    .register_project(
-                        request.client_id.clone(),
-                        request.project_id.clone(),
-                        request.name.clone(),
-                        request.path.clone(),
-                        request.description.clone(),
-                        request.allow_patch,
-                        false,
-                        Some(auth),
-                    )
-                    .await;
-                map_create_result("register", "registered", &target, result)
-            },
-        )
-        .await
-    }
-
-    pub(crate) async fn create(
-        &self,
-        auth: &AuthContext,
-        request: CreateProjectRequest,
-    ) -> ServiceResponse {
-        let target = format!("agent:{}:{}", request.client_id, request.project_id);
-        self.idempotent(
-            auth,
-            "create",
-            &target,
-            &request,
-            &request.idempotency_key,
-            || async {
-                validate_common(
-                    &request.client_id,
-                    &request.project_id,
-                    &request.name,
-                    request.description.as_deref(),
-                    &request.path,
-                )?;
-                require_online_client(&self.runtime, auth, &request.client_id).await?;
-                if let Some(template) = request.template.as_deref() {
-                    if template.len() > 32 {
-                        return Err(api_error(400, "invalid_request"));
-                    }
-                }
-                let result = self
-                    .runtime
-                    .create_project(
-                        request.client_id.clone(),
-                        request.project_id.clone(),
-                        request.name.clone(),
-                        request.path.clone(),
-                        request.description.clone(),
-                        request.allow_patch,
-                        request.template.clone(),
-                        request.git_init,
-                        request.adopt_existing_empty,
-                        false,
-                        Some(auth),
-                    )
-                    .await;
-                map_create_result("create", "created", &target, result)
-            },
-        )
-        .await
-    }
-
-    /// Admin-only, revision-guarded single-field Project update.
-    pub(crate) async fn update_allow_patch(
-        &self,
-        auth: &AuthContext,
-        request: UpdateProjectAllowPatchRequest,
-    ) -> ServiceResponse {
-        if !admin_project_mutation_authorized(auth) {
-            return api_error(403, "forbidden");
-        }
-        let target = request.project.clone();
-        self.idempotent(
-            auth,
-            "update_allow_patch",
-            &target,
-            &request,
-            &request.idempotency_key,
-            || async {
-                if !request.confirm {
-                    return Err(api_error(400, "invalid_request"));
-                }
-                Self::mutate_authorized_core(
-                    self.runtime.as_ref(),
-                    Some(auth),
-                    "update_allow_patch",
-                    &request.project,
-                    &request.expected_revision,
-                    "admin_project_settings",
-                    false,
-                    Some(request.allow_patch),
-                )
-                .await
-            },
-        )
-        .await
-    }
-
-    pub(crate) async fn mutate(
-        &self,
-        auth: &AuthContext,
-        action: &'static str,
-        request: ProjectMutationRequest,
-    ) -> ServiceResponse {
-        let target = request.project.clone();
-        self.idempotent(
-            auth,
-            action,
-            &target,
-            &request,
-            &request.idempotency_key,
-            || async {
-                if !request.confirm {
-                    return Err(api_error(400, "invalid_request"));
-                }
-                Self::mutate_authorized_core(
-                    self.runtime.as_ref(),
-                    Some(auth),
-                    action,
-                    &request.project,
-                    &request.expected_revision,
-                    "admin_project_lifecycle",
-                    false,
-                    None,
-                )
-                .await
-            },
-        )
-        .await
-    }
-
-    async fn mutate_authorized_core(
-        runtime: &ToolRuntime,
-        auth: Option<&AuthContext>,
-        action: &'static str,
-        target: &str,
-        expected_revision: &str,
-        requester: &'static str,
-        require_owner_access: bool,
-        allow_patch: Option<bool>,
-    ) -> Result<ServiceResponse, ServiceResponse> {
-        mutate_authorized_core(
-            runtime,
-            auth,
-            action,
-            target,
-            expected_revision,
-            requester,
-            require_owner_access,
-            allow_patch,
-        )
-        .await
     }
 }
 
@@ -630,139 +364,6 @@ async fn mutate_authorized_core(
     })
 }
 
-#[cfg(test)]
-impl AdminProjectLifecycleService {
-    #[allow(clippy::too_many_arguments)]
-    async fn idempotent<T, F, Fut>(
-        &self,
-        auth: &AuthContext,
-        action: &str,
-        target: &str,
-        request: &T,
-        key: &str,
-        operation: F,
-    ) -> ServiceResponse
-    where
-        T: Serialize,
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<ServiceResponse, ServiceResponse>>,
-    {
-        if !valid_idempotency_key(key) {
-            return api_error(400, "invalid_request");
-        }
-        let subject = subject_id(auth);
-        let key_hash = digest(key.as_bytes());
-        let request_hash = digest_json_or_empty(request);
-        let lock_scope = format!("{subject}\u{1f}{action}\u{1f}{target}\u{1f}{key_hash}");
-        let operation_lock = {
-            let mut locks = idempotency_locks().lock().await;
-            if locks.len() > 2_048 {
-                locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-            }
-            locks
-                .entry(lock_scope.clone())
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        };
-        let _operation_guard = operation_lock.lock().await;
-        match self
-            .db
-            .get_admin_project_idempotency(&subject, action, target, &key_hash)
-        {
-            Ok(Some(stored)) => {
-                let stored_response = ServiceResponse {
-                    status: stored.http_status as u16,
-                    body: serde_json::from_str(&stored.response_json)
-                        .unwrap_or_else(|_| json!({"error":{"code":"operation_failed"}})),
-                };
-                match stored_idempotency_action(
-                    &stored.request_hash,
-                    &request_hash,
-                    &stored_response,
-                ) {
-                    StoredIdempotencyAction::Conflict => {
-                        return api_error(409, "idempotency_conflict");
-                    }
-                    StoredIdempotencyAction::DeleteAndRetry => {
-                        if self
-                            .db
-                            .delete_admin_project_idempotency(&subject, action, target, &key_hash)
-                            .is_err()
-                        {
-                            return api_error(500, "operation_failed");
-                        }
-                    }
-                    StoredIdempotencyAction::Replay => return stored_response,
-                }
-            }
-            Err(_) => return api_error(500, "operation_failed"),
-            Ok(None) => {}
-        }
-        let response = match operation().await {
-            Ok(v) | Err(v) => v,
-        };
-        let correlation_id = uuid::Uuid::new_v4().to_string();
-        let outcome = response
-            .body
-            .get("outcome")
-            .and_then(Value::as_str)
-            .unwrap_or("failed");
-        let changed = response
-            .body
-            .get("changed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let reason_code = response.body.pointer("/error/code").and_then(Value::as_str);
-        let client_id = parse_runtime_project(target).ok().map(|(client, _)| client);
-        let subject_type = if auth.is_bootstrap() {
-            "bootstrap"
-        } else {
-            "admin_pat"
-        };
-        let _ = self
-            .db
-            .insert_admin_project_lifecycle_audit(&AdminProjectAudit {
-                correlation_id: &correlation_id,
-                subject_type,
-                subject_id: &subject,
-                operation: action,
-                project: target,
-                client_id: client_id.as_deref(),
-                outcome,
-                changed,
-                reason_code,
-                idempotency_digest: &key_hash,
-            });
-        if !is_persistable_terminal(&response) {
-            return response;
-        }
-        let response_json = serde_json::to_string(&response.body)
-            .unwrap_or_else(|_| "{\"error\":{\"code\":\"operation_failed\"}}".to_string());
-        match self.db.insert_admin_project_idempotency(
-            &subject,
-            action,
-            target,
-            &key_hash,
-            &request_hash,
-            response.status as i64,
-            &response_json,
-        ) {
-            Ok(true) => response,
-            Ok(false) => match self
-                .db
-                .get_admin_project_idempotency(&subject, action, target, &key_hash)
-            {
-                Ok(Some(stored)) if stored.request_hash == request_hash => ServiceResponse {
-                    status: stored.http_status as u16,
-                    body: serde_json::from_str(&stored.response_json).unwrap_or(response.body),
-                },
-                _ => api_error(409, "idempotency_conflict"),
-            },
-            Err(_) => api_error(503, "operation_indeterminate"),
-        }
-    }
-}
-
 /// Shared ordinary-runtime unregister path used by the canonical runtime tool.
 /// The lifecycle core owns exact
 /// revision validation, owner filtering, active-Job fencing, Runner capability
@@ -832,24 +433,6 @@ fn is_persistable_terminal(response: &ServiceResponse) -> bool {
                 | "already_updated"
         )
     )
-}
-
-#[cfg(test)]
-async fn require_online_client(
-    runtime: &ToolRuntime,
-    auth: &AuthContext,
-    client_id: &str,
-) -> Result<(), ServiceResponse> {
-    let access = crate::runner_http::runner_access_from_auth(Some(auth));
-    let client = runtime
-        .runner_registry
-        .get_runner_view_for_auth(client_id, access.as_ref())
-        .await
-        .ok_or_else(|| api_error(503, "agent_unavailable"))?;
-    if !client.connected || client.status != "online" {
-        return Err(api_error(503, "agent_unavailable"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -955,41 +538,6 @@ fn lifecycle_summary(output: &Value, id: &str) -> Option<RunnerProjectSummary> {
     })
 }
 
-#[cfg(test)]
-fn validate_common(
-    client: &str,
-    project: &str,
-    name: &str,
-    description: Option<&str>,
-    path: &str,
-) -> Result<(), ServiceResponse> {
-    if client.is_empty()
-        || client.len() > 128
-        || !client
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
-        return Err(api_error(400, "invalid_request"));
-    }
-    if project.is_empty()
-        || project.len() > 64
-        || !project
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        return Err(api_error(400, "invalid_request"));
-    }
-    if name.trim().is_empty()
-        || name.len() > 120
-        || path.len() > 4096
-        || validate_project_op_path(path).is_err()
-        || description.is_some_and(|v| v.len() > 500)
-    {
-        return Err(api_error(400, "invalid_request"));
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_revision(value: &str) -> Result<(), ServiceResponse> {
     if value.len() != 71
         || !value.starts_with("sha256:")
@@ -1020,17 +568,6 @@ fn valid_idempotency_key(value: &str) -> bool {
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
-}
-#[cfg(test)]
-fn subject_id(auth: &AuthContext) -> String {
-    if auth.is_bootstrap() {
-        "bootstrap".to_string()
-    } else {
-        auth.api_key_id
-            .clone()
-            .or_else(|| auth.user_id.clone())
-            .unwrap_or_else(|| "admin".to_string())
-    }
 }
 #[cfg(test)]
 fn digest(bytes: &[u8]) -> String {

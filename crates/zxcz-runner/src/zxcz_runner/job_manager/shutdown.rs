@@ -196,7 +196,7 @@ impl JobManager {
         let outcome = self.drain_shutdown(batch, Instant::now() + Duration::from_secs(2));
         if outcome.timed_out > 0 || outcome.failures > 0 {
             eprintln!(
-                "webcodex-runner shutdown job cleanup incomplete resources={} timed_out={} failures={}",
+                "zxcz-runner shutdown job cleanup incomplete resources={} timed_out={} failures={}",
                 outcome.resources, outcome.timed_out, outcome.failures
             );
         }

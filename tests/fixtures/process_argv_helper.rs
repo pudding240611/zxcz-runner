@@ -151,6 +151,25 @@ fn append_start_marker(marker: &str, nonce: &str) {
     writeln!(file, "{}:{nonce}", std::process::id()).unwrap();
 }
 
+fn record_atomic_start_marker(marker_dir: &str, nonce: &str) {
+    let pid = std::process::id();
+    let dir = std::path::Path::new(marker_dir);
+    for seq in 0u32.. {
+        let entry = dir.join(format!("{pid}-{seq}-{nonce}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&entry)
+        {
+            Ok(_) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                panic!("create_new start marker failed: {:?}", error.kind());
+            }
+        }
+    }
+}
+
 fn main() {
     if let Ok(path) = std::env::var("WEBCODEX_TEST_CAPTURE_GO_MODULE_ENV") {
         let gowork = std::env::var("GOWORK").unwrap_or_else(|_| "<unset>".to_string());
@@ -332,17 +351,11 @@ fn main() {
             std::thread::sleep(Duration::from_millis(millis));
         }
         Some("gate") => {
-            use std::io::Write;
-            let started = args.next().unwrap();
+            let started_dir = args.next().unwrap();
             let active = args.next().unwrap();
             let release = args.next().unwrap();
             let nonce = args.next().unwrap();
-            let mut started_file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&started)
-                .unwrap();
-            writeln!(started_file, "{}:{nonce}", std::process::id()).unwrap();
+            record_atomic_start_marker(&started_dir, &nonce);
             std::fs::write(&active, format!("{nonce}\n")).unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
             while !std::path::Path::new(&release).exists() {

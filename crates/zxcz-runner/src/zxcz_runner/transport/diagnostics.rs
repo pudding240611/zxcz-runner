@@ -196,7 +196,7 @@ pub(super) fn registered_log_line(
     projects_count: impl std::fmt::Display,
 ) -> String {
     format!(
-        "webcodex-runner registered client_id={} server={} preferred_transport={} actual_transport={} projects={}",
+        "zxcz-runner registered client_id={} server={} preferred_transport={} actual_transport={} projects={}",
         cfg.client_id,
         server_log_label(&cfg.server_url),
         effective_transport(cfg),
@@ -206,9 +206,9 @@ pub(super) fn registered_log_line(
 }
 
 pub(super) fn auto_quic_not_configured_log_line() -> &'static str {
-    "webcodex-runner transport auto: quic not configured; skipping"
+    "zxcz-runner transport auto: quic not configured; skipping"
 }
 
 pub(super) fn auto_trying_log_line(transport: &str) -> String {
-    format!("webcodex-runner transport auto: {} trying", transport)
+    format!("zxcz-runner transport auto: {} trying", transport)
 }

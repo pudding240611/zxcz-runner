@@ -127,14 +127,14 @@ impl RegisteredStream {
                         tracing::debug!(
                             transport = "websocket",
                             error = ?error,
-                            "webcodex-runner websocket read error"
+                            "zxcz-runner websocket read error"
                         );
                         return Ok(StreamRead::Closed);
                     }
                     None => {
                         tracing::debug!(
                             transport = "websocket",
-                            "webcodex-runner websocket stream ended"
+                            "zxcz-runner websocket stream ended"
                         );
                         return Ok(StreamRead::Closed);
                     }
@@ -145,12 +145,12 @@ impl RegisteredStream {
                             transport = "websocket",
                             close_code = ?frame.code,
                             close_reason = %frame.reason,
-                            "webcodex-runner websocket close frame received"
+                            "zxcz-runner websocket close frame received"
                         );
                     } else {
                         tracing::debug!(
                             transport = "websocket",
-                            "webcodex-runner websocket close frame received"
+                            "zxcz-runner websocket close frame received"
                         );
                     }
                     return Ok(StreamRead::Closed);
@@ -162,7 +162,7 @@ impl RegisteredStream {
                 match RunnerEnvelope::from_slice(text.as_bytes()) {
                     Ok(envelope) => Ok(StreamRead::Envelope(envelope)),
                     Err(error) => {
-                        eprintln!("webcodex-runner websocket malformed envelope: {}", error);
+                        eprintln!("zxcz-runner websocket malformed envelope: {}", error);
                         Ok(StreamRead::Skip)
                     }
                 }
@@ -173,7 +173,7 @@ impl RegisteredStream {
                     Ok(read) => {
                         tracing::debug!(
                             transport = "quic",
-                            "webcodex-runner quic stream closed cleanly by peer"
+                            "zxcz-runner quic stream closed cleanly by peer"
                         );
                         Ok(read)
                     }
@@ -181,7 +181,7 @@ impl RegisteredStream {
                         tracing::debug!(
                             transport = "quic",
                             category = %category,
-                            "webcodex-runner quic stream read error"
+                            "zxcz-runner quic stream read error"
                         );
                         Err(category)
                     }
@@ -501,7 +501,7 @@ where
                 tracing::debug!(
                     transport = transport.name(),
                     reason_code,
-                    "webcodex-runner stream writer ended; terminating session"
+                    "zxcz-runner stream writer ended; terminating session"
                 );
                 break;
             }
@@ -509,7 +509,7 @@ where
                 tracing::warn!(
                     transport = transport.name(),
                     timeout_secs = liveness_timeout.as_secs(),
-                    "webcodex-runner stream liveness timeout; closing stale session to reconnect"
+                    "zxcz-runner stream liveness timeout; closing stale session to reconnect"
                 );
                 break;
             }
@@ -556,7 +556,7 @@ where
                         transport = transport.name(),
                         wall_delta_secs = wall_delta,
                         mono_delta_secs = mono_delta,
-                        "webcodex-runner detected host sleep/wake clock jump; tightening liveness probe"
+                        "zxcz-runner detected host sleep/wake clock jump; tightening liveness probe"
                     );
                     let post_wake_deadline = now_mono + RUNNER_POST_WAKE_PROBE_TIMEOUT;
                     if post_wake_deadline < liveness_deadline {
@@ -565,7 +565,7 @@ where
                 }
                 tracing::debug!(
                     transport = transport.name(),
-                    "webcodex-runner stream keepalive ping"
+                    "zxcz-runner stream keepalive ping"
                 );
                 send_provider_metadata(transport, &out_tx, &runtime.config, None);
                 // An acknowledgement can be dropped if the Server's outbound
@@ -621,7 +621,7 @@ where
     } else if jobs.has_work() {
         tracing::warn!(
             transport = transport.name(),
-            "webcodex-runner stream disconnected with active jobs; reconnecting without waiting"
+            "zxcz-runner stream disconnected with active jobs; reconnecting without waiting"
         );
     }
     drop(sink);

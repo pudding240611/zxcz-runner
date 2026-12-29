@@ -14,14 +14,14 @@ fn hot_capacity_growth_wakes_fifo_and_shrink_drains_without_interrupting_jobs() 
         enqueue_gated_structured_job(&manager, &sink, temp.path(), &helper, job);
     }
     wait_for_all_started(&jobs[..2]);
-    assert!(jobs[2..].iter().all(|job| !job.started.exists()));
+    assert!(jobs[2..].iter().all(|job| !job.has_started()));
     let before = manager.inventory();
     clone.commit_concurrency_limit(6);
     clone.start_available_queued();
     assert_eq!(manager.concurrency_limit(), 6);
     // No original child has been released: growth itself must start the queue.
     wait_for_all_started(&jobs[..6]);
-    assert!(!jobs[6].started.exists());
+    assert!(!jobs[6].has_started());
     clone.commit_concurrency_limit(2);
     clone.start_available_queued();
     assert_eq!(manager.concurrency_limit(), 2);
@@ -42,10 +42,10 @@ fn hot_capacity_growth_wakes_fifo_and_shrink_drains_without_interrupting_jobs() 
         .filter(|j| j.status == "completed")
         .count()
         == 4));
-    assert!(!jobs[6].started.exists());
+    assert!(!jobs[6].has_started());
     jobs[4].release();
     wait_for_all_started(&jobs[6..7]);
-    assert!(!jobs[7].started.exists());
+    assert!(!jobs[7].has_started());
     let after = manager.inventory();
     for original in before.jobs {
         let current = after
@@ -122,8 +122,45 @@ fn capacity_changes_race_enqueue_completion_stop_and_shutdown_without_replay() {
         .iter()
         .all(|j| !runner_job_is_active(&j.status)));
     for job in &jobs {
-        if job.started.exists() {
+        if job.has_started() {
             assert_gated_job_started_once(job);
         }
     }
+}
+
+#[test]
+fn gated_start_marker_counts_replay_even_after_first_child_is_killed() {
+    let temp = tempfile::tempdir().unwrap();
+    let helper = structured_process_helper();
+    let job = GatedStructuredJob::new(temp.path(), "replay-check");
+
+    let mut first = Command::new(&helper.path)
+        .args(job.args())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || job.start_count() == 1),
+        "first gated child did not record its atomic start marker"
+    );
+    let _ = first.kill();
+    let _ = first.wait();
+
+    let mut second = Command::new(&helper.path)
+        .args(job.args())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || job.start_count() == 2),
+        "replayed second gated child must increment start count to 2"
+    );
+    let _ = second.kill();
+    let _ = second.wait();
+
+    assert_eq!(job.start_count(), 2);
 }

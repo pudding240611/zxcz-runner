@@ -15,8 +15,6 @@
 //! Server identity is the *canonical URL*, not the directory name. Every
 //! identity comparison goes through [`canonical_server_url`].
 
-#[cfg(test)]
-use std::path::Component;
 use std::path::{Path, PathBuf};
 
 use zxcz_runner_config::paths;
@@ -94,128 +92,6 @@ pub(crate) fn canonical_server_url(raw: &str) -> Result<CanonicalServerUrl, Stri
     };
 
     Ok(CanonicalServerUrl { url, slug })
-}
-
-/// Verify one already-resolved path component and create it if it is missing.
-#[cfg(test)]
-fn ensure_component(path: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_symlink() => Err(format!(
-            "{} is a symlink; refusing to store credentials through it",
-            path.display()
-        )),
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(format!(
-            "{} is not a directory; refusing to store credentials there",
-            path.display()
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(path)
-                .map_err(|error| format!("failed to create {}: {error}", path.display()))?;
-            let meta = std::fs::symlink_metadata(path)
-                .map_err(|error| format!("failed to inspect {}: {error}", path.display()))?;
-            if meta.is_symlink() || !meta.is_dir() {
-                return Err(format!(
-                    "{} was replaced while it was being created",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(error) => Err(format!("failed to inspect {}: {error}", path.display())),
-    }
-}
-
-/// Walk `path` component by component, requiring every existing part to be a
-/// real directory and creating the missing tail one level at a time.
-#[cfg(test)]
-pub(crate) fn ensure_real_directory_tree(path: &Path) -> Result<PathBuf, String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        let cwd = std::env::current_dir()
-            .map_err(|error| format!("failed to read the working directory: {error}"))?;
-        let cwd = cwd
-            .canonicalize()
-            .map_err(|error| format!("failed to resolve the working directory: {error}"))?;
-        cwd.join(path)
-    };
-
-    let mut resolved = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
-            Component::RootDir => resolved.push(Component::RootDir.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !resolved.pop() {
-                    return Err(format!(
-                        "{} climbs above the filesystem root",
-                        absolute.display()
-                    ));
-                }
-            }
-            Component::Normal(name) => {
-                resolved.push(name);
-                ensure_component(&resolved)?;
-            }
-        }
-    }
-
-    let canonical = resolved
-        .canonicalize()
-        .map_err(|error| format!("failed to resolve {}: {error}", resolved.display()))?;
-    if canonical != resolved {
-        return Err(format!(
-            "{} resolves to {}; refusing to store credentials there",
-            resolved.display(),
-            canonical.display()
-        ));
-    }
-    Ok(canonical)
-}
-
-/// Resolve the directory that holds every user for one server, creating it if
-/// needed, and refuse anything that could place it outside `base`.
-#[cfg(test)]
-pub(crate) fn resolve_enrollment_parent(
-    base: &Path,
-    canonical: &CanonicalServerUrl,
-) -> Result<PathBuf, String> {
-    let canonical_base = ensure_real_directory_tree(base)?;
-
-    let server_dir = canonical_base.join(&canonical.slug);
-    match std::fs::symlink_metadata(&server_dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(format!(
-                "{} is not a directory; refusing to store credentials there",
-                server_dir.display()
-            ))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&server_dir)
-                .map_err(|error| format!("failed to create {}: {error}", server_dir.display()))?;
-        }
-        Err(error) => {
-            return Err(format!(
-                "failed to inspect {}: {error}",
-                server_dir.display()
-            ));
-        }
-    }
-
-    let resolved = server_dir
-        .canonicalize()
-        .map_err(|error| format!("failed to resolve {}: {error}", server_dir.display()))?;
-    if resolved.parent() != Some(canonical_base.as_path()) {
-        return Err(format!(
-            "{} does not live directly under {}",
-            resolved.display(),
-            canonical_base.display()
-        ));
-    }
-    Ok(resolved)
 }
 
 /// Validate a username for use as a directory component.

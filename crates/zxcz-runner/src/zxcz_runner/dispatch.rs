@@ -499,7 +499,7 @@ pub(crate) fn dispatch_request_with_outcome(
             if let RunnerJobOperation::Stop { job_id } = &operation {
                 jobs.install_sink(sink.clone());
                 if let Err(error) = jobs.stop(job_id) {
-                    eprintln!("webcodex-runner stop_job error: {error}");
+                    eprintln!("zxcz-runner stop_job error: {error}");
                 }
                 Ok(true)
             } else {

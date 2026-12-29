@@ -90,7 +90,103 @@ struct VerifiedCheckpointProject {
     root_fd: OwnedFd,
     git_dir: PathBuf,
     common_dir: PathBuf,
+    common_dir_fd: OwnedFd,
     objects_dir: PathBuf,
+    objects_dir_fd: OwnedFd,
+}
+
+/// Bind a verified directory `OwnedFd` to `/proc/<runner_pid>/fd/<raw_fd>` on
+/// Linux so child Git processes follow the parent's already-verified kernel
+/// directory inode (zero TOCTOU while keeping `O_CLOEXEC` intact).
+fn fd_bound_dir_path(fd: &OwnedFd, fallback: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = fallback;
+        PathBuf::from(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            fd.as_raw_fd()
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        fallback.to_path_buf()
+    }
+}
+
+/// RAII lock file for `<common_dir>/packed-refs.lock` anchored at
+/// `common_dir_fd` via `openat(O_CREAT | O_EXCL | O_NOFOLLOW)`.
+struct PackedRefsLockGuard {
+    common_dir_fd: OwnedFd,
+    lock_file: Option<std::fs::File>,
+    committed: bool,
+}
+
+impl PackedRefsLockGuard {
+    fn acquire(common_dir_fd: &OwnedFd) -> Result<Self, &'static str> {
+        let dup_dir = unsafe { libc::fcntl(common_dir_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_dir < 0 {
+            return Err("checkpoint_git_failed");
+        }
+        let owned_dir = unsafe { OwnedFd::from_raw_fd(dup_dir) };
+        let lock_name = CString::new("packed-refs.lock").map_err(|_| "checkpoint_git_failed")?;
+        let lock_fd = unsafe {
+            libc::openat(
+                owned_dir.as_raw_fd(),
+                lock_name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600,
+            )
+        };
+        if lock_fd < 0 {
+            return Err("checkpoint_git_failed");
+        }
+        let lock_file = unsafe { std::fs::File::from_raw_fd(lock_fd) };
+        Ok(Self {
+            common_dir_fd: owned_dir,
+            lock_file: Some(lock_file),
+            committed: false,
+        })
+    }
+
+    fn commit_bytes(&mut self, new_bytes: &[u8]) -> Result<(), &'static str> {
+        let Some(mut file) = self.lock_file.take() else {
+            return Err("checkpoint_git_failed");
+        };
+        file.write_all(new_bytes)
+            .map_err(|_| "checkpoint_git_failed")?;
+        file.sync_all().map_err(|_| "checkpoint_git_failed")?;
+        drop(file);
+        let lock_name = CString::new("packed-refs.lock").map_err(|_| "checkpoint_git_failed")?;
+        let target_name = CString::new("packed-refs").map_err(|_| "checkpoint_git_failed")?;
+        let rc = unsafe {
+            libc::renameat(
+                self.common_dir_fd.as_raw_fd(),
+                lock_name.as_ptr(),
+                self.common_dir_fd.as_raw_fd(),
+                target_name.as_ptr(),
+            )
+        };
+        if rc != 0 {
+            return Err("checkpoint_git_failed");
+        }
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for PackedRefsLockGuard {
+    fn drop(&mut self) {
+        let _ = self.lock_file.take();
+        if !self.committed {
+            if let Ok(lock_name) = CString::new("packed-refs.lock") {
+                unsafe {
+                    libc::unlinkat(self.common_dir_fd.as_raw_fd(), lock_name.as_ptr(), 0);
+                }
+            }
+        }
+    }
 }
 
 /// Isolated temporary `GIT_DIR` with a clean minimal `config` and highest-
@@ -211,8 +307,8 @@ impl SafeGitDir {
         Ok(Self {
             _tempdir: tempdir,
             git_dir: safe_gd,
-            work_tree: verified.project_root.clone(),
-            objects_dir: verified.objects_dir.clone(),
+            work_tree: fd_bound_dir_path(&verified.root_fd, &verified.project_root),
+            objects_dir: fd_bound_dir_path(&verified.objects_dir_fd, &verified.objects_dir),
         })
     }
 
@@ -616,10 +712,33 @@ fn verify_checkpoint_project(
         (expected_git.clone(), expected_git)
     };
 
+    let common_dir_fd = open_root_dir_fd_nofollow(&common_dir)?;
+    let common_meta =
+        std::fs::symlink_metadata(&common_dir).map_err(|_| "git_dir_outside_project")?;
+    let mut common_stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(common_dir_fd.as_raw_fd(), &mut common_stat) } != 0 {
+        return Err("git_dir_outside_project");
+    }
+    #[allow(clippy::unnecessary_cast)]
+    if (common_stat.st_dev as u64) != common_meta.dev()
+        || (common_stat.st_ino as u64) != common_meta.ino()
+    {
+        return Err("git_dir_outside_project");
+    }
+
     let objects_dir = common_dir.join("objects");
     let obj_meta =
         std::fs::symlink_metadata(&objects_dir).map_err(|_| "git_dir_outside_project")?;
     if obj_meta.file_type().is_symlink() || !obj_meta.is_dir() {
+        return Err("git_dir_outside_project");
+    }
+    let objects_dir_fd = open_root_dir_fd_nofollow(&objects_dir)?;
+    let mut obj_stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(objects_dir_fd.as_raw_fd(), &mut obj_stat) } != 0 {
+        return Err("git_dir_outside_project");
+    }
+    #[allow(clippy::unnecessary_cast)]
+    if (obj_stat.st_dev as u64) != obj_meta.dev() || (obj_stat.st_ino as u64) != obj_meta.ino() {
         return Err("git_dir_outside_project");
     }
     let alternates = objects_dir.join("info").join("alternates");
@@ -633,7 +752,9 @@ fn verify_checkpoint_project(
         root_fd,
         git_dir,
         common_dir,
+        common_dir_fd,
         objects_dir,
+        objects_dir_fd,
     })
 }
 
@@ -1541,6 +1662,17 @@ pub(crate) fn handle_checkpoint_delete_operation(
         }
     };
 
+    // Acquire Git's standard `packed-refs.lock` in `common_dir_fd` BEFORE
+    // snapshotting `packed-refs` into `SafeGitDir`, so deletions of packed
+    // checkpoint refs are atomically committed back to the real `packed-refs`.
+    let mut packed_lock = match PackedRefsLockGuard::acquire(&verified.common_dir_fd) {
+        Ok(lock) => lock,
+        Err(code) => {
+            return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+        }
+    };
+    let initial_packed_refs = std::fs::read(verified.common_dir.join("packed-refs")).ok();
+
     let safe = match SafeGitDir::create(&verified) {
         Ok(s) => s,
         Err(code) => {
@@ -1601,6 +1733,39 @@ pub(crate) fn handle_checkpoint_delete_operation(
             kept_count += 1;
         }
     }
+
+    if deleted_count > 0 {
+        let updated_packed_refs = std::fs::read(safe.git_dir.join("packed-refs")).ok();
+        if updated_packed_refs != initial_packed_refs {
+            if let Some(new_bytes) = updated_packed_refs {
+                if let Err(code) = packed_lock.commit_bytes(&new_bytes) {
+                    return structured_project_error_cmd(
+                        start,
+                        code,
+                        true,
+                        serde_json::json!({ "deleted_count": deleted_count }),
+                    );
+                }
+            } else if initial_packed_refs.is_some() {
+                if let Ok(target_name) = CString::new("packed-refs") {
+                    let rc = unsafe {
+                        libc::unlinkat(verified.common_dir_fd.as_raw_fd(), target_name.as_ptr(), 0)
+                    };
+                    if rc != 0
+                        && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
+                    {
+                        return structured_project_error_cmd(
+                            start,
+                            "checkpoint_git_failed",
+                            true,
+                            serde_json::json!({ "deleted_count": deleted_count }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    drop(packed_lock);
 
     ok_cmd(
         start,
@@ -1895,5 +2060,78 @@ mod tests {
         assert_ne!(res.exit_code, Some(0));
         let json: serde_json::Value = serde_json::from_str(res.stdout.as_deref().unwrap()).unwrap();
         assert_eq!(json["error_code"], "git_dir_outside_project");
+    }
+
+    #[test]
+    fn native_checkpoints_delete_removes_packed_refs_and_supports_sha256_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo-sha256");
+        let registry = tmp.path().join("registry");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        git_ok(&repo, &["init", "--object-format=sha256"]);
+        git_ok(&repo, &["config", "user.email", "t@example.com"]);
+        git_ok(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("hello.txt"), "v1\n").unwrap();
+        git_ok(&repo, &["add", "hello.txt"]);
+        git_ok(&repo, &["commit", "-m", "init"]);
+
+        let inc = "33333333-3333-4333-8333-333333333333";
+        write_project_record(&registry, "sha256proj", &repo, inc);
+        let fp = project_root_fingerprint(&repo.canonicalize().unwrap());
+        let policy = policy_no_raw_shell(tmp.path());
+
+        let cap = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({
+                    "project_id": "sha256proj",
+                    "turn_id": "turn-packed",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(cap.exit_code, Some(0), "sha256 capture: {:?}", cap.stdout);
+        let cap_json: serde_json::Value =
+            serde_json::from_str(cap.stdout.as_deref().unwrap()).unwrap();
+        let ref_name = cap_json["ref_name"].as_str().unwrap().to_string();
+
+        // Pack all refs into `packed-refs` so the checkpoint ref is no longer loose.
+        git_ok(&repo, &["pack-refs", "--all"]);
+
+        // Delete checkpoints with a future cutoff and verify the packed ref is
+        // genuinely removed from the real repository's `git show-ref`.
+        let del = handle_checkpoint_delete_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointDelete,
+                serde_json::json!({
+                    "project_id": "sha256proj",
+                    "keep_newer_than_unix": chrono::Utc::now().timestamp() + 3600,
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(del.exit_code, Some(0), "packed delete: {:?}", del.stdout);
+        let del_json: serde_json::Value =
+            serde_json::from_str(del.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(del_json["deleted_count"], 1);
+
+        let show_ref = Command::new("git")
+            .current_dir(&repo)
+            .args(["show-ref", "--verify", "--quiet", &ref_name])
+            .status()
+            .expect("git show-ref");
+        assert!(
+            !show_ref.success(),
+            "packed checkpoint ref {ref_name} must be removed from real repo"
+        );
     }
 }

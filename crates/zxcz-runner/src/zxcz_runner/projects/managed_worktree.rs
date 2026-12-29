@@ -210,12 +210,53 @@ fn run_managed_worktree_git_isolated(
     let tmp_gd = temp.path().join("gitdir");
     std::fs::create_dir_all(tmp_gd.join("info")).map_err(|_| "worktree_git_failed")?;
 
-    // Clean empty config: completely blocks repo-local filter/hook/fsmonitor config.
-    std::fs::write(
-        tmp_gd.join("config"),
-        "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = false\n\thooksPath = /dev/null\n",
-    )
-    .map_err(|_| "worktree_git_failed")?;
+    // Extract ONLY safe whitelisted repository format extensions (objectformat
+    // sha1/sha256, refstorage files/reftable) from common_dir/config via
+    // --no-includes so SHA-256 repositories work while repo-local hooks/filters
+    // remain completely excluded.
+    let read_safe_ext = |key: &str| -> Option<String> {
+        let cfg_file = common_dir.join("config");
+        if !cfg_file.is_file() {
+            return None;
+        }
+        let mut c = std::process::Command::new("git");
+        zxcz_core::server_environment::scrub_sensitive_child_command_env(&mut c);
+        c.current_dir(worktree_root)
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "config",
+                "--file",
+                cfg_file.to_str()?,
+                "--no-includes",
+                "--get",
+                key,
+            ]);
+        let (st, out) = run_git_cmd_pgid_bounded(c, MANAGED_WORKTREE_GIT_TIMEOUT).ok()?;
+        if !st.success() {
+            return None;
+        }
+        String::from_utf8(out).ok().map(|s| s.trim().to_string())
+    };
+    let obj_fmt = read_safe_ext("extensions.objectformat");
+    let ref_st = read_safe_ext("extensions.refstorage");
+    let has_ext = matches!(obj_fmt.as_deref(), Some("sha1" | "sha256"))
+        || matches!(ref_st.as_deref(), Some("files" | "reftable"));
+    let mut cfg_text = String::from("[core]\n\tfsmonitor = false\n\thooksPath = /dev/null\n");
+    if has_ext {
+        cfg_text.push_str("\trepositoryformatversion = 1\n[extensions]\n");
+        if let Some(fmt @ ("sha1" | "sha256")) = obj_fmt.as_deref() {
+            cfg_text.push_str(&format!("\tobjectformat = {fmt}\n"));
+        }
+        if let Some(st @ ("files" | "reftable")) = ref_st.as_deref() {
+            cfg_text.push_str(&format!("\trefstorage = {st}\n"));
+        }
+    } else {
+        cfg_text.push_str("\trepositoryformatversion = 0\n");
+    }
+    std::fs::write(tmp_gd.join("config"), cfg_text).map_err(|_| "worktree_git_failed")?;
 
     // Highest-precedence info/attributes (overrides in-tree `.gitattributes`).
     std::fs::write(
@@ -277,6 +318,50 @@ fn run_managed_worktree_git_isolated(
         }
     }
     Ok((status, stdout))
+}
+
+/// Check whether `worktree_root` has any `160000` gitlink (submodule) entry
+/// whose directory is populated or initialized (contains any entry or `.git`),
+/// without spawning any submodule Git process.
+fn worktree_has_populated_submodule(worktree_root: &Path) -> Result<bool, &'static str> {
+    let (status, stdout) =
+        run_managed_worktree_git_isolated(worktree_root, &["ls-files", "--stage", "-z"], false)?;
+    if !status.success() {
+        return Err("worktree_git_failed");
+    }
+    for record in stdout.split(|&b| b == 0) {
+        if !record.starts_with(b"160000 ") {
+            continue;
+        }
+        let Some(tab_pos) = record.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let rel_bytes = &record[tab_pos + 1..];
+        let Ok(rel_str) = std::str::from_utf8(rel_bytes) else {
+            return Err("worktree_git_failed");
+        };
+        if rel_str.is_empty()
+            || Path::new(rel_str).is_absolute()
+            || Path::new(rel_str)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("worktree_git_failed");
+        }
+        let sub_path = worktree_root.join(rel_str);
+        if let Ok(meta) = std::fs::symlink_metadata(&sub_path) {
+            if meta.file_type().is_symlink() {
+                return Ok(true);
+            }
+            if meta.is_dir() {
+                let mut rd = std::fs::read_dir(&sub_path).map_err(|_| "worktree_git_failed")?;
+                if rd.next().is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn managed_worktree_git_text_isolated(path: &Path, args: &[&str]) -> Result<String, &'static str> {
@@ -982,20 +1067,28 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             )
         }
     };
-    let source_dirty =
-        match managed_worktree_git_text_isolated(&source_root, &["status", "--porcelain"]) {
-            Ok(status) => !status.is_empty(),
-            Err(_) => {
-                return managed_worktree_error(
-                    start,
-                    "source_git_status_failed",
-                    false,
-                    Some(&base_ref),
-                    None,
-                    None,
-                )
-            }
-        };
+    let source_dirty = match managed_worktree_git_text_isolated(
+        &source_root,
+        &[
+            "-c",
+            "status.submoduleSummary=false",
+            "status",
+            "--porcelain",
+            "--ignore-submodules=all",
+        ],
+    ) {
+        Ok(status) => !status.is_empty(),
+        Err(_) => {
+            return managed_worktree_error(
+                start,
+                "source_git_status_failed",
+                false,
+                Some(&base_ref),
+                None,
+                None,
+            )
+        }
+    };
     let source_projects = match load_project_files_for_path_resolution(project_registry_dir) {
         Ok(projects) => projects,
         Err(error) => {
@@ -1916,9 +2009,12 @@ pub(crate) fn handle_remove_managed_worktree_operation(
             &[
                 "-c",
                 "status.showUntrackedFiles=all",
+                "-c",
+                "status.submoduleSummary=false",
                 "status",
                 "--porcelain",
                 "--untracked-files=all",
+                "--ignore-submodules=all",
             ],
         ) {
             Ok(status) if !status.is_empty() => {
@@ -1933,6 +2029,33 @@ pub(crate) fn handle_remove_managed_worktree_operation(
                 );
             }
             Ok(_) => {}
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_git_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        }
+        // Protect populated/initialized submodules when force == false without
+        // invoking any submodule Git subprocess.
+        match worktree_has_populated_submodule(&worktree_canonical) {
+            Ok(true) => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_has_submodules",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+            Ok(false) => {}
             Err(_) => {
                 return structured_project_error_cmd(
                     start,

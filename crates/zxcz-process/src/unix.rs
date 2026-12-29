@@ -60,17 +60,44 @@ impl ManagedChild {
         // namespace isolation is requested.
         command.process_group(0);
         #[cfg(target_os = "linux")]
-        if let Some(ns) = options.linux_namespace {
+        if options.linux_namespace.is_some()
+            || options.linux_landlock.is_some()
+            || options.linux_seccomp.is_some()
+        {
+            let ns = options.linux_namespace;
+            let landlock = options.linux_landlock;
+            let seccomp = options.linux_seccomp;
             unsafe {
                 command.pre_exec(move || {
-                    crate::linux_namespace::apply_linux_namespace_in_child(&ns).map_err(|failure| {
-                        let errno = if failure.errno > 0 {
-                            failure.errno
-                        } else {
-                            libc::EPERM
-                        };
-                        io::Error::from_raw_os_error(errno)
-                    })
+                    // 1. User/UTS/mount namespace isolation runs first while
+                    //    mount/unshare privileges are still available.
+                    if let Some(ref ns) = ns {
+                        crate::linux_namespace::apply_linux_namespace_in_child(ns).map_err(
+                            |failure| {
+                                let errno = if failure.errno > 0 {
+                                    failure.errno
+                                } else {
+                                    libc::EPERM
+                                };
+                                io::Error::from_raw_os_error(errno)
+                            },
+                        )?;
+                    }
+                    // 2. Zero-allocation Landlock filesystem restriction.
+                    if let Some(ref landlock) = landlock {
+                        landlock.apply_in_child().map_err(|errno| {
+                            let errno = if errno > 0 { errno } else { libc::EPERM };
+                            io::Error::from_raw_os_error(errno)
+                        })?;
+                    }
+                    // 3. Zero-allocation x32-hardened seccomp-bpf filter.
+                    if let Some(ref seccomp) = seccomp {
+                        seccomp.apply_in_child().map_err(|errno| {
+                            let errno = if errno > 0 { errno } else { libc::EPERM };
+                            io::Error::from_raw_os_error(errno)
+                        })?;
+                    }
+                    Ok(())
                 });
             }
         }

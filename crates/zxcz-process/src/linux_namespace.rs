@@ -17,6 +17,10 @@
 use std::ffi::CString;
 use std::path::Path;
 
+pub use crate::linux_sandbox::{
+    PreparedLandlockSandbox, PreparedSeccompFilter, SandboxEnforcementMode,
+};
+
 pub const SANDBOX_HOSTNAME: &str = "zxcz-sandbox";
 pub const SANDBOX_MACHINE_ID: &[u8] = b"00000000000000000000000000000000\n";
 

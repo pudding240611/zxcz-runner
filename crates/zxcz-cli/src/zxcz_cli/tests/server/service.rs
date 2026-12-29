@@ -39,6 +39,13 @@ fn install_service_generates_expected_unit_without_tokens() {
     let unit = run_server_install_service(opts).unwrap();
     assert!(unit.contains("[Unit]\nDescription=WebCodex Runtime\n"));
     assert!(unit.contains(&format!("EnvironmentFile={}\n", env_file.display())));
+    assert!(unit.contains(
+        "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH\n"
+    ));
+    assert!(
+        unit.find(&format!("EnvironmentFile={}\n", env_file.display()))
+            < unit.find("UnsetEnvironment=LD_PRELOAD ")
+    );
     assert!(unit.contains("ListenStream=127.0.0.1:8080\n"));
     assert!(unit.contains("FileDescriptorName=webcodex-http\n"));
     assert!(unit.contains("Service=webcodex.service\n"));
@@ -56,6 +63,33 @@ fn install_service_generates_expected_unit_without_tokens() {
     assert!(!unit.contains("ZXCZ_TOKEN"));
     assert!(!unit.contains("secret-never-inline"));
     assert!(!unit.contains("wc_boot_"));
+}
+
+#[cfg(unix)]
+#[test]
+fn install_service_rejects_env_file_with_dangerous_loader_variables() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env_file = tmp.path().join("poisoned.env");
+    std::fs::write(
+        &env_file,
+        "ZXCZ_ADDR=127.0.0.1:8080\nLD_PRELOAD=/tmp/evil.so\n",
+    )
+    .unwrap();
+    let opts = parse_server_install_service(&args(&[
+        "--env-file",
+        env_file.to_str().unwrap(),
+        "--bin",
+        "/usr/local/bin/webcodex-server",
+        "--working-directory",
+        "/var/lib/webcodex",
+        "--dry-run",
+    ]))
+    .unwrap();
+    let err = run_server_install_service(opts).expect_err("must reject LD_PRELOAD in env file");
+    assert!(
+        err.contains("disallowed dynamic-linker variable LD_PRELOAD"),
+        "unexpected error: {err}"
+    );
 }
 
 /// Unix-only: systemd service unit semantics with Unix absolute-path

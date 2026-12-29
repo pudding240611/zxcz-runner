@@ -248,6 +248,7 @@ fn preflight_server_install(opts: &ServerInstallServiceOptions) -> Result<(), St
             opts.env_file.display()
         )
     })?;
+    reject_dangerous_loader_env_file(&opts.env_file)?;
     if let Some(user) = &opts.user {
         if !system_user_exists(user) {
             return Err(format!(
@@ -265,12 +266,44 @@ fn preflight_server_install(opts: &ServerInstallServiceOptions) -> Result<(), St
     Ok(())
 }
 
+fn reject_dangerous_loader_env_file(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let content = std::fs::read_to_string(path).map_err(|error| {
+            format!(
+                "cannot install WebCodex Server: env file {} is not readable: {error}",
+                path.display()
+            )
+        })?;
+        for (idx, line) in content.lines().enumerate() {
+            let Some(parsed) = zxcz_core::server_environment::parse_env_file_line(line) else {
+                continue;
+            };
+            if let Ok((key, _)) = parsed {
+                if zxcz_process::is_dangerous_loader_env_key(&key) {
+                    return Err(format!(
+                        "cannot install WebCodex Server: env file {} line {} defines disallowed dynamic-linker variable {}",
+                        path.display(),
+                        idx + 1,
+                        key
+                    ));
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 pub(crate) fn run_server_install_service(
     opts: ServerInstallServiceOptions,
 ) -> Result<String, String> {
     let service_unit = service_unit_name(&opts.service_file, SERVER_SERVICE_UNIT);
     if !opts.output_stdout && !opts.dry_run {
         preflight_server_install(&opts)?;
+    } else if opts.env_file.is_file() {
+        reject_dangerous_loader_env_file(&opts.env_file)?;
     }
     let socket_file = server_socket_file(&opts.service_file)?;
     let socket_unit = service_unit_name(&socket_file, SERVER_SOCKET_UNIT);
@@ -368,6 +401,9 @@ fn render_systemd_unit(
     unit.push_str("[Service]\n");
     unit.push_str("Type=simple\n");
     unit.push_str(&format!("EnvironmentFile={environment_file}\n"));
+    unit.push_str(
+        "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH\n",
+    );
     unit.push_str(&format!("ExecStart={exec_start}\n"));
     unit.push_str("Restart=on-failure\n");
     unit.push_str("RestartSec=3\n");

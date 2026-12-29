@@ -72,7 +72,7 @@ struct InMemoryScopeWatermark {
 #[derive(Default)]
 struct InMemoryAdmissionsState {
     next_seq: i64,
-    global_min_retained_seq: i64,
+    untracked_min_retained_seq: i64,
     scopes: HashMap<(String, String), InMemoryScopeWatermark>,
     rows: HashMap<(String, String, String), InMemoryAdmissionRow>,
 }
@@ -86,38 +86,64 @@ fn is_evictable_admission_state(state: &str) -> bool {
 
 impl InMemoryAdmissionsState {
     fn scope_min_retained_seq(&self, principal_partition: &str, project_id: &str) -> i64 {
+        // Tracked scopes keep their own isolated watermark so pruning an
+        // unrelated scope into `untracked_min_retained_seq` never raises an
+        // active scope's floor. Untracked or previously pruned scopes fall back
+        // to `untracked_min_retained_seq` and fail closed.
         self.scopes
             .get(&(principal_partition.to_string(), project_id.to_string()))
             .map(|entry| entry.min_retained_seq)
-            .unwrap_or(0)
-            .max(self.global_min_retained_seq)
+            .unwrap_or(self.untracked_min_retained_seq)
     }
 
     fn touch_scope(&mut self, principal_partition: &str, project_id: &str, now_ms: i64) {
-        let global_floor = self.global_min_retained_seq;
+        let untracked_floor = self.untracked_min_retained_seq;
         let entry = self
             .scopes
             .entry((principal_partition.to_string(), project_id.to_string()))
             .or_insert(InMemoryScopeWatermark {
-                min_retained_seq: global_floor,
+                min_retained_seq: untracked_floor,
                 updated_at_ms: now_ms,
             });
         entry.updated_at_ms = entry.updated_at_ms.max(now_ms);
     }
 
     fn record_eviction(&mut self, key: &(String, String, String), seq: i64) {
-        let global_floor = self.global_min_retained_seq;
+        let untracked_floor = self.untracked_min_retained_seq;
         let entry =
             self.scopes
                 .entry((key.0.clone(), key.1.clone()))
                 .or_insert(InMemoryScopeWatermark {
-                    min_retained_seq: global_floor,
+                    min_retained_seq: untracked_floor,
                     updated_at_ms: 0,
                 });
-        entry.min_retained_seq = entry
-            .min_retained_seq
-            .max(seq.saturating_add(1))
-            .max(global_floor);
+        entry.min_retained_seq = entry.min_retained_seq.max(seq.saturating_add(1));
+    }
+
+    fn ensure_scope_slot_for_insert(
+        &mut self,
+        target_principal: &str,
+        target_project: &str,
+        max_retained_scopes: usize,
+    ) -> bool {
+        if max_retained_scopes == 0 {
+            return false;
+        }
+        if self
+            .scopes
+            .contains_key(&(target_principal.to_string(), target_project.to_string()))
+        {
+            return true;
+        }
+        if self.scopes.len() < max_retained_scopes {
+            return true;
+        }
+        self.prune_excess_scopes(
+            target_principal,
+            target_project,
+            max_retained_scopes.saturating_sub(1),
+        );
+        self.scopes.len() < max_retained_scopes
     }
 
     fn prune_excess_scopes(
@@ -126,7 +152,7 @@ impl InMemoryAdmissionsState {
         target_project: &str,
         max_retained_scopes: usize,
     ) {
-        if max_retained_scopes == 0 || self.scopes.len() <= max_retained_scopes {
+        if self.scopes.len() <= max_retained_scopes {
             return;
         }
         let excess = self.scopes.len() - max_retained_scopes;
@@ -148,7 +174,7 @@ impl InMemoryAdmissionsState {
             .collect::<Vec<_>>();
         candidates.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let mut max_pruned_floor = self.global_min_retained_seq;
+        let mut max_pruned_floor = self.untracked_min_retained_seq;
         for ((_, scope_key), scope_min_seq) in candidates.into_iter().take(excess) {
             let mut max_deleted_seq: Option<i64> = None;
             self.rows.retain(|(p, proj, _), row| {
@@ -169,7 +195,7 @@ impl InMemoryAdmissionsState {
             max_pruned_floor = max_pruned_floor.max(effective_floor);
             self.scopes.remove(&scope_key);
         }
-        self.global_min_retained_seq = self.global_min_retained_seq.max(max_pruned_floor);
+        self.untracked_min_retained_seq = self.untracked_min_retained_seq.max(max_pruned_floor);
     }
 
     fn evict_for_insert(
@@ -511,6 +537,7 @@ impl InMemoryExecutionAdmissions {
             .count();
         if max_retained == 0
             || per_scope_max_retained == 0
+            || max_retained_scopes == 0
             || unresolved >= max_retained
             || scope_unresolved >= per_scope_max_retained
         {
@@ -521,6 +548,13 @@ impl InMemoryExecutionAdmissions {
             };
             return Err(AdmitExecutionRejection::CapacityExhausted {
                 max_retained: cap as i64,
+                current_admission_seq: state.next_seq,
+            });
+        }
+        if !state.ensure_scope_slot_for_insert(principal_partition, project_id, max_retained_scopes)
+        {
+            return Err(AdmitExecutionRejection::CapacityExhausted {
+                max_retained: max_retained_scopes as i64,
                 current_admission_seq: state.next_seq,
             });
         }
@@ -590,6 +624,11 @@ impl InMemoryExecutionAdmissions {
         }
         if updated {
             state.touch_scope(principal_partition, project_id, now_ms);
+            state.prune_excess_scopes(
+                principal_partition,
+                project_id,
+                MAX_RETAINED_ADMISSION_SCOPES as usize,
+            );
         }
         state.next_seq
     }
@@ -618,6 +657,11 @@ impl InMemoryExecutionAdmissions {
         }
         if updated {
             state.touch_scope(principal_partition, project_id, now_ms);
+            state.prune_excess_scopes(
+                principal_partition,
+                project_id,
+                MAX_RETAINED_ADMISSION_SCOPES as usize,
+            );
         }
         state.next_seq
     }
@@ -645,6 +689,11 @@ impl InMemoryExecutionAdmissions {
         }
         if updated {
             state.touch_scope(principal_partition, project_id, now_ms);
+            state.prune_excess_scopes(
+                principal_partition,
+                project_id,
+                MAX_RETAINED_ADMISSION_SCOPES as usize,
+            );
         }
         state.next_seq
     }
@@ -807,27 +856,39 @@ impl InMemoryExecutionAdmissions {
             });
         }
 
-        let mut batch_inserted_tombstones: HashMap<String, i64> = HashMap::new();
+        let mut batch_outcomes: HashMap<String, FenceExecutionRequestItemOutcome> = HashMap::new();
         let mut outcomes = Vec::with_capacity(items.len());
         for (client_request_id, sent_after_seq) in items {
+            if let Some(cached) = batch_outcomes.get(client_request_id) {
+                outcomes.push(cached.clone());
+                continue;
+            }
             if let Some((existing_state, admission_seq, job_id)) =
                 initial_existing.get(client_request_id)
             {
-                outcomes.push(FenceExecutionRequestItemOutcome {
+                let item = FenceExecutionRequestItemOutcome {
                     client_request_id: client_request_id.clone(),
                     status: existing_state.clone(),
                     admission_seq: Some(*admission_seq),
                     job_id: job_id.clone(),
-                });
+                };
+                batch_outcomes.insert(client_request_id.clone(), item.clone());
+                outcomes.push(item);
                 continue;
             }
-            if let Some(tombstone_seq) = batch_inserted_tombstones.get(client_request_id) {
-                outcomes.push(FenceExecutionRequestItemOutcome {
+            if !state.ensure_scope_slot_for_insert(
+                principal_partition,
+                project_id,
+                max_retained_scopes,
+            ) {
+                let item = FenceExecutionRequestItemOutcome {
                     client_request_id: client_request_id.clone(),
-                    status: "fenced_cancelled".to_string(),
-                    admission_seq: Some(*tombstone_seq),
+                    status: "evicted_unknown".to_string(),
+                    admission_seq: None,
                     job_id: None,
-                });
+                };
+                batch_outcomes.insert(client_request_id.clone(), item.clone());
+                outcomes.push(item);
                 continue;
             }
 
@@ -856,7 +917,6 @@ impl InMemoryExecutionAdmissions {
                     updated_at_ms: now_ms,
                 },
             );
-            batch_inserted_tombstones.insert(client_request_id.clone(), seq);
             state.touch_scope(principal_partition, project_id, now_ms);
             state.prune_excess_scopes(principal_partition, project_id, max_retained_scopes);
             let status = if *sent_after_seq >= initial_scope_min_retained_seq {
@@ -864,12 +924,14 @@ impl InMemoryExecutionAdmissions {
             } else {
                 "evicted_unknown"
             };
-            outcomes.push(FenceExecutionRequestItemOutcome {
+            let item = FenceExecutionRequestItemOutcome {
                 client_request_id: client_request_id.clone(),
                 status: status.to_string(),
                 admission_seq: Some(seq),
                 job_id: None,
-            });
+            };
+            batch_outcomes.insert(client_request_id.clone(), item.clone());
+            outcomes.push(item);
         }
         let final_min_retained_seq = state.scope_min_retained_seq(principal_partition, project_id);
         Ok(FenceExecutionRequestsOutcome {
@@ -1691,7 +1753,7 @@ mod key_lock_tests {
         {
             let state = admissions.state.lock().unwrap();
             assert_eq!(state.scopes.len(), 3);
-            assert!(state.global_min_retained_seq >= 2);
+            assert!(state.untracked_min_retained_seq >= 2);
         }
 
         let outcome = admissions
@@ -1708,5 +1770,151 @@ mod key_lock_tests {
             .expect("fence pruned scope ok");
         assert_eq!(outcome.items[0].status, "evicted_unknown");
         assert!(outcome.min_retained_seq >= 2);
+    }
+
+    #[test]
+    fn in_memory_batch_fence_duplicate_client_request_ids_return_identical_outcome() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let seq1 = admissions
+            .admit_with_cap("p", "proj-1", "req-1", Some(0), "fp-1", 100, 2)
+            .expect("req-1 admitted");
+        admissions.record_completed_sync("p", "proj-1", "req-1", 101);
+        let seq2 = admissions
+            .admit_with_cap("p", "proj-1", "req-2", Some(seq1), "fp-2", 102, 2)
+            .expect("req-2 admitted");
+        admissions.record_completed_sync("p", "proj-1", "req-2", 103);
+        let _seq3 = admissions
+            .admit_with_cap("p", "proj-1", "req-3", Some(seq2), "fp-3", 104, 2)
+            .expect("req-3 admitted");
+
+        let outcome = admissions
+            .fence_with_cap(
+                "p",
+                "proj-1",
+                &[
+                    ("req-1".to_string(), 0),
+                    ("req-1".to_string(), 0),
+                    ("fresh-absent".to_string(), 3),
+                    ("fresh-absent".to_string(), 3),
+                ],
+                200,
+                4,
+            )
+            .expect("batch fence ok");
+        assert_eq!(outcome.items.len(), 4);
+        assert_eq!(outcome.items[0].status, "evicted_unknown");
+        assert_eq!(outcome.items[0], outcome.items[1]);
+        assert_eq!(outcome.items[2].status, "fenced_not_admitted");
+        assert_eq!(outcome.items[2], outcome.items[3]);
+    }
+
+    #[test]
+    fn in_memory_pruning_high_seq_scope_never_raises_watermark_of_active_tracked_scope() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let y_seq = admissions
+            .admit_with_limits("p", "proj-y", "y-1", Some(0), "fp-y", 2_000, 64, 4, 16, 2)
+            .expect("y admitted");
+        admissions.record_completed_sync("p", "proj-y", "y-1", 2_001);
+
+        let mut cur = y_seq;
+        for idx in 0..4_i64 {
+            let id = format!("x-{idx}");
+            cur = admissions
+                .admit_with_limits(
+                    "p",
+                    "proj-x",
+                    &id,
+                    Some(cur),
+                    "fp-x",
+                    1_000 + idx,
+                    64,
+                    4,
+                    16,
+                    2,
+                )
+                .expect("x admitted");
+            admissions.record_completed_sync("p", "proj-x", &id, 1_000 + idx);
+        }
+
+        cur = admissions
+            .admit_with_limits("p", "proj-z", "z-1", Some(cur), "fp-z", 3_000, 64, 4, 16, 2)
+            .expect("z admitted");
+        admissions.record_completed_sync("p", "proj-z", "z-1", 3_001);
+        assert_eq!(cur, 6);
+
+        let fence_y = admissions
+            .fence_with_limits(
+                "p",
+                "proj-y",
+                &[("y-absent".to_string(), y_seq)],
+                4_000,
+                64,
+                4,
+                16,
+                2,
+            )
+            .expect("fence y ok");
+        assert_eq!(fence_y.min_retained_seq, 0);
+        assert_eq!(fence_y.items[0].status, "fenced_not_admitted");
+
+        let fence_x = admissions
+            .fence_with_limits(
+                "p",
+                "proj-x",
+                &[("x-0".to_string(), 1)],
+                4_001,
+                64,
+                4,
+                16,
+                2,
+            )
+            .expect("fence x ok");
+        assert!(fence_x.min_retained_seq >= 6);
+        assert_eq!(fence_x.items[0].status, "evicted_unknown");
+    }
+
+    #[test]
+    fn in_memory_scope_cap_saturated_by_admitted_uncertain_fails_closed_for_new_scopes() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let s1 = admissions
+            .admit_with_limits("p", "proj-1", "u-1", Some(0), "fp-1", 1_000, 32, 4, 8, 2)
+            .expect("s1");
+        let s2 = admissions
+            .admit_with_limits("p", "proj-2", "u-2", Some(s1), "fp-2", 2_000, 32, 4, 8, 2)
+            .expect("s2");
+
+        let err = admissions
+            .admit_with_limits("p", "proj-3", "u-3", Some(s2), "fp-3", 3_000, 32, 4, 8, 2)
+            .expect_err("new scope must fail closed");
+        assert_eq!(
+            err,
+            AdmitExecutionRejection::CapacityExhausted {
+                max_retained: 2,
+                current_admission_seq: s2,
+            }
+        );
+
+        let fenced = admissions
+            .fence_with_limits(
+                "p",
+                "proj-3",
+                &[("f-3".to_string(), s2)],
+                3_001,
+                32,
+                4,
+                8,
+                2,
+            )
+            .expect("fence saturated scope returns evicted_unknown");
+        assert_eq!(fenced.items[0].status, "evicted_unknown");
+        assert_eq!(fenced.items[0].admission_seq, None);
+        assert_eq!(admissions.state.lock().unwrap().scopes.len(), 2);
+
+        admissions.record_completed_sync("p", "proj-1", "u-1", 3_002);
+        let s3 = admissions
+            .admit_with_limits("p", "proj-3", "u-3", Some(s2), "fp-3", 3_003, 32, 4, 8, 2)
+            .expect("s3 succeeds after proj-1 completes");
+        assert_eq!(s3, 3);
+        assert_eq!(admissions.state.lock().unwrap().scopes.len(), 2);
     }
 }

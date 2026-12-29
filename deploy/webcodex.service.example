@@ -33,6 +33,7 @@ ExecStart=/opt/zxcz/zxcz-server
 # Load secrets + public URL from the env file (chmod 0600, owner root).
 # See deploy/webcodex.env.example for the full set (ZXCZ_* variables only).
 EnvironmentFile=/etc/zxcz/zxcz.env
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH
 
 # Sensible defaults; override in the env file if needed.
 Environment=RUST_LOG=info

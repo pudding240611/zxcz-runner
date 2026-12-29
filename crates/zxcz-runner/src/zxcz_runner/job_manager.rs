@@ -195,6 +195,67 @@ impl JobManager {
         &self.prepared_profiles
     }
 
+    /// Fail-closed check for any active or queued job targeting the given
+    /// project or a working directory inside `worktree`.
+    pub(crate) fn has_active_job_for_project_or_path(
+        &self,
+        client_id: &str,
+        project_id: &str,
+        worktree: &Path,
+    ) -> bool {
+        let full_runtime_id = format!("agent:{client_id}:{project_id}");
+        let path_matches = |candidate: Option<&str>| -> bool {
+            let Some(raw) = candidate.filter(|value| !value.trim().is_empty()) else {
+                return false;
+            };
+            let path = Path::new(raw);
+            if zxcz_runner_config::paths::path_is_within(path, worktree) {
+                return true;
+            }
+            if let Ok(canonical) = std::fs::canonicalize(path) {
+                if zxcz_runner_config::paths::path_is_within(&canonical, worktree) {
+                    return true;
+                }
+            }
+            false
+        };
+        let context_matches = |ctx: &ShellJobContext, extra_cwd: Option<&str>| -> bool {
+            if ctx
+                .runtime_project_id
+                .as_deref()
+                .is_some_and(|id| id == full_runtime_id || id == project_id)
+            {
+                return true;
+            }
+            path_matches(ctx.project_cwd.as_deref())
+                || path_matches(ctx.cwd.as_deref())
+                || path_matches(extra_cwd)
+        };
+
+        let jobs = lock_unpoison(&self.jobs);
+        for job in jobs.values() {
+            let is_active = RunnerJobLifecycle::from_wire(&job.snapshot.status)
+                .ok()
+                .is_none_or(|lifecycle| !lifecycle.is_terminal());
+            if is_active && context_matches(&job.snapshot.context, None) {
+                return true;
+            }
+        }
+        drop(jobs);
+
+        let queued = lock_unpoison(&self.queued);
+        for pending in queued.iter() {
+            if let Some(ctx) = pending.operation.context() {
+                if context_matches(ctx, pending.operation.cwd()) {
+                    return true;
+                }
+            } else if path_matches(pending.operation.cwd()) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn clone_for_worker(&self) -> Self {
         let mut worker = self.clone();
         worker.owner_lifetime = None;

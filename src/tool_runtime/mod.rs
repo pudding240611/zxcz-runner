@@ -5,6 +5,7 @@
 
 pub mod activity;
 mod changes;
+pub(crate) mod checkpoints;
 mod discovery_tools;
 mod dispatch;
 mod edit_outcome;

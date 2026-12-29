@@ -173,6 +173,8 @@ async fn zxcz_v1_initialize_reports_experimental_zxcz_capabilities() {
     assert_eq!(zxcz["max_output_bytes"], 256 * 1024);
     assert_eq!(zxcz["git_snapshot"], true);
     assert_eq!(zxcz["multi_repo"], true);
+    assert_eq!(zxcz["remote_checkpoints"], true);
+    assert_eq!(zxcz["managed_worktrees"], true);
     assert_eq!(
         zxcz["sub_repo_git_tools"],
         json!([

@@ -35,6 +35,8 @@ pub struct RunnerHandshakeProjectMetadata {
     pub internal_posix_script: bool,
     pub sub_repo_file_read_v1: bool,
     pub git_read_native_v1: bool,
+    pub managed_worktree: bool,
+    pub managed_worktree_remove: bool,
 }
 use tokio::sync::{watch, Notify};
 use zxcz_core::runner_protocol::{
@@ -1339,6 +1341,12 @@ impl RunnerRegistry {
             git_read_native_v1: runner
                 .runner_features
                 .supports(RunnerFeature::GitReadNativeV1),
+            managed_worktree: runner
+                .runner_features
+                .supports(RunnerFeature::ManagedWorktree),
+            managed_worktree_remove: runner
+                .runner_features
+                .supports(RunnerFeature::ManagedWorktreeRemove),
         })
     }
 

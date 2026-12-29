@@ -396,6 +396,30 @@ explicitly allow remote shared-key auth."
                 .post(runtime_http::projects_resolve_or_register),
         )
         .push(
+            Router::with_path(route_metadata::api_path(
+                RouteId::ProjectsPrepareManagedWorktree,
+            ))
+            .post(runtime_http::projects_prepare_managed_worktree),
+        )
+        .push(
+            Router::with_path(route_metadata::api_path(
+                RouteId::ProjectsRemoveManagedWorktree,
+            ))
+            .post(runtime_http::projects_remove_managed_worktree),
+        )
+        .push(
+            Router::with_path(route_metadata::api_path(RouteId::CheckpointsCapture))
+                .post(runtime_http::checkpoints_capture),
+        )
+        .push(
+            Router::with_path(route_metadata::api_path(RouteId::CheckpointsRestore))
+                .post(runtime_http::checkpoints_restore),
+        )
+        .push(
+            Router::with_path(route_metadata::api_path(RouteId::CheckpointsDelete))
+                .post(runtime_http::checkpoints_delete),
+        )
+        .push(
             Router::with_path(route_metadata::api_path(RouteId::RuntimeStatus))
                 .post(runtime_http::runtime_status),
         )

@@ -49,12 +49,13 @@ pub(crate) use patches::is_structured_edit_request_kind;
 #[cfg(test)]
 pub(crate) use projects::{
     handle_prepare_managed_worktree, handle_project_lifecycle_op, handle_project_op,
-    handle_resolve_or_register_project, load_runner_project_summaries_from_dir,
+    handle_remove_managed_worktree, handle_resolve_or_register_project,
+    load_runner_project_summaries_from_dir,
 };
 pub(crate) use projects::{
     handle_prepare_managed_worktree_operation, handle_probe_project_identity,
     handle_project_lifecycle_operation, handle_project_operation,
-    handle_resolve_or_register_project_operation,
+    handle_remove_managed_worktree_operation, handle_resolve_or_register_project_operation,
 };
 #[cfg(test)]
 pub(crate) use projects::{

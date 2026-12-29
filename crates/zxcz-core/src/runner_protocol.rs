@@ -1269,6 +1269,15 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub git_read_native_v1: bool = false;
     }
+    /// Controlled removal of Runner-managed Git worktrees with active-job and
+    /// live-process (`/proc/<pid>/cwd` on Linux) safety checks. Missing on older
+    /// Runners is false and fails closed.
+    ManagedWorktreeRemove => RUNNER_CAPABILITY_MANAGED_WORKTREE_REMOVE("managed_worktree_remove"),
+    v2_baseline = false {
+        /// Runner implements `remove_managed_worktree` with live-process safety checks.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub managed_worktree_remove: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -3204,6 +3213,7 @@ mod envelope_tests {
                 untracked_preview_v1: false,
                 sub_repo_file_read_v1: false,
                 git_read_native_v1: false,
+                managed_worktree_remove: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),

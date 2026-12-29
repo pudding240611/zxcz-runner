@@ -215,3 +215,72 @@ async fn mcp_notifications_initialized_with_id_returns_result() {
         other => panic!("expected Ok, got {:?}", other),
     }
 }
+
+#[tokio::test]
+async fn hub_internal_checkpoint_and_worktree_rpcs_are_hidden_from_tools_list_and_require_project_write(
+) {
+    let runtime = test_runtime();
+    let list_outcome = handle_mcp_request(
+        &runtime,
+        rpc("tools/list", Some(Value::from(10)), json!({})),
+        None,
+    )
+    .await;
+    let McpOutcome::Ok(list_body) = list_outcome else {
+        panic!("expected tools/list Ok, got {list_outcome:?}");
+    };
+    let tool_names: Vec<&str> = list_body["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for forbidden in [
+        "capture_checkpoint",
+        "restore_checkpoint",
+        "delete_checkpoints",
+        "prepare_managed_worktree",
+        "remove_managed_worktree",
+        "zxcz/capture_checkpoint",
+        "zxcz/restore_checkpoint",
+        "zxcz/delete_checkpoints",
+        "zxcz/prepare_managed_worktree",
+        "zxcz/remove_managed_worktree",
+    ] {
+        assert!(
+            !tool_names.contains(&forbidden),
+            "hub-only internal RPC '{forbidden}' must never appear in model-visible tools/list"
+        );
+    }
+
+    // Read-only caller without SCOPE_PROJECT_WRITE must be denied.
+    let mut read_only = crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken);
+    read_only.scopes = vec![
+        zxcz_core::authority::SCOPE_RUNTIME_READ.to_string(),
+        zxcz_core::authority::SCOPE_PROJECT_READ.to_string(),
+    ];
+    for method in [
+        "zxcz/capture_checkpoint",
+        "zxcz/restore_checkpoint",
+        "zxcz/delete_checkpoints",
+        "zxcz/prepare_managed_worktree",
+        "zxcz/remove_managed_worktree",
+    ] {
+        let outcome = handle_mcp_request(
+            &runtime,
+            rpc(method, Some(Value::from(11)), json!({})),
+            Some(&read_only),
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                McpOutcome::Forbidden {
+                    required_scope: Some(zxcz_core::authority::SCOPE_PROJECT_WRITE),
+                    ..
+                }
+            ),
+            "expected Forbidden(project:write) for {method}, got {outcome:?}"
+        );
+    }
+}

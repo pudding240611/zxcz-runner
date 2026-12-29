@@ -37,3 +37,118 @@ pub async fn projects_resolve_or_register(
         .await;
     render_result(res, &audit, "resolve_or_register_project", None, result);
 }
+
+#[derive(Debug, Deserialize)]
+struct PrepareManagedWorktreeRequest {
+    client_id: String,
+    path: String,
+    #[serde(default)]
+    base_ref: Option<String>,
+    #[serde(default)]
+    operation_id: Option<String>,
+    #[serde(default)]
+    resume_project_id: Option<String>,
+    #[serde(default)]
+    expected_source_project_id: Option<String>,
+    #[serde(default)]
+    expected_source_root_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveManagedWorktreeRequest {
+    project: String,
+    #[serde(default)]
+    force: bool,
+}
+
+/// `POST /api/projects/managed-worktree/prepare` — Hub-only internal managed
+/// worktree creation/resume. Intentionally absent from model-visible `tools/list`.
+#[handler]
+pub async fn projects_prepare_managed_worktree(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    let audit = ActionAudit::start(
+        req,
+        depot,
+        "/api/projects/managed-worktree/prepare",
+        "prepareManagedWorktree",
+    );
+    let Some(runtime) = require_runtime(depot, res) else {
+        return;
+    };
+    let Some(body) = parse_json_body::<PrepareManagedWorktreeRequest>(req, res).await else {
+        return;
+    };
+    let expected_source_identity = match (
+        body.expected_source_project_id,
+        body.expected_source_root_fingerprint,
+    ) {
+        (Some(id), Some(fp)) => Some((id, fp)),
+        (None, None) => None,
+        _ => {
+            render_result(
+                res,
+                &audit,
+                "prepare_managed_worktree",
+                None,
+                crate::tool_runtime::ToolResult::err_with_output(
+                    "expected_source_project_id and expected_source_root_fingerprint must be provided together",
+                    serde_json::json!({
+                        "error_kind": "invalid_request",
+                        "state_changed": false,
+                    }),
+                ),
+            );
+            return;
+        }
+    };
+    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
+    let result = runtime
+        .prepare_managed_worktree(
+            body.client_id,
+            body.path,
+            body.base_ref,
+            body.operation_id,
+            body.resume_project_id,
+            expected_source_identity,
+            auth.as_ref(),
+        )
+        .await;
+    render_result(res, &audit, "prepare_managed_worktree", None, result);
+}
+
+/// `POST /api/projects/managed-worktree/remove` — Hub-only internal managed
+/// worktree removal with active-job and live-process guards.
+#[handler]
+pub async fn projects_remove_managed_worktree(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+) {
+    let audit = ActionAudit::start(
+        req,
+        depot,
+        "/api/projects/managed-worktree/remove",
+        "removeManagedWorktree",
+    );
+    let Some(runtime) = require_runtime(depot, res) else {
+        return;
+    };
+    let Some(body) = parse_json_body::<RemoveManagedWorktreeRequest>(req, res).await else {
+        return;
+    };
+    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
+    let project = body.project.clone();
+    let result = runtime
+        .remove_managed_worktree(&body.project, body.force, auth.as_ref())
+        .await;
+    render_result(
+        res,
+        &audit,
+        "remove_managed_worktree",
+        Some(project),
+        result,
+    );
+}

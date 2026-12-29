@@ -74,7 +74,7 @@ use crate::zxcz_runner::projects::{project_root_fingerprint, RunnerProjectFile};
 
 use crate::zxcz_runner::{
     handle_prepare_managed_worktree, handle_project_lifecycle_op, handle_project_op,
-    handle_resolve_or_register_project,
+    handle_remove_managed_worktree, handle_resolve_or_register_project,
 };
 /// Create a test temp directory on the repository build filesystem.
 ///
@@ -2430,4 +2430,191 @@ fn managed_worktree_rejects_malformed_grant_scopes_fail_closed() {
         assert_eq!(error["error_code"], "invalid_request", "{label}");
         assert_eq!(managed_registry_records(&registry), 1, "{label}");
     }
+}
+
+#[test]
+fn managed_worktree_resume_allows_child_branch_with_new_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let registry = tmp.path().join("project-registry");
+    seed_managed_worktree_repo(&source);
+    register_managed_source_project(&registry, &source);
+    let policy = project_policy(tmp.path());
+    let op = "77777777-7777-4777-8777-777777777777";
+    let created = project_ok(handle_prepare_managed_worktree(
+        &policy,
+        &registry,
+        &managed_worktree_request(&source, serde_json::Value::Null, op, None),
+    ));
+    let managed_id = created["agent_project_id"].as_str().unwrap();
+    let worktree = PathBuf::from(created["path"].as_str().unwrap());
+
+    // Create a child branch and advance HEAD with a new commit inside the worktree.
+    let status = std::process::Command::new("git")
+        .current_dir(&worktree)
+        .args(["checkout", "-b", "feat/child-work"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::write(worktree.join("child.txt"), "new work\n").unwrap();
+    for args in [
+        &["add", "child.txt"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "child commit",
+        ][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+
+    let resume = managed_worktree_request(
+        &source,
+        serde_json::Value::Null,
+        "78787878-7878-4878-8878-787878787878",
+        Some(managed_id),
+    );
+    let resumed = project_ok(handle_prepare_managed_worktree(&policy, &registry, &resume));
+    assert_eq!(resumed["agent_project_id"], managed_id);
+    assert_eq!(resumed["outcome"], "managed_worktree_recovered");
+    assert_eq!(resumed["changed"], false);
+}
+
+#[test]
+fn managed_worktree_remove_enforces_guards_and_unregisters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let registry = tmp.path().join("project-registry");
+    seed_managed_worktree_repo(&source);
+    register_managed_source_project(&registry, &source);
+    let policy = project_policy(tmp.path());
+    let jobs = zxcz_runner::job_manager::JobManager::new(2);
+
+    // Non-managed project must fail closed.
+    let err_non_managed = project_error_value(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": "source", "force": false }),
+        ),
+    ));
+    assert_eq!(err_non_managed["error_code"], "not_managed_worktree");
+    assert_eq!(err_non_managed["state_changed"], false);
+
+    // Create a managed worktree, dirty it, verify non-force refusal, then force remove.
+    let created = project_ok(handle_prepare_managed_worktree(
+        &policy,
+        &registry,
+        &managed_worktree_request(
+            &source,
+            serde_json::Value::Null,
+            "89898989-8989-4989-8989-898989898989",
+            None,
+        ),
+    ));
+    let managed_id = created["agent_project_id"].as_str().unwrap().to_string();
+    let worktree = PathBuf::from(created["path"].as_str().unwrap());
+    std::fs::write(worktree.join("dirty.txt"), "uncommitted\n").unwrap();
+
+    let err_dirty = project_error_value(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": false }),
+        ),
+    ));
+    assert_eq!(err_dirty["error_code"], "managed_worktree_dirty");
+    assert_eq!(err_dirty["state_changed"], false);
+    assert!(worktree.exists());
+
+    let removed = project_ok(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": true }),
+        ),
+    ));
+    assert_eq!(removed["removed"], true);
+    assert_eq!(removed["unregistered"], true);
+    assert!(!worktree.exists());
+    assert!(!registry.join(format!("{managed_id}.toml")).exists());
+    assert!(source.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_worktree_remove_refuses_when_live_process_cwd_is_inside_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let registry = tmp.path().join("project-registry");
+    seed_managed_worktree_repo(&source);
+    register_managed_source_project(&registry, &source);
+    let policy = project_policy(tmp.path());
+    let jobs = zxcz_runner::job_manager::JobManager::new(2);
+
+    let created = project_ok(handle_prepare_managed_worktree(
+        &policy,
+        &registry,
+        &managed_worktree_request(
+            &source,
+            serde_json::Value::Null,
+            "91919191-9191-4191-8191-919191919191",
+            None,
+        ),
+    ));
+    let managed_id = created["agent_project_id"].as_str().unwrap().to_string();
+    let worktree = PathBuf::from(created["path"].as_str().unwrap());
+
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .current_dir(&worktree)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn sleep in managed worktree");
+
+    let busy = project_error_value(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": true }),
+        ),
+    ));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert_eq!(busy["error_code"], "managed_worktree_busy_live_process");
+    assert_eq!(busy["state_changed"], false);
+    assert!(worktree.exists());
+
+    // After the live process exits, removal succeeds.
+    let removed = project_ok(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": false }),
+        ),
+    ));
+    assert_eq!(removed["removed"], true);
+    assert!(!worktree.exists());
 }

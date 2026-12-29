@@ -24,12 +24,15 @@ use super::{
 use crate::zxcz_runner::output::{err_cmd, ok_cmd, CommandResult};
 
 #[derive(Debug)]
-enum ProjectUnregisterError {
+pub(super) enum ProjectUnregisterError {
     BeforeRename,
     AfterRename,
 }
 
-fn lifecycle_config_path(project_registry_dir: &Path, id: &str) -> Result<PathBuf, String> {
+pub(super) fn lifecycle_config_path(
+    project_registry_dir: &Path,
+    id: &str,
+) -> Result<PathBuf, String> {
     validate_project_op_id(id)?;
     let canonical_dir = canonicalize_existing(project_registry_dir)?;
     let path = canonical_dir.join(format!("{id}.toml"));
@@ -94,7 +97,7 @@ fn cleanup_unregister_tombstones(project_registry_dir: &Path, id: &str) -> Resul
     Ok(())
 }
 
-fn unregister_project_config(path: &Path) -> Result<(), ProjectUnregisterError> {
+pub(super) fn unregister_project_config(path: &Path) -> Result<(), ProjectUnregisterError> {
     let dir = path.parent().ok_or(ProjectUnregisterError::BeforeRename)?;
     let id = path
         .file_stem()

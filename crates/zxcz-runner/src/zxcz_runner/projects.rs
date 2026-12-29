@@ -33,7 +33,9 @@ pub(crate) use catalog::{parse_runner_project_toml, runner_project_summary};
 
 pub(crate) use lifecycle::{handle_project_lifecycle_operation, handle_project_operation};
 
-pub(crate) use managed_worktree::handle_prepare_managed_worktree_operation;
+pub(crate) use managed_worktree::{
+    handle_prepare_managed_worktree_operation, handle_remove_managed_worktree_operation,
+};
 
 #[cfg(test)]
 use registration::build_project_toml;
@@ -224,6 +226,26 @@ pub(crate) fn handle_prepare_managed_worktree(
         policy,
         project_registry_dir,
         &request.client_id,
+        &operation,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn handle_remove_managed_worktree(
+    policy: &RunnerPolicy,
+    project_registry_dir: &Path,
+    jobs: &super::job_manager::JobManager,
+    request: &RunnerRequest,
+) -> CommandResult {
+    let operation = match test_project_operation(request) {
+        Ok(operation) => operation,
+        Err(result) => return result,
+    };
+    handle_remove_managed_worktree_operation(
+        policy,
+        project_registry_dir,
+        &request.client_id,
+        jobs,
         &operation,
     )
 }

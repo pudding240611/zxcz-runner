@@ -54,9 +54,10 @@ Properties:
 - Rejects commas and newlines in both raw arguments and resolved paths (using
   lossless sentinel capture so trailing newlines in symlink targets are not
   stripped) before constructing `--mount` arguments
-- Runs the Linux `zxcz-runner` inside a dedicated microVM where Linux kernel
-  isolation primitives (namespaces, default `BestEffort` Landlock, seccomp-bpf)
-  are active
+- Runs the Linux `zxcz-runner` inside a dedicated microVM with Linux namespaces
+  (enforced via `ZXCZ_RUNNER_REQUIRE_OS_ISOLATION=1`) and default `BestEffort`
+  Landlock active on job spawns, while `zxcz-process` also provides ready
+  x32-hardened `seccomp-bpf` primitives for stricter profiles
 - Host `~/.ssh`, `~/.aws`, Keychain, and sibling directories are never mounted
 
 ## Tier 2 (Native Darwin / Xcode Workloads): Seatbelt (`sandbox-exec`)

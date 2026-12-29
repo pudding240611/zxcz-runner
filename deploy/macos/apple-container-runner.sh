@@ -132,6 +132,11 @@ WORKSPACE_REAL=$(cd -P -- "$WORKSPACE" && pwd -P && printf x)
 WORKSPACE_REAL="${WORKSPACE_REAL%x}"
 WORKSPACE_REAL="${WORKSPACE_REAL%$'\n'}"
 
+if [ "$WORKSPACE_REAL" = "/" ]; then
+  echo "error: refusing to mount filesystem root '/' as workspace" >&2
+  exit 1
+fi
+
 CONFIG_DIR_REAL=$(cd -P -- "$(dirname -- "$CONFIG_PATH")" && pwd -P && printf x)
 CONFIG_DIR_REAL="${CONFIG_DIR_REAL%x}"
 CONFIG_DIR_REAL="${CONFIG_DIR_REAL%$'\n'}"
@@ -142,9 +147,47 @@ CONFIG_BASE="${CONFIG_BASE%$'\n'}"
 
 CONFIG_REAL="${CONFIG_DIR_REAL}/${CONFIG_BASE}"
 
+# Resolve any symlink chain on the config file itself (portable across macOS
+# BSD and Linux GNU without requiring `readlink -f`) so a symlink outside the
+# workspace pointing to a config file inside the workspace is also rejected.
+CONFIG_LINK="$CONFIG_REAL"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+  if [ ! -L "$CONFIG_LINK" ]; then
+    break
+  fi
+  LINK_TARGET=$(readlink -- "$CONFIG_LINK" && printf x)
+  LINK_TARGET="${LINK_TARGET%x}"
+  LINK_TARGET="${LINK_TARGET%$'\n'}"
+  case "$LINK_TARGET" in
+    /*) CONFIG_LINK="$LINK_TARGET" ;;
+    *) CONFIG_LINK="$(dirname -- "$CONFIG_LINK")/${LINK_TARGET}" ;;
+  esac
+done
+if [ -L "$CONFIG_LINK" ]; then
+  echo "error: runner config symlink depth exceeded" >&2
+  exit 1
+fi
+CONFIG_FINAL_DIR=$(cd -P -- "$(dirname -- "$CONFIG_LINK")" && pwd -P && printf x)
+CONFIG_FINAL_DIR="${CONFIG_FINAL_DIR%x}"
+CONFIG_FINAL_DIR="${CONFIG_FINAL_DIR%$'\n'}"
+CONFIG_FINAL_BASE=$(basename -- "$CONFIG_LINK" && printf x)
+CONFIG_FINAL_BASE="${CONFIG_FINAL_BASE%x}"
+CONFIG_FINAL_BASE="${CONFIG_FINAL_BASE%$'\n'}"
+CONFIG_FINAL_REAL="${CONFIG_FINAL_DIR}/${CONFIG_FINAL_BASE}"
+
 # Re-validate canonicalized paths after symlink resolution.
 validate_no_unsafe_mount_chars "resolved workspace" "$WORKSPACE_REAL"
 validate_no_unsafe_mount_chars "resolved config" "$CONFIG_REAL"
+validate_no_unsafe_mount_chars "resolved config target" "$CONFIG_FINAL_REAL"
+
+for cfg_check in "$CONFIG_REAL" "$CONFIG_FINAL_REAL"; do
+  case "$cfg_check" in
+    "$WORKSPACE_REAL"|"$WORKSPACE_REAL"/*)
+      echo "error: runner config file lies inside authorized workspace; refusing to expose runner credentials" >&2
+      exit 1
+      ;;
+  esac
+done
 
 if [ "$DRY_RUN" -eq 0 ]; then
   if ! command -v container >/dev/null 2>&1; then

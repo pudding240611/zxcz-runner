@@ -38,19 +38,18 @@ fn install_service_generates_expected_unit_without_tokens() {
     .unwrap();
     let unit = run_server_install_service(opts).unwrap();
     assert!(unit.contains("[Unit]\nDescription=WebCodex Runtime\n"));
-    assert!(unit.contains(&format!("EnvironmentFile={}\n", env_file.display())));
+    assert!(!unit.contains("EnvironmentFile="));
     assert!(unit.contains(
         "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH\n"
     ));
-    assert!(
-        unit.find(&format!("EnvironmentFile={}\n", env_file.display()))
-            < unit.find("UnsetEnvironment=LD_PRELOAD ")
-    );
     assert!(unit.contains("ListenStream=127.0.0.1:8080\n"));
     assert!(unit.contains("FileDescriptorName=webcodex-http\n"));
     assert!(unit.contains("Service=webcodex.service\n"));
     assert!(unit.contains("# /etc/systemd/system/webcodex.socket\n"));
-    assert!(unit.contains("ExecStart=\"/usr/local/bin/webcodex-server\"\n"));
+    assert!(unit.contains(&format!(
+        "ExecStart=\"/usr/local/bin/webcodex-server\" \"--env-file\" \"{}\"\n",
+        env_file.display()
+    )));
     assert!(unit.contains("TimeoutStopSec=330s\n"));
     assert!(
         zxcz_server::SERVER_SYSTEMD_TIMEOUT_STOP_SECS
@@ -640,8 +639,9 @@ fn systemd_unit_rendering_quotes_paths_and_rejects_invalid_fields_in_dry_run() {
     ]))
     .unwrap();
     let unit = run_server_install_service(server).unwrap();
-    assert!(unit.contains("env\\x20files/web\\x22codex\\x5cmain.env"));
-    assert!(unit.contains("ExecStart=\"/opt/web codex/bin/webcodex-server%%p\""));
+    assert!(!unit.contains("EnvironmentFile="));
+    assert!(unit.contains("env files/web\\\"codex\\\\main.env"));
+    assert!(unit.contains("ExecStart=\"/opt/web codex/bin/webcodex-server%%p\" \"--env-file\""));
     assert!(unit.contains("WorkingDirectory=/var/lib/web\\x20codex\\x5cwork"));
     assert!(unit.contains("User=web_codex-1.service"));
     assert!(unit.contains("Group=web.group-1"));
@@ -654,7 +654,7 @@ fn systemd_unit_rendering_quotes_paths_and_rejects_invalid_fields_in_dry_run() {
             "/opt/webcodex/bin/server\nInjected=yes",
             "ExecStart",
         ),
-        ("--env-file", "/etc/webcodex/a\rb", "EnvironmentFile"),
+        ("--env-file", "/etc/webcodex/a\rb", "ExecStart --env-file"),
         (
             "--working-directory",
             "/var/lib/web\0codex",
@@ -755,7 +755,12 @@ fn generated_server_and_runner_units_pass_systemd_analyze_verify() {
     let socket_unit = server_json["units"]["socket"].as_str().unwrap();
     let service_name = server_json["service_unit"].as_str().unwrap();
     let socket_name = server_json["socket_unit"].as_str().unwrap();
-    assert!(service_unit.contains(&format!("EnvironmentFile={}\n", env_file.display())));
+    assert!(!service_unit.contains("EnvironmentFile="));
+    assert!(service_unit.contains(&format!(
+        "ExecStart=\"{}\" \"--env-file\" \"{}\"\n",
+        server_bin.display(),
+        env_file.display()
+    )));
     assert!(service_unit.contains("WorkingDirectory=/var/lib/webcodex\n"));
     assert!(service_unit.contains("webcodex-server"));
     assert!(socket_unit.contains("ListenStream=127.0.0.1:8080\n"));

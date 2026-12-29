@@ -710,3 +710,96 @@ fn legacy_v1001_fully_evicted_project_b_still_fails_closed_after_v1002_upgrade()
     assert_eq!(outcome.items.len(), 1);
     assert_eq!(outcome.items[0].status, "evicted_unknown");
 }
+
+#[test]
+fn legacy_v1001_with_excess_scopes_prunes_immediately_on_open_and_preserves_fail_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("legacy-1001-excess-scopes.db");
+    let total_scopes = crate::MAX_RETAINED_ADMISSION_SCOPES + 6;
+
+    {
+        let db = Database::open(&path).unwrap();
+        drop(db);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "
+            PRAGMA user_version = 1001;
+            DROP TABLE wc_execution_admission_scopes;
+            DELETE FROM wc_execution_admissions;
+            ",
+        )
+        .unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute(
+            "UPDATE wc_execution_admission_meta
+                SET next_seq = ?1, min_retained_seq = 0
+              WHERE singleton_id = 1",
+            rusqlite::params![total_scopes],
+        )
+        .unwrap();
+        for idx in 1..=total_scopes {
+            tx.execute(
+                "INSERT INTO wc_execution_admissions (
+                    principal_partition, project_id, client_request_id,
+                    admission_seq, request_fingerprint, state, job_id,
+                    created_at_ms, updated_at_ms
+                 ) VALUES ('p-1', ?1, ?2, ?3, 'fp', 'completed_sync', NULL, ?4, ?4)",
+                rusqlite::params![
+                    format!("proj-{idx:04}"),
+                    format!("req-{idx:04}"),
+                    idx,
+                    1_000 + idx,
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    let db = Database::open(&path).unwrap();
+    {
+        let conn = db.conn_for_tests();
+        assert_eq!(read_user_version(&conn), ZXCZ_SCHEMA_USER_VERSION);
+        let scope_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            scope_count,
+            crate::MAX_RETAINED_ADMISSION_SCOPES,
+            "open-time migration must immediately converge scopes to MAX_RETAINED_ADMISSION_SCOPES"
+        );
+        let untracked_floor: i64 = conn
+            .query_row(
+                "SELECT min_retained_seq FROM wc_execution_admission_meta WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            untracked_floor >= 7,
+            "pruning oldest 6 scopes (seqs 1..=6) must advance untracked floor >= 7, got {untracked_floor}"
+        );
+    }
+
+    // Oldest pruned scope proj-0001 fails closed as evicted_unknown, while retained
+    // scope proj-1030 keeps its own watermark (0) and fences cleanly.
+    let pruned = db
+        .fence_execution_requests("p-1", "proj-0001", &[("req-0001".to_string(), 0)], 9_000)
+        .unwrap();
+    assert_eq!(pruned.items[0].status, "evicted_unknown");
+
+    let retained = db
+        .fence_execution_requests(
+            "p-1",
+            &format!("proj-{total_scopes:04}"),
+            &[("fresh-missing".to_string(), 0)],
+            9_001,
+        )
+        .unwrap();
+    assert_eq!(retained.min_retained_seq, 0);
+    assert_eq!(retained.items[0].status, "fenced_not_admitted");
+}

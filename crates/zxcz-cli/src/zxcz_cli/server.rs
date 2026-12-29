@@ -9,8 +9,9 @@ use crate::{
 };
 
 use super::{
-    compare_build_commits, control_server_unit_pair, encode_exec_program, encode_unit_path_value,
-    fetch_runtime_status, generate_bootstrap_token, install_server_unit_pair, is_effective_root,
+    compare_build_commits, control_server_unit_pair, encode_exec_argument,
+    encode_exec_path_argument, encode_exec_program, encode_unit_path_value, fetch_runtime_status,
+    generate_bootstrap_token, install_server_unit_pair, is_effective_root,
     local_cli_build_metadata, query_systemd_service_status, query_systemd_socket_status,
     read_env_file_value, render_build_metadata_block, render_server_env, run_logs,
     runtime_build_metadata, server_status_revision_check, service_unit_name, shell_command,
@@ -382,8 +383,9 @@ fn render_systemd_unit(
     opts: &ServerInstallServiceOptions,
     socket_unit: &str,
 ) -> Result<String, String> {
-    let environment_file = encode_unit_path_value("EnvironmentFile", &opts.env_file)?;
     let exec_start = encode_exec_program("ExecStart", &opts.bin)?;
+    let env_flag = encode_exec_argument("ExecStart argument", "--env-file")?;
+    let env_file_arg = encode_exec_path_argument("ExecStart --env-file", &opts.env_file)?;
     let working_directory = encode_unit_path_value("WorkingDirectory", &opts.working_directory)?;
     if let Some(user) = &opts.user {
         validate_systemd_identity("User", user)?;
@@ -400,11 +402,15 @@ fn render_systemd_unit(
     unit.push_str("Wants=network-online.target\n\n");
     unit.push_str("[Service]\n");
     unit.push_str("Type=simple\n");
-    unit.push_str(&format!("EnvironmentFile={environment_file}\n"));
+    // Pass `--env-file` to `zxcz-server` instead of using systemd `EnvironmentFile=`
+    // so `pre_main_hardening()` and the in-process `LD_*`/`DYLD_*` filter execute
+    // before any env-file entry is loaded (preventing `ld.so` pre-main execution).
     unit.push_str(
         "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH\n",
     );
-    unit.push_str(&format!("ExecStart={exec_start}\n"));
+    unit.push_str(&format!(
+        "ExecStart={exec_start} {env_flag} {env_file_arg}\n"
+    ));
     unit.push_str("Restart=on-failure\n");
     unit.push_str("RestartSec=3\n");
     unit.push_str(&format!(

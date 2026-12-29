@@ -438,6 +438,12 @@ impl Database {
             [],
         )
         .context("backfill wc_execution_admission_scopes from existing admissions")?;
+        crate::execution_admissions::prune_excess_admission_scopes_in_tx(
+            &tx,
+            None,
+            crate::MAX_RETAINED_ADMISSION_SCOPES,
+        )
+        .context("prune excess wc_execution_admission_scopes on open")?;
         tx.commit()
             .context("commit execution admission scope watermark backfill")?;
         Ok(())

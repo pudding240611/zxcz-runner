@@ -139,8 +139,7 @@ impl InMemoryAdmissionsState {
             return true;
         }
         self.prune_excess_scopes(
-            target_principal,
-            target_project,
+            Some((target_principal, target_project)),
             max_retained_scopes.saturating_sub(1),
         );
         self.scopes.len() < max_retained_scopes
@@ -148,8 +147,7 @@ impl InMemoryAdmissionsState {
 
     fn prune_excess_scopes(
         &mut self,
-        target_principal: &str,
-        target_project: &str,
+        protected_scope: Option<(&str, &str)>,
         max_retained_scopes: usize,
     ) {
         if self.scopes.len() <= max_retained_scopes {
@@ -160,7 +158,9 @@ impl InMemoryAdmissionsState {
             .scopes
             .iter()
             .filter(|((p, proj), _)| {
-                !(p == target_principal && proj == target_project)
+                let is_protected =
+                    protected_scope.is_some_and(|(tp, tproj)| p == tp && proj == tproj);
+                !is_protected
                     && !self.rows.iter().any(|((rp, rproj, _), row)| {
                         rp == p && rproj == proj && row.state == "admitted_uncertain"
                     })
@@ -595,7 +595,7 @@ impl InMemoryExecutionAdmissions {
             },
         );
         state.touch_scope(principal_partition, project_id, now_ms);
-        state.prune_excess_scopes(principal_partition, project_id, max_retained_scopes);
+        state.prune_excess_scopes(Some((principal_partition, project_id)), max_retained_scopes);
         Ok(seq)
     }
 
@@ -624,11 +624,7 @@ impl InMemoryExecutionAdmissions {
         }
         if updated {
             state.touch_scope(principal_partition, project_id, now_ms);
-            state.prune_excess_scopes(
-                principal_partition,
-                project_id,
-                MAX_RETAINED_ADMISSION_SCOPES as usize,
-            );
+            state.prune_excess_scopes(None, MAX_RETAINED_ADMISSION_SCOPES as usize);
         }
         state.next_seq
     }
@@ -639,6 +635,23 @@ impl InMemoryExecutionAdmissions {
         project_id: &str,
         client_request_id: &str,
         now_ms: i64,
+    ) -> i64 {
+        self.record_completed_sync_with_scope_cap(
+            principal_partition,
+            project_id,
+            client_request_id,
+            now_ms,
+            MAX_RETAINED_ADMISSION_SCOPES as usize,
+        )
+    }
+
+    fn record_completed_sync_with_scope_cap(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+        now_ms: i64,
+        max_retained_scopes: usize,
     ) -> i64 {
         let mut state = self.state.lock().unwrap();
         let key = (
@@ -657,11 +670,7 @@ impl InMemoryExecutionAdmissions {
         }
         if updated {
             state.touch_scope(principal_partition, project_id, now_ms);
-            state.prune_excess_scopes(
-                principal_partition,
-                project_id,
-                MAX_RETAINED_ADMISSION_SCOPES as usize,
-            );
+            state.prune_excess_scopes(None, max_retained_scopes);
         }
         state.next_seq
     }
@@ -689,11 +698,7 @@ impl InMemoryExecutionAdmissions {
         }
         if updated {
             state.touch_scope(principal_partition, project_id, now_ms);
-            state.prune_excess_scopes(
-                principal_partition,
-                project_id,
-                MAX_RETAINED_ADMISSION_SCOPES as usize,
-            );
+            state.prune_excess_scopes(None, MAX_RETAINED_ADMISSION_SCOPES as usize);
         }
         state.next_seq
     }
@@ -788,6 +793,22 @@ impl InMemoryExecutionAdmissions {
             }
         }
 
+        // Compute the conservative minimum `sent_after_seq` per distinct
+        // `client_request_id` in this batch so mixed cursors on duplicate IDs
+        // always fail closed as `evicted_unknown` if any duplicate predates
+        // `initial_scope_min_retained_seq`.
+        let mut min_sent_after_by_id: HashMap<&str, i64> = HashMap::new();
+        for (client_request_id, sent_after_seq) in items {
+            min_sent_after_by_id
+                .entry(client_request_id.as_str())
+                .and_modify(|min_seq| {
+                    if *sent_after_seq < *min_seq {
+                        *min_seq = *sent_after_seq;
+                    }
+                })
+                .or_insert(*sent_after_seq);
+        }
+
         // Upfront capacity validation avoids cloning the full rows/scopes maps:
         // tombstones are evictable and never increase `admitted_uncertain`, so
         // if unresolved rows do not saturate capacity, in-place mutation cannot
@@ -811,27 +832,37 @@ impl InMemoryExecutionAdmissions {
             || unresolved_count >= max_retained
             || scope_unresolved_count >= per_scope_max_retained;
 
+        let mut batch_outcomes: HashMap<String, FenceExecutionRequestItemOutcome> = HashMap::new();
         if capacity_exhausted {
             let mut outcomes = Vec::with_capacity(items.len());
-            for (client_request_id, sent_after_seq) in items {
+            for (client_request_id, _) in items {
+                if let Some(cached) = batch_outcomes.get(client_request_id) {
+                    outcomes.push(cached.clone());
+                    continue;
+                }
                 if let Some((existing_state, admission_seq, job_id)) =
                     initial_existing.get(client_request_id)
                 {
-                    outcomes.push(FenceExecutionRequestItemOutcome {
+                    let item = FenceExecutionRequestItemOutcome {
                         client_request_id: client_request_id.clone(),
                         status: existing_state.clone(),
                         admission_seq: Some(*admission_seq),
                         job_id: job_id.clone(),
-                    });
+                    };
+                    batch_outcomes.insert(client_request_id.clone(), item.clone());
+                    outcomes.push(item);
                     continue;
                 }
-                if *sent_after_seq < initial_scope_min_retained_seq {
-                    outcomes.push(FenceExecutionRequestItemOutcome {
+                let effective_sent_after = min_sent_after_by_id[client_request_id.as_str()];
+                if effective_sent_after < initial_scope_min_retained_seq {
+                    let item = FenceExecutionRequestItemOutcome {
                         client_request_id: client_request_id.clone(),
                         status: "evicted_unknown".to_string(),
                         admission_seq: None,
                         job_id: None,
-                    });
+                    };
+                    batch_outcomes.insert(client_request_id.clone(), item.clone());
+                    outcomes.push(item);
                     continue;
                 }
                 if max_retained == 0 || per_scope_max_retained == 0 {
@@ -856,13 +887,13 @@ impl InMemoryExecutionAdmissions {
             });
         }
 
-        let mut batch_outcomes: HashMap<String, FenceExecutionRequestItemOutcome> = HashMap::new();
         let mut outcomes = Vec::with_capacity(items.len());
-        for (client_request_id, sent_after_seq) in items {
+        for (client_request_id, _) in items {
             if let Some(cached) = batch_outcomes.get(client_request_id) {
                 outcomes.push(cached.clone());
                 continue;
             }
+            let effective_sent_after = min_sent_after_by_id[client_request_id.as_str()];
             if let Some((existing_state, admission_seq, job_id)) =
                 initial_existing.get(client_request_id)
             {
@@ -918,8 +949,8 @@ impl InMemoryExecutionAdmissions {
                 },
             );
             state.touch_scope(principal_partition, project_id, now_ms);
-            state.prune_excess_scopes(principal_partition, project_id, max_retained_scopes);
-            let status = if *sent_after_seq >= initial_scope_min_retained_seq {
+            state.prune_excess_scopes(Some((principal_partition, project_id)), max_retained_scopes);
+            let status = if effective_sent_after >= initial_scope_min_retained_seq {
                 "fenced_not_admitted"
             } else {
                 "evicted_unknown"
@@ -1915,6 +1946,71 @@ mod key_lock_tests {
             .admit_with_limits("p", "proj-3", "u-3", Some(s2), "fp-3", 3_003, 32, 4, 8, 2)
             .expect("s3 succeeds after proj-1 completes");
         assert_eq!(s3, 3);
+        assert_eq!(admissions.state.lock().unwrap().scopes.len(), 2);
+    }
+
+    #[test]
+    fn in_memory_batch_fence_mixed_cursors_on_duplicate_id_and_saturated_duplicates_fail_closed() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let seq1 = admissions
+            .admit_with_cap("p", "proj-1", "req-1", Some(0), "fp-1", 100, 2)
+            .expect("req-1");
+        admissions.record_completed_sync("p", "proj-1", "req-1", 101);
+        let seq2 = admissions
+            .admit_with_cap("p", "proj-1", "req-2", Some(seq1), "fp-2", 102, 2)
+            .expect("req-2");
+        let seq3 = admissions
+            .admit_with_cap("p", "proj-1", "req-3", Some(seq2), "fp-3", 104, 2)
+            .expect("req-3");
+        assert_eq!(seq3, 3);
+
+        let mixed = admissions
+            .fence_with_cap(
+                "p",
+                "proj-1",
+                &[
+                    ("dup-high-first".to_string(), 3),
+                    ("dup-high-first".to_string(), 0),
+                    ("dup-low-first".to_string(), 0),
+                    ("dup-low-first".to_string(), 3),
+                ],
+                200,
+                6,
+            )
+            .expect("mixed duplicate cursors ok");
+        assert_eq!(mixed.items[0].status, "evicted_unknown");
+        assert_eq!(mixed.items[0], mixed.items[1]);
+        assert_eq!(mixed.items[2].status, "evicted_unknown");
+        assert_eq!(mixed.items[2], mixed.items[3]);
+
+        let saturated = admissions
+            .fence_with_cap(
+                "p",
+                "proj-1",
+                &[("sat-dup".to_string(), 3), ("sat-dup".to_string(), 0)],
+                201,
+                2,
+            )
+            .expect("saturated duplicate cursors ok");
+        assert_eq!(saturated.items[0].status, "evicted_unknown");
+        assert_eq!(saturated.items[0].admission_seq, None);
+        assert_eq!(saturated.items[0], saturated.items[1]);
+    }
+
+    #[test]
+    fn in_memory_terminal_transition_prunes_transitioning_scope_immediately_when_over_cap() {
+        let admissions = InMemoryExecutionAdmissions::default();
+        let s1 = admissions
+            .admit_with_limits("p", "proj-1", "u-1", Some(0), "fp", 1_000, 32, 4, 8, 3)
+            .expect("s1");
+        let s2 = admissions
+            .admit_with_limits("p", "proj-2", "u-2", Some(s1), "fp", 2_000, 32, 4, 8, 3)
+            .expect("s2");
+        let _s3 = admissions
+            .admit_with_limits("p", "proj-3", "u-3", Some(s2), "fp", 3_000, 32, 4, 8, 3)
+            .expect("s3");
+
+        admissions.record_completed_sync_with_scope_cap("p", "proj-1", "u-1", 1_001, 2);
         assert_eq!(admissions.state.lock().unwrap().scopes.len(), 2);
     }
 }

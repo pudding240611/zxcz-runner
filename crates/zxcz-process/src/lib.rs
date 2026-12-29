@@ -38,7 +38,7 @@ pub mod linux_namespace;
 mod unix;
 
 #[cfg(unix)]
-pub use hardening::pre_main_hardening;
+pub use hardening::{is_dangerous_loader_env_key, pre_main_hardening};
 #[cfg(unix)]
 pub use linux_namespace::{
     probe_linux_namespace_isolation, probe_linux_namespace_isolation_detailed,

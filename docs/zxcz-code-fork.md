@@ -187,7 +187,7 @@ currently validates exact commit selectors as **40-character hexadecimal SHA-1**
 object IDs (or literal `"HEAD"` where selectors are accepted). Invalid or
 abbreviated selectors fail closed with `invalid_commit_id`.
 
-## 3. SQLite migration (`PRAGMA user_version = 1001`), backup & rollback
+## 3. SQLite migration (`PRAGMA user_version = 1002`), backup & rollback
 
 ### 3.1 Automatic pre-migration online backup
 
@@ -196,16 +196,17 @@ On `Database::open` (`crates/zxcz-store/src/schema.rs`):
 1. Existing retained core tables are validated **before** enabling WAL or
    performing any write; corrupted or incompatible core schemas fail closed
    without touching the file.
-2. If the database already contains user tables and `PRAGMA user_version < 1001`,
+2. If the database already contains user tables and `PRAGMA user_version < 1002`,
    the server creates a consistent SQLite online backup at:
    ```text
    <db_path>.pre-zxcz-<unix_ts>.bak
    ```
    (with `-<n>` collision suffix if needed) before running any schema DDL.
-3. The migration creates `wc_execution_admission_meta` and
-   `wc_execution_admissions`, drops retired pre-slim tables (workflow sessions,
-   OAuth, goals, memory, peer/window collaboration, external observations,
-   etc.), and stamps `PRAGMA user_version = 1001`.
+3. The migration creates `wc_execution_admission_meta`,
+   `wc_execution_admission_scopes`, and `wc_execution_admissions`, drops retired
+   pre-slim triggers/views, backfills per-scope watermarks from existing
+   admissions, and stamps `PRAGMA user_version = 1002` (so older `1001` binaries
+   fail closed instead of ignoring per-scope eviction watermarks).
 
 ### 3.2 Rollback procedure
 

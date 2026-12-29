@@ -4,7 +4,11 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
 /// SQLite `PRAGMA user_version` marker for the zxcz-runner storage schema.
-pub const ZXCZ_SCHEMA_USER_VERSION: i32 = 1001;
+///
+/// - `1001`: initial slimmed `zxcz-v1` schema with global `wc_execution_admission_meta`.
+/// - `1002`: adds per-scope `wc_execution_admission_scopes` watermarks; older `1001`
+///   binaries fail closed rather than ignoring per-scope eviction watermarks.
+pub const ZXCZ_SCHEMA_USER_VERSION: i32 = 1002;
 
 impl Database {
     pub fn open(db_path: &PathBuf) -> anyhow::Result<Self> {

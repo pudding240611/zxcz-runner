@@ -552,15 +552,17 @@ fn legacy_v1001_database_without_admission_scopes_upgrades_in_place_without_data
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("legacy-1001.db");
 
-    // Start from a valid v1001 DB, then drop `wc_execution_admission_scopes` and
-    // seed pre-upgrade admission rows + legacy global watermark to simulate an
-    // existing deployment upgrading in place.
+    // Start from a valid DB, then downgrade PRAGMA user_version to 1001, drop
+    // `wc_execution_admission_scopes`, and seed pre-upgrade admission rows +
+    // legacy global watermark to simulate an existing v1001 deployment upgrading
+    // in place to v1002.
     {
         let db = Database::open(&path).unwrap();
         drop(db);
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "
+            PRAGMA user_version = 1001;
             DROP TABLE wc_execution_admission_scopes;
             UPDATE wc_execution_admission_meta
                SET next_seq = 12, min_retained_seq = 5
@@ -575,6 +577,7 @@ fn legacy_v1001_database_without_admission_scopes_upgrades_in_place_without_data
             ",
         )
         .unwrap();
+        assert_eq!(read_user_version(&conn), 1001);
         assert!(
             !list_sqlite_objects(&conn, "table").contains("wc_execution_admission_scopes"),
             "fixture must omit wc_execution_admission_scopes before upgrade"
@@ -582,15 +585,17 @@ fn legacy_v1001_database_without_admission_scopes_upgrades_in_place_without_data
     }
 
     let db = Database::open(&path).unwrap();
-    assert!(
-        list_pre_zxcz_backups(temp.path(), "legacy-1001.db").is_empty(),
-        "in-place v1001 additive table migration must not create redundant backups"
+    assert_eq!(
+        list_pre_zxcz_backups(temp.path(), "legacy-1001.db").len(),
+        1,
+        "v1001 -> v1002 migration must create an online backup before bumping user_version"
     );
 
-    // Verify table created, both scopes backfilled with legacy global min_retained_seq=5,
-    // and existing admission rows preserved verbatim.
+    // Verify user_version == 1002, table created, both scopes backfilled with
+    // legacy global min_retained_seq=5, and existing admission rows preserved verbatim.
     {
         let conn = db.conn_for_tests();
+        assert_eq!(read_user_version(&conn), ZXCZ_SCHEMA_USER_VERSION);
         assert!(list_sqlite_objects(&conn, "table").contains("wc_execution_admission_scopes"));
         let mut stmt = conn
             .prepare(
@@ -648,4 +653,60 @@ fn legacy_v1001_database_without_admission_scopes_upgrades_in_place_without_data
         .unwrap();
     assert_eq!(fresh_fence.min_retained_seq, 5);
     assert_eq!(fresh_fence.items[0].status, "fenced_not_admitted");
+}
+
+#[test]
+fn legacy_v1001_fully_evicted_project_b_still_fails_closed_after_v1002_upgrade() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("legacy-1001-evicted-b.db");
+
+    {
+        let db = Database::open(&path).unwrap();
+        drop(db);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "
+            PRAGMA user_version = 1001;
+            DROP TABLE wc_execution_admission_scopes;
+            DELETE FROM wc_execution_admissions;
+            UPDATE wc_execution_admission_meta
+               SET next_seq = 6000, min_retained_seq = 5000
+             WHERE singleton_id = 1;
+            INSERT INTO wc_execution_admissions (
+                principal_partition, project_id, client_request_id,
+                admission_seq, request_fingerprint, state, job_id,
+                created_at_ms, updated_at_ms
+            ) VALUES
+                ('p-1', 'proj-a', 'req-a-5500', 5500, 'fp-a', 'completed_sync', NULL, 5500, 5500);
+            ",
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&path).unwrap();
+    {
+        let conn = db.conn_for_tests();
+        assert_eq!(read_user_version(&conn), ZXCZ_SCHEMA_USER_VERSION);
+        let proj_b_scope_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM wc_execution_admission_scopes
+                 WHERE principal_partition = 'p-1' AND project_id = 'proj-b'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            proj_b_scope_rows, 0,
+            "proj-b had no surviving rows in v1001 so no scope row exists immediately after upgrade"
+        );
+    }
+
+    // Querying proj-b with sent_after_seq = 100 (< legacy global min_retained_seq 5000)
+    // MUST still fail closed as evicted_unknown.
+    let outcome = db
+        .fence_execution_requests("p-1", "proj-b", &[("proj-b-old".to_string(), 100)], 9000)
+        .unwrap();
+    assert_eq!(outcome.min_retained_seq, 5000);
+    assert_eq!(outcome.items.len(), 1);
+    assert_eq!(outcome.items[0].status, "evicted_unknown");
 }

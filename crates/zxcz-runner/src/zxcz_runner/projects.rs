@@ -19,6 +19,7 @@ use zxcz_core::runner_protocol::RunnerProjectSummary;
 use zxcz_core::runner_protocol::RunnerRequest;
 
 mod catalog;
+mod checkpoints;
 mod created_paths;
 mod lifecycle;
 mod managed_worktree;
@@ -31,6 +32,10 @@ pub(crate) use catalog::{find_project_shell_context, project_root_fingerprint};
 #[cfg(test)]
 pub(crate) use catalog::{parse_runner_project_toml, runner_project_summary};
 
+pub(crate) use checkpoints::{
+    handle_checkpoint_capture_operation, handle_checkpoint_delete_operation,
+    handle_checkpoint_restore_operation,
+};
 pub(crate) use lifecycle::{handle_project_lifecycle_operation, handle_project_operation};
 
 pub(crate) use managed_worktree::{

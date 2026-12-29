@@ -1278,6 +1278,15 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub managed_worktree_remove: bool = false;
     }
+    /// Native structured remote Git checkpoint operations (`project_checkpoint_capture`,
+    /// `project_checkpoint_restore`, `project_checkpoint_delete`) without requiring raw shell.
+    /// Missing on older Runners is false and fails closed.
+    RemoteCheckpointsV1 => RUNNER_CAPABILITY_REMOTE_CHECKPOINTS_V1("remote_checkpoints_v1"),
+    v2_baseline = false {
+        /// Runner implements structured project-bound remote Git checkpoint operations.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub remote_checkpoints_v1: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -3214,6 +3223,7 @@ mod envelope_tests {
                 sub_repo_file_read_v1: false,
                 git_read_native_v1: false,
                 managed_worktree_remove: false,
+                remote_checkpoints_v1: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),

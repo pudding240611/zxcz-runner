@@ -2577,6 +2577,78 @@ fn managed_worktree_remove_enforces_guards_and_unregisters() {
     assert!(source.exists());
 }
 
+#[test]
+fn managed_worktree_remove_refuses_unreferenced_detached_commits_without_force() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let registry = tmp.path().join("project-registry");
+    seed_managed_worktree_repo(&source);
+    register_managed_source_project(&registry, &source);
+    let policy = project_policy(tmp.path());
+    let jobs = zxcz_runner::job_manager::JobManager::new(2);
+
+    let created = project_ok(handle_prepare_managed_worktree(
+        &policy,
+        &registry,
+        &managed_worktree_request(
+            &source,
+            serde_json::Value::Null,
+            "92929292-9292-4292-8292-929292929292",
+            None,
+        ),
+    ));
+    let managed_id = created["agent_project_id"].as_str().unwrap().to_string();
+    let worktree = PathBuf::from(created["path"].as_str().unwrap());
+
+    // Create a clean commit directly on detached HEAD (no branch points to it).
+    std::fs::write(worktree.join("detached.txt"), "important\n").unwrap();
+    for args in [
+        &["add", "detached.txt"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "detached work",
+        ][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+
+    let err = project_error_value(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": false }),
+        ),
+    ));
+    assert_eq!(err["error_code"], "managed_worktree_unreferenced_commits");
+    assert_eq!(err["state_changed"], false);
+    assert!(worktree.exists());
+
+    // Passing force=true explicitly overrides and removes cleanly.
+    let removed = project_ok(handle_remove_managed_worktree(
+        &policy,
+        &registry,
+        &jobs,
+        &project_request(
+            "remove_managed_worktree",
+            serde_json::json!({ "project_id": managed_id, "force": true }),
+        ),
+    ));
+    assert_eq!(removed["removed"], true);
+    assert!(!worktree.exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn managed_worktree_remove_refuses_when_live_process_cwd_is_inside_worktree() {

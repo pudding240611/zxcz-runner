@@ -33,10 +33,16 @@ pub async fn checkpoints_capture(req: &mut Request, depot: &mut Depot, res: &mut
     let Some(runtime) = require_runtime(depot, res) else {
         return;
     };
+    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
+    if let Err(description) =
+        crate::auth::middleware::require_hub_control_plane_caller(auth.as_ref())
+    {
+        crate::auth::middleware::render_scope_forbidden(res, auth.as_ref(), None, description);
+        return;
+    }
     let Some(body) = parse_json_body::<CaptureCheckpointRequest>(req, res).await else {
         return;
     };
-    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
     let project = body.project.clone();
     let result = runtime
         .capture_checkpoint(
@@ -56,10 +62,16 @@ pub async fn checkpoints_restore(req: &mut Request, depot: &mut Depot, res: &mut
     let Some(runtime) = require_runtime(depot, res) else {
         return;
     };
+    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
+    if let Err(description) =
+        crate::auth::middleware::require_hub_control_plane_caller(auth.as_ref())
+    {
+        crate::auth::middleware::render_scope_forbidden(res, auth.as_ref(), None, description);
+        return;
+    }
     let Some(body) = parse_json_body::<RestoreCheckpointRequest>(req, res).await else {
         return;
     };
-    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
     let project = body.project.clone();
     let result = runtime
         .restore_checkpoint(&body.project, &body.turn_id, auth.as_ref())
@@ -74,6 +86,13 @@ pub async fn checkpoints_delete(req: &mut Request, depot: &mut Depot, res: &mut 
     let Some(runtime) = require_runtime(depot, res) else {
         return;
     };
+    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
+    if let Err(description) =
+        crate::auth::middleware::require_hub_control_plane_caller(auth.as_ref())
+    {
+        crate::auth::middleware::render_scope_forbidden(res, auth.as_ref(), None, description);
+        return;
+    }
     let Some(body) = parse_json_body::<DeleteCheckpointsRequest>(req, res).await else {
         return;
     };
@@ -97,7 +116,6 @@ pub async fn checkpoints_delete(req: &mut Request, depot: &mut Depot, res: &mut 
             return;
         }
     };
-    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
     let project = body.project.clone();
     let result = runtime
         .delete_checkpoints(&body.project, cutoff, auth.as_ref())

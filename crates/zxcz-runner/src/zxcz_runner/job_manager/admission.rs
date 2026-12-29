@@ -254,7 +254,11 @@ impl JobManager {
                 })
                 .count();
             let inventory_full = active_count >= JOB_INVENTORY_MAX_ACTIVE_JOBS;
-            let immediate_failure = if inventory_full {
+            let worktree_deleting =
+                self.is_worktree_deleting_locked(&client_id, &context, start.operation.cwd());
+            let immediate_failure = if worktree_deleting {
+                Some("managed worktree is currently being removed".to_string())
+            } else if inventory_full {
                 Some(format!(
                     "runner active job inventory limit reached ({})",
                     JOB_INVENTORY_MAX_ACTIVE_JOBS

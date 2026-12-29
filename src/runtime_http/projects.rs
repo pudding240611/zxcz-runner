@@ -78,6 +78,13 @@ pub async fn projects_prepare_managed_worktree(
     let Some(runtime) = require_runtime(depot, res) else {
         return;
     };
+    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
+    if let Err(description) =
+        crate::auth::middleware::require_hub_control_plane_caller(auth.as_ref())
+    {
+        crate::auth::middleware::render_scope_forbidden(res, auth.as_ref(), None, description);
+        return;
+    }
     let Some(body) = parse_json_body::<PrepareManagedWorktreeRequest>(req, res).await else {
         return;
     };
@@ -104,7 +111,6 @@ pub async fn projects_prepare_managed_worktree(
             return;
         }
     };
-    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
     let result = runtime
         .prepare_managed_worktree(
             body.client_id,
@@ -136,10 +142,16 @@ pub async fn projects_remove_managed_worktree(
     let Some(runtime) = require_runtime(depot, res) else {
         return;
     };
+    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
+    if let Err(description) =
+        crate::auth::middleware::require_hub_control_plane_caller(auth.as_ref())
+    {
+        crate::auth::middleware::render_scope_forbidden(res, auth.as_ref(), None, description);
+        return;
+    }
     let Some(body) = parse_json_body::<RemoveManagedWorktreeRequest>(req, res).await else {
         return;
     };
-    let auth = depot.obtain::<crate::auth::AuthContext>().ok().cloned();
     let project = body.project.clone();
     let result = runtime
         .remove_managed_worktree(&body.project, body.force, auth.as_ref())

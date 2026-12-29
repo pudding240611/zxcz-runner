@@ -102,6 +102,21 @@ pub(crate) fn render_scope_forbidden(
     )));
 }
 
+/// Gate Hub-only internal control-plane operations (remote checkpoints,
+/// managed worktree lifecycle). Model-facing `ProjectCredential` tokens carry
+/// `project:write` for ordinary file edits, so they must be explicitly denied
+/// from invoking Hub-only internal RPCs on both HTTP and MCP surfaces.
+pub(crate) fn require_hub_control_plane_caller(
+    auth: Option<&AuthContext>,
+) -> Result<(), &'static str> {
+    if auth.is_some_and(AuthContext::is_project_scoped_model_subject) {
+        return Err(
+            "hub-only internal operation is not permitted for model-facing project credentials",
+        );
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Path gating helpers
 // ---------------------------------------------------------------------------

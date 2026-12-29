@@ -971,6 +971,16 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
         let add_result = run_git_bounded(
             &source_root,
             &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "filter.lfs.process=",
+                "-c",
+                "filter.lfs.smudge=",
+                "-c",
+                "filter.lfs.clean=",
                 "worktree",
                 "add",
                 "--detach",
@@ -1255,15 +1265,26 @@ enum LiveProcessCwdCheck {
 /// inside that worktree.
 #[cfg(target_os = "linux")]
 fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
+    use std::collections::HashMap;
+    use std::os::unix::fs::MetadataExt;
+
     let self_pid = std::process::id();
+    let self_uid = match std::fs::metadata("/proc/self") {
+        Ok(meta) => meta.uid(),
+        Err(_) => return LiveProcessCwdCheck::ScanFailed,
+    };
     let entries = match std::fs::read_dir("/proc") {
         Ok(entries) => entries,
         Err(_) => return LiveProcessCwdCheck::ScanFailed,
     };
-    let mut saw_numeric_pid = false;
+
+    // Snapshot (pid -> ppid) so we can detect ALL descendants (children,
+    // grandchildren, etc.) of this Runner if any descendant is non-dumpable.
+    let mut pids = Vec::new();
+    let mut ppid_map: HashMap<u32, u32> = HashMap::new();
     for entry in entries {
         let Ok(entry) = entry else {
-            continue;
+            return LiveProcessCwdCheck::ScanFailed;
         };
         let file_name = entry.file_name();
         let Some(name_str) = file_name.to_str() else {
@@ -1272,11 +1293,42 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
         let Ok(pid) = name_str.parse::<u32>() else {
             continue;
         };
-        saw_numeric_pid = true;
+        if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+            if let Some(ppid) = status.lines().find_map(|line| {
+                line.strip_prefix("PPid:")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            }) {
+                ppid_map.insert(pid, ppid);
+            }
+        }
+        pids.push((pid, entry.path()));
+    }
+    if pids.is_empty() {
+        return LiveProcessCwdCheck::ScanFailed;
+    }
+
+    let is_descendant_of_self = |start_pid: u32| -> bool {
+        let mut cursor = start_pid;
+        for _ in 0..64 {
+            let Some(&parent) = ppid_map.get(&cursor) else {
+                return false;
+            };
+            if parent == self_pid {
+                return true;
+            }
+            if parent == 0 || parent == cursor {
+                return false;
+            }
+            cursor = parent;
+        }
+        false
+    };
+
+    for (pid, proc_dir) in pids {
         if pid == self_pid {
             continue;
         }
-        let cwd_link = entry.path().join("cwd");
+        let cwd_link = proc_dir.join("cwd");
         match std::fs::read_link(&cwd_link) {
             Ok(target) => {
                 if zxcz_runner_config::paths::path_is_within(&target, worktree) {
@@ -1288,29 +1340,40 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
                     }
                 }
             }
+            Err(err) if matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)) => {
+                // Confirmed exited process between readdir and readlink.
+            }
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                // Non-dumpable direct children of this Runner (PR_SET_DUMPABLE=0)
-                // must fail closed; unrelated non-dumpable user daemons (such as
-                // ssh-agent) or other-UID processes are skipped while active
-                // Runner jobs remain guarded by JobManager.
-                if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
-                    let is_direct_child = status.lines().any(|line| {
-                        line.strip_prefix("PPid:")
-                            .and_then(|v| v.trim().parse::<u32>().ok())
-                            == Some(self_pid)
-                    });
-                    if is_direct_child {
-                        return LiveProcessCwdCheck::ScanFailed;
+                // Fail closed on ANY descendant (child, grandchild, ...) of this
+                // Runner whose cwd cannot be inspected, or if process metadata
+                // cannot be read to confirm it is an unrelated non-dumpable daemon.
+                if is_descendant_of_self(pid) {
+                    return LiveProcessCwdCheck::ScanFailed;
+                }
+                match std::fs::metadata(&proc_dir) {
+                    Ok(meta) if meta.uid() != self_uid => {
+                        // Process owned by another OS user (e.g. root PID 1).
                     }
+                    Ok(_) if ppid_map.contains_key(&pid) => {
+                        // Unrelated same-UID non-dumpable daemon (e.g. gpg-agent /
+                        // systemd --user / zxcz-server); not a descendant of this Runner.
+                    }
+                    Err(meta_err)
+                        if matches!(
+                            meta_err.raw_os_error(),
+                            Some(libc::ENOENT) | Some(libc::ESRCH)
+                        ) =>
+                    {
+                        // Process exited.
+                    }
+                    _ => return LiveProcessCwdCheck::ScanFailed,
                 }
             }
             Err(_) => {
-                // ENOENT/ESRCH: process exited between readdir and readlink.
+                // Any non-exit IO error fails closed.
+                return LiveProcessCwdCheck::ScanFailed;
             }
         }
-    }
-    if !saw_numeric_pid {
-        return LiveProcessCwdCheck::ScanFailed;
     }
     LiveProcessCwdCheck::Clear
 }
@@ -1532,8 +1595,12 @@ pub(crate) fn handle_remove_managed_worktree_operation(
         }
     }
 
-    // 1. Refuse removal if any active or queued Runner job targets this worktree.
-    if jobs.has_active_job_for_project_or_path(client_id, project_id, &worktree_canonical) {
+    // 1. Atomically verify no active/queued Runner job targets this worktree
+    //    AND install a deletion fence under `JobManager.lifecycle` so no new
+    //    job can be admitted or started while removal runs.
+    let Some(_removal_fence) =
+        jobs.try_begin_worktree_removal(client_id, project_id, &worktree_canonical)
+    else {
         return structured_project_error_cmd(
             start,
             "managed_worktree_busy_active_jobs",
@@ -1543,7 +1610,7 @@ pub(crate) fn handle_remove_managed_worktree_operation(
                 "path": worktree_canonical.to_string_lossy(),
             }),
         );
-    }
+    };
 
     // 2. On Linux, fail-closed scan of /proc/<pid>/cwd for live processes inside the worktree.
     #[cfg(target_os = "linux")]
@@ -1576,8 +1643,9 @@ pub(crate) fn handle_remove_managed_worktree_operation(
         }
     }
 
-    // 3. When force == false and the worktree still exists, check cleanliness before mutating.
-    // Force status.showUntrackedFiles=all so repo-local config cannot hide untracked files.
+    // 3. When force == false and the worktree still exists, check cleanliness
+    //    and ensure HEAD has no unreferenced commits on a detached HEAD before mutating.
+    //    Force status.showUntrackedFiles=all so repo-local config cannot hide untracked files.
     if worktree_exists && !force {
         match managed_worktree_git_text(
             &worktree_canonical,
@@ -1611,6 +1679,66 @@ pub(crate) fn handle_remove_managed_worktree_operation(
                         "path": worktree_canonical.to_string_lossy(),
                     }),
                 );
+            }
+        }
+        // Protect commits on a detached HEAD that are not reachable from any
+        // persistent ref (branch/tag/remote/checkpoint) or the original base SHA.
+        let head_sha = match managed_worktree_git_text(
+            &worktree_canonical,
+            &["rev-parse", "--verify", "HEAD"],
+        ) {
+            Ok(sha) => sha,
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_git_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        };
+        if project.managed_base_sha.as_deref() != Some(head_sha.as_str()) {
+            let reachable = managed_worktree_git_text(
+                &source_root,
+                &[
+                    "for-each-ref",
+                    "--contains",
+                    head_sha.as_str(),
+                    "--format=%(refname)",
+                    "refs/heads",
+                    "refs/tags",
+                    "refs/remotes",
+                    "refs/zxcz/checkpoints",
+                ],
+            );
+            match reachable {
+                Ok(refs) if refs.trim().is_empty() => {
+                    return structured_project_error_cmd(
+                        start,
+                        "managed_worktree_unreferenced_commits",
+                        false,
+                        serde_json::json!({
+                            "project_id": project_id,
+                            "path": worktree_canonical.to_string_lossy(),
+                            "head": head_sha,
+                        }),
+                    );
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    return structured_project_error_cmd(
+                        start,
+                        "worktree_git_failed",
+                        false,
+                        serde_json::json!({
+                            "project_id": project_id,
+                            "path": worktree_canonical.to_string_lossy(),
+                        }),
+                    );
+                }
             }
         }
     }

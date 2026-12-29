@@ -887,6 +887,7 @@ async fn attach_zxcz_v1_capabilities(
         sub_repo_file_read_supported,
         git_read_native_supported,
         managed_worktrees_supported,
+        remote_checkpoints_supported,
     ) = match runtime
         .resolve_handshake_runner_metadata(default_project, auth)
         .await
@@ -903,6 +904,7 @@ async fn attach_zxcz_v1_capabilities(
                 runner.sub_repo_file_read_v1,
                 runner.git_read_native_v1,
                 runner.managed_worktree && runner.managed_worktree_remove,
+                runner.remote_checkpoints_v1,
             ),
             _ => (
                 "server",
@@ -915,6 +917,7 @@ async fn attach_zxcz_v1_capabilities(
                 runner.sub_repo_file_read_v1,
                 runner.git_read_native_v1,
                 runner.managed_worktree && runner.managed_worktree_remove,
+                runner.remote_checkpoints_v1,
             ),
         },
         None => (
@@ -926,6 +929,7 @@ async fn attach_zxcz_v1_capabilities(
             default_project.is_none(),
             default_project.is_none(),
             false,
+            default_project.is_none(),
             default_project.is_none(),
             default_project.is_none(),
         ),
@@ -961,7 +965,7 @@ async fn attach_zxcz_v1_capabilities(
             "supported_tools": supported_tools,
             "git_snapshot": git_snapshot_supported,
             "multi_repo": git_snapshot_supported,
-            "remote_checkpoints": internal_posix_script_supported,
+            "remote_checkpoints": remote_checkpoints_supported,
             "managed_worktrees": managed_worktrees_supported,
             "sub_repo_git_tools": sub_repo_git_tools,
             "sub_repo_file_tools": sub_repo_file_tools,
@@ -1021,6 +1025,9 @@ async fn handle_mcp_request_inner(
     );
 
     if auth.is_some() && is_hub_internal_rpc {
+        if let Err(description) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return scope_forbidden(auth, None, description);
+        }
         if let Some(outcome) = require_mcp_scope(auth, zxcz_core::authority::SCOPE_PROJECT_WRITE) {
             return outcome;
         }

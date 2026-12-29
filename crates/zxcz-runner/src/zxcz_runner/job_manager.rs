@@ -132,6 +132,9 @@ pub(crate) struct JobManager {
     /// while selecting a candidate; transport I/O always happens after release.
     job_update_delivery_order: Arc<Mutex<()>>,
     delivery_signal: Arc<JobUpdateDeliverySignal>,
+    /// Active managed-worktree removals fenced under `self.lifecycle` so no
+    /// concurrent job can be admitted or started while a worktree is being removed.
+    deleting_worktrees: Arc<Mutex<Vec<(String, String, PathBuf)>>>,
     owner_lifetime: Option<Arc<JobManagerOwnerLifetime>>,
 }
 
@@ -176,6 +179,7 @@ impl JobManager {
             pending_job_updates,
             job_update_delivery_order,
             delivery_signal,
+            deleting_worktrees: Arc::new(Mutex::new(Vec::new())),
             owner_lifetime: Some(owner_lifetime),
         }
     }
@@ -198,6 +202,16 @@ impl JobManager {
     /// Fail-closed check for any active or queued job targeting the given
     /// project or a working directory inside `worktree`.
     pub(crate) fn has_active_job_for_project_or_path(
+        &self,
+        client_id: &str,
+        project_id: &str,
+        worktree: &Path,
+    ) -> bool {
+        let _lifecycle = lock_unpoison(&self.lifecycle);
+        self.has_active_job_for_project_or_path_locked(client_id, project_id, worktree)
+    }
+
+    fn has_active_job_for_project_or_path_locked(
         &self,
         client_id: &str,
         project_id: &str,
@@ -256,10 +270,92 @@ impl JobManager {
         false
     }
 
+    /// Atomically verify no active/queued job targets `(client_id, project_id, worktree)`
+    /// under `self.lifecycle` and install a deletion fence that blocks new job
+    /// admissions for that worktree until the returned guard drops.
+    pub(crate) fn try_begin_worktree_removal(
+        &self,
+        client_id: &str,
+        project_id: &str,
+        worktree: &Path,
+    ) -> Option<WorktreeRemovalGuard> {
+        let _lifecycle = lock_unpoison(&self.lifecycle);
+        if self.has_active_job_for_project_or_path_locked(client_id, project_id, worktree) {
+            return None;
+        }
+        let entry = (
+            client_id.to_string(),
+            project_id.to_string(),
+            worktree.to_path_buf(),
+        );
+        lock_unpoison(&self.deleting_worktrees).push(entry.clone());
+        Some(WorktreeRemovalGuard {
+            lifecycle: Arc::clone(&self.lifecycle),
+            deleting_worktrees: Arc::clone(&self.deleting_worktrees),
+            entry,
+        })
+    }
+
+    pub(super) fn is_worktree_deleting_locked(
+        &self,
+        client_id: &str,
+        ctx: &ShellJobContext,
+        extra_cwd: Option<&str>,
+    ) -> bool {
+        let deleting = lock_unpoison(&self.deleting_worktrees);
+        if deleting.is_empty() {
+            return false;
+        }
+        let path_matches = |candidate: Option<&str>, worktree: &Path| -> bool {
+            let Some(raw) = candidate.filter(|value| !value.trim().is_empty()) else {
+                return false;
+            };
+            let path = Path::new(raw);
+            if zxcz_runner_config::paths::path_is_within(path, worktree) {
+                return true;
+            }
+            if let Ok(canonical) = std::fs::canonicalize(path) {
+                if zxcz_runner_config::paths::path_is_within(&canonical, worktree) {
+                    return true;
+                }
+            }
+            false
+        };
+        deleting.iter().any(|(del_client, del_project, del_path)| {
+            let full_id = format!("agent:{del_client}:{del_project}");
+            let id_hit = del_client == client_id
+                && ctx
+                    .runtime_project_id
+                    .as_deref()
+                    .is_some_and(|id| id == full_id || id == del_project);
+            id_hit
+                || path_matches(ctx.project_cwd.as_deref(), del_path)
+                || path_matches(ctx.cwd.as_deref(), del_path)
+                || path_matches(extra_cwd, del_path)
+        })
+    }
+
     fn clone_for_worker(&self) -> Self {
         let mut worker = self.clone();
         worker.owner_lifetime = None;
         worker
+    }
+}
+
+/// RAII guard holding a managed-worktree deletion admission fence on `JobManager`.
+pub(crate) struct WorktreeRemovalGuard {
+    lifecycle: Arc<Mutex<()>>,
+    deleting_worktrees: Arc<Mutex<Vec<(String, String, PathBuf)>>>,
+    entry: (String, String, PathBuf),
+}
+
+impl Drop for WorktreeRemovalGuard {
+    fn drop(&mut self) {
+        let _lifecycle = lock_unpoison(&self.lifecycle);
+        let mut deleting = lock_unpoison(&self.deleting_worktrees);
+        if let Some(pos) = deleting.iter().position(|item| item == &self.entry) {
+            deleting.swap_remove(pos);
+        }
     }
 }
 

@@ -283,4 +283,32 @@ async fn hub_internal_checkpoint_and_worktree_rpcs_are_hidden_from_tools_list_an
             "expected Forbidden(project:write) for {method}, got {outcome:?}"
         );
     }
+
+    // Model-facing ProjectCredential (even WITH SCOPE_PROJECT_WRITE!) MUST be
+    // rejected from invoking Hub-only internal RPCs.
+    let mut model_project_cred =
+        crate::auth::AuthContext::new(crate::auth::AuthKind::ProjectCredential);
+    model_project_cred.scopes = vec![
+        zxcz_core::authority::SCOPE_RUNTIME_READ.to_string(),
+        zxcz_core::authority::SCOPE_PROJECT_READ.to_string(),
+        zxcz_core::authority::SCOPE_PROJECT_WRITE.to_string(),
+    ];
+    for method in [
+        "zxcz/capture_checkpoint",
+        "zxcz/restore_checkpoint",
+        "zxcz/delete_checkpoints",
+        "zxcz/prepare_managed_worktree",
+        "zxcz/remove_managed_worktree",
+    ] {
+        let outcome = handle_mcp_request(
+            &runtime,
+            rpc(method, Some(Value::from(12)), json!({})),
+            Some(&model_project_cred),
+        )
+        .await;
+        assert!(
+            matches!(outcome, McpOutcome::Forbidden { .. }),
+            "ProjectCredential must be denied for Hub-only RPC {method}, got {outcome:?}"
+        );
+    }
 }

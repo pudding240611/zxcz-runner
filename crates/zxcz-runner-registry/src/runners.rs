@@ -37,6 +37,7 @@ pub struct RunnerHandshakeProjectMetadata {
     pub git_read_native_v1: bool,
     pub managed_worktree: bool,
     pub managed_worktree_remove: bool,
+    pub remote_checkpoints_v1: bool,
 }
 use tokio::sync::{watch, Notify};
 use zxcz_core::runner_protocol::{
@@ -1347,6 +1348,9 @@ impl RunnerRegistry {
             managed_worktree_remove: runner
                 .runner_features
                 .supports(RunnerFeature::ManagedWorktreeRemove),
+            remote_checkpoints_v1: runner
+                .runner_features
+                .supports(RunnerFeature::RemoteCheckpointsV1),
         })
     }
 

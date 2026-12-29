@@ -1,9 +1,10 @@
 use super::external_tools::ExternalRoute;
 use super::job_manager::{decode_failure_prestart_lifecycle, JobManager, PendingJobStart};
 use super::{
-    handle_git_blob_operation, handle_git_log_operation, handle_git_snapshot_operation,
-    handle_prepare_managed_worktree_operation, handle_probe_project_identity,
-    handle_project_lifecycle_operation, handle_project_operation,
+    handle_checkpoint_capture_operation, handle_checkpoint_delete_operation,
+    handle_checkpoint_restore_operation, handle_git_blob_operation, handle_git_log_operation,
+    handle_git_snapshot_operation, handle_prepare_managed_worktree_operation,
+    handle_probe_project_identity, handle_project_lifecycle_operation, handle_project_operation,
     handle_remove_managed_worktree_operation, handle_resolve_or_register_project_operation,
     handle_runner_instruction_request, CommandResult, HotRunnerConfig, ReloadableRunnerConfig,
     RunnerSink, ShellCommandResult, SubmitResultError,
@@ -488,6 +489,28 @@ pub(crate) fn dispatch_request_with_outcome(
                         &operation,
                     )
                 }
+                RunnerProjectOperationKind::CheckpointCapture => {
+                    handle_checkpoint_capture_operation(
+                        policy,
+                        project_registry_dir,
+                        &client_id,
+                        &operation,
+                    )
+                }
+                RunnerProjectOperationKind::CheckpointRestore => {
+                    handle_checkpoint_restore_operation(
+                        policy,
+                        project_registry_dir,
+                        &client_id,
+                        &operation,
+                    )
+                }
+                RunnerProjectOperationKind::CheckpointDelete => handle_checkpoint_delete_operation(
+                    policy,
+                    project_registry_dir,
+                    &client_id,
+                    &operation,
+                ),
                 RunnerProjectOperationKind::LifecycleEnable
                 | RunnerProjectOperationKind::LifecycleDisable
                 | RunnerProjectOperationKind::LifecycleUnregister

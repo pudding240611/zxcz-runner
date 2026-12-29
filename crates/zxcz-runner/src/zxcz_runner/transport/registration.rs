@@ -218,6 +218,7 @@ pub(crate) fn runner_register_capabilities(cfg: &RunnerConfig) -> RunnerCapabili
     capabilities.set(RunnerCapabilityId::ProjectPathRegistration, true);
     capabilities.set(RunnerCapabilityId::ManagedWorktree, true);
     capabilities.set(RunnerCapabilityId::ManagedWorktreeRemove, true);
+    capabilities.set(RunnerCapabilityId::RemoteCheckpointsV1, true);
     capabilities.set(RunnerCapabilityId::RunnerConfigControl, true);
     capabilities.set(RunnerCapabilityId::InstructionRuntime, true);
     capabilities.set(RunnerCapabilityId::GitSnapshotV1, true);

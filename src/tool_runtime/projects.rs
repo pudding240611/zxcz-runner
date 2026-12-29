@@ -860,6 +860,15 @@ impl ToolRuntime {
         expected_source_identity: Option<(String, String)>,
         auth: Option<&AuthContext>,
     ) -> ToolResult {
+        if let Err(error) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return ToolResult::err_with_output(
+                error,
+                json!({
+                    "error_kind": "authorization_denied",
+                    "state_changed": false,
+                }),
+            );
+        }
         if let Err(error) = validate_project_op_path(&source_path) {
             return ToolResult::err_with_output(
                 error,
@@ -963,6 +972,15 @@ impl ToolRuntime {
         force: bool,
         auth: Option<&AuthContext>,
     ) -> ToolResult {
+        if let Err(error) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return ToolResult::err_with_output(
+                error,
+                json!({
+                    "error_kind": "authorization_denied",
+                    "state_changed": false,
+                }),
+            );
+        }
         let resolved = match self.resolve_project_input_for_auth(project, auth).await {
             Ok(resolved) => resolved,
             Err(error) => {

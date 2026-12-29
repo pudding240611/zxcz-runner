@@ -12,5 +12,9 @@ libc = "0.2"
 name = "process-tree-helper"
 path = "src/bin/process_tree_helper.rs"
 
+[[test]]
+name = "pre_main_hardening"
+harness = false
+
 [dev-dependencies]
 tempfile = "3"

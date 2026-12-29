@@ -386,6 +386,38 @@ package 时默认将其设为 private；维护者
 需要一次性把 package visibility 改成 Public，之后 workflow 的匿名拉取 gate 才会
 通过，普通用户无需配置 registry 凭据。
 
+### 宿主机网关隔离（Docker Isolated Bridge）
+
+Docker 的 `--internal`（`internal: true`）网络虽然会阻断公网与局域网路由，但默认仍会给
+宿主机网桥接口分配网关 IP；若容器被攻陷，仍可能直接探测宿主机上监听 `0.0.0.0` 或网桥
+地址的服务。
+
+如需彻底剥离网桥上的宿主机三层网关地址（推荐 Docker Engine 28+），请叠加使用隔离网桥
+模板 [`deploy/docker/compose.isolated-bridge.yaml`](../deploy/docker/compose.isolated-bridge.yaml)：
+
+```bash
+docker compose -f compose.yaml -f deploy/docker/compose.isolated-bridge.yaml up -d
+```
+
+该模板定义了 `internal: true` 的 `zxcz_isolated` 网桥，并显式配置：
+
+- `com.docker.network.bridge.gateway_mode_ipv4: "isolated"`
+- `com.docker.network.bridge.gateway_mode_ipv6: "isolated"`
+- `com.docker.network.bridge.inhibit_ipv4: "true"`
+- 默认 `enable_ipv6: false`（若显式开启双栈 IPv6，必须保留 `gateway_mode_ipv6: "isolated"`
+  以确保宿主机同样不持有 IPv6 网关地址）
+
+由于隔离网桥会移除宿主机直连端口映射（`ports: !reset []`）与默认外网路由：
+
+- **入口接入**：将容器化反向代理或隧道容器加入 `zxcz_isolated`，并将 HTTPS 流量转发至
+  `http://zxcz:8080`。
+- **固定出口（Fixed Egress）**：对于需要受控外联的隔离容器（包括容器化 Runner 部署），
+  请部署独立的固定出口代理容器同时接入 `zxcz_isolated` 与外部出口网络，工作负载仅通过该
+  代理出网。
+- **Docker Engine <= 27 降级说明**：Docker Engine 27 会拒绝 `gateway_mode_ipv*=isolated`。
+  建议升级至 Docker Engine 28+；若暂未升级，可移除两项 `gateway_mode_*` 选项，并保留
+  `inhibit_ipv4: "true"` 与 `enable_ipv6: false` 以维持 IPv4 宿主机网关隔离。
+
 ## Runner 配置
 
 客户端接入会生成 Runner 配置。`runner.toml` 中的重要设置：

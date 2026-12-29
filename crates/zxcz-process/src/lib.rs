@@ -31,10 +31,14 @@ pub use program::{
 };
 
 #[cfg(unix)]
+pub mod hardening;
+#[cfg(unix)]
 pub mod linux_namespace;
 #[cfg(unix)]
 mod unix;
 
+#[cfg(unix)]
+pub use hardening::{is_dangerous_loader_env_key, pre_main_hardening};
 #[cfg(unix)]
 pub use linux_namespace::{
     probe_linux_namespace_isolation, probe_linux_namespace_isolation_detailed,

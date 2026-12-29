@@ -8,10 +8,63 @@
 
 use super::{Database, StoreDomain};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use std::collections::{BTreeMap, HashMap};
 
-/// Maximum retained rows in `wc_execution_admissions` before oldest terminal or
-/// fenced entries are evicted and `min_retained_seq` advances atomically.
-pub const MAX_RETAINED_EXECUTION_ADMISSIONS: i64 = 4096;
+/// Global soft/hard ceiling on retained rows across all scopes in
+/// `wc_execution_admissions`.
+pub const MAX_RETAINED_EXECUTION_ADMISSIONS: i64 = 32_768;
+
+/// Guaranteed minimum retained rows per active `(principal_partition, project_id)`
+/// scope before cross-scope eviction pressure or TTL expiry can evict that scope.
+pub const PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS: i64 = 512;
+
+/// Per-scope retention cap before a single busy scope evicts its own oldest
+/// terminal/fenced rows and advances only its own `min_retained_seq` watermark.
+pub const PER_SCOPE_MAX_RETAINED_EXECUTION_ADMISSIONS: i64 = 4_096;
+
+/// Maximum retained per-scope watermark rows in `wc_execution_admission_scopes`.
+/// When exceeded, the least-recently-updated scopes are pruned after folding
+/// their effective eviction watermarks monotonically into the global floor.
+pub const MAX_RETAINED_ADMISSION_SCOPES: i64 = 1_024;
+
+/// 24-hour retention TTL in milliseconds; rows above a scope's guaranteed floor
+/// are retained within this window unless per-scope or global caps require eviction.
+pub const EXECUTION_ADMISSION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AdmissionRetentionPolicy {
+    pub global_max_retained: i64,
+    pub per_scope_floor: i64,
+    pub per_scope_max_retained: i64,
+    pub max_retained_scopes: i64,
+    pub ttl_ms: i64,
+}
+
+impl Default for AdmissionRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            global_max_retained: MAX_RETAINED_EXECUTION_ADMISSIONS,
+            per_scope_floor: PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS,
+            per_scope_max_retained: PER_SCOPE_MAX_RETAINED_EXECUTION_ADMISSIONS,
+            max_retained_scopes: MAX_RETAINED_ADMISSION_SCOPES,
+            ttl_ms: EXECUTION_ADMISSION_TTL_MS,
+        }
+    }
+}
+
+impl AdmissionRetentionPolicy {
+    #[cfg(test)]
+    pub(crate) fn for_single_cap(max_retained: i64) -> Self {
+        let cap = max_retained.max(0);
+        Self {
+            global_max_retained: max_retained,
+            per_scope_floor: PER_SCOPE_MIN_RETAINED_EXECUTION_ADMISSIONS.min(cap),
+            per_scope_max_retained: cap,
+            max_retained_scopes: MAX_RETAINED_ADMISSION_SCOPES,
+            ttl_ms: EXECUTION_ADMISSION_TTL_MS,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingExecutionAdmission {
@@ -74,28 +127,320 @@ fn read_meta_row(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<(i64, i64)> {
     Ok(row)
 }
 
-fn evict_excess_admissions_in_tx(
+fn read_effective_scope_min_retained_seq(
     tx: &rusqlite::Transaction<'_>,
-    max_retained: i64,
+    principal_partition: &str,
+    project_id: &str,
+    untracked_min_retained_seq: i64,
 ) -> anyhow::Result<i64> {
-    let total_count: i64 =
-        tx.query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |row| {
-            row.get(0)
-        })?;
-    let (_, mut min_retained_seq) = read_meta_row(tx)?;
-    if total_count <= max_retained {
-        return Ok(min_retained_seq);
+    let scope_min = tx
+        .query_row(
+            "SELECT min_retained_seq
+             FROM wc_execution_admission_scopes
+             WHERE principal_partition = ?1 AND project_id = ?2",
+            params![principal_partition, project_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    // Tracked scopes keep their own isolated watermark so pruning an unrelated
+    // scope into `untracked_min_retained_seq` never raises an active scope's
+    // floor. Untracked or previously pruned scopes fall back to
+    // `untracked_min_retained_seq` and fail closed.
+    Ok(scope_min.unwrap_or(untracked_min_retained_seq))
+}
+
+fn scope_exists_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    principal_partition: &str,
+    project_id: &str,
+) -> anyhow::Result<bool> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM wc_execution_admission_scopes
+            WHERE principal_partition = ?1 AND project_id = ?2
+         )",
+        params![principal_partition, project_id],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+fn touch_scope_activity(
+    tx: &rusqlite::Transaction<'_>,
+    principal_partition: &str,
+    project_id: &str,
+    untracked_min_retained_seq: i64,
+    now_ms: i64,
+) -> anyhow::Result<()> {
+    tx.execute(
+        "INSERT INTO wc_execution_admission_scopes (
+            principal_partition, project_id, min_retained_seq, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(principal_partition, project_id) DO UPDATE SET
+            updated_at_ms = MAX(wc_execution_admission_scopes.updated_at_ms, excluded.updated_at_ms)",
+        params![
+            principal_partition,
+            project_id,
+            untracked_min_retained_seq,
+            now_ms
+        ],
+    )?;
+    Ok(())
+}
+
+/// Ensure room for a new scope row when `max_retained_scopes` is enforced.
+/// Returns `Ok(true)` if the scope already exists or a slot is available after
+/// pruning; returns `Ok(false)` when every existing scope holds unresolved
+/// `admitted_uncertain` rows so no scope can be pruned without violating the
+/// strict cap.
+fn ensure_scope_slot_for_insert_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    target_principal: &str,
+    target_project: &str,
+    max_retained_scopes: i64,
+) -> anyhow::Result<bool> {
+    if max_retained_scopes <= 0 {
+        return Ok(false);
     }
-    let excess = total_count - max_retained;
-    let victims = {
+    if scope_exists_in_tx(tx, target_principal, target_project)? {
+        return Ok(true);
+    }
+    let scope_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+        [],
+        |row| row.get(0),
+    )?;
+    if scope_count < max_retained_scopes {
+        return Ok(true);
+    }
+    prune_excess_admission_scopes_in_tx(
+        tx,
+        Some((target_principal, target_project)),
+        max_retained_scopes.saturating_sub(1),
+    )?;
+    let count_after: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count_after < max_retained_scopes)
+}
+
+/// Bound `wc_execution_admission_scopes` metadata growth by pruning the
+/// least-recently-updated scopes (optionally excluding `protected_scope` and
+/// always excluding any scope with unresolved `admitted_uncertain` rows).
+/// Before deleting a scope's metadata or any residual admission rows, its
+/// effective eviction floor is folded monotonically into
+/// `wc_execution_admission_meta.min_retained_seq` so subsequent queries against
+/// the pruned scope still fail closed.
+pub(crate) fn prune_excess_admission_scopes_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    protected_scope: Option<(&str, &str)>,
+    max_retained_scopes: i64,
+) -> anyhow::Result<()> {
+    if max_retained_scopes < 0 {
+        return Ok(());
+    }
+    let scope_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+        [],
+        |row| row.get(0),
+    )?;
+    if scope_count <= max_retained_scopes {
+        return Ok(());
+    }
+    let excess = scope_count - max_retained_scopes;
+    let victims = if let Some((target_principal, target_project)) = protected_scope {
         let mut stmt = tx.prepare(
-            "SELECT principal_partition, project_id, client_request_id, admission_seq
-             FROM wc_execution_admissions
-             WHERE state IN ('job_assigned', 'completed_sync', 'rejected_pre_dispatch', 'fenced_cancelled')
-             ORDER BY admission_seq ASC
+            "SELECT s.principal_partition, s.project_id, s.min_retained_seq
+             FROM wc_execution_admission_scopes s
+             WHERE NOT (s.principal_partition = ?1 AND s.project_id = ?2)
+               AND NOT EXISTS (
+                   SELECT 1 FROM wc_execution_admissions a
+                   WHERE a.principal_partition = s.principal_partition
+                     AND a.project_id = s.project_id
+                     AND a.state = 'admitted_uncertain'
+               )
+             ORDER BY s.updated_at_ms ASC, s.principal_partition ASC, s.project_id ASC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![target_principal, target_project, excess], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    } else {
+        let mut stmt = tx.prepare(
+            "SELECT s.principal_partition, s.project_id, s.min_retained_seq
+             FROM wc_execution_admission_scopes s
+             WHERE NOT EXISTS (
+                   SELECT 1 FROM wc_execution_admissions a
+                   WHERE a.principal_partition = s.principal_partition
+                     AND a.project_id = s.project_id
+                     AND a.state = 'admitted_uncertain'
+               )
+             ORDER BY s.updated_at_ms ASC, s.principal_partition ASC, s.project_id ASC
              LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![excess], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if victims.is_empty() {
+        return Ok(());
+    }
+    let mut max_pruned_floor = 0_i64;
+    for (principal_partition, project_id, scope_min_seq) in victims {
+        let max_deleted_seq: Option<i64> = tx.query_row(
+            "SELECT MAX(admission_seq) FROM wc_execution_admissions
+             WHERE principal_partition = ?1 AND project_id = ?2",
+            params![principal_partition, project_id],
+            |row| row.get(0),
+        )?;
+        let effective_floor = match max_deleted_seq {
+            Some(seq) => scope_min_seq.max(seq.saturating_add(1)),
+            None => scope_min_seq,
+        };
+        if effective_floor > max_pruned_floor {
+            max_pruned_floor = effective_floor;
+        }
+        tx.execute(
+            "DELETE FROM wc_execution_admissions
+             WHERE principal_partition = ?1 AND project_id = ?2",
+            params![principal_partition, project_id],
+        )?;
+        tx.execute(
+            "DELETE FROM wc_execution_admission_scopes
+             WHERE principal_partition = ?1 AND project_id = ?2",
+            params![principal_partition, project_id],
+        )?;
+    }
+    if max_pruned_floor > 0 {
+        tx.execute(
+            "UPDATE wc_execution_admission_meta
+             SET min_retained_seq = MAX(min_retained_seq, ?1)
+             WHERE singleton_id = 1",
+            params![max_pruned_floor],
+        )?;
+    }
+    Ok(())
+}
+
+fn advance_scope_watermarks(
+    tx: &rusqlite::Transaction<'_>,
+    evicted_by_scope: &BTreeMap<(String, String), i64>,
+    untracked_min_retained_seq: i64,
+) -> anyhow::Result<()> {
+    for ((principal_partition, project_id), max_evicted_seq) in evicted_by_scope {
+        let evicted_min = max_evicted_seq.saturating_add(1);
+        let initial_min = evicted_min.max(untracked_min_retained_seq);
+        tx.execute(
+            "INSERT INTO wc_execution_admission_scopes (
+                principal_partition, project_id, min_retained_seq, updated_at_ms
+             ) VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT(principal_partition, project_id) DO UPDATE SET
+                min_retained_seq = MAX(wc_execution_admission_scopes.min_retained_seq, ?4)",
+            params![principal_partition, project_id, initial_min, evicted_min],
+        )?;
+    }
+    Ok(())
+}
+
+fn delete_victims(
+    tx: &rusqlite::Transaction<'_>,
+    victims: Vec<(String, String, String, i64)>,
+    evicted_by_scope: &mut BTreeMap<(String, String), i64>,
+    target_scope: (&str, &str),
+) -> anyhow::Result<(i64, i64)> {
+    let mut deleted = 0_i64;
+    let mut target_deleted = 0_i64;
+    for (principal_partition, project_id, client_request_id, admission_seq) in victims {
+        tx.execute(
+            "DELETE FROM wc_execution_admissions
+             WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3",
+            params![principal_partition, project_id, client_request_id],
+        )?;
+        if principal_partition == target_scope.0 && project_id == target_scope.1 {
+            target_deleted += 1;
+        }
+        evicted_by_scope
+            .entry((principal_partition, project_id))
+            .and_modify(|max_seq| {
+                if admission_seq > *max_seq {
+                    *max_seq = admission_seq;
+                }
+            })
+            .or_insert(admission_seq);
+        deleted += 1;
+    }
+    Ok((deleted, target_deleted))
+}
+
+fn query_scope_evictable_victims(
+    tx: &rusqlite::Transaction<'_>,
+    principal_partition: &str,
+    project_id: &str,
+    limit: i64,
+    expired_before_ms: Option<i64>,
+) -> anyhow::Result<Vec<(String, String, String, i64)>> {
+    if limit <= 0 {
+        return Ok(Vec::new());
+    }
+    if let Some(cutoff_ms) = expired_before_ms {
+        let has_expired: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM wc_execution_admissions
+                WHERE principal_partition = ?1
+                  AND project_id = ?2
+                  AND updated_at_ms < ?3
+             )",
+            params![principal_partition, project_id, cutoff_ms],
+            |row| row.get(0),
+        )?;
+        if !has_expired {
+            return Ok(Vec::new());
+        }
+        let mut stmt = tx.prepare(
+            "SELECT principal_partition, project_id, client_request_id, admission_seq
+             FROM wc_execution_admissions
+             WHERE principal_partition = ?1
+               AND project_id = ?2
+               AND state IN ('job_assigned', 'completed_sync', 'rejected_pre_dispatch', 'fenced_cancelled')
+               AND updated_at_ms < ?3
+             ORDER BY admission_seq ASC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![principal_partition, project_id, cutoff_ms, limit],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    } else {
+        let mut stmt = tx.prepare(
+            "SELECT principal_partition, project_id, client_request_id, admission_seq
+             FROM wc_execution_admissions
+             WHERE principal_partition = ?1
+               AND project_id = ?2
+               AND state IN ('job_assigned', 'completed_sync', 'rejected_pre_dispatch', 'fenced_cancelled')
+             ORDER BY admission_seq ASC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![principal_partition, project_id, limit], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -103,33 +448,184 @@ fn evict_excess_admissions_in_tx(
                 row.get::<_, i64>(3)?,
             ))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    if victims.is_empty() {
-        return Ok(min_retained_seq);
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
-    let mut max_evicted_seq = 0_i64;
-    for (principal_partition, project_id, client_request_id, admission_seq) in victims {
-        if admission_seq > max_evicted_seq {
-            max_evicted_seq = admission_seq;
+}
+
+fn evict_over_floor_scopes_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    surplus_by_scope: &mut [(String, String, i64)],
+    remaining_excess: &mut i64,
+    expired_before_ms: Option<i64>,
+    evicted_by_scope: &mut BTreeMap<(String, String), i64>,
+    target_scope: (&str, &str),
+) -> anyhow::Result<(i64, i64)> {
+    if *remaining_excess <= 0 || surplus_by_scope.is_empty() {
+        return Ok((0, 0));
+    }
+    let mut candidates = Vec::new();
+    for (idx, (principal_partition, project_id, surplus)) in surplus_by_scope.iter().enumerate() {
+        let fetch_limit = (*surplus).min(*remaining_excess);
+        if fetch_limit <= 0 {
+            continue;
         }
-        tx.execute(
-            "DELETE FROM wc_execution_admissions
-             WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3",
-            params![principal_partition, project_id, client_request_id],
+        let rows = query_scope_evictable_victims(
+            tx,
+            principal_partition,
+            project_id,
+            fetch_limit,
+            expired_before_ms,
         )?;
+        for row in rows {
+            candidates.push((idx, row));
+        }
     }
-    let candidate_min = max_evicted_seq.saturating_add(1);
-    tx.execute(
-        "UPDATE wc_execution_admission_meta
-         SET min_retained_seq = MAX(min_retained_seq, ?1)
-         WHERE singleton_id = 1",
-        params![candidate_min],
+    candidates.sort_by_key(|(_, row)| row.3);
+    let mut selected = Vec::new();
+    for (idx, row) in candidates {
+        if *remaining_excess <= 0 {
+            break;
+        }
+        if surplus_by_scope[idx].2 <= 0 {
+            continue;
+        }
+        surplus_by_scope[idx].2 -= 1;
+        *remaining_excess -= 1;
+        selected.push(row);
+    }
+    delete_victims(tx, selected, evicted_by_scope, target_scope)
+}
+
+fn evict_for_insert_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    target_principal: &str,
+    target_project: &str,
+    now_ms: i64,
+    global_min_retained_seq: i64,
+    policy: AdmissionRetentionPolicy,
+) -> anyhow::Result<(i64, i64)> {
+    let mut evicted_by_scope: BTreeMap<(String, String), i64> = BTreeMap::new();
+    let target_scope = (target_principal, target_project);
+    let cutoff_ms = (policy.ttl_ms > 0 && now_ms > policy.ttl_ms).then(|| now_ms - policy.ttl_ms);
+
+    // Step 0: target-scope TTL cleanup above guaranteed floor and per-scope cap.
+    let mut scope_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM wc_execution_admissions
+         WHERE principal_partition = ?1 AND project_id = ?2",
+        params![target_principal, target_project],
+        |row| row.get(0),
     )?;
-    if candidate_min > min_retained_seq {
-        min_retained_seq = candidate_min;
+    if scope_count > policy.per_scope_floor {
+        if let Some(cutoff) = cutoff_ms {
+            let ttl_victims = query_scope_evictable_victims(
+                tx,
+                target_principal,
+                target_project,
+                scope_count - policy.per_scope_floor,
+                Some(cutoff),
+            )?;
+            let (deleted, _) =
+                delete_victims(tx, ttl_victims, &mut evicted_by_scope, target_scope)?;
+            scope_count -= deleted;
+        }
     }
-    Ok(min_retained_seq)
+    let target_scope_cap = policy.per_scope_max_retained.saturating_sub(1);
+    if scope_count > target_scope_cap {
+        let cap_victims = query_scope_evictable_victims(
+            tx,
+            target_principal,
+            target_project,
+            scope_count - target_scope_cap,
+            None,
+        )?;
+        let (deleted, _) = delete_victims(tx, cap_victims, &mut evicted_by_scope, target_scope)?;
+        scope_count -= deleted;
+    }
+
+    // Step 1-3: global hard cap check across all scopes.
+    let mut total_count: i64 =
+        tx.query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |row| {
+            row.get(0)
+        })?;
+    let target_global_cap = policy.global_max_retained.saturating_sub(1);
+    if total_count > target_global_cap {
+        let mut remaining_excess = total_count - target_global_cap;
+        let mut surplus_by_scope = {
+            let mut stmt = tx.prepare(
+                "SELECT principal_partition, project_id, COUNT(*)
+                 FROM wc_execution_admissions
+                 GROUP BY principal_partition, project_id
+                 HAVING COUNT(*) > ?1",
+            )?;
+            let rows = stmt.query_map(params![policy.per_scope_floor], |row| {
+                let count = row.get::<_, i64>(2)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    count - policy.per_scope_floor,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        // Tier 1: expired rows in scopes above their guaranteed floor.
+        if let Some(cutoff) = cutoff_ms {
+            let (deleted, target_deleted) = evict_over_floor_scopes_in_tx(
+                tx,
+                &mut surplus_by_scope,
+                &mut remaining_excess,
+                Some(cutoff),
+                &mut evicted_by_scope,
+                target_scope,
+            )?;
+            total_count -= deleted;
+            scope_count -= target_deleted;
+        }
+
+        // Tier 2: oldest rows in scopes above their guaranteed floor (protecting <= floor scopes).
+        let (deleted, target_deleted) = evict_over_floor_scopes_in_tx(
+            tx,
+            &mut surplus_by_scope,
+            &mut remaining_excess,
+            None,
+            &mut evicted_by_scope,
+            target_scope,
+        )?;
+        total_count -= deleted;
+        scope_count -= target_deleted;
+
+        // Tier 3: global hard-cap LRU fallback when every scope is already at or below floor.
+        if remaining_excess > 0 {
+            let lru_victims = {
+                let mut stmt = tx.prepare(
+                    "SELECT a.principal_partition, a.project_id, a.client_request_id, a.admission_seq
+                     FROM wc_execution_admissions a
+                     LEFT JOIN wc_execution_admission_scopes s
+                       ON s.principal_partition = a.principal_partition
+                      AND s.project_id = a.project_id
+                     WHERE a.state IN ('job_assigned', 'completed_sync', 'rejected_pre_dispatch', 'fenced_cancelled')
+                     ORDER BY COALESCE(s.updated_at_ms, a.updated_at_ms) ASC, a.admission_seq ASC
+                     LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![remaining_excess], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            let (deleted, target_deleted) =
+                delete_victims(tx, lru_victims, &mut evicted_by_scope, target_scope)?;
+            total_count -= deleted;
+            scope_count -= target_deleted;
+        }
+    }
+
+    advance_scope_watermarks(tx, &evicted_by_scope, global_min_retained_seq)?;
+    Ok((total_count, scope_count))
 }
 
 impl Database {
@@ -190,17 +686,18 @@ impl Database {
         request_fingerprint: &str,
         now_ms: i64,
     ) -> anyhow::Result<Result<i64, AdmitExecutionRejection>> {
-        self.admit_execution_request_with_cap(
+        self.admit_execution_request_with_policy(
             principal_partition,
             project_id,
             client_request_id,
             sent_after_seq,
             request_fingerprint,
             now_ms,
-            MAX_RETAINED_EXECUTION_ADMISSIONS,
+            AdmissionRetentionPolicy::default(),
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn admit_execution_request_with_cap(
         &self,
@@ -212,9 +709,37 @@ impl Database {
         now_ms: i64,
         max_retained: i64,
     ) -> anyhow::Result<Result<i64, AdmitExecutionRejection>> {
+        self.admit_execution_request_with_policy(
+            principal_partition,
+            project_id,
+            client_request_id,
+            sent_after_seq,
+            request_fingerprint,
+            now_ms,
+            AdmissionRetentionPolicy::for_single_cap(max_retained),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_execution_request_with_policy(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+        sent_after_seq: Option<i64>,
+        request_fingerprint: &str,
+        now_ms: i64,
+        policy: AdmissionRetentionPolicy,
+    ) -> anyhow::Result<Result<i64, AdmitExecutionRejection>> {
         let mut conn = self.lock_connection(StoreDomain::Core);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (next_seq, min_retained_seq) = read_meta_row(&tx)?;
+        let (next_seq, global_min_retained_seq) = read_meta_row(&tx)?;
+        let scope_min_retained_seq = read_effective_scope_min_retained_seq(
+            &tx,
+            principal_partition,
+            project_id,
+            global_min_retained_seq,
+        )?;
         let existing = tx
             .query_row(
                 "SELECT state, admission_seq, request_fingerprint, job_id
@@ -244,39 +769,75 @@ impl Database {
                 current_admission_seq: next_seq,
             }));
         }
-        if effective_sent_after < min_retained_seq {
+        if effective_sent_after < scope_min_retained_seq {
             tx.commit()?;
             return Ok(Err(AdmitExecutionRejection::EvictedWindow {
                 sent_after_seq: effective_sent_after,
-                min_retained_seq,
+                min_retained_seq: scope_min_retained_seq,
                 current_admission_seq: next_seq,
             }));
         }
-        if max_retained <= 0 {
+        if policy.global_max_retained <= 0
+            || policy.per_scope_max_retained <= 0
+            || policy.max_retained_scopes <= 0
+        {
             return Ok(Err(AdmitExecutionRejection::CapacityExhausted {
-                max_retained,
+                max_retained: policy.global_max_retained,
                 current_admission_seq: next_seq,
             }));
         }
+        if !ensure_scope_slot_for_insert_in_tx(
+            &tx,
+            principal_partition,
+            project_id,
+            policy.max_retained_scopes,
+        )? {
+            return Ok(Err(AdmitExecutionRejection::CapacityExhausted {
+                max_retained: policy.max_retained_scopes,
+                current_admission_seq: next_seq,
+            }));
+        }
+        let (_, global_min_retained_seq) = read_meta_row(&tx)?;
         let unresolved_count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM wc_execution_admissions WHERE state = 'admitted_uncertain'",
             [],
             |row| row.get(0),
         )?;
-        if unresolved_count >= max_retained {
+        if unresolved_count >= policy.global_max_retained {
             return Ok(Err(AdmitExecutionRejection::CapacityExhausted {
-                max_retained,
+                max_retained: policy.global_max_retained,
                 current_admission_seq: next_seq,
             }));
         }
-        evict_excess_admissions_in_tx(&tx, max_retained - 1)?;
-        let count_after_evict: i64 =
-            tx.query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |row| {
-                row.get(0)
-            })?;
-        if count_after_evict >= max_retained {
+        let scope_unresolved_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM wc_execution_admissions
+             WHERE principal_partition = ?1 AND project_id = ?2 AND state = 'admitted_uncertain'",
+            params![principal_partition, project_id],
+            |row| row.get(0),
+        )?;
+        if scope_unresolved_count >= policy.per_scope_max_retained {
             return Ok(Err(AdmitExecutionRejection::CapacityExhausted {
-                max_retained,
+                max_retained: policy.per_scope_max_retained,
+                current_admission_seq: next_seq,
+            }));
+        }
+        let (count_after_evict, scope_count_after_evict) = evict_for_insert_in_tx(
+            &tx,
+            principal_partition,
+            project_id,
+            now_ms,
+            global_min_retained_seq,
+            policy,
+        )?;
+        if count_after_evict >= policy.global_max_retained {
+            return Ok(Err(AdmitExecutionRejection::CapacityExhausted {
+                max_retained: policy.global_max_retained,
+                current_admission_seq: next_seq,
+            }));
+        }
+        if scope_count_after_evict >= policy.per_scope_max_retained {
+            return Ok(Err(AdmitExecutionRejection::CapacityExhausted {
+                max_retained: policy.per_scope_max_retained,
                 current_admission_seq: next_seq,
             }));
         }
@@ -300,6 +861,18 @@ impl Database {
                 now_ms,
             ],
         )?;
+        touch_scope_activity(
+            &tx,
+            principal_partition,
+            project_id,
+            global_min_retained_seq,
+            now_ms,
+        )?;
+        prune_excess_admission_scopes_in_tx(
+            &tx,
+            Some((principal_partition, project_id)),
+            policy.max_retained_scopes,
+        )?;
         tx.commit()?;
         Ok(Ok(seq))
     }
@@ -314,8 +887,8 @@ impl Database {
     ) -> anyhow::Result<i64> {
         let mut conn = self.lock_connection(StoreDomain::Core);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (next_seq, _) = read_meta_row(&tx)?;
-        tx.execute(
+        let (next_seq, global_min_retained_seq) = read_meta_row(&tx)?;
+        let updated = tx.execute(
             "UPDATE wc_execution_admissions
              SET state = 'job_assigned', job_id = ?4, updated_at_ms = ?5
              WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3
@@ -328,6 +901,16 @@ impl Database {
                 now_ms
             ],
         )?;
+        if updated > 0 {
+            touch_scope_activity(
+                &tx,
+                principal_partition,
+                project_id,
+                global_min_retained_seq,
+                now_ms,
+            )?;
+            prune_excess_admission_scopes_in_tx(&tx, None, MAX_RETAINED_ADMISSION_SCOPES)?;
+        }
         tx.commit()?;
         Ok(next_seq)
     }
@@ -339,16 +922,43 @@ impl Database {
         client_request_id: &str,
         now_ms: i64,
     ) -> anyhow::Result<i64> {
+        self.record_execution_admission_completed_sync_with_scope_cap(
+            principal_partition,
+            project_id,
+            client_request_id,
+            now_ms,
+            MAX_RETAINED_ADMISSION_SCOPES,
+        )
+    }
+
+    fn record_execution_admission_completed_sync_with_scope_cap(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        client_request_id: &str,
+        now_ms: i64,
+        max_retained_scopes: i64,
+    ) -> anyhow::Result<i64> {
         let mut conn = self.lock_connection(StoreDomain::Core);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (next_seq, _) = read_meta_row(&tx)?;
-        tx.execute(
+        let (next_seq, global_min_retained_seq) = read_meta_row(&tx)?;
+        let updated = tx.execute(
             "UPDATE wc_execution_admissions
              SET state = 'completed_sync', job_id = NULL, updated_at_ms = ?4
              WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3
                AND state IN ('admitted_uncertain', 'job_assigned')",
             params![principal_partition, project_id, client_request_id, now_ms],
         )?;
+        if updated > 0 {
+            touch_scope_activity(
+                &tx,
+                principal_partition,
+                project_id,
+                global_min_retained_seq,
+                now_ms,
+            )?;
+            prune_excess_admission_scopes_in_tx(&tx, None, max_retained_scopes)?;
+        }
         tx.commit()?;
         Ok(next_seq)
     }
@@ -362,14 +972,24 @@ impl Database {
     ) -> anyhow::Result<i64> {
         let mut conn = self.lock_connection(StoreDomain::Core);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (next_seq, _) = read_meta_row(&tx)?;
-        tx.execute(
+        let (next_seq, global_min_retained_seq) = read_meta_row(&tx)?;
+        let updated = tx.execute(
             "UPDATE wc_execution_admissions
              SET state = 'rejected_pre_dispatch', updated_at_ms = ?4
              WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3
                AND state = 'admitted_uncertain'",
             params![principal_partition, project_id, client_request_id, now_ms],
         )?;
+        if updated > 0 {
+            touch_scope_activity(
+                &tx,
+                principal_partition,
+                project_id,
+                global_min_retained_seq,
+                now_ms,
+            )?;
+            prune_excess_admission_scopes_in_tx(&tx, None, MAX_RETAINED_ADMISSION_SCOPES)?;
+        }
         tx.commit()?;
         Ok(next_seq)
     }
@@ -381,15 +1001,16 @@ impl Database {
         items: &[(String, i64)],
         now_ms: i64,
     ) -> anyhow::Result<FenceExecutionRequestsOutcome> {
-        self.fence_execution_requests_with_cap(
+        self.fence_execution_requests_with_policy(
             principal_partition,
             project_id,
             items,
             now_ms,
-            MAX_RETAINED_EXECUTION_ADMISSIONS,
+            AdmissionRetentionPolicy::default(),
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn fence_execution_requests_with_cap(
         &self,
         principal_partition: &str,
@@ -398,9 +1019,32 @@ impl Database {
         now_ms: i64,
         max_retained: i64,
     ) -> anyhow::Result<FenceExecutionRequestsOutcome> {
+        self.fence_execution_requests_with_policy(
+            principal_partition,
+            project_id,
+            items,
+            now_ms,
+            AdmissionRetentionPolicy::for_single_cap(max_retained),
+        )
+    }
+
+    pub(crate) fn fence_execution_requests_with_policy(
+        &self,
+        principal_partition: &str,
+        project_id: &str,
+        items: &[(String, i64)],
+        now_ms: i64,
+        policy: AdmissionRetentionPolicy,
+    ) -> anyhow::Result<FenceExecutionRequestsOutcome> {
         let mut conn = self.lock_connection(StoreDomain::Core);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (initial_next_seq, initial_min_retained_seq) = read_meta_row(&tx)?;
+        let (initial_next_seq, global_min_retained_seq) = read_meta_row(&tx)?;
+        let initial_scope_min_retained_seq = read_effective_scope_min_retained_seq(
+            &tx,
+            principal_partition,
+            project_id,
+            global_min_retained_seq,
+        )?;
         for (_, sent_after_seq) in items {
             if *sent_after_seq < 0 || *sent_after_seq > initial_next_seq {
                 anyhow::bail!(
@@ -408,81 +1052,173 @@ impl Database {
                 );
             }
         }
+        // Pre-read all existing admissions in this batch BEFORE any tombstone
+        // insertion or eviction so an earlier absent item in the same batch
+        // cannot evict a later item's existing `job_assigned` row and misclassify
+        // it as `fenced_not_admitted`.
+        let mut initial_existing: HashMap<String, (String, i64, Option<String>)> = HashMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT state, admission_seq, job_id
+                 FROM wc_execution_admissions
+                 WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3",
+            )?;
+            for (client_request_id, _) in items {
+                if initial_existing.contains_key(client_request_id) {
+                    continue;
+                }
+                if let Some(row) = stmt
+                    .query_row(
+                        params![principal_partition, project_id, client_request_id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                {
+                    initial_existing.insert(client_request_id.clone(), row);
+                }
+            }
+        }
+
+        // Compute the conservative minimum `sent_after_seq` per distinct
+        // `client_request_id` in this batch so mixed cursors on duplicate IDs
+        // (e.g. high-then-low) always fail closed as `evicted_unknown` if any
+        // duplicate predates `initial_scope_min_retained_seq`.
+        let mut min_sent_after_by_id: HashMap<&str, i64> = HashMap::new();
+        for (client_request_id, sent_after_seq) in items {
+            min_sent_after_by_id
+                .entry(client_request_id.as_str())
+                .and_modify(|min_seq| {
+                    if *sent_after_seq < *min_seq {
+                        *min_seq = *sent_after_seq;
+                    }
+                })
+                .or_insert(*sent_after_seq);
+        }
+
         let mut next_seq = initial_next_seq;
+        let mut batch_outcomes: HashMap<String, FenceExecutionRequestItemOutcome> = HashMap::new();
         let mut outcomes = Vec::with_capacity(items.len());
 
-        for (client_request_id, sent_after_seq) in items {
-            let existing = tx
-                .query_row(
-                    "SELECT state, admission_seq, job_id
-                     FROM wc_execution_admissions
-                     WHERE principal_partition = ?1 AND project_id = ?2 AND client_request_id = ?3",
-                    params![principal_partition, project_id, client_request_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-
-            if let Some((state, admission_seq, job_id)) = existing {
-                outcomes.push(FenceExecutionRequestItemOutcome {
-                    client_request_id: client_request_id.clone(),
-                    status: state,
-                    admission_seq: Some(admission_seq),
-                    job_id,
-                });
+        for (client_request_id, _) in items {
+            if let Some(cached) = batch_outcomes.get(client_request_id) {
+                outcomes.push(cached.clone());
                 continue;
             }
+            let effective_sent_after = min_sent_after_by_id[client_request_id.as_str()];
+            if let Some((state, admission_seq, job_id)) = initial_existing.get(client_request_id) {
+                let item = FenceExecutionRequestItemOutcome {
+                    client_request_id: client_request_id.clone(),
+                    status: state.clone(),
+                    admission_seq: Some(*admission_seq),
+                    job_id: job_id.clone(),
+                };
+                batch_outcomes.insert(client_request_id.clone(), item.clone());
+                outcomes.push(item);
+                continue;
+            }
+
+            // If this is a brand-new scope and all `max_retained_scopes` slots
+            // are pinned by unresolved `admitted_uncertain` rows in other scopes,
+            // fail closed as `evicted_unknown` without inserting a new scope row.
+            if !ensure_scope_slot_for_insert_in_tx(
+                &tx,
+                principal_partition,
+                project_id,
+                policy.max_retained_scopes,
+            )? {
+                let item = FenceExecutionRequestItemOutcome {
+                    client_request_id: client_request_id.clone(),
+                    status: "evicted_unknown".to_string(),
+                    admission_seq: None,
+                    job_id: None,
+                };
+                batch_outcomes.insert(client_request_id.clone(), item.clone());
+                outcomes.push(item);
+                continue;
+            }
+            let (_, current_untracked_min_seq) = read_meta_row(&tx)?;
 
             // Classify already-evicted stale windows before mutating or failing on
             // capacity so unresolved-slot saturation still fails closed as
             // `evicted_unknown` without inserting a tombstone or advancing watermarks.
             let unresolved_count: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM wc_execution_admissions
-                 WHERE state NOT IN ('job_assigned', 'completed_sync', 'rejected_pre_dispatch', 'fenced_cancelled')",
+                 WHERE state = 'admitted_uncertain'",
                 [],
                 |row| row.get(0),
             )?;
-            if max_retained <= 0 || unresolved_count >= max_retained {
-                if *sent_after_seq < initial_min_retained_seq {
-                    outcomes.push(FenceExecutionRequestItemOutcome {
+            let scope_unresolved_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM wc_execution_admissions
+                 WHERE principal_partition = ?1 AND project_id = ?2
+                   AND state = 'admitted_uncertain'",
+                params![principal_partition, project_id],
+                |row| row.get(0),
+            )?;
+            if policy.global_max_retained <= 0
+                || policy.per_scope_max_retained <= 0
+                || unresolved_count >= policy.global_max_retained
+                || scope_unresolved_count >= policy.per_scope_max_retained
+            {
+                if effective_sent_after < initial_scope_min_retained_seq {
+                    let item = FenceExecutionRequestItemOutcome {
                         client_request_id: client_request_id.clone(),
                         status: "evicted_unknown".to_string(),
                         admission_seq: None,
                         job_id: None,
-                    });
+                    };
+                    batch_outcomes.insert(client_request_id.clone(), item.clone());
+                    outcomes.push(item);
                     continue;
                 }
-                if max_retained <= 0 {
+                if policy.global_max_retained <= 0 || policy.per_scope_max_retained <= 0 {
                     anyhow::bail!(
                         "execution_admission_capacity_exhausted: max_retained must be positive"
                     );
                 }
+                let effective_cap = if scope_unresolved_count >= policy.per_scope_max_retained {
+                    policy.per_scope_max_retained
+                } else {
+                    policy.global_max_retained
+                };
                 anyhow::bail!(
-                    "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
+                    "execution_admission_capacity_exhausted: all {effective_cap} admission slots are occupied by unresolved uncertain executions"
                 );
             }
-            evict_excess_admissions_in_tx(&tx, max_retained - 1)?;
-            let count_after_evict: i64 =
-                tx.query_row("SELECT COUNT(*) FROM wc_execution_admissions", [], |row| {
-                    row.get(0)
-                })?;
-            if count_after_evict >= max_retained {
-                if *sent_after_seq < initial_min_retained_seq {
-                    outcomes.push(FenceExecutionRequestItemOutcome {
+            let (count_after_evict, scope_count_after_evict) = evict_for_insert_in_tx(
+                &tx,
+                principal_partition,
+                project_id,
+                now_ms,
+                current_untracked_min_seq,
+                policy,
+            )?;
+            if count_after_evict >= policy.global_max_retained
+                || scope_count_after_evict >= policy.per_scope_max_retained
+            {
+                if effective_sent_after < initial_scope_min_retained_seq {
+                    let item = FenceExecutionRequestItemOutcome {
                         client_request_id: client_request_id.clone(),
                         status: "evicted_unknown".to_string(),
                         admission_seq: None,
                         job_id: None,
-                    });
+                    };
+                    batch_outcomes.insert(client_request_id.clone(), item.clone());
+                    outcomes.push(item);
                     continue;
                 }
+                let effective_cap = if scope_count_after_evict >= policy.per_scope_max_retained {
+                    policy.per_scope_max_retained
+                } else {
+                    policy.global_max_retained
+                };
                 anyhow::bail!(
-                    "execution_admission_capacity_exhausted: all {max_retained} admission slots are occupied by unresolved uncertain executions"
+                    "execution_admission_capacity_exhausted: all {effective_cap} admission slots are occupied by unresolved uncertain executions"
                 );
             }
             next_seq = next_seq.saturating_add(1);
@@ -504,25 +1240,45 @@ impl Database {
                     now_ms,
                 ],
             )?;
+            touch_scope_activity(
+                &tx,
+                principal_partition,
+                project_id,
+                current_untracked_min_seq,
+                now_ms,
+            )?;
+            prune_excess_admission_scopes_in_tx(
+                &tx,
+                Some((principal_partition, project_id)),
+                policy.max_retained_scopes,
+            )?;
 
-            let status = if *sent_after_seq >= initial_min_retained_seq {
+            let status = if effective_sent_after >= initial_scope_min_retained_seq {
                 "fenced_not_admitted"
             } else {
                 "evicted_unknown"
             };
-            outcomes.push(FenceExecutionRequestItemOutcome {
+            let item = FenceExecutionRequestItemOutcome {
                 client_request_id: client_request_id.clone(),
                 status: status.to_string(),
                 admission_seq: Some(next_seq),
                 job_id: None,
-            });
+            };
+            batch_outcomes.insert(client_request_id.clone(), item.clone());
+            outcomes.push(item);
         }
 
-        let (final_next_seq, final_min_retained_seq) = read_meta_row(&tx)?;
+        let (final_next_seq, final_global_min_retained_seq) = read_meta_row(&tx)?;
+        let final_scope_min_retained_seq = read_effective_scope_min_retained_seq(
+            &tx,
+            principal_partition,
+            project_id,
+            final_global_min_retained_seq,
+        )?;
         tx.commit()?;
         Ok(FenceExecutionRequestsOutcome {
             current_admission_seq: final_next_seq,
-            min_retained_seq: final_min_retained_seq,
+            min_retained_seq: final_scope_min_retained_seq,
             items: outcomes,
         })
     }
@@ -1280,5 +2036,762 @@ mod tests {
         assert_eq!(outcome.items.len(), 1);
         assert_eq!(outcome.items[0].status, "completed_sync");
         assert_eq!(outcome.items[0].job_id, None);
+    }
+
+    #[test]
+    fn multi_project_noise_isolation_keeps_quiet_scope_fenceable_while_noisy_scope_fails_closed() {
+        let (_dir, db) = open_test_db();
+        let base_ts = 1_750_000_000_000_i64;
+
+        // Quiet project B records an early execution and holds its early sent_after_seq.
+        let b_initial_seq = db
+            .admit_execution_request("principal-a", "proj-b", "b-seed", Some(0), "fp-b0", base_ts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b_initial_seq, 1);
+        db.record_execution_admission_completed_sync(
+            "principal-a",
+            "proj-b",
+            "b-seed",
+            base_ts + 1,
+        )
+        .unwrap();
+
+        // Noisy project A submits 5,000 sequential executions (exceeding its 4,096 per-scope cap).
+        let mut current = b_initial_seq;
+        for idx in 0..5_000_i64 {
+            let req_id = format!("a-req-{idx}");
+            let seq = db
+                .admit_execution_request(
+                    "principal-a",
+                    "proj-a",
+                    &req_id,
+                    Some(current),
+                    "fp-a",
+                    base_ts + 10 + idx,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(seq, current + 1);
+            current = seq;
+            db.record_execution_admission_completed_sync(
+                "principal-a",
+                "proj-a",
+                &req_id,
+                base_ts + 10 + idx,
+            )
+            .unwrap();
+        }
+
+        // Project B's early sent_after_seq (1) must NOT be polluted by project A's evictions:
+        // fencing an absent request in project B returns `fenced_not_admitted`, not `evicted_unknown`.
+        let fence_b = db
+            .fence_execution_requests(
+                "principal-a",
+                "proj-b",
+                &[("b-inflight-missing".to_string(), b_initial_seq)],
+                base_ts + 10_000,
+            )
+            .unwrap();
+        assert_eq!(fence_b.min_retained_seq, 0);
+        assert_eq!(fence_b.items.len(), 1);
+        assert_eq!(fence_b.items[0].status, "fenced_not_admitted");
+        assert_eq!(fence_b.items[0].admission_seq, Some(5_002));
+
+        // Project B's original row is still retained.
+        let b_seed = db
+            .lookup_execution_admission("principal-a", "proj-b", "b-seed")
+            .unwrap()
+            .expect("quiet project B row must survive project A noise");
+        assert_eq!(b_seed.state, "completed_sync");
+        assert_eq!(b_seed.admission_seq, 1);
+
+        // Project A itself exceeded its per-scope cap (4,096), so fencing an absent request
+        // with an evicted watermark in project A MUST strictly fail closed as `evicted_unknown`.
+        let fence_a = db
+            .fence_execution_requests(
+                "principal-a",
+                "proj-a",
+                &[("a-req-0".to_string(), 1)],
+                base_ts + 10_001,
+            )
+            .unwrap();
+        assert!(
+            fence_a.min_retained_seq > 1,
+            "noisy project A scope watermark must advance past evicted seqs: {}",
+            fence_a.min_retained_seq
+        );
+        assert_eq!(fence_a.items.len(), 1);
+        assert_eq!(fence_a.items[0].status, "evicted_unknown");
+        assert_eq!(fence_a.items[0].admission_seq, Some(5_003));
+    }
+
+    #[test]
+    fn tiered_eviction_protects_per_scope_floor_respects_ttl_and_falls_back_to_lru() {
+        let (_dir, db) = open_test_db();
+        let policy = AdmissionRetentionPolicy {
+            global_max_retained: 10,
+            per_scope_floor: 3,
+            per_scope_max_retained: 8,
+            max_retained_scopes: MAX_RETAINED_ADMISSION_SCOPES,
+            ttl_ms: 1_000,
+        };
+        let t0 = 10_000_i64;
+
+        // Quiet scope B gets 3 rows (at floor) FIRST, so it has the lowest admission_seq (1..=3).
+        for idx in 0..3_i64 {
+            let cur = db.current_execution_admission_seq().unwrap();
+            let req = format!("b-{idx}");
+            db.admit_execution_request_with_policy(
+                "p",
+                "proj-b",
+                &req,
+                Some(cur),
+                "fp",
+                t0 + idx,
+                policy,
+            )
+            .unwrap()
+            .unwrap();
+            db.record_execution_admission_completed_sync("p", "proj-b", &req, t0 + idx)
+                .unwrap();
+        }
+        // Noisy scope A gets 7 rows (above floor=3), filling global_max_retained=10.
+        for idx in 0..7_i64 {
+            let cur = db.current_execution_admission_seq().unwrap();
+            let req = format!("a-{idx}");
+            db.admit_execution_request_with_policy(
+                "p",
+                "proj-a",
+                &req,
+                Some(cur),
+                "fp",
+                t0 + 100 + idx,
+                policy,
+            )
+            .unwrap()
+            .unwrap();
+            db.record_execution_admission_completed_sync("p", "proj-a", &req, t0 + 100 + idx)
+                .unwrap();
+        }
+
+        // Scope C inserts 1 row under global pressure -> Tier 2 MUST evict from over-floor scope A,
+        // never from quiet scope B even though B has lower admission_seq.
+        let cur = db.current_execution_admission_seq().unwrap();
+        db.admit_execution_request_with_policy(
+            "p",
+            "proj-c",
+            "c-0",
+            Some(cur),
+            "fp",
+            t0 + 200,
+            policy,
+        )
+        .unwrap()
+        .unwrap();
+        db.record_execution_admission_completed_sync("p", "proj-c", "c-0", t0 + 200)
+            .unwrap();
+
+        let fence_b = db
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-b",
+                &[("b-missing".to_string(), 0)],
+                t0 + 201,
+                policy,
+            )
+            .unwrap();
+        assert_eq!(fence_b.min_retained_seq, 0);
+        assert_eq!(fence_b.items[0].status, "fenced_not_admitted");
+
+        let fence_a_stale = db
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-a",
+                &[("a-0".to_string(), 3)],
+                t0 + 202,
+                policy,
+            )
+            .unwrap();
+        assert!(fence_a_stale.min_retained_seq >= 5);
+        assert_eq!(fence_a_stale.items[0].status, "evicted_unknown");
+
+        // Advance time past TTL (t0 + 5_000): admitting in scope A evicts expired rows above
+        // floor (3), while keeping at least 3 recent rows in scope A.
+        let cur = db.current_execution_admission_seq().unwrap();
+        db.admit_execution_request_with_policy(
+            "p",
+            "proj-a",
+            "a-fresh",
+            Some(cur),
+            "fp",
+            t0 + 5_000,
+            policy,
+        )
+        .unwrap()
+        .unwrap();
+        let scope_a_count: i64 = db
+            .conn_for_tests()
+            .query_row(
+                "SELECT COUNT(*) FROM wc_execution_admissions WHERE principal_partition = 'p' AND project_id = 'proj-a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            scope_a_count, 4,
+            "TTL cleanup must preserve floor (3) plus newly admitted row (1)"
+        );
+
+        // Tier 3 LRU fallback: fill a fresh DB with scopes all at or below floor=2,
+        // and verify global hard cap evicts the least-recently-used scope first.
+        let (_dir2, db2) = open_test_db();
+        let lru_policy = AdmissionRetentionPolicy {
+            global_max_retained: 4,
+            per_scope_floor: 2,
+            per_scope_max_retained: 2,
+            max_retained_scopes: MAX_RETAINED_ADMISSION_SCOPES,
+            ttl_ms: 100_000,
+        };
+        for (proj, ts) in [("proj-old", 1_000_i64), ("proj-new", 2_000_i64)] {
+            for idx in 0..2_i64 {
+                let c = db2.current_execution_admission_seq().unwrap();
+                let req = format!("{proj}-{idx}");
+                db2.admit_execution_request_with_policy(
+                    "p",
+                    proj,
+                    &req,
+                    Some(c),
+                    "fp",
+                    ts + idx,
+                    lru_policy,
+                )
+                .unwrap()
+                .unwrap();
+                db2.record_execution_admission_completed_sync("p", proj, &req, ts + idx)
+                    .unwrap();
+            }
+        }
+        let c = db2.current_execution_admission_seq().unwrap();
+        db2.admit_execution_request_with_policy(
+            "p",
+            "proj-third",
+            "t-0",
+            Some(c),
+            "fp",
+            3_000,
+            lru_policy,
+        )
+        .unwrap()
+        .unwrap();
+
+        // proj-old was LRU and took the eviction; proj-new remains untouched (watermark 0)
+        // before its own fence runs.
+        let proj_new_watermark_before_fence: i64 = db2
+            .conn_for_tests()
+            .query_row(
+                "SELECT min_retained_seq FROM wc_execution_admission_scopes
+                 WHERE principal_partition = 'p' AND project_id = 'proj-new'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(proj_new_watermark_before_fence, 0);
+
+        let old_fence = db2
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-old",
+                &[("proj-old-0".to_string(), 0)],
+                3_001,
+                lru_policy,
+            )
+            .unwrap();
+        assert_eq!(old_fence.items[0].status, "evicted_unknown");
+        let new_fence = db2
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-new",
+                &[("proj-new-missing".to_string(), 0)],
+                3_002,
+                lru_policy,
+            )
+            .unwrap();
+        assert_eq!(new_fence.items[0].status, "fenced_not_admitted");
+    }
+
+    #[test]
+    fn batch_fence_preserves_later_existing_job_assigned_when_earlier_tombstone_evicts() {
+        let (_dir, db) = open_test_db();
+
+        // Fill scope to cap=2 with req-1 (job_assigned) as the oldest row and req-2 as newer.
+        let seq1 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-1", Some(0), "fp-1", 100, 2)
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_job("p", "proj-1", "req-1", "job-preserve-1", 101)
+            .unwrap();
+        let seq2 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-2", Some(seq1), "fp-2", 102, 2)
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_completed_sync("p", "proj-1", "req-2", 103)
+            .unwrap();
+
+        // Single batch fence: item 0 is absent and inserts a tombstone that triggers eviction
+        // of req-1 (oldest row). Item 1 MUST still observe req-1's pre-read `job_assigned`
+        // snapshot and original `job_id`, never `fenced_not_admitted`.
+        let outcome = db
+            .fence_execution_requests_with_cap(
+                "p",
+                "proj-1",
+                &[("absent-first".to_string(), seq2), ("req-1".to_string(), 0)],
+                200,
+                2,
+            )
+            .unwrap();
+        assert_eq!(outcome.items.len(), 2);
+        assert_eq!(outcome.items[0].status, "fenced_not_admitted");
+        assert_eq!(outcome.items[1].status, "job_assigned");
+        assert_eq!(outcome.items[1].admission_seq, Some(seq1));
+        assert_eq!(outcome.items[1].job_id.as_deref(), Some("job-preserve-1"));
+    }
+
+    #[test]
+    fn scope_metadata_pruning_enforces_cap_and_keeps_evicted_scopes_fail_closed() {
+        let (_dir, db) = open_test_db();
+        let policy = AdmissionRetentionPolicy {
+            global_max_retained: 32,
+            per_scope_floor: 4,
+            per_scope_max_retained: 8,
+            max_retained_scopes: 3,
+            ttl_ms: 100_000,
+        };
+
+        // Admit completed rows across 4 distinct scopes with increasing timestamps.
+        // Scope 1 (oldest updated_at_ms) must be pruned when scope 4 is added,
+        // folding scope 1's effective floor into the global watermark.
+        let mut cur = 0_i64;
+        for (idx, (proj, ts)) in [
+            ("proj-1", 1_000_i64),
+            ("proj-2", 2_000_i64),
+            ("proj-3", 3_000_i64),
+            ("proj-4", 4_000_i64),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let req = format!("req-{idx}");
+            cur = db
+                .admit_execution_request_with_policy("p", proj, &req, Some(cur), "fp", ts, policy)
+                .unwrap()
+                .unwrap();
+            db.record_execution_admission_completed_sync("p", proj, &req, ts + 1)
+                .unwrap();
+        }
+
+        let scope_count: i64 = db
+            .conn_for_tests()
+            .query_row(
+                "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            scope_count, 3,
+            "scope metadata table must stay bounded at max_retained_scopes"
+        );
+
+        let global_floor: i64 = db
+            .conn_for_tests()
+            .query_row(
+                "SELECT min_retained_seq FROM wc_execution_admission_meta WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            global_floor >= 2,
+            "pruning proj-1 (seq 1) must monotonically advance global floor >= 2, got {global_floor}"
+        );
+
+        // Querying pruned scope proj-1 with old sent_after_seq=0 MUST fail closed as evicted_unknown.
+        let outcome = db
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-1",
+                &[("req-0".to_string(), 0)],
+                5_000,
+                policy,
+            )
+            .unwrap();
+        assert_eq!(outcome.items[0].status, "evicted_unknown");
+        assert!(outcome.min_retained_seq >= 2);
+    }
+
+    #[test]
+    fn batch_fence_duplicate_client_request_ids_return_identical_outcome() {
+        let (_dir, db) = open_test_db();
+        let seq1 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-1", Some(0), "fp-1", 100, 2)
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_completed_sync("p", "proj-1", "req-1", 101)
+            .unwrap();
+        let seq2 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-2", Some(seq1), "fp-2", 102, 2)
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_completed_sync("p", "proj-1", "req-2", 103)
+            .unwrap();
+        let _seq3 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-3", Some(seq2), "fp-3", 104, 2)
+            .unwrap()
+            .unwrap();
+
+        // req-1 was evicted (min_retained_seq >= 2), so sent_after_seq=0 yields evicted_unknown.
+        // Repeating req-1 in the same batch must return the exact same evicted_unknown outcome,
+        // and repeating a fresh absent id must return the exact same fenced_not_admitted outcome.
+        let outcome = db
+            .fence_execution_requests_with_cap(
+                "p",
+                "proj-1",
+                &[
+                    ("req-1".to_string(), 0),
+                    ("req-1".to_string(), 0),
+                    ("fresh-absent".to_string(), 3),
+                    ("fresh-absent".to_string(), 3),
+                ],
+                200,
+                4,
+            )
+            .unwrap();
+        assert_eq!(outcome.items.len(), 4);
+        assert_eq!(outcome.items[0].status, "evicted_unknown");
+        assert_eq!(outcome.items[0], outcome.items[1]);
+        assert_eq!(outcome.items[2].status, "fenced_not_admitted");
+        assert_eq!(outcome.items[2], outcome.items[3]);
+    }
+
+    #[test]
+    fn pruning_high_seq_scope_never_raises_watermark_of_active_tracked_scope() {
+        let (_dir, db) = open_test_db();
+        let policy = AdmissionRetentionPolicy {
+            global_max_retained: 64,
+            per_scope_floor: 4,
+            per_scope_max_retained: 16,
+            max_retained_scopes: 2,
+            ttl_ms: 100_000,
+        };
+
+        // Active quiet scope Y gets seq=1 at t=2_000 (stays tracked).
+        let y_seq = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-y",
+                "y-1",
+                Some(0),
+                "fp-y",
+                2_000,
+                policy,
+            )
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_completed_sync("p", "proj-y", "y-1", 2_001)
+            .unwrap();
+
+        // Scope X gets high seq=2..=5 at older timestamp t=1_000 so X is LRU when Z arrives.
+        let mut cur = y_seq;
+        for idx in 0..4_i64 {
+            let id = format!("x-{idx}");
+            cur = db
+                .admit_execution_request_with_policy(
+                    "p",
+                    "proj-x",
+                    &id,
+                    Some(cur),
+                    "fp-x",
+                    1_000 + idx,
+                    policy,
+                )
+                .unwrap()
+                .unwrap();
+            db.record_execution_admission_completed_sync("p", "proj-x", &id, 1_000 + idx)
+                .unwrap();
+        }
+
+        // Scope Z arrives at t=3_000 -> prunes LRU scope X (folding seq>=6 into untracked floor).
+        cur = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-z",
+                "z-1",
+                Some(cur),
+                "fp-z",
+                3_000,
+                policy,
+            )
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_completed_sync("p", "proj-z", "z-1", 3_001)
+            .unwrap();
+        assert_eq!(cur, 6);
+
+        // Tracked active scope Y STILL has its own watermark 0, so fencing an absent request
+        // with early sent_after_seq=1 MUST return fenced_not_admitted (never evicted_unknown).
+        let fence_y = db
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-y",
+                &[("y-absent".to_string(), y_seq)],
+                4_000,
+                policy,
+            )
+            .unwrap();
+        assert_eq!(fence_y.min_retained_seq, 0);
+        assert_eq!(fence_y.items[0].status, "fenced_not_admitted");
+
+        // Pruned scope X is untracked -> falls back to untracked_min_retained_seq (>= 6) -> evicted_unknown.
+        let fence_x = db
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-x",
+                &[("x-0".to_string(), 1)],
+                4_001,
+                policy,
+            )
+            .unwrap();
+        assert!(fence_x.min_retained_seq >= 6);
+        assert_eq!(fence_x.items[0].status, "evicted_unknown");
+    }
+
+    #[test]
+    fn scope_cap_saturated_by_admitted_uncertain_fails_closed_for_new_scopes() {
+        let (_dir, db) = open_test_db();
+        let policy = AdmissionRetentionPolicy {
+            global_max_retained: 32,
+            per_scope_floor: 4,
+            per_scope_max_retained: 8,
+            max_retained_scopes: 2,
+            ttl_ms: 100_000,
+        };
+
+        // Two scopes both hold unresolved `admitted_uncertain` rows.
+        let s1 = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-1",
+                "u-1",
+                Some(0),
+                "fp-1",
+                1_000,
+                policy,
+            )
+            .unwrap()
+            .unwrap();
+        let s2 = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-2",
+                "u-2",
+                Some(s1),
+                "fp-2",
+                2_000,
+                policy,
+            )
+            .unwrap()
+            .unwrap();
+
+        // New scope proj-3 admit fails closed with CapacityExhausted without exceeding cap=2.
+        let err = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-3",
+                "u-3",
+                Some(s2),
+                "fp-3",
+                3_000,
+                policy,
+            )
+            .unwrap()
+            .expect_err("new scope must fail closed when all scope slots hold admitted_uncertain");
+        assert_eq!(
+            err,
+            AdmitExecutionRejection::CapacityExhausted {
+                max_retained: 2,
+                current_admission_seq: s2,
+            }
+        );
+
+        // New scope proj-3 fence fails closed as evicted_unknown without inserting a 3rd scope row.
+        let fenced = db
+            .fence_execution_requests_with_policy(
+                "p",
+                "proj-3",
+                &[("f-3".to_string(), s2)],
+                3_001,
+                policy,
+            )
+            .unwrap();
+        assert_eq!(fenced.items[0].status, "evicted_unknown");
+        assert_eq!(fenced.items[0].admission_seq, None);
+
+        let scope_count: i64 = db
+            .conn_for_tests()
+            .query_row(
+                "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            scope_count, 2,
+            "scope metadata must never exceed max_retained_scopes"
+        );
+
+        // Once proj-1 completes, proj-3 can be admitted and scope count remains <= 2.
+        db.record_execution_admission_completed_sync("p", "proj-1", "u-1", 3_002)
+            .unwrap();
+        let s3 = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-3",
+                "u-3",
+                Some(s2),
+                "fp-3",
+                3_003,
+                policy,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(s3, 3);
+        let scope_count_after: i64 = db
+            .conn_for_tests()
+            .query_row(
+                "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(scope_count_after, 2);
+    }
+
+    #[test]
+    fn batch_fence_mixed_cursors_on_duplicate_id_and_saturated_duplicates_fail_closed() {
+        let (_dir, db) = open_test_db();
+        let seq1 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-1", Some(0), "fp-1", 100, 2)
+            .unwrap()
+            .unwrap();
+        db.record_execution_admission_completed_sync("p", "proj-1", "req-1", 101)
+            .unwrap();
+        let seq2 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-2", Some(seq1), "fp-2", 102, 2)
+            .unwrap()
+            .unwrap();
+        let seq3 = db
+            .admit_execution_request_with_cap("p", "proj-1", "req-3", Some(seq2), "fp-3", 104, 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(seq3, 3);
+
+        // High-then-low AND low-then-high mixed cursors on duplicate IDs must BOTH
+        // conservatively use min(sent_after_seq)=0 < min_retained_seq=2 -> evicted_unknown.
+        let mixed = db
+            .fence_execution_requests_with_cap(
+                "p",
+                "proj-1",
+                &[
+                    ("dup-high-first".to_string(), 3),
+                    ("dup-high-first".to_string(), 0),
+                    ("dup-low-first".to_string(), 0),
+                    ("dup-low-first".to_string(), 3),
+                ],
+                200,
+                6,
+            )
+            .unwrap();
+        assert_eq!(mixed.items[0].status, "evicted_unknown");
+        assert_eq!(mixed.items[0], mixed.items[1]);
+        assert_eq!(mixed.items[2].status, "evicted_unknown");
+        assert_eq!(mixed.items[2], mixed.items[3]);
+
+        // Capacity saturated by the 2 unresolved rows (req-2, req-3): duplicate stale IDs
+        // in both high-then-low and low-then-high order fail closed identically with None seq.
+        let saturated = db
+            .fence_execution_requests_with_cap(
+                "p",
+                "proj-1",
+                &[("sat-dup".to_string(), 3), ("sat-dup".to_string(), 0)],
+                201,
+                2,
+            )
+            .unwrap();
+        assert_eq!(saturated.items[0].status, "evicted_unknown");
+        assert_eq!(saturated.items[0].admission_seq, None);
+        assert_eq!(saturated.items[0], saturated.items[1]);
+    }
+
+    #[test]
+    fn terminal_transition_prunes_transitioning_scope_immediately_when_over_cap() {
+        let (_dir, db) = open_test_db();
+        let wide_policy = AdmissionRetentionPolicy {
+            global_max_retained: 32,
+            per_scope_floor: 4,
+            per_scope_max_retained: 8,
+            max_retained_scopes: 3,
+            ttl_ms: 100_000,
+        };
+        let s1 = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-1",
+                "u-1",
+                Some(0),
+                "fp",
+                1_000,
+                wide_policy,
+            )
+            .unwrap()
+            .unwrap();
+        let s2 = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-2",
+                "u-2",
+                Some(s1),
+                "fp",
+                2_000,
+                wide_policy,
+            )
+            .unwrap()
+            .unwrap();
+        let _s3 = db
+            .admit_execution_request_with_policy(
+                "p",
+                "proj-3",
+                "u-3",
+                Some(s2),
+                "fp",
+                3_000,
+                wide_policy,
+            )
+            .unwrap()
+            .unwrap();
+
+        // Transitioning proj-1 to completed_sync under scope cap=2 must immediately prune
+        // proj-1 itself (protected_scope = None) since proj-2 and proj-3 are still uncertain.
+        db.record_execution_admission_completed_sync_with_scope_cap("p", "proj-1", "u-1", 1_001, 2)
+            .unwrap();
+        let scope_count: i64 = db
+            .conn_for_tests()
+            .query_row(
+                "SELECT COUNT(*) FROM wc_execution_admission_scopes",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(scope_count, 2);
     }
 }

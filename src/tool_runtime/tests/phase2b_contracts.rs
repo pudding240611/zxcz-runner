@@ -509,8 +509,10 @@ async fn runtime_evicted_client_request_window_and_future_seq_fail_closed() {
         )
         .unwrap();
         conn.execute(
-            "UPDATE wc_execution_admission_meta SET min_retained_seq = 2 WHERE singleton_id = 1",
-            [],
+            "UPDATE wc_execution_admission_scopes
+             SET min_retained_seq = 2
+             WHERE principal_partition = ?1 AND project_id = ?2",
+            rusqlite::params![&principal, project],
         )
         .unwrap();
     }

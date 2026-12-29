@@ -1,0 +1,47 @@
+# Hardened Docker Isolated Bridge overlay (Docker Engine 28+).
+#
+# Why this overlay exists:
+# A plain Docker `internal: true` network blocks internet/LAN egress, but
+# Docker still assigns the host a bridge gateway IP by default. A compromised
+# container can therefore probe host services bound to 0.0.0.0 or the bridge
+# interface. Setting `gateway_mode_ipv4=isolated`, `gateway_mode_ipv6=isolated`,
+# and `inhibit_ipv4=true` removes host Layer-3 gateway addresses from the bridge
+# so containers can communicate only with explicit peer containers on this
+# network (for example, a containerized reverse proxy or fixed egress proxy).
+#
+# Usage:
+#   docker compose -f compose.yaml -f deploy/docker/compose.isolated-bridge.yaml up -d
+#
+# Ingress & fixed egress notes:
+# - Direct host `ports:` publishing is cleared (`ports: !reset []`) because an
+#   isolated internal bridge has no host gateway route. Attach your reverse
+#   proxy or tunnel container to `zxcz_isolated` to forward HTTPS traffic to
+#   `http://zxcz:8080`.
+# - For workloads that require controlled outbound access (such as a separate
+#   isolated Runner container), attach a dedicated fixed-egress proxy container
+#   to both `zxcz_isolated` and an external egress network, and point the
+#   workload at that proxy via HTTP_PROXY/HTTPS_PROXY.
+# - IPv6: `enable_ipv6` is disabled by default so no host IPv6 bridge gateway
+#   is exposed. If your deployment enables IPv6 on this bridge (`enable_ipv6:
+#   true`), keep `com.docker.network.bridge.gateway_mode_ipv6: "isolated"`
+#   (requires Docker Engine 28+).
+# - Docker Engine <= 27 fallback: Engine 27 rejects `gateway_mode_ipv*=isolated`.
+#   Upgrade to Docker Engine 28+, or remove the two `gateway_mode_*` lines while
+#   keeping `inhibit_ipv4: "true"` and `enable_ipv6: false`.
+
+services:
+  zxcz:
+    ports: !reset []
+    networks:
+      - zxcz_isolated
+
+networks:
+  zxcz_isolated:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: "isolated"
+      com.docker.network.bridge.gateway_mode_ipv6: "isolated"
+      com.docker.network.bridge.inhibit_ipv4: "true"
+      com.docker.network.bridge.enable_icc: "true"

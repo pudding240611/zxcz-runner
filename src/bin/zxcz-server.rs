@@ -27,6 +27,8 @@ fn build_server_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    zxcz_process::pre_main_hardening();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match server_binary_action(args) {
         ServerBinaryAction::Run {

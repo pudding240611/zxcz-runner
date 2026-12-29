@@ -4,7 +4,11 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
 /// SQLite `PRAGMA user_version` marker for the zxcz-runner storage schema.
-pub const ZXCZ_SCHEMA_USER_VERSION: i32 = 1001;
+///
+/// - `1001`: initial slimmed `zxcz-v1` schema with global `wc_execution_admission_meta`.
+/// - `1002`: adds per-scope `wc_execution_admission_scopes` watermarks; older `1001`
+///   binaries fail closed rather than ignoring per-scope eviction watermarks.
+pub const ZXCZ_SCHEMA_USER_VERSION: i32 = 1002;
 
 impl Database {
     pub fn open(db_path: &PathBuf) -> anyhow::Result<Self> {
@@ -158,6 +162,16 @@ impl Database {
             INSERT OR IGNORE INTO wc_execution_admission_meta (singleton_id, next_seq, min_retained_seq)
             VALUES (1, 0, 0);
 
+            CREATE TABLE IF NOT EXISTS wc_execution_admission_scopes (
+                principal_partition TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                min_retained_seq INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(principal_partition, project_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wc_execution_admission_scopes_lru
+                ON wc_execution_admission_scopes(updated_at_ms ASC, principal_partition, project_id);
+
             CREATE TABLE IF NOT EXISTS wc_execution_admissions (
                 principal_partition TEXT NOT NULL,
                 project_id TEXT NOT NULL,
@@ -178,6 +192,13 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_wc_execution_admissions_retention
                 ON wc_execution_admissions(updated_at_ms, admission_seq);
+            CREATE INDEX IF NOT EXISTS idx_wc_execution_admissions_scope_evict
+                ON wc_execution_admissions(principal_partition, project_id, admission_seq ASC);
+            CREATE INDEX IF NOT EXISTS idx_wc_execution_admissions_scope_ttl
+                ON wc_execution_admissions(principal_partition, project_id, updated_at_ms ASC);
+            CREATE INDEX IF NOT EXISTS idx_wc_execution_admissions_uncertain
+                ON wc_execution_admissions(principal_partition, project_id)
+                WHERE state = 'admitted_uncertain';
 
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
@@ -389,6 +410,42 @@ impl Database {
         // missing columns through this additive, idempotent migration.
         Self::ensure_action_event_window_schema(&mut conn)?;
 
+        // Backfill per-scope execution admission watermarks for existing
+        // databases upgraded in place from the legacy global-watermark schema.
+        Self::ensure_execution_admission_scopes_backfilled(&mut conn)?;
+
+        Ok(())
+    }
+
+    fn ensure_execution_admission_scopes_backfilled(conn: &mut Connection) -> anyhow::Result<()> {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("begin execution admission scope watermark backfill")?;
+        tx.execute(
+            "INSERT OR IGNORE INTO wc_execution_admission_scopes (
+                principal_partition, project_id, min_retained_seq, updated_at_ms
+             )
+             SELECT
+                a.principal_partition,
+                a.project_id,
+                COALESCE(
+                    (SELECT min_retained_seq FROM wc_execution_admission_meta WHERE singleton_id = 1),
+                    0
+                ),
+                MAX(a.updated_at_ms)
+             FROM wc_execution_admissions a
+             GROUP BY a.principal_partition, a.project_id",
+            [],
+        )
+        .context("backfill wc_execution_admission_scopes from existing admissions")?;
+        crate::execution_admissions::prune_excess_admission_scopes_in_tx(
+            &tx,
+            None,
+            crate::MAX_RETAINED_ADMISSION_SCOPES,
+        )
+        .context("prune excess wc_execution_admission_scopes on open")?;
+        tx.commit()
+            .context("commit execution admission scope watermark backfill")?;
         Ok(())
     }
 

@@ -257,6 +257,14 @@ pub(crate) fn load_env_file(path: &Path) -> Result<EnvFileLoad, String> {
         if RETIRED_TUNNEL_ENV_KEYS.contains(&key.as_str()) {
             continue;
         }
+        #[cfg(unix)]
+        if zxcz_process::is_dangerous_loader_env_key(&key) {
+            tracing::warn!(
+                env_key = %key,
+                "skipping dangerous dynamic-linker environment variable from env file"
+            );
+            continue;
+        }
         if std::env::var_os(&key).is_none() {
             std::env::set_var(&key, value);
             loaded_count += 1;
@@ -654,6 +662,32 @@ mod tests {
         assert_eq!(std::env::var("WEBCODEX_PORT").unwrap(), "19090");
         assert!(std::env::var_os("CONTROL_PLANE_TUNNEL_ID").is_none());
         assert!(std::env::var_os("CONTROL_PLANE_API_KEY").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_env_file_skips_dangerous_dynamic_linker_variables() {
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zxcz.env");
+        std::fs::write(
+            &file,
+            "ZXCZ_TEST_SAFE_VAR=ok\nLD_PRELOAD=/tmp/evil.so\nLD_LIBRARY_PATH=/tmp/evil\nLD_AUDIT=/tmp/audit.so\nDYLD_INSERT_LIBRARIES=/tmp/evil.dylib\n",
+        )
+        .unwrap();
+        env.remove("ZXCZ_TEST_SAFE_VAR");
+        env.remove("LD_PRELOAD");
+        env.remove("LD_LIBRARY_PATH");
+        env.remove("LD_AUDIT");
+        env.remove("DYLD_INSERT_LIBRARIES");
+
+        let loaded = load_env_file(&file).unwrap();
+        assert_eq!(loaded.loaded_count, 1);
+        assert_eq!(std::env::var("ZXCZ_TEST_SAFE_VAR").unwrap(), "ok");
+        assert!(std::env::var_os("LD_PRELOAD").is_none());
+        assert!(std::env::var_os("LD_LIBRARY_PATH").is_none());
+        assert!(std::env::var_os("LD_AUDIT").is_none());
+        assert!(std::env::var_os("DYLD_INSERT_LIBRARIES").is_none());
     }
 
     #[test]

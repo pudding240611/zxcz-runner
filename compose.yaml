@@ -13,6 +13,8 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       # Only the existing reverse proxy on this host should reach zxcz-server.
+      # For strict host-gateway isolation with a containerized reverse proxy
+      # (Docker Engine 28+), layer deploy/docker/compose.isolated-bridge.yaml.
       - "${ZXCZ_HOST_IP:-127.0.0.1}:${ZXCZ_HOST_PORT:-8080}:8080"
     volumes:
       - zxcz_data:/var/lib/zxcz

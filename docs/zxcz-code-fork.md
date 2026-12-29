@@ -147,21 +147,39 @@ server recovery bookkeeping using three orthogonal fields:
 ### 2.5 Execution admissions & tombstone fencing
 
 Replay safety for `run_shell` and `run_process` is backed by persistent
-`wc_execution_admissions` and `wc_execution_admission_meta` tables:
+`wc_execution_admissions`, `wc_execution_admission_meta`, and per-scope
+`wc_execution_admission_scopes` tables:
 
 - Callers supply `client_request_id` and `sent_after_seq` to bind an execution
   attempt to the server's monotonic admission sequence.
 - Admission states are closed: `admitted_uncertain`, `job_assigned`,
   `completed_sync`, `rejected_pre_dispatch`, and `fenced_cancelled`.
-- `fence_execution_requests` atomically fences stale or abandoned requests.
-  Fencing an absent `client_request_id` inserts a `fenced_cancelled` tombstone
-  row and advances `current_admission_seq` so late-arriving requests fail closed
-  without executing.
+- Retention and `min_retained_seq` watermarks are tracked per
+  `(principal_partition, project_id)` scope (512-row guaranteed floor per active
+  scope, 24-hour TTL preference above floor, 4,096 per-scope cap, 32,768 global
+  ceiling with LRU fallback) so high-volume projects do not evict quiet
+  projects into spurious `evicted_unknown` write-lock deadlocks.
+- `fence_execution_requests` atomically fences stale or abandoned requests
+  against the requesting scope's `min_retained_seq`. Fencing an absent
+  `client_request_id` inserts a `fenced_cancelled` tombstone row and advances
+  `current_admission_seq` so late-arriving requests fail closed without
+  executing.
 - Every `run_shell`, `run_process`, and `fence_execution_requests` response—
   including early input/auth/budget failures—includes `current_admission_seq` so
   clients always observe the authoritative fence watermark.
 
-### 2.6 Git commit validation
+### 2.6 Startup hardening & isolated container bridge
+
+- Both `zxcz-runner` and `zxcz-server` invoke `zxcz_process::pre_main_hardening()`
+  at process startup to scrub `LD_*` / `DYLD_*` dynamic-linker injection
+  variables, set `RLIMIT_CORE = 0`, set Linux `PR_SET_DUMPABLE = 0`, and enable
+  macOS `PT_DENY_ATTACH` on non-debug builds.
+- For containerized deployments that require host-gateway isolation beyond
+  plain Docker `--internal` networks, see
+  [`deploy/docker/compose.isolated-bridge.yaml`](../deploy/docker/compose.isolated-bridge.yaml)
+  and [Deployment](DEPLOYMENT.md#host-gateway-isolation-docker-isolated-bridge).
+
+### 2.7 Git commit validation
 
 Committed Git inspection (`review_changes`, `read_git_log`, `read_git_blob`,
 and single-commit / range probes in `src/tool_runtime/git_committed.rs`)
@@ -169,7 +187,7 @@ currently validates exact commit selectors as **40-character hexadecimal SHA-1**
 object IDs (or literal `"HEAD"` where selectors are accepted). Invalid or
 abbreviated selectors fail closed with `invalid_commit_id`.
 
-## 3. SQLite migration (`PRAGMA user_version = 1001`), backup & rollback
+## 3. SQLite migration (`PRAGMA user_version = 1002`), backup & rollback
 
 ### 3.1 Automatic pre-migration online backup
 
@@ -178,16 +196,17 @@ On `Database::open` (`crates/zxcz-store/src/schema.rs`):
 1. Existing retained core tables are validated **before** enabling WAL or
    performing any write; corrupted or incompatible core schemas fail closed
    without touching the file.
-2. If the database already contains user tables and `PRAGMA user_version < 1001`,
+2. If the database already contains user tables and `PRAGMA user_version < 1002`,
    the server creates a consistent SQLite online backup at:
    ```text
    <db_path>.pre-zxcz-<unix_ts>.bak
    ```
    (with `-<n>` collision suffix if needed) before running any schema DDL.
-3. The migration creates `wc_execution_admission_meta` and
-   `wc_execution_admissions`, drops retired pre-slim tables (workflow sessions,
-   OAuth, goals, memory, peer/window collaboration, external observations,
-   etc.), and stamps `PRAGMA user_version = 1001`.
+3. The migration creates `wc_execution_admission_meta`,
+   `wc_execution_admission_scopes`, and `wc_execution_admissions`, drops retired
+   pre-slim triggers/views, backfills per-scope watermarks from existing
+   admissions, and stamps `PRAGMA user_version = 1002` (so older `1001` binaries
+   fail closed instead of ignoring per-scope eviction watermarks).
 
 ### 3.2 Rollback procedure
 

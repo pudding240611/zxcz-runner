@@ -15,7 +15,7 @@ RUN apt-get update \
 COPY . .
 
 # The server image also contains the zxcz CLI so server-side pairing and
-# administration can be run with `docker compose exec webcodex zxcz ...`.
+# administration can be run with `docker compose exec zxcz zxcz ...`.
 # zxcz-runner is intentionally not built into this image. Git metadata is
 # supplied as build args because .git is intentionally outside the build context.
 ARG ZXCZ_GIT_COMMIT

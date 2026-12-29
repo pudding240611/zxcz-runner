@@ -1631,10 +1631,13 @@ fn check_live_process_cwd(worktree: &Path, force: bool) -> LiveProcessCwdCheck {
 fn check_macos_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
     use std::ffi::CStr;
 
+    // XNU `<sys/proc_info.h>`: `PROC_ALL_PIDS` is not exported by `libc 0.2.186`.
+    const XNU_PROC_ALL_PIDS: u32 = 1;
+
     let self_pid = std::process::id() as libc::pid_t;
     let self_uid = unsafe { libc::geteuid() };
 
-    let buf_bytes = unsafe { libc::proc_listpids(libc::PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    let buf_bytes = unsafe { libc::proc_listpids(XNU_PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
     if buf_bytes <= 0 {
         return LiveProcessCwdCheck::ScanFailed;
     }
@@ -1642,7 +1645,7 @@ fn check_macos_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
     let mut pids: Vec<libc::pid_t> = vec![0; count];
     let filled = unsafe {
         libc::proc_listpids(
-            libc::PROC_ALL_PIDS,
+            XNU_PROC_ALL_PIDS,
             0,
             pids.as_mut_ptr().cast::<libc::c_void>(),
             (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
@@ -1660,7 +1663,7 @@ fn check_macos_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
         let bsd_sz = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         let bsd_ret = unsafe {
             libc::proc_pidinfo(
-                pid,
+                pid as libc::c_int,
                 libc::PROC_PIDTBSDINFO,
                 0,
                 (&mut bsd as *mut libc::proc_bsdinfo).cast::<libc::c_void>(),
@@ -1677,14 +1680,14 @@ fn check_macos_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
             }
             return LiveProcessCwdCheck::ScanFailed;
         }
-        if bsd.pbi_status == libc::SZOMB as u32 || bsd.pbi_uid != self_uid {
+        if bsd.pbi_status == libc::SZOMB || bsd.pbi_uid != self_uid {
             continue;
         }
         let mut vnode: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
         let vnode_sz = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
         let vnode_ret = unsafe {
             libc::proc_pidinfo(
-                pid,
+                pid as libc::c_int,
                 libc::PROC_PIDVNODEPATHINFO,
                 0,
                 (&mut vnode as *mut libc::proc_vnodepathinfo).cast::<libc::c_void>(),
@@ -1698,7 +1701,18 @@ fn check_macos_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
             }
             return LiveProcessCwdCheck::ScanFailed;
         }
-        let raw_cdir = unsafe { CStr::from_ptr(vnode.pvi_cdir.vip_path.as_ptr()) };
+        // `libc::vnode_info_path::vip_path` has type `[[c_char; 32]; 32]`;
+        // read as a bounded byte slice via `from_bytes_until_nul` to avoid
+        // pointer type mismatch and prevent out-of-bounds reads if non-NUL.
+        let raw_bytes = unsafe {
+            std::slice::from_raw_parts(
+                vnode.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(&vnode.pvi_cdir.vip_path),
+            )
+        };
+        let Ok(raw_cdir) = CStr::from_bytes_until_nul(raw_bytes) else {
+            return LiveProcessCwdCheck::ScanFailed;
+        };
         let Ok(cdir_str) = raw_cdir.to_str() else {
             return LiveProcessCwdCheck::ScanFailed;
         };

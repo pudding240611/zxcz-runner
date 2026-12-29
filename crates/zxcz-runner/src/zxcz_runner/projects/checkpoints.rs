@@ -499,7 +499,10 @@ fn packed_refs_contains_exact(content: &[u8], ref_name: &str, expected_oid: &str
     false
 }
 
-const MAX_SYMLINK_TARGET_BYTES: u64 = 4096;
+/// Maximum non-NUL byte length of a `120000` symlink target passed to
+/// `symlinkat(2)` (`PATH_MAX - 1`, i.e. 4095 on Linux and 1023 on macOS,
+/// leaving room for the trailing NUL terminator).
+const MAX_SYMLINK_TARGET_BYTES: u64 = (libc::PATH_MAX as u64).saturating_sub(1);
 
 /// Pre-check ALL `A`/`M`/`T` target blob OIDs (BOTH regular files AND `120000`
 /// symlinks) via a single isolated `git cat-file --batch-check` call BEFORE any
@@ -2377,22 +2380,38 @@ pub(crate) fn handle_checkpoint_delete_operation(
             }
         }
 
-        // Commit `packed-refs` BEFORE unlinking loose refs so shadowed older
-        // packed refs can never resurface.
+        // While STILL holding `packed-refs.lock` AND every per-ref `<turn_id>.lock`:
+        // 1) Unlink all loose refs FIRST (propagating any non-ENOENT error
+        //    without committing `packed-refs.lock` or over-reporting `deleted_count`).
+        // 2) Only after all loose refs are removed, atomically commit `packed-refs`
+        //    via `renameat("packed-refs.lock", "packed-refs")` so a concurrent
+        //    `git pack-refs --all` can never re-pack a loose ref before unlink.
+        let mut unlinked_loose_count: u64 = 0;
+        for lock_guard in &locked_refs {
+            match lock_guard.unlink_loose_if_present() {
+                Ok(true) => unlinked_loose_count += 1,
+                Ok(false) => {}
+                Err(code) => {
+                    return structured_project_error_cmd(
+                        start,
+                        code,
+                        unlinked_loose_count > 0,
+                        serde_json::json!({ "deleted_count": unlinked_loose_count }),
+                    );
+                }
+            }
+        }
         if deleted_count > 0 && packed_refs_changed {
             if let Some(new_bytes) = working_packed_refs.take() {
                 if let Err(code) = packed_lock.commit_bytes(&new_bytes, orig_packed_mode) {
                     return structured_project_error_cmd(
                         start,
                         code,
-                        false,
-                        serde_json::json!({ "deleted_count": 0 }),
+                        unlinked_loose_count > 0,
+                        serde_json::json!({ "deleted_count": unlinked_loose_count }),
                     );
                 }
             }
-        }
-        for lock_guard in &locked_refs {
-            let _ = lock_guard.unlink_loose_if_present();
         }
         drop(locked_refs);
     }

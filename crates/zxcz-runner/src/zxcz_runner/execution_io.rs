@@ -33,8 +33,56 @@ pub(crate) struct DrainedOutputStats {
     pub(crate) stderr: TrimmedTailStats,
 }
 
+fn append_utf8_tail_bounded(buf: &mut String, chunk: &str, max_bytes: usize) -> (usize, usize) {
+    if chunk.is_empty() {
+        return (0, 0);
+    }
+    let (dropped_bytes, dropped_newlines) = if chunk.len() >= max_bytes {
+        let old_bytes = buf.len();
+        let old_newlines = buf.bytes().filter(|&b| b == b'\n').count();
+        buf.clear();
+        let mut start = chunk.len() - max_bytes;
+        while start < chunk.len() && !chunk.is_char_boundary(start) {
+            start += 1;
+        }
+        let chunk_newlines = chunk[..start].bytes().filter(|&b| b == b'\n').count();
+        buf.push_str(&chunk[start..]);
+        (
+            old_bytes.saturating_add(start),
+            old_newlines.saturating_add(chunk_newlines),
+        )
+    } else if buf.len().saturating_add(chunk.len()) > max_bytes {
+        // Pre-evict the bytes that will definitely be pushed out BEFORE calling
+        // `push_str` so steady-state streaming reuses the allocated capacity
+        // without reallocating on every batch.
+        let keep_from_buf = max_bytes - chunk.len();
+        let mut drop_end = buf.len().saturating_sub(keep_from_buf);
+        while drop_end < buf.len() && !buf.is_char_boundary(drop_end) {
+            drop_end += 1;
+        }
+        let dropped_newlines = buf[..drop_end].bytes().filter(|&b| b == b'\n').count();
+        buf.drain(..drop_end);
+        buf.push_str(chunk);
+        (drop_end, dropped_newlines)
+    } else {
+        buf.push_str(chunk);
+        (0, 0)
+    };
+    let high_water = max_bytes.saturating_mul(4).max(4096);
+    let reuse_cap = max_bytes.saturating_mul(2).max(1024);
+    if buf.capacity() > high_water {
+        buf.shrink_to(reuse_cap);
+    }
+    (dropped_bytes, dropped_newlines)
+}
+
 fn trim_utf8_tail_in_place(buf: &mut String, max_bytes: usize) -> (usize, usize) {
     if buf.len() <= max_bytes {
+        let high_water = max_bytes.saturating_mul(4).max(4096);
+        let reuse_cap = max_bytes.saturating_mul(2).max(1024);
+        if buf.capacity() > high_water {
+            buf.shrink_to(reuse_cap);
+        }
         return (0, 0);
     }
     let mut start = buf.len() - max_bytes;
@@ -43,6 +91,11 @@ fn trim_utf8_tail_in_place(buf: &mut String, max_bytes: usize) -> (usize, usize)
     }
     let dropped_newlines = buf[..start].bytes().filter(|&b| b == b'\n').count();
     buf.drain(..start);
+    let high_water = max_bytes.saturating_mul(4).max(4096);
+    let reuse_cap = max_bytes.saturating_mul(2).max(1024);
+    if buf.capacity() > high_water {
+        buf.shrink_to(reuse_cap);
+    }
     (start, dropped_newlines)
 }
 
@@ -136,17 +189,36 @@ fn drain_output_chunks_pass(
     stderr: &mut String,
 ) -> (bool, DrainedOutputStats) {
     let mut stats = DrainedOutputStats::default();
-    let more = drain_output_chunks_bounded(
-        rx,
-        stdout,
-        stderr,
-        CLEANUP_DRAIN_MAX_CHUNKS_PER_PASS,
-        JOB_SNAPSHOT_STREAM_MAX_BYTES,
-    );
-    let (out_bytes, out_nl) = trim_utf8_tail_in_place(stdout, JOB_SNAPSHOT_STREAM_MAX_BYTES);
-    stats.stdout.record_trim(out_bytes, out_nl);
-    let (err_bytes, err_nl) = trim_utf8_tail_in_place(stderr, JOB_SNAPSHOT_STREAM_MAX_BYTES);
-    stats.stderr.record_trim(err_bytes, err_nl);
+    let (out_pre_b, out_pre_nl) = trim_utf8_tail_in_place(stdout, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+    stats.stdout.record_trim(out_pre_b, out_pre_nl);
+    let (err_pre_b, err_pre_nl) = trim_utf8_tail_in_place(stderr, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+    stats.stderr.record_trim(err_pre_b, err_pre_nl);
+
+    let mut chunks = 0usize;
+    let mut bytes = 0usize;
+    let mut more = true;
+    while chunks < CLEANUP_DRAIN_MAX_CHUNKS_PER_PASS && bytes < JOB_SNAPSHOT_STREAM_MAX_BYTES {
+        match rx.try_recv() {
+            Ok(OutputChunk::Stdout(text)) => {
+                bytes = bytes.saturating_add(text.len());
+                let (dropped_b, dropped_nl) =
+                    append_utf8_tail_bounded(stdout, &text, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+                stats.stdout.record_trim(dropped_b, dropped_nl);
+                chunks += 1;
+            }
+            Ok(OutputChunk::Stderr(text)) => {
+                bytes = bytes.saturating_add(text.len());
+                let (dropped_b, dropped_nl) =
+                    append_utf8_tail_bounded(stderr, &text, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+                stats.stderr.record_trim(dropped_b, dropped_nl);
+                chunks += 1;
+            }
+            Err(_) => {
+                more = false;
+                break;
+            }
+        }
+    }
     (more, stats)
 }
 
@@ -237,19 +309,37 @@ pub(crate) fn request_terminate_managed_tree(
 
 /// Wait, bounded by `deadline`, until the managed process tree is empty.
 ///
+/// Releases the `ManagedChild` mutex between short polls so concurrent
+/// `try_wait`, `terminate_tree`, or `managed_tree_running` callers never block
+/// behind a waiting stop/cleanup thread.
+///
 /// Returns `Ok(true)` when the tree exited within the budget, `Ok(false)` when
 /// the deadline elapsed first, and `Err` on a platform failure.
 pub(crate) fn wait_managed_tree_exit(
     child: &Arc<Mutex<ManagedChild>>,
     deadline: Instant,
 ) -> Result<bool, String> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Ok(false);
+    loop {
+        let exited = {
+            let mut guard = lock_unpoison(child);
+            // Confirm whole-group exit (and fence further `-pgid` signaling)
+            // BEFORE reaping the process group leader so the kernel cannot
+            // recycle the PGID while descendants are still draining.
+            let exited = guard.try_tree_exit().map_err(|error| error.to_string())?;
+            if exited {
+                let _ = guard.try_wait();
+            }
+            exited
+        };
+        if exited {
+            return Ok(true);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10).min(remaining));
     }
-    lock_unpoison(child)
-        .wait_tree_exit(remaining)
-        .map_err(|error| error.to_string())
 }
 
 /// Non-blocking probe: is the managed process tree still running?
@@ -263,11 +353,13 @@ pub(crate) fn managed_tree_running(child: &Arc<Mutex<ManagedChild>>) -> bool {
         Err(std::sync::TryLockError::WouldBlock) => return true,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
     };
-    if guard.try_wait().is_err() {
-        return true;
-    }
     match guard.try_tree_exit() {
-        Ok(true) => false,
+        Ok(true) => {
+            // Only reap the leader once the entire group has exited and `-pgid`
+            // signaling is atomically fenced.
+            let _ = guard.try_wait();
+            false
+        }
         Ok(false) => true,
         Err(_) => true,
     }
@@ -312,5 +404,157 @@ pub(crate) fn reap_managed_direct_child(
             return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(10).min(remaining));
+    }
+}
+
+#[cfg(test)]
+mod resilience_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn append_utf8_tail_bounded_avoids_per_batch_reallocation_in_steady_state() {
+        let mut buf = String::new();
+        let chunk = "0123456789abcdef\n".repeat(3855); // ~65.5 KiB per batch
+        assert!(chunk.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        // Warm up to steady-state window.
+        let _ = append_utf8_tail_bounded(&mut buf, &chunk, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        let _ = append_utf8_tail_bounded(&mut buf, &chunk, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        let steady_cap = buf.capacity();
+        let steady_ptr = buf.as_ptr();
+        assert!(
+            steady_cap <= JOB_SNAPSHOT_STREAM_MAX_BYTES * 2,
+            "steady capacity {steady_cap} exceeded 2x ceiling"
+        );
+        for _ in 0..64 {
+            let _ = append_utf8_tail_bounded(&mut buf, &chunk, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+            assert!(buf.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+            assert_eq!(
+                buf.capacity(),
+                steady_cap,
+                "steady-state bounded append must not reallocate or shrink-thrash per batch"
+            );
+            assert_eq!(
+                buf.as_ptr(),
+                steady_ptr,
+                "steady-state buffer allocation must be reused in place"
+            );
+        }
+
+        // One-off extreme spike above 4x shrinks back to reusable 2x watermark.
+        buf.reserve(JOB_SNAPSHOT_STREAM_MAX_BYTES * 5);
+        assert!(buf.capacity() > JOB_SNAPSHOT_STREAM_MAX_BYTES * 4);
+        let _ = append_utf8_tail_bounded(&mut buf, &chunk, JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        assert!(
+            buf.capacity() <= JOB_SNAPSHOT_STREAM_MAX_BYTES * 4,
+            "oversized spike capacity {} must shrink back toward reusable watermark",
+            buf.capacity()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_managed_tree_exit_releases_mutex_between_polls_and_kills_orphan_grandchild_group() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("sleep 30 & echo $!; wait")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut managed = ManagedChild::spawn(&mut cmd).expect("spawn shell with grandchild");
+        let mut stdout = managed.child_mut().stdout.take().unwrap();
+        let mut pid_line = String::new();
+        let mut byte = [0u8; 1];
+        while stdout.read(&mut byte).unwrap_or(0) == 1 {
+            if byte[0] == b'\n' {
+                break;
+            }
+            pid_line.push(byte[0] as char);
+        }
+        let grandchild_pid: i32 = pid_line
+            .trim()
+            .parse()
+            .expect("grandchild pid printed by shell");
+        let shared = Arc::new(Mutex::new(managed));
+
+        // Synchronize waiter start so it enters `wait_managed_tree_exit` and
+        // completes its initial poll before we probe `try_lock`. Under an
+        // implementation holding the mutex across the entire 400ms wait,
+        // `try_lock` after 40ms would always fail with `WouldBlock`.
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter_entered = Arc::clone(&entered);
+        let waiter_child = Arc::clone(&shared);
+        let waiter = std::thread::spawn(move || {
+            waiter_entered.store(true, std::sync::atomic::Ordering::Release);
+            wait_managed_tree_exit(&waiter_child, Instant::now() + Duration::from_millis(400))
+        });
+        let enter_deadline = Instant::now() + Duration::from_secs(1);
+        while !entered.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(
+                Instant::now() < enter_deadline,
+                "waiter thread never started"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            !waiter.is_finished(),
+            "waiter must still be actively waiting for live process tree"
+        );
+        let mut observed_unlocked = false;
+        let probe_deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < probe_deadline {
+            if shared.try_lock().is_ok() {
+                observed_unlocked = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            observed_unlocked,
+            "wait_managed_tree_exit must release child mutex between polls"
+        );
+        assert_eq!(waiter.join().unwrap().unwrap(), false);
+
+        // Terminate the process group and confirm both direct child and orphan
+        // grandchild are killed, the inherited stdout pipe reaches EOF, and no
+        // executable grandchild remains (tolerating PID 1 zombie-reap latency).
+        terminate_managed_tree(&shared).expect("terminate managed process group");
+        assert!(
+            wait_managed_tree_exit(&shared, Instant::now() + Duration::from_secs(2)).unwrap(),
+            "managed process group did not exit after SIGKILL"
+        );
+        assert!(
+            reap_managed_direct_child(&shared, Instant::now() + Duration::from_secs(1)).unwrap(),
+            "direct child was not reaped"
+        );
+        let mut trailing = Vec::new();
+        stdout
+            .read_to_end(&mut trailing)
+            .expect("stdout pipe must reach EOF once grandchild exits");
+
+        let alive_deadline = Instant::now() + Duration::from_secs(1);
+        let mut non_executable = false;
+        while Instant::now() < alive_deadline {
+            let kill_rc = unsafe { libc::kill(grandchild_pid, 0) };
+            if kill_rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                non_executable = true;
+                break;
+            }
+            #[cfg(target_os = "linux")]
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{grandchild_pid}/stat")) {
+                if let Some((_, rest)) = stat.rsplit_once(')') {
+                    if matches!(rest.split_whitespace().next(), Some("Z" | "X")) {
+                        non_executable = true;
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            non_executable,
+            "orphan grandchild pid {grandchild_pid} survived process-group kill"
+        );
     }
 }

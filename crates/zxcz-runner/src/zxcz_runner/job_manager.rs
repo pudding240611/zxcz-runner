@@ -16,11 +16,11 @@ use super::shell::{
     PreparedShellProfileCache,
 };
 use super::shutdown::{lock_unpoison, ActivityTracker};
-use super::transport::RunnerSink;
+use super::transport::{JobUpdateSendOutcome, RunnerSink};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 use zxcz_core::runner_job_lifecycle::RunnerJobLifecycle;
@@ -110,6 +110,12 @@ impl PendingJobStart {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct InstalledRunnerSink {
+    pub(super) token: u64,
+    pub(super) sink: RunnerSink,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct JobManager {
     max_concurrent: Arc<AtomicUsize>,
     jobs: Arc<Mutex<HashMap<String, RunningJob>>>,
@@ -118,7 +124,8 @@ pub(crate) struct JobManager {
     lifecycle: Arc<Mutex<()>>,
     shutting_down: Arc<AtomicBool>,
     workers: ActivityTracker,
-    current_sink: Arc<Mutex<Option<RunnerSink>>>,
+    current_sink: Arc<Mutex<Option<InstalledRunnerSink>>>,
+    next_sink_token: Arc<AtomicU64>,
     pending_job_updates: Arc<Mutex<HashMap<String, JobUpdateDeliveryQueue>>>,
     /// Orders the gap between assigning/observing an update sequence and making
     /// that update visible to the delivery worker. The worker holds this only
@@ -133,6 +140,7 @@ impl JobManager {
         let jobs = Arc::new(Mutex::new(HashMap::new()));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let current_sink = Arc::new(Mutex::new(None));
+        let next_sink_token = Arc::new(AtomicU64::new(1));
         let pending_job_updates = Arc::new(Mutex::new(HashMap::new()));
         let job_update_delivery_order = Arc::new(Mutex::new(()));
         let delivery_signal = Arc::new(JobUpdateDeliverySignal::default());
@@ -164,6 +172,7 @@ impl JobManager {
             shutting_down,
             workers: ActivityTracker::default(),
             current_sink,
+            next_sink_token,
             pending_job_updates,
             job_update_delivery_order,
             delivery_signal,
@@ -205,6 +214,11 @@ struct RunningJob {
     child: Option<Arc<Mutex<ManagedChild>>>,
     stop_requested: Arc<AtomicBool>,
     slot_reserved: bool,
+    /// Sequence number of the latest terminal state that has not yet been
+    /// confirmed delivered to the Server (HTTP `job_update` acceptance, stream
+    /// writer wire completion, or `register` reconciliation). Protected by the
+    /// same `self.jobs` mutex as `snapshot` for atomic inventory observation.
+    unacknowledged_terminal_seq: Option<u64>,
 }
 
 impl Drop for RunningJob {
@@ -363,6 +377,22 @@ mod utf8_truncation_tests {
     }
 
     #[test]
+    fn runner_stream_sustained_output_caps_retained_buffer_capacity() {
+        let mut stream = ShellJobStreamSnapshot::default();
+        let chunk = "0123456789abcdef\n".repeat(4096); // ~69 KiB per chunk
+        for _ in 0..32 {
+            append_runner_stream(&mut stream, Some(&chunk));
+            assert!(stream.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+            assert!(
+                stream.tail.capacity() <= JOB_SNAPSHOT_STREAM_MAX_BYTES * 2,
+                "retained stream capacity {} exceeded 2x ceiling",
+                stream.tail.capacity()
+            );
+        }
+        assert!(stream.truncated);
+    }
+
+    #[test]
     fn terminal_drain_and_record_update_exhaust_closed_channel_and_guard_right_detach() {
         let manager = JobManager::new(1);
         let job_id = "job-terminal-pretrim";
@@ -377,6 +407,7 @@ mod utf8_truncation_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }
@@ -476,6 +507,7 @@ mod utf8_truncation_tests {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
                 },
             );
         }

@@ -497,7 +497,6 @@ pub(crate) fn dispatch_request_with_outcome(
         }
         RunnerOperation::Job(operation) => {
             if let RunnerJobOperation::Stop { job_id } = &operation {
-                jobs.install_sink(sink.clone());
                 if let Err(error) = jobs.stop(job_id) {
                     eprintln!("zxcz-runner stop_job error: {error}");
                 }

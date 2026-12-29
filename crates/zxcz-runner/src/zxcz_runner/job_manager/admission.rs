@@ -232,7 +232,6 @@ impl JobManager {
             });
             return;
         }
-        self.install_sink(sink.clone());
         let client_id = sink.client_id().to_string();
         let runner_instance_id = sink.runner_instance_id().to_string();
         let (queue_locally, immediate_failure) = {
@@ -314,6 +313,7 @@ impl JobManager {
                     child: None,
                     stop_requested: Arc::new(AtomicBool::new(false)),
                     slot_reserved,
+                    unacknowledged_terminal_seq: terminal.then_some(1),
                 },
             );
             crate::zxcz_runner::host_privacy::register_live_retained_job(&job_id);

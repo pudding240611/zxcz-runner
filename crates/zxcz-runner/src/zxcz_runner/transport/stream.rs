@@ -100,14 +100,93 @@ fn classify_quic_read_error(error: &QuicFrameError) -> Result<StreamRead, String
     }
 }
 
+/// RAII wrapper around a spawned Tokio writer task that aborts it on drop
+/// unless explicitly consumed or already observed to have finished. Ensures
+/// cancelling a registered stream future never leaks a detached writer task.
+pub(super) struct AbortOnDropJoinHandle<T> {
+    handle: Option<tokio::task::JoinHandle<T>>,
+}
+
+impl<T> AbortOnDropJoinHandle<T> {
+    pub(super) fn new(handle: tokio::task::JoinHandle<T>) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    pub(super) fn abort_handle(&self) -> Option<tokio::task::AbortHandle> {
+        self.handle
+            .as_ref()
+            .map(tokio::task::JoinHandle::abort_handle)
+    }
+
+    pub(super) fn into_inner(mut self) -> Option<tokio::task::JoinHandle<T>> {
+        self.handle.take()
+    }
+}
+
+impl<T> From<tokio::task::JoinHandle<T>> for AbortOnDropJoinHandle<T> {
+    fn from(handle: tokio::task::JoinHandle<T>) -> Self {
+        Self::new(handle)
+    }
+}
+
+impl<T> Drop for AbortOnDropJoinHandle<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+struct RegisteredStreamSessionGuard {
+    jobs: JobManager,
+    sink_token: Option<u64>,
+    writer_abort: Option<tokio::task::AbortHandle>,
+}
+
+impl RegisteredStreamSessionGuard {
+    fn new(
+        jobs: JobManager,
+        sink_token: u64,
+        writer_abort: Option<tokio::task::AbortHandle>,
+    ) -> Self {
+        Self {
+            jobs,
+            sink_token: Some(sink_token),
+            writer_abort,
+        }
+    }
+
+    fn uninstall_sink_now(&mut self) {
+        if let Some(token) = self.sink_token.take() {
+            self.jobs.uninstall_sink(token);
+        }
+    }
+
+    fn disarm_writer(&mut self) {
+        self.writer_abort = None;
+    }
+}
+
+impl Drop for RegisteredStreamSessionGuard {
+    fn drop(&mut self) {
+        if let Some(token) = self.sink_token.take() {
+            self.jobs.uninstall_sink(token);
+        }
+        if let Some(abort) = self.writer_abort.take() {
+            abort.abort();
+        }
+    }
+}
+
 pub(super) enum RegisteredStream {
     WebSocket {
         reader: futures_util::stream::SplitStream<RunnerWebSocket>,
     },
     Quic {
         reader: QuicFrameReader<quinn::RecvStream>,
-        connection: quinn::Connection,
-        endpoint: quinn::Endpoint,
+        guard: quic::QuicClientCleanupGuard,
     },
     #[cfg(test)]
     Test {
@@ -242,11 +321,7 @@ impl RegisteredStream {
                     }
                 }
             }
-            Self::Quic {
-                connection,
-                endpoint,
-                ..
-            } => {
+            Self::Quic { guard, .. } => {
                 // Graceful order is deliberate: serve_registered_stream has
                 // already queued Goodbye and dropped all producers. Let the
                 // writer drain it and finish the SendStream first. Quinn's
@@ -261,16 +336,17 @@ impl RegisteredStream {
                 if graceful && writer_graceful {
                     let remaining =
                         STREAM_WRITER_CLOSE_TIMEOUT.saturating_sub(close_started.elapsed());
-                    wait_for_quic_peer_close(
-                        async {
-                            let _ = connection.closed().await;
-                        },
-                        remaining,
-                    )
-                    .await;
+                    if let Some(connection) = guard.connection() {
+                        wait_for_quic_peer_close(
+                            async {
+                                let _ = connection.closed().await;
+                            },
+                            remaining,
+                        )
+                        .await;
+                    }
                 }
-                connection.close(quinn::VarInt::from_u32(0), b"process shutdown");
-                endpoint.close(quinn::VarInt::from_u32(0), b"process shutdown");
+                guard.close_with(b"process shutdown");
             }
             #[cfg(test)]
             Self::Test { .. } => {
@@ -319,20 +395,21 @@ where
     let _ = tokio::time::timeout(timeout, peer_closed).await;
 }
 
-pub(super) async fn serve_registered_stream<F>(
+pub(super) async fn serve_registered_stream<F, W>(
     transport: StreamTransport,
     cfg: &RunnerConfig,
     runner_instance_id: &str,
     registered_jobs: &ShellJobInventory,
     out_tx: tokio::sync::mpsc::Sender<RunnerEnvelope>,
     stream: RegisteredStream,
-    writer_task: tokio::task::JoinHandle<StreamWriterExit>,
+    writer_task: W,
     initial_projects: InitialProjectInventory,
     runtime: &RunnerRuntimeState,
     shutdown: F,
 ) -> Result<RunnerSessionExit, String>
 where
     F: std::future::Future<Output = ()>,
+    W: Into<AbortOnDropJoinHandle<StreamWriterExit>>,
 {
     serve_registered_stream_with_liveness(
         transport,
@@ -351,14 +428,14 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_registered_stream_with_liveness<F>(
+pub(super) async fn serve_registered_stream_with_liveness<F, W>(
     transport: StreamTransport,
     cfg: &RunnerConfig,
     runner_instance_id: &str,
     registered_jobs: &ShellJobInventory,
     out_tx: tokio::sync::mpsc::Sender<RunnerEnvelope>,
     mut stream: RegisteredStream,
-    mut writer_task: tokio::task::JoinHandle<StreamWriterExit>,
+    writer_task: W,
     initial_projects: InitialProjectInventory,
     runtime: &RunnerRuntimeState,
     shutdown: F,
@@ -366,7 +443,13 @@ pub(super) async fn serve_registered_stream_with_liveness<F>(
 ) -> Result<RunnerSessionExit, String>
 where
     F: std::future::Future<Output = ()>,
+    W: Into<AbortOnDropJoinHandle<StreamWriterExit>>,
 {
+    let writer_guard: AbortOnDropJoinHandle<StreamWriterExit> = writer_task.into();
+    let writer_abort = writer_guard.abort_handle();
+    let mut writer_task = writer_guard
+        .into_inner()
+        .expect("writer handle present at session start");
     let sink = match transport {
         StreamTransport::WebSocket => RunnerSink::WebSocket {
             tx: out_tx.clone(),
@@ -380,8 +463,9 @@ where
         },
     };
     let jobs = runtime.jobs.clone();
-    jobs.install_sink(sink.clone());
-    jobs.replay_snapshots_since(registered_jobs);
+    let sink_token = jobs.install_sink_and_replay(sink.clone(), registered_jobs);
+    let mut session_guard =
+        RegisteredStreamSessionGuard::new(jobs.clone(), sink_token, writer_abort);
     let mut ping_interval = tokio::time::interval(transport.ping_interval());
     ping_interval.tick().await;
     let mut session_error = None;
@@ -624,10 +708,15 @@ where
             "zxcz-runner stream disconnected with active jobs; reconnecting without waiting"
         );
     }
+    session_guard.uninstall_sink_now();
     drop(sink);
     drop(out_tx);
+    if writer_observed {
+        session_guard.disarm_writer();
+    }
     let writer = (!writer_observed).then_some(writer_task);
     stream.finish(shutdown_requested, writer).await;
+    session_guard.disarm_writer();
     if !shutdown_requested {
         observe_runner_stream_disconnect(transport);
     }
@@ -639,4 +728,92 @@ where
     } else {
         RunnerSessionExit::TransportDisconnected
     })
+}
+
+#[cfg(test)]
+mod session_cleanup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_registered_stream_future_aborts_writer_and_uninstalls_sink() {
+        let cfg = RunnerConfig {
+            server_url: "http://127.0.0.1:9".to_string(),
+            server_url_override: None,
+            client_id: "cancel-test-client".to_string(),
+            token: "cancel-test-token".to_string(),
+            display_name: None,
+            owner: None,
+            hostname: None,
+            host_context: None,
+            project_registry_dir: None,
+            transport: Some(zxcz_runner_config::TRANSPORT_WEBSOCKET.to_string()),
+            poll_interval_ms: 1000,
+            policy: Default::default(),
+            shell: Default::default(),
+            quic: None,
+            capabilities: None,
+            max_concurrent_jobs: Some(1),
+            websocket_connect_timeout_secs:
+                crate::zxcz_runner::default_websocket_connect_timeout_secs(),
+            host_privacy: zxcz_runner_config::HostPrivacyConfig::default(),
+            instructions: crate::zxcz_runner::config::InstructionsConfig::default(),
+        };
+        let runtime = RunnerRuntimeState::new(&cfg, PathBuf::new());
+        let (out_tx, mut out_rx) =
+            tokio::sync::mpsc::channel::<RunnerEnvelope>(WS_OUTGOING_CAPACITY);
+        let (_in_tx, in_rx) = tokio::sync::mpsc::channel::<StreamRead>(4);
+        let writer_dropped = Arc::new(AtomicBool::new(false));
+        let writer_dropped_clone = Arc::clone(&writer_dropped);
+        let writer_task = AbortOnDropJoinHandle::new(tokio::spawn(async move {
+            struct DropFlag(Arc<AtomicBool>);
+            impl Drop for DropFlag {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            let _flag = DropFlag(writer_dropped_clone);
+            while out_rx.recv().await.is_some() {}
+            StreamWriterExit::ChannelClosed
+        }));
+
+        let out_tx_probe = out_tx.clone();
+        // Cancel the session future mid-flight via timeout before shutdown.
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(50),
+            serve_registered_stream_with_liveness(
+                StreamTransport::WebSocket,
+                &cfg,
+                "inst-cancel",
+                &ShellJobInventory::default(),
+                out_tx,
+                RegisteredStream::Test { reader: in_rx },
+                writer_task,
+                InitialProjectInventory::Disabled,
+                &runtime,
+                std::future::pending::<()>(),
+                Duration::from_secs(30),
+            ),
+        )
+        .await;
+        assert!(
+            timed_out.is_err(),
+            "expected session to be cancelled by timeout"
+        );
+
+        // Wait briefly for the aborted writer task to run its Drop handler.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while !writer_dropped.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            writer_dropped.load(Ordering::SeqCst),
+            "cancelling registered stream future must abort and drop writer_task"
+        );
+        // JobManager's installed sink must have been uninstalled (dropping its
+        // `out_tx` clone), so sending on `out_tx_probe` observes channel closed.
+        assert!(
+            out_tx_probe.is_closed(),
+            "writer receiver and JobManager sink must both be released after cancellation"
+        );
+    }
 }

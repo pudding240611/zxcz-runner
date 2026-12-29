@@ -22,11 +22,18 @@ const DROP_REAP_TIMEOUT: Duration = Duration::from_millis(200);
 pub struct ManagedChild {
     child: Child,
     pgid: u32,
-    // Sticky once whole-tree exit is confirmed. After the group disappears
-    // and its leader is reaped, this numeric pgid can be reused by an
-    // unrelated process group, so later operations must never probe or signal
-    // it again.
+    // Sticky once whole-tree exit is confirmed (no live members in the group).
     tree_exited: AtomicBool,
+    // Sticky once `-pgid` signaling must never occur again: either whole-tree
+    // exit was confirmed, or leader ownership was lost/reaped (e.g. `ECHILD`)
+    // so the kernel may recycle `pgid` to an unrelated process group.
+    pgid_signal_fenced: AtomicBool,
+    // Non-destructively observed exit status of the direct child via
+    // `waitid(P_PID, ..., WEXITED | WNOWAIT)` while descendants may still be
+    // draining.
+    leader_status: Option<ExitStatus>,
+    // True once the direct child has actually been reaped via `waitpid`.
+    leader_reaped: bool,
 }
 
 impl std::fmt::Debug for ManagedChild {
@@ -75,6 +82,9 @@ impl ManagedChild {
             child,
             pgid,
             tree_exited: AtomicBool::new(false),
+            pgid_signal_fenced: AtomicBool::new(false),
+            leader_status: None,
+            leader_reaped: false,
         })
     }
 
@@ -98,13 +108,146 @@ impl ManagedChild {
     /// This must not be read as "the tree has exited": grandchildren in the
     /// process group may still be running. To wait for the whole tree, use
     /// [`ManagedChild::wait_tree_exit`].
+    ///
+    /// While live descendants remain in the owned process group, the direct
+    /// child's exit status is observed non-destructively (`WNOWAIT`) and the
+    /// leader is kept unreaped to pin its PGID against kernel reuse until whole
+    /// group exit is confirmed and `-pgid` signaling is atomically fenced.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.child.wait()
+        // Mirror `std::process::Child::wait`: drop any piped stdin handle
+        // before blocking so a child waiting on stdin EOF cannot deadlock.
+        drop(self.child.stdin.take());
+        if self.leader_reaped {
+            return self.child.wait();
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "ios"
+        )))]
+        {
+            self.pgid_signal_fenced.store(true, Ordering::Release);
+            let status = self.child.wait()?;
+            self.leader_status = Some(status);
+            self.leader_reaped = true;
+            return Ok(status);
+        }
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "ios"
+        ))]
+        {
+            let status = match self.leader_status {
+                Some(status) => status,
+                None => match waitid_peek_leader(self.pgid, true) {
+                    Ok(Some(status)) => {
+                        self.leader_status = Some(status);
+                        status
+                    }
+                    Ok(None) => unreachable!("blocking waitid must not return None"),
+                    Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
+                        // Leader ownership is lost (e.g. reaped externally):
+                        // permanently fence `-pgid` signaling immediately so we
+                        // never signal a recycled PGID, without claiming the
+                        // whole tree is confirmed drained.
+                        self.pgid_signal_fenced.store(true, Ordering::Release);
+                        let status = self.child.wait()?;
+                        self.leader_status = Some(status);
+                        self.leader_reaped = true;
+                        return Ok(status);
+                    }
+                    Err(err) => return Err(err),
+                },
+            };
+            if self.try_tree_exit()? {
+                if let Some(reaped) = self.reap_leader_after_tree_exit()? {
+                    return Ok(reaped);
+                }
+            }
+            Ok(status)
+        }
     }
 
     /// Non-blocking check for the direct child.
+    ///
+    /// Observes leader exit non-destructively while descendants remain live in
+    /// the owned process group, reaping the direct child only after whole-tree
+    /// exit is confirmed and `-pgid` signaling is permanently disabled.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+        if self.leader_reaped {
+            return self.child.try_wait();
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "ios"
+        )))]
+        {
+            self.pgid_signal_fenced.store(true, Ordering::Release);
+            let status = self.child.try_wait()?;
+            if let Some(s) = status {
+                self.leader_status = Some(s);
+                self.leader_reaped = true;
+            }
+            return Ok(status);
+        }
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "ios"
+        ))]
+        {
+            if self.leader_status.is_none() {
+                match waitid_peek_leader(self.pgid, false) {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(status)) => {
+                        self.leader_status = Some(status);
+                    }
+                    Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
+                        self.pgid_signal_fenced.store(true, Ordering::Release);
+                        let status = self.child.try_wait()?;
+                        if let Some(s) = status {
+                            self.leader_status = Some(s);
+                            self.leader_reaped = true;
+                        }
+                        return Ok(status);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            let status = self.leader_status.expect("leader status observed above");
+            if self.try_tree_exit()? {
+                if let Some(reaped) = self.reap_leader_after_tree_exit()? {
+                    return Ok(Some(reaped));
+                }
+            }
+            Ok(Some(status))
+        }
+    }
+
+    fn reap_leader_after_tree_exit(&mut self) -> io::Result<Option<ExitStatus>> {
+        debug_assert!(self.tree_exited.load(Ordering::Acquire));
+        debug_assert!(self.pgid_signal_fenced.load(Ordering::Acquire));
+        if self.leader_reaped {
+            return Ok(self.leader_status);
+        }
+        match self.child.try_wait()? {
+            Some(status) => {
+                self.leader_status = Some(status);
+                self.leader_reaped = true;
+                Ok(Some(status))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Forcefully terminate the entire owned process tree via `kill(-pgid,
@@ -112,12 +255,13 @@ impl ManagedChild {
     ///
     /// `ESRCH` (group already gone) is treated as idempotent success.
     pub fn terminate_tree(&mut self) -> io::Result<()> {
-        if self.tree_exited.load(Ordering::Acquire) {
+        if self.pgid_signal_fenced.load(Ordering::Acquire) {
             return Ok(());
         }
         match signal_group(self.pgid, libc::SIGKILL)? {
             true => Ok(()),
             false => {
+                self.pgid_signal_fenced.store(true, Ordering::Release);
                 self.tree_exited.store(true, Ordering::Release);
                 Ok(())
             }
@@ -135,8 +279,14 @@ impl ManagedChild {
         if self.tree_exited.load(Ordering::Acquire) {
             return Ok(true);
         }
+        if self.pgid_signal_fenced.load(Ordering::Acquire) {
+            // Leader ownership was already lost so the numeric PGID may have
+            // been recycled by the kernel; do not probe an unowned PGID.
+            return Ok(false);
+        }
         let exited = !group_has_live_members(self.pgid);
         if exited {
+            self.pgid_signal_fenced.store(true, Ordering::Release);
             self.tree_exited.store(true, Ordering::Release);
         }
         Ok(exited)
@@ -150,12 +300,13 @@ impl ManagedChild {
     /// (`ESRCH`), and an [`io::Error`] for any other failure. The process
     /// group id is deliberately never exposed to callers.
     pub fn request_terminate_tree(&mut self) -> io::Result<GracefulTermination> {
-        if self.tree_exited.load(Ordering::Acquire) {
+        if self.pgid_signal_fenced.load(Ordering::Acquire) {
             return Ok(GracefulTermination::AlreadyExited);
         }
         match signal_group(self.pgid, libc::SIGTERM)? {
             true => Ok(GracefulTermination::Requested),
             false => {
+                self.pgid_signal_fenced.store(true, Ordering::Release);
                 self.tree_exited.store(true, Ordering::Release);
                 Ok(GracefulTermination::AlreadyExited)
             }
@@ -171,6 +322,9 @@ impl ManagedChild {
         if self.tree_exited.load(Ordering::Acquire) {
             return Ok(true);
         }
+        if self.pgid_signal_fenced.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -179,6 +333,7 @@ impl ManagedChild {
         })?;
         loop {
             if !group_has_live_members(self.pgid) {
+                self.pgid_signal_fenced.store(true, Ordering::Release);
                 self.tree_exited.store(true, Ordering::Release);
                 return Ok(true);
             }
@@ -192,20 +347,25 @@ impl ManagedChild {
 
 impl Drop for ManagedChild {
     fn drop(&mut self) {
-        // Best-effort group kill as a fail-safe backstop only while this tree
-        // has not already been confirmed gone. Never retarget a known-dead
-        // numeric pgid, which may already belong to an unrelated group. `Child`
-        // does not reap on drop, so make a short bounded effort to reap our
-        // direct child and avoid accumulating zombies in a long-lived Runner.
-        if !self.tree_exited.load(Ordering::Acquire)
-            && matches!(signal_group(self.pgid, libc::SIGKILL), Ok(false))
-        {
-            self.tree_exited.store(true, Ordering::Release);
+        // Best-effort group kill as a fail-safe backstop only while this
+        // handle still owns the PGID and has not fenced `-pgid` signaling.
+        // Atomically fence `pgid_signal_fenced` before reaping the direct
+        // child so no later path can ever signal a recycled PGID.
+        if !self.pgid_signal_fenced.load(Ordering::Acquire) {
+            let _ = signal_group(self.pgid, libc::SIGKILL);
+            self.pgid_signal_fenced.store(true, Ordering::Release);
+        }
+        if self.leader_reaped {
+            return;
         }
         #[cfg(target_os = "macos")]
         if self.tree_exited.load(Ordering::Acquire) {
             match self.child.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
+                Ok(Some(_)) => {
+                    self.leader_reaped = true;
+                    return;
+                }
+                Err(_) => return,
                 Ok(None) if defer_darwin_direct_child_reap(self.child.id()) => return,
                 Ok(None) => {}
             }
@@ -215,12 +375,74 @@ impl Drop for ManagedChild {
         };
         loop {
             match self.child.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
+                Ok(Some(_)) => {
+                    self.leader_reaped = true;
+                    return;
+                }
+                Err(_) => return,
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(TREE_POLL),
                 Ok(None) => return,
             }
         }
     }
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "ios"
+))]
+fn waitid_peek_leader(pid: u32, blocking: bool) -> io::Result<Option<ExitStatus>> {
+    use std::os::unix::process::ExitStatusExt;
+
+    let id = libc::id_t::try_from(pid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "pid out of range"))?;
+    let mut flags = libc::WEXITED | libc::WNOWAIT;
+    if !blocking {
+        flags |= libc::WNOHANG;
+    }
+    loop {
+        // SAFETY: POSIX `waitid` requires zeroing `siginfo_t` before probing
+        // with `WNOHANG` so `si_pid == 0` reliably distinguishes "still running".
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::waitid(libc::P_PID, id, &mut info, flags) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        let (si_pid, si_status) = extract_waitid_pid_status(&info);
+        if si_pid == 0 {
+            return Ok(None);
+        }
+        let raw = match info.si_code {
+            libc::CLD_EXITED => (si_status & 0xff) << 8,
+            libc::CLD_DUMPED => (si_status & 0x7f) | 0x80,
+            libc::CLD_KILLED => si_status & 0x7f,
+            _ => si_status,
+        };
+        return Ok(Some(ExitStatus::from_raw(raw)));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn extract_waitid_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, libc::c_int) {
+    // SAFETY: `waitid` populated the child-status fields of `siginfo_t`.
+    unsafe { (info.si_pid(), info.si_status()) }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "ios"
+))]
+fn extract_waitid_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, libc::c_int) {
+    (info.si_pid, info.si_status)
 }
 
 #[cfg(target_os = "macos")]
@@ -322,36 +544,7 @@ fn group_has_live_members(pgid: u32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            // /proc unavailable (unusual for Linux); fall back to the probe.
-            return true;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if !name.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-                continue;
-            };
-            // `/proc/<pid>/stat` is `pid (comm) state ppid pgrp ...`; `comm`
-            // may contain spaces and parentheses, so take the tokens after the
-            // last `)`: index 0 = state, 1 = ppid, 2 = pgrp.
-            let Some((_, rest)) = stat.rsplit_once(')') else {
-                continue;
-            };
-            let mut fields = rest.split_whitespace();
-            let state = fields.next().unwrap_or("");
-            fields.next(); // ppid, unused
-            let Some(entry_pgid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
-            };
-            if entry_pgid == pgid && state != "Z" && state != "X" {
-                return true;
-            }
-        }
-        false
+        proc_dir_has_live_group_members(std::path::Path::new("/proc"), pgid)
     }
     #[cfg(target_os = "macos")]
     {
@@ -427,4 +620,216 @@ fn darwin_group_has_live_members(pgid: u32) -> bool {
         }
     }
     false
+}
+
+#[cfg(target_os = "linux")]
+fn proc_dir_has_live_group_members(proc_root: &std::path::Path, pgid: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        // /proc unavailable or FD-exhausted; conservatively treat group as live.
+        return true;
+    };
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            return true;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let stat = match std::fs::read_to_string(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    || matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) =>
+            {
+                // Process exited between readdir and reading stat.
+                continue;
+            }
+            Err(_) => {
+                // Unconfirmed read error (e.g. EMFILE/ENFILE/EIO): conservatively
+                // report the group as not yet confirmed drained.
+                return true;
+            }
+        };
+        // `/proc/<pid>/stat` is `pid (comm) state ppid pgrp ...`; `comm`
+        // may contain spaces and parentheses, so take the tokens after the
+        // last `)`: index 0 = state, 1 = ppid, 2 = pgrp.
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            return true;
+        };
+        let mut fields = rest.split_whitespace();
+        let state = fields.next().unwrap_or("");
+        fields.next(); // ppid, unused
+        let Some(entry_pgid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
+            return true;
+        };
+        if entry_pgid == pgid && state != "Z" && state != "X" {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod pgid_pinning_tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[test]
+    fn leader_stays_unreaped_until_whole_group_exits_to_prevent_pgid_reuse() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("sleep 30 >/dev/null 2>&1 & exit 0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut managed = ManagedChild::spawn(&mut cmd).expect("spawn shell with background child");
+        let leader_pid = managed.id() as libc::pid_t;
+
+        // Direct leader exits immediately while the background grandchild keeps
+        // running. `wait()` must return the leader's exit status WITHOUT
+        // reaping the leader so its zombie continues pinning the PGID.
+        let status = managed.wait().expect("observe leader exit");
+        assert!(status.success(), "expected exit 0, got {status:?}");
+        assert!(
+            !managed.leader_reaped,
+            "leader must remain unreaped while grandchild is still live in pgid"
+        );
+        assert!(
+            !managed.try_tree_exit().expect("probe live group"),
+            "group must still report live grandchild"
+        );
+        assert_eq!(
+            unsafe { libc::kill(leader_pid, 0) },
+            0,
+            "unreaped leader zombie must still pin pgid in kernel"
+        );
+
+        // Terminate the pinned group, confirm full group exit, and verify that
+        // `try_wait()` now reaps the leader ONLY after `tree_exited` fences
+        // further `-pgid` signals.
+        managed.terminate_tree().expect("terminate pinned group");
+        assert!(
+            managed
+                .wait_tree_exit(Duration::from_secs(5))
+                .expect("wait tree exit"),
+            "process group must drain after SIGKILL"
+        );
+        assert!(managed.tree_exited.load(Ordering::Acquire));
+        let reaped = managed.try_wait().expect("reap leader after tree exit");
+        assert!(reaped.is_some());
+        assert!(managed.leader_reaped);
+        assert_eq!(
+            unsafe { libc::kill(leader_pid, 0) },
+            -1,
+            "leader must be fully reaped after tree_exited is fenced"
+        );
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[test]
+    fn wait_closes_piped_stdin_before_blocking() {
+        let mut cmd = Command::new("cat");
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut managed = ManagedChild::spawn(&mut cmd).expect("spawn cat with piped stdin");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let status = managed.wait().expect("wait must close stdin and return");
+            let _ = tx.send(status.success());
+        });
+        let exited = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("ManagedChild::wait deadlocked instead of closing piped stdin");
+        assert!(exited);
+        handle.join().expect("join wait thread");
+    }
+
+    #[test]
+    fn echild_lost_leader_fences_pgid_signaling_without_claiming_tree_exited() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("exit 0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut managed = ManagedChild::spawn(&mut cmd).expect("spawn short-lived leader");
+        let leader_pid = managed.id() as libc::pid_t;
+
+        // Reap the direct child externally to simulate lost leader ownership (`ECHILD`).
+        let mut raw_status: libc::c_int = 0;
+        loop {
+            let rc = unsafe { libc::waitpid(leader_pid, &mut raw_status, 0) };
+            if rc == leader_pid {
+                break;
+            }
+            if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            panic!("external waitpid failed: {}", io::Error::last_os_error());
+        }
+
+        // `try_wait()` observes `ECHILD` from `waitid` and must immediately fence
+        // `-pgid` signaling WITHOUT falsely claiming `tree_exited == true`.
+        let _ = managed.try_wait();
+        assert!(
+            managed.pgid_signal_fenced.load(Ordering::Acquire),
+            "ECHILD must permanently fence -pgid signaling"
+        );
+        assert!(
+            !managed.tree_exited.load(Ordering::Acquire),
+            "ECHILD must not falsely claim whole tree exited"
+        );
+        assert!(
+            !managed.try_tree_exit().expect("fenced try_tree_exit"),
+            "fenced handle must not claim tree exited by probing unowned pgid"
+        );
+        assert_eq!(
+            managed
+                .request_terminate_tree()
+                .expect("fenced request_terminate_tree"),
+            GracefulTermination::AlreadyExited
+        );
+        managed
+            .terminate_tree()
+            .expect("fenced terminate_tree must be a safe no-op");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_dir_probe_treats_non_enoent_stat_error_conservatively_as_live() {
+        let unique = format!(
+            "zxcz-proc-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let pid_missing = root.join("1001");
+        let pid_unreadable = root.join("1002");
+        std::fs::create_dir_all(&pid_missing).unwrap();
+        std::fs::create_dir_all(pid_unreadable.join("stat")).unwrap();
+
+        // `1001/stat` is ENOENT (process exited), `1002/stat` is a directory
+        // (EISDIR, non-ENOENT/ESRCH read failure) -> must conservatively return true.
+        assert!(
+            proc_dir_has_live_group_members(&root, 424242),
+            "non-ENOENT/ESRCH stat read error must conservatively report group live"
+        );
+
+        // Removing `1002` leaves only `1001` with missing `stat` (ENOENT) -> false.
+        std::fs::remove_dir_all(&pid_unreadable).unwrap();
+        assert!(
+            !proc_dir_has_live_group_members(&root, 424242),
+            "ENOENT stat entry must be skipped as exited"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

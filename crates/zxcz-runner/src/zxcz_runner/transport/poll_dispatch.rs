@@ -567,7 +567,6 @@ pub(crate) fn handle_one_poll(
         runner_instance_id: runner_instance_id.to_string(),
         shutdown: Arc::clone(shutdown),
     });
-    jobs.install_sink(sink.clone());
     let inventory_status = response.project_inventory.clone();
     let Some(request) = response.request else {
         return Ok((false, inventory_status));

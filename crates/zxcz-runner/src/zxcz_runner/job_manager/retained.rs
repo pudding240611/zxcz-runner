@@ -76,30 +76,77 @@ pub(crate) fn append_runner_stream_with_pre_trim(
     if let Some(total) = stream.total_bytes.as_mut() {
         *total = total.saturating_add(chunk.len() as u64);
     }
-    stream.tail.push_str(chunk);
-    if stream.tail.len() > JOB_SNAPSHOT_STREAM_MAX_BYTES {
-        let observed_next = stream
+    if chunk.is_empty() {
+        stream.next_line = stream
             .first_retained_line
             .saturating_add(runner_retained_line_count(&stream.tail));
-        let mut minimum_start = stream.tail.len() - JOB_SNAPSHOT_STREAM_MAX_BYTES;
-        while minimum_start < stream.tail.len() && !stream.tail.is_char_boundary(minimum_start) {
-            minimum_start += 1;
-        }
-        if let Some(relative_newline) = stream.tail[minimum_start..].find('\n') {
-            let drop_end = minimum_start + relative_newline + 1;
-            let dropped_lines = stream.tail[..drop_end]
+        return;
+    }
+    let total_len = stream.tail.len().saturating_add(chunk.len());
+    if total_len > JOB_SNAPSHOT_STREAM_MAX_BYTES {
+        // Pre-evict bytes guaranteed to fall outside the retained 64 KiB tail
+        // BEFORE calling `push_str` so steady-state streaming reuses existing
+        // String capacity without per-batch reallocation/shrink thrashing.
+        let old_newlines = stream.tail.bytes().filter(|&b| b == b'\n').count();
+        let chunk_newlines = chunk.bytes().filter(|&b| b == b'\n').count();
+        let observed_next = stream
+            .first_retained_line
+            .saturating_add(old_newlines)
+            .saturating_add(chunk_newlines)
+            .saturating_add(usize::from(!chunk.ends_with('\n')));
+
+        if chunk.len() >= JOB_SNAPSHOT_STREAM_MAX_BYTES {
+            let mut chunk_min_start = chunk.len() - JOB_SNAPSHOT_STREAM_MAX_BYTES;
+            while chunk_min_start < chunk.len() && !chunk.is_char_boundary(chunk_min_start) {
+                chunk_min_start += 1;
+            }
+            let drop_end_in_chunk = chunk[chunk_min_start..]
+                .find('\n')
+                .map_or(chunk_min_start, |rel| chunk_min_start + rel + 1);
+            let chunk_dropped_lines = chunk[..drop_end_in_chunk]
                 .bytes()
-                .filter(|byte| *byte == b'\n')
+                .filter(|&b| b == b'\n')
                 .count();
-            stream.tail.drain(..drop_end);
-            stream.first_retained_line = stream.first_retained_line.saturating_add(dropped_lines);
+            stream.tail.clear();
+            stream.tail.push_str(&chunk[drop_end_in_chunk..]);
+            stream.first_retained_line = stream
+                .first_retained_line
+                .saturating_add(old_newlines)
+                .saturating_add(chunk_dropped_lines);
         } else {
-            let dropped_lines = stream.tail[..minimum_start]
-                .bytes()
-                .filter(|byte| *byte == b'\n')
-                .count();
-            stream.tail.drain(..minimum_start);
-            stream.first_retained_line = stream.first_retained_line.saturating_add(dropped_lines);
+            let mut minimum_start = total_len - JOB_SNAPSHOT_STREAM_MAX_BYTES;
+            while minimum_start < stream.tail.len() && !stream.tail.is_char_boundary(minimum_start)
+            {
+                minimum_start += 1;
+            }
+            if let Some(relative_newline) = stream.tail[minimum_start..].find('\n') {
+                let drop_end = minimum_start + relative_newline + 1;
+                let dropped_lines = stream.tail[..drop_end]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count();
+                stream.tail.drain(..drop_end);
+                stream.tail.push_str(chunk);
+                stream.first_retained_line =
+                    stream.first_retained_line.saturating_add(dropped_lines);
+            } else if let Some(chunk_nl) = chunk.find('\n') {
+                let drop_end_in_chunk = chunk_nl + 1;
+                stream.tail.clear();
+                stream.tail.push_str(&chunk[drop_end_in_chunk..]);
+                stream.first_retained_line = stream
+                    .first_retained_line
+                    .saturating_add(old_newlines)
+                    .saturating_add(1);
+            } else {
+                let dropped_lines = stream.tail[..minimum_start]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count();
+                stream.tail.drain(..minimum_start);
+                stream.tail.push_str(chunk);
+                stream.first_retained_line =
+                    stream.first_retained_line.saturating_add(dropped_lines);
+            }
         }
         if stream.tail.is_empty() {
             // The last retained partial line was dropped too. Preserve the
@@ -107,7 +154,14 @@ pub(crate) fn append_runner_stream_with_pre_trim(
             // observed end rather than resetting it backwards.
             stream.first_retained_line = observed_next;
         }
+        let high_water = JOB_SNAPSHOT_STREAM_MAX_BYTES.saturating_mul(4).max(4096);
+        let reuse_cap = JOB_SNAPSHOT_STREAM_MAX_BYTES.saturating_mul(2).max(1024);
+        if stream.tail.capacity() > high_water {
+            stream.tail.shrink_to(reuse_cap);
+        }
         stream.truncated = true;
+    } else {
+        stream.tail.push_str(chunk);
     }
     stream.next_line = stream
         .first_retained_line
@@ -116,6 +170,11 @@ pub(crate) fn append_runner_stream_with_pre_trim(
 
 pub(super) fn trim_runner_stream_to(stream: &mut ShellJobStreamSnapshot, max_bytes: usize) {
     if stream.tail.len() <= max_bytes {
+        let high_water = max_bytes.saturating_mul(4).max(4096);
+        let reuse_cap = max_bytes.saturating_mul(2).max(1024);
+        if stream.tail.capacity() > high_water {
+            stream.tail.shrink_to(reuse_cap);
+        }
         return;
     }
     let observed_next = stream
@@ -143,6 +202,11 @@ pub(super) fn trim_runner_stream_to(stream: &mut ShellJobStreamSnapshot, max_byt
     }
     if stream.tail.is_empty() {
         stream.first_retained_line = observed_next;
+    }
+    let high_water = max_bytes.saturating_mul(4).max(4096);
+    let reuse_cap = max_bytes.saturating_mul(2).max(1024);
+    if stream.tail.capacity() > high_water {
+        stream.tail.shrink_to(reuse_cap);
     }
     stream.truncated = true;
     stream.next_line = stream
@@ -269,6 +333,7 @@ impl JobManager {
                 job.snapshot.error = bounded_runner_error(delta.error.take());
                 job.child = None;
                 job.slot_reserved = false;
+                job.unacknowledged_terminal_seq = Some(job.snapshot.update_seq);
             } else if delta.error.is_some() {
                 job.snapshot.error = bounded_runner_error(delta.error.take());
             }
@@ -333,17 +398,24 @@ impl JobManager {
                 .map(|(job_id, job)| {
                     (
                         job_id.clone(),
+                        job.unacknowledged_terminal_seq.is_some(),
                         job.snapshot.ended_at.unwrap_or(job.snapshot.created_at),
                     )
                 })
                 .collect::<Vec<_>>();
-            terminal.sort_by_key(|(_, ended_at)| *ended_at);
+            // Evict settled (already-acknowledged) terminal history before
+            // unacknowledged terminal jobs when trimming to the retention cap,
+            // while still enforcing the hard total cap.
+            terminal.sort_by_key(|(_, unacked, ended_at)| (*unacked, *ended_at));
             let excess = terminal
                 .len()
                 .saturating_sub(JOB_INVENTORY_MAX_TERMINAL_JOBS);
-            for (job_id, _) in terminal.into_iter().take(excess) {
+            for (job_id, _, _) in terminal.into_iter().take(excess) {
                 jobs.remove(&job_id);
                 removed.push(job_id);
+            }
+            if jobs.len() <= 32 && jobs.capacity() > 256 {
+                jobs.shrink_to(64);
             }
             removed
         };
@@ -352,69 +424,302 @@ impl JobManager {
             for job_id in removed {
                 pending.remove(&job_id);
             }
+            if pending.is_empty() && pending.capacity() > 256 {
+                pending.shrink_to(64);
+            }
         }
     }
 
     pub(crate) fn inventory(&self) -> ShellJobInventory {
+        self.build_inventory_within_budget(JOB_INVENTORY_MAX_SERIALIZED_BYTES)
+    }
+
+    pub(super) fn build_inventory_within_budget(&self, max_bytes: usize) -> ShellJobInventory {
         self.prune_terminal_records();
-        let jobs = lock_unpoison(&self.jobs);
-        let mut active = jobs
-            .values()
-            .filter(|job| runner_job_is_active(&job.snapshot.status))
-            .map(|job| job.snapshot.clone())
-            .collect::<Vec<_>>();
-        let mut terminal = jobs
-            .values()
-            .filter(|job| runner_job_is_terminal(&job.snapshot.status))
-            .map(|job| job.snapshot.clone())
-            .collect::<Vec<_>>();
-        drop(jobs);
+        // Atomically snapshot each job AND its unacknowledged-terminal flag
+        // under the single `self.jobs` mutex so a concurrent writer completion
+        // or state transition cannot desynchronize snapshot and ack status.
+        let (mut active, mut priority_terminal, mut settled_terminal) = {
+            let jobs = lock_unpoison(&self.jobs);
+            let mut active = Vec::new();
+            let mut priority_terminal = Vec::new();
+            let mut settled_terminal = Vec::new();
+            for job in jobs.values() {
+                if runner_job_is_active(&job.snapshot.status) {
+                    active.push(job.snapshot.clone());
+                } else if runner_job_is_terminal(&job.snapshot.status) {
+                    if job.unacknowledged_terminal_seq.is_some() {
+                        priority_terminal.push(job.snapshot.clone());
+                    } else {
+                        settled_terminal.push(job.snapshot.clone());
+                    }
+                }
+            }
+            (active, priority_terminal, settled_terminal)
+        };
+
         active.sort_by_key(|snapshot| snapshot.created_at);
-        terminal.sort_by(|left, right| {
+        let newest_first = |left: &ShellJobSnapshot, right: &ShellJobSnapshot| {
             right
                 .ended_at
                 .unwrap_or(right.created_at)
                 .cmp(&left.ended_at.unwrap_or(left.created_at))
-        });
-        terminal.truncate(JOB_INVENTORY_MAX_TERMINAL_JOBS);
+                .then_with(|| left.job_id.cmp(&right.job_id))
+        };
+        priority_terminal.sort_by(newest_first);
+        settled_terminal.sort_by(newest_first);
+
+        priority_terminal.truncate(JOB_INVENTORY_MAX_TERMINAL_JOBS);
+        let remaining_terminal_slots =
+            JOB_INVENTORY_MAX_TERMINAL_JOBS.saturating_sub(priority_terminal.len());
+        settled_terminal.truncate(remaining_terminal_slots);
+
+        let active_count = active.len();
         let mut inventory = ShellJobInventory {
             active_complete: true,
             jobs: active,
         };
+        inventory.jobs.extend(priority_terminal);
 
-        // Active records are never omitted. Only when active records alone
-        // exceed the frame budget do their authoritative tails shrink.
-        let mut tail_limit = JOB_SNAPSHOT_STREAM_MAX_BYTES;
+        // First shrink only priority-terminal tails when active + priority
+        // terminal snapshots exceed the serialized frame cap.
+        let mut priority_tail_limit = JOB_SNAPSHOT_STREAM_MAX_BYTES;
         while serde_json::to_vec(&inventory)
-            .map(|bytes| bytes.len() > JOB_INVENTORY_MAX_SERIALIZED_BYTES)
+            .map(|bytes| bytes.len() > max_bytes)
             .unwrap_or(true)
-            && tail_limit > 0
+            && priority_tail_limit > 0
+            && inventory.jobs.len() > active_count
         {
-            tail_limit /= 2;
-            for snapshot in &mut inventory.jobs {
-                trim_runner_stream_to(&mut snapshot.stdout, tail_limit);
-                trim_runner_stream_to(&mut snapshot.stderr, tail_limit);
+            priority_tail_limit /= 2;
+            for snapshot in &mut inventory.jobs[active_count..] {
+                trim_runner_stream_to(&mut snapshot.stdout, priority_tail_limit);
+                trim_runner_stream_to(&mut snapshot.stderr, priority_tail_limit);
             }
         }
 
-        // Add newest terminal history only while it fits. Serializing each
-        // record once avoids repeatedly encoding a multi-megabyte inventory
-        // while preserving the newest-first eviction rule.
+        // Active records are never omitted. Only when active records (plus
+        // metadata-trimmed priority terminal records) still exceed the frame
+        // budget do active authoritative tails shrink.
+        let mut active_tail_limit = JOB_SNAPSHOT_STREAM_MAX_BYTES;
+        while serde_json::to_vec(&inventory)
+            .map(|bytes| bytes.len() > max_bytes)
+            .unwrap_or(true)
+            && active_tail_limit > 0
+        {
+            active_tail_limit /= 2;
+            for snapshot in &mut inventory.jobs[..active_count] {
+                trim_runner_stream_to(&mut snapshot.stdout, active_tail_limit);
+                trim_runner_stream_to(&mut snapshot.stderr, active_tail_limit);
+            }
+        }
+
+        // Hard serialized size guard: if priority-terminal metadata alone still
+        // exceeds `max_bytes` after all stdio tails are zeroed, evict oldest
+        // priority-terminal entries so `register` never exceeds Server limits.
+        while serde_json::to_vec(&inventory)
+            .map(|bytes| bytes.len() > max_bytes)
+            .unwrap_or(true)
+            && inventory.jobs.len() > active_count
+        {
+            inventory.jobs.pop();
+        }
+
+        // Add newest settled terminal history only while it fits. Serializing
+        // each record once avoids repeatedly encoding a multi-megabyte
+        // inventory while preserving the newest-first eviction rule.
         let mut serialized_len = serde_json::to_vec(&inventory)
             .map(|bytes| bytes.len())
-            .unwrap_or(JOB_INVENTORY_MAX_SERIALIZED_BYTES.saturating_add(1));
-        for snapshot in terminal {
+            .unwrap_or(max_bytes.saturating_add(1));
+        for snapshot in settled_terminal {
             let Ok(encoded) = serde_json::to_vec(&snapshot) else {
                 continue;
             };
             let separator = usize::from(!inventory.jobs.is_empty());
             let added = encoded.len().saturating_add(separator);
-            if serialized_len.saturating_add(added) > JOB_INVENTORY_MAX_SERIALIZED_BYTES {
+            if serialized_len.saturating_add(added) > max_bytes {
                 break;
             }
             serialized_len = serialized_len.saturating_add(added);
             inventory.jobs.push(snapshot);
         }
         inventory
+    }
+}
+
+#[cfg(test)]
+mod retained_resilience_tests {
+    use super::*;
+
+    #[test]
+    fn append_runner_stream_steady_state_avoids_per_batch_reallocation() {
+        let mut stream = ShellJobStreamSnapshot {
+            first_retained_line: 1,
+            next_line: 1,
+            total_bytes: Some(0),
+            ..Default::default()
+        };
+        let batch = "0123456789abcdef\n".repeat(3855); // ~65.5 KiB per batch
+        assert!(batch.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+        // Warm up to steady-state 64 KiB window.
+        append_runner_stream(&mut stream, Some(&batch));
+        append_runner_stream(&mut stream, Some(&batch));
+        let steady_cap = stream.tail.capacity();
+        let steady_ptr = stream.tail.as_ptr();
+        assert!(
+            steady_cap <= JOB_SNAPSHOT_STREAM_MAX_BYTES * 2,
+            "steady capacity {steady_cap} exceeded 2x ceiling"
+        );
+        for _ in 0..64 {
+            append_runner_stream(&mut stream, Some(&batch));
+            assert!(stream.tail.len() <= JOB_SNAPSHOT_STREAM_MAX_BYTES);
+            assert_eq!(
+                stream.tail.capacity(),
+                steady_cap,
+                "steady-state stream append must not reallocate or shrink-thrash per batch"
+            );
+            assert_eq!(
+                stream.tail.as_ptr(),
+                steady_ptr,
+                "steady-state stream tail allocation must be reused in place"
+            );
+            assert_eq!(
+                stream.next_line,
+                stream
+                    .first_retained_line
+                    .saturating_add(runner_retained_line_count(&stream.tail))
+            );
+        }
+    }
+
+    #[test]
+    fn inventory_prioritizes_unacked_terminal_jobs_by_trimming_tails_instead_of_dropping_them() {
+        let manager = JobManager::new(2);
+        let now = chrono::Utc::now().timestamp();
+        let big_tail = "x\n".repeat(JOB_SNAPSHOT_STREAM_MAX_BYTES / 2);
+
+        // Insert 12 active jobs each carrying 64 KiB stdout + 64 KiB stderr
+        // (~1.5 MiB total before trimming) plus an unacknowledged terminal job
+        // whose terminal transition has not yet reached the Server.
+        for i in 0..10 {
+            let id = format!("active-heavy-{i}");
+            let mut snap = test_job_snapshot(&id);
+            snap.stdout.tail = big_tail.clone();
+            snap.stdout.next_line = 1 + big_tail.lines().count();
+            snap.stderr.tail = big_tail.clone();
+            snap.stderr.next_line = 1 + big_tail.lines().count();
+            lock_unpoison(&manager.jobs).insert(
+                id,
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: snap,
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: true,
+                    unacknowledged_terminal_seq: None,
+                },
+            );
+        }
+
+        let unacked_id = "unacked-terminal-job";
+        let mut unacked_snap = test_job_snapshot(unacked_id);
+        unacked_snap.status = "completed".to_string();
+        unacked_snap.exit_code = Some(0);
+        unacked_snap.ended_at = Some(now);
+        unacked_snap.update_seq = 5;
+        unacked_snap.stdout.tail = big_tail.clone();
+        unacked_snap.stdout.next_line = 1 + big_tail.lines().count();
+        unacked_snap.stderr.tail = big_tail;
+        unacked_snap.stderr.next_line = 1 + unacked_snap.stderr.tail.lines().count();
+        lock_unpoison(&manager.jobs).insert(
+            unacked_id.to_string(),
+            RunningJob {
+                client_id: "client-1".to_string(),
+                runner_instance_id: "runner-1".to_string(),
+                snapshot: unacked_snap.clone(),
+                child: None,
+                stop_requested: Arc::new(AtomicBool::new(false)),
+                slot_reserved: false,
+                unacknowledged_terminal_seq: Some(5),
+            },
+        );
+        lock_unpoison(&manager.pending_job_updates)
+            .entry(unacked_id.to_string())
+            .or_default()
+            .enqueue(
+                PendingJobUpdateDelivery {
+                    update_seq: 5,
+                    status: "completed".to_string(),
+                    exit_code: Some(0),
+                    duration_ms: Some(12),
+                    error: None,
+                    command_execution_state: None,
+                    activity: None,
+                    finished: true,
+                    liveness_only: false,
+                },
+                true,
+            );
+
+        let inventory = manager.inventory();
+        let encoded = serde_json::to_vec(&inventory).unwrap();
+        assert!(
+            encoded.len() <= JOB_INVENTORY_MAX_SERIALIZED_BYTES,
+            "inventory must still fit serialized budget: {}",
+            encoded.len()
+        );
+        let found = inventory
+            .jobs
+            .iter()
+            .find(|s| s.job_id == unacked_id)
+            .expect("unacknowledged terminal job must not be omitted from register inventory");
+        assert_eq!(found.status, "completed");
+        assert_eq!(found.exit_code, Some(0));
+        assert_eq!(found.update_seq, 5);
+    }
+
+    #[test]
+    fn inventory_enforces_hard_serialized_cap_when_priority_terminal_metadata_exceeds_budget() {
+        let manager = JobManager::new(1);
+        let now = chrono::Utc::now().timestamp();
+        for i in 0..20 {
+            let id = format!("priority-meta-{i:02}");
+            let mut snap = test_job_snapshot(&id);
+            snap.status = "completed".to_string();
+            snap.exit_code = Some(0);
+            snap.ended_at = Some(now - 100 + i as i64);
+            snap.update_seq = 2;
+            lock_unpoison(&manager.jobs).insert(
+                id,
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: snap,
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: false,
+                    unacknowledged_terminal_seq: Some(2),
+                },
+            );
+        }
+
+        // Tight serialized byte budget forces eviction of oldest priority
+        // terminal metadata so `register` never exceeds the server cap.
+        let tight_budget = 2500;
+        let inv = manager.build_inventory_within_budget(tight_budget);
+        let encoded = serde_json::to_vec(&inv).unwrap();
+        assert!(
+            encoded.len() <= tight_budget,
+            "inventory must stay within hard serialized budget {tight_budget}, got {}",
+            encoded.len()
+        );
+        assert!(
+            !inv.jobs.is_empty(),
+            "newest priority terminal jobs should still fit"
+        );
+        assert_eq!(
+            inv.jobs[0].job_id, "priority-meta-19",
+            "newest priority terminal job must be retained first"
+        );
     }
 }

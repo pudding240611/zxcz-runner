@@ -1577,14 +1577,17 @@ fn unlink_rel_nofollow(root_fd: &OwnedFd, raw_rel: &[u8]) -> Result<(), &'static
     Ok(())
 }
 
-/// Stream a blob or symlink from Git directly into `root_fd` without
-/// `checkout-index -f` and without following symlinks on any path component.
 /// Recursively remove an empty directory tree beneath `parent_fd`/`leaf`
 /// bottom-up using ONLY `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW)` and
 /// `unlinkat(..., AT_REMOVEDIR)`. Never deletes any file or symlink; fails
 /// closed with `restore_non_empty_dir_conflict` if any non-directory entry
-/// remains.
-fn remove_empty_dir_tree_nofollow(parent_fd: &OwnedFd, leaf: &CString) -> Result<(), &'static str> {
+/// remains. Sets `*mutated = true` on every successful `AT_REMOVEDIR` so a
+/// mid-tree failure never misreports `state_changed: false`.
+fn remove_empty_dir_tree_nofollow(
+    parent_fd: &OwnedFd,
+    leaf: &CString,
+    mutated: &mut bool,
+) -> Result<(), &'static str> {
     let dir_fd = unsafe {
         libc::openat(
             parent_fd.as_raw_fd(),
@@ -1644,7 +1647,7 @@ fn remove_empty_dir_tree_nofollow(parent_fd: &OwnedFd, leaf: &CString) -> Result
     unsafe { libc::closedir(dirp) };
 
     for child in subdirs_res? {
-        remove_empty_dir_tree_nofollow(&owned_dir, &child)?;
+        remove_empty_dir_tree_nofollow(&owned_dir, &child, mutated)?;
     }
     drop(owned_dir);
 
@@ -1652,9 +1655,12 @@ fn remove_empty_dir_tree_nofollow(parent_fd: &OwnedFd, leaf: &CString) -> Result
     if rm != 0 {
         return Err("restore_non_empty_dir_conflict");
     }
+    *mutated = true;
     Ok(())
 }
 
+/// Stream a blob or symlink from Git directly into `root_fd` without
+/// `checkout-index -f` and without following symlinks on any path component.
 fn materialize_entry_nofollow(
     safe: &SafeGitDir,
     root_fd: &OwnedFd,
@@ -1662,6 +1668,7 @@ fn materialize_entry_nofollow(
     dst_mode: &str,
     dst_oid: &str,
     symlink_targets: &std::collections::HashMap<String, CString>,
+    mutated: &mut bool,
 ) -> Result<(), &'static str> {
     let (parents, leaf) = split_rel_path_components(raw_rel)?;
     let parent_fd =
@@ -1677,7 +1684,7 @@ fn materialize_entry_nofollow(
         )
     };
     if stat_ret == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
-        remove_empty_dir_tree_nofollow(&parent_fd, &leaf)?;
+        remove_empty_dir_tree_nofollow(&parent_fd, &leaf, mutated)?;
     }
 
     if dst_mode == "120000" {
@@ -2180,6 +2187,7 @@ pub(crate) fn handle_checkpoint_restore_operation(
 
     let mut files_deleted: u64 = 0;
     let mut files_restored: u64 = 0;
+    let mut disk_mutated = false;
 
     // Pass 1: apply all deletions via O_NOFOLLOW + unlinkat anchored at root_fd.
     for entry in &entries {
@@ -2188,11 +2196,12 @@ pub(crate) fn handle_checkpoint_restore_operation(
                 return structured_project_error_cmd(
                     start,
                     code,
-                    files_deleted > 0,
+                    disk_mutated,
                     serde_json::json!({}),
                 );
             }
             files_deleted += 1;
+            disk_mutated = true;
         }
     }
 
@@ -2206,24 +2215,21 @@ pub(crate) fn handle_checkpoint_restore_operation(
                 &entry.dst_mode,
                 &entry.dst_oid,
                 &symlink_targets,
+                &mut disk_mutated,
             ) {
                 return structured_project_error_cmd(
                     start,
                     code,
-                    files_deleted > 0 || files_restored > 0,
+                    disk_mutated,
                     serde_json::json!({}),
                 );
             }
             files_restored += 1;
+            disk_mutated = true;
         }
     }
     if let Err(code) = verified.verify_dir_identities() {
-        return structured_project_error_cmd(
-            start,
-            code,
-            files_deleted > 0 || files_restored > 0,
-            serde_json::json!({}),
-        );
+        return structured_project_error_cmd(start, code, disk_mutated, serde_json::json!({}));
     }
 
     ok_cmd(
@@ -3219,6 +3225,32 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.join("foo")).unwrap(),
             "regular-file-content\n"
+        );
+
+        // Verify partial empty-subdir removal sets `mutated = true` even when
+        // removing the top-level directory subsequently fails.
+        let partial_root = tmp.path().join("partial-dir-mut");
+        let sub_empty = partial_root.join("foo").join("empty");
+        std::fs::create_dir_all(&sub_empty).unwrap();
+        let root_fd = open_root_dir_fd_nofollow(&partial_root).unwrap();
+        // Make `partial_root` read-only so `foo/empty` can be removed, then
+        // removing `foo` itself fails with EACCES.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&partial_root, std::fs::Permissions::from_mode(0o555))
+                .unwrap();
+        }
+        let mut mutated = false;
+        let leaf = CString::new("foo").unwrap();
+        let rm_res = remove_empty_dir_tree_nofollow(&root_fd, &leaf, &mut mutated);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&partial_root, std::fs::Permissions::from_mode(0o755));
+        }
+        assert!(rm_res.is_err());
+        assert!(
+            mutated,
+            "partial empty-subdir removal must set mutated=true so state_changed is never false"
         );
     }
 }

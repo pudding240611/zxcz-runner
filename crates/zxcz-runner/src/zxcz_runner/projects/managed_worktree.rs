@@ -2303,7 +2303,26 @@ pub(crate) fn handle_remove_managed_worktree_operation(
 
     // Re-check active jobs after TOML unregistration to close the TOCTOU window.
     if jobs.has_active_job_for_project_or_path(client_id, project_id, &worktree_canonical) {
-        let _ = write_project_toml_atomic(project_registry_dir, project_id, &config_content, true);
+        if let Err(rollback_err) =
+            write_project_toml_atomic(project_registry_dir, project_id, &config_content, true)
+        {
+            let rollback_err_label = match rollback_err {
+                ProjectTomlWriteError::BeforeRename => "before_rename",
+                ProjectTomlWriteError::AfterRename => "after_rename",
+            };
+            return structured_project_error_cmd(
+                start,
+                "operation_indeterminate",
+                true,
+                serde_json::json!({
+                    "project_id": project_id,
+                    "path": worktree_canonical.to_string_lossy(),
+                    "reason": "managed_worktree_busy_active_jobs",
+                    "registry_rollback_succeeded": false,
+                    "rollback_error": rollback_err_label,
+                }),
+            );
+        }
         return structured_project_error_cmd(
             start,
             "managed_worktree_busy_active_jobs",
@@ -2338,20 +2357,32 @@ pub(crate) fn handle_remove_managed_worktree_operation(
                 git_removed = true;
             }
             _ => {
-                let _ = write_project_toml_atomic(
+                // `git worktree remove` was already invoked and may have
+                // partially deleted worktree files even if the root directory
+                // still exists; NEVER infer `state_changed: false` from
+                // `worktree_canonical.exists()`, and surface any registry
+                // rollback failure explicitly.
+                let rollback_res = write_project_toml_atomic(
                     project_registry_dir,
                     project_id,
                     &config_content,
                     true,
                 );
-                let state_changed = !worktree_canonical.exists();
+                let (rollback_ok, rollback_err) = match rollback_res {
+                    Ok(_) => (true, None),
+                    Err(ProjectTomlWriteError::BeforeRename) => (false, Some("before_rename")),
+                    Err(ProjectTomlWriteError::AfterRename) => (false, Some("after_rename")),
+                };
                 return structured_project_error_cmd(
                     start,
-                    "worktree_removal_failed",
-                    state_changed,
+                    "operation_indeterminate",
+                    true,
                     serde_json::json!({
                         "project_id": project_id,
                         "path": worktree_canonical.to_string_lossy(),
+                        "reason": "worktree_removal_failed",
+                        "registry_rollback_succeeded": rollback_ok,
+                        "rollback_error": rollback_err,
                     }),
                 );
             }

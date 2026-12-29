@@ -72,6 +72,27 @@ pub(crate) enum RunnerSink {
     },
 }
 
+/// Classified outcome of a single non-blocking (WS/QUIC) or bounded-HTTP
+/// `job_update` delivery attempt. Distinguishes permanent per-job server
+/// rejections (e.g. `unknown shell job`) from transient transport failures and
+/// channel backpressure so one stale/rejected job can never head-of-line block
+/// the delivery queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JobUpdateSendOutcome {
+    /// Accepted by Server (HTTP) or enqueued onto the stream writer channel.
+    Sent,
+    /// Bounded WS/QUIC outgoing channel is temporarily full; keep the update
+    /// and retry without advancing the round-robin cursor.
+    Backpressure,
+    /// Server permanently rejected this specific job update (e.g. HTTP 400
+    /// `unknown shell job`, HTTP 404 unknown job, or structured `success: false`).
+    RejectedPermanent { error: String, unknown_job: bool },
+    /// Transient transport/server error (5xx, timeout, disconnect, closed
+    /// stream channel); retry with per-job backoff while letting other jobs
+    /// make progress.
+    RetryTransient(String),
+}
+
 /// Outcome of a result submission that no longer needs the payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResultSubmission {
@@ -491,30 +512,14 @@ impl RunnerSink {
         send_provider_metadata(transport, tx, runtime, Some(generation));
     }
 
-    pub(crate) fn same_job_update_target(&self, other: &Self) -> bool {
-        match (self, other) {
-            (RunnerSink::Http(left), RunnerSink::Http(right)) => {
-                left.server_url == right.server_url
-                    && left.client_id == right.client_id
-                    && left.runner_instance_id == right.runner_instance_id
-            }
-            (RunnerSink::WebSocket { tx: left, .. }, RunnerSink::WebSocket { tx: right, .. })
-            | (RunnerSink::Quic { tx: left, .. }, RunnerSink::Quic { tx: right, .. }) => {
-                left.same_channel(right)
-            }
-            _ => false,
-        }
-    }
-
-    /// Non-blocking stream enqueue used by the JobManager's single bounded
-    /// delivery worker. HTTP remains a bounded synchronous request, but only
-    /// that delivery worker waits for it; child output capture never does.
-    /// `Ok(false)` means the live WS/QUIC queue is full and the caller must
-    /// retain the update for a later retry rather than drop it.
-    pub(crate) fn try_send_job_update(
+    /// Classified job update delivery used by the JobManager's single bounded
+    /// delivery worker. Distinguishes permanent per-job rejections (`unknown
+    /// shell job`, 4xx client rejections, structured `success: false`) from
+    /// transient transport errors and stream backpressure.
+    pub(crate) fn try_send_job_update_classified(
         &self,
         body: &RunnerJobUpdateRequest,
-    ) -> Result<bool, String> {
+    ) -> JobUpdateSendOutcome {
         let mut sanitized = body.clone();
         redact_job_update(
             &mut sanitized,
@@ -525,24 +530,46 @@ impl RunnerSink {
         );
         let body = &sanitized;
         match self {
-            RunnerSink::Http(h) => {
-                let resp: RunnerJobUpdateResponse = post_json_raw(
-                    &h.client,
-                    &h.server_url,
-                    &h.token,
-                    "/api/shell/agent/job_update",
-                    body,
-                )
-                .map_err(|e| e.to_string())?;
-                if resp.success {
+            RunnerSink::Http(h) => match post_json_raw::<_, RunnerJobUpdateResponse>(
+                &h.client,
+                &h.server_url,
+                &h.token,
+                "/api/shell/agent/job_update",
+                body,
+            ) {
+                Ok(resp) if resp.success => {
                     commit_published_job_update(body);
-                    Ok(true)
-                } else {
-                    Err(resp
-                        .error
-                        .unwrap_or_else(|| "job_update failed without error".to_string()))
+                    JobUpdateSendOutcome::Sent
                 }
-            }
+                Ok(resp) => {
+                    let error = resp
+                        .error
+                        .unwrap_or_else(|| "job_update failed without error".to_string());
+                    let unknown_job = error.to_ascii_lowercase().contains("unknown shell job");
+                    JobUpdateSendOutcome::RejectedPermanent { error, unknown_job }
+                }
+                Err(error) => {
+                    let unknown_job = error
+                        .server_error
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_lowercase().contains("unknown shell job"));
+                    match error.kind {
+                        RunnerHttpErrorKind::ClientRejected => {
+                            JobUpdateSendOutcome::RejectedPermanent {
+                                error: error.to_string(),
+                                unknown_job,
+                            }
+                        }
+                        RunnerHttpErrorKind::NotFound if unknown_job => {
+                            JobUpdateSendOutcome::RejectedPermanent {
+                                error: error.to_string(),
+                                unknown_job: true,
+                            }
+                        }
+                        _ => JobUpdateSendOutcome::RetryTransient(error.to_string()),
+                    }
+                }
+            },
             RunnerSink::WebSocket { tx, .. } | RunnerSink::Quic { tx, .. } => {
                 let transport = self
                     .stream_transport()
@@ -560,7 +587,7 @@ impl RunnerSink {
                             false,
                             RunnerStreamMetricOutcome::Success,
                         );
-                        Ok(true)
+                        JobUpdateSendOutcome::Sent
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                         observe_runner_stream_outgoing_channel(
@@ -570,7 +597,7 @@ impl RunnerSink {
                             true,
                             RunnerStreamMetricOutcome::Backpressure,
                         );
-                        Ok(false)
+                        JobUpdateSendOutcome::Backpressure
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                         observe_runner_stream_outgoing_channel(
@@ -580,10 +607,27 @@ impl RunnerSink {
                             false,
                             RunnerStreamMetricOutcome::Closed,
                         );
-                        Err("agent transport send failed".to_string())
+                        JobUpdateSendOutcome::RetryTransient(
+                            "agent transport send failed".to_string(),
+                        )
                     }
                 }
             }
+        }
+    }
+
+    /// Non-blocking stream enqueue used by tests and callers expecting the
+    /// simplified `Result<bool, String>` view over `try_send_job_update_classified`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn try_send_job_update(
+        &self,
+        body: &RunnerJobUpdateRequest,
+    ) -> Result<bool, String> {
+        match self.try_send_job_update_classified(body) {
+            JobUpdateSendOutcome::Sent => Ok(true),
+            JobUpdateSendOutcome::Backpressure => Ok(false),
+            JobUpdateSendOutcome::RejectedPermanent { error, .. }
+            | JobUpdateSendOutcome::RetryTransient(error) => Err(error),
         }
     }
 

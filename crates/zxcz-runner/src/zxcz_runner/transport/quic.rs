@@ -159,45 +159,34 @@ pub(super) async fn quic_session_with_test_roots(
 /// RAII guard ensuring every bound Quinn client UDP endpoint and connection is
 /// explicitly closed on early error, timeout, or shutdown return paths so rapid
 /// WAN reconnect loops never leak UDP sockets or Quinn driver tasks.
-struct QuicClientCleanupGuard {
+pub(super) struct QuicClientCleanupGuard {
     endpoint: Option<quinn::Endpoint>,
     connection: Option<quinn::Connection>,
 }
 
 impl QuicClientCleanupGuard {
-    fn new(endpoint: quinn::Endpoint) -> Self {
+    pub(super) fn new(endpoint: quinn::Endpoint) -> Self {
         Self {
             endpoint: Some(endpoint),
             connection: None,
         }
     }
 
-    fn attach_connection(&mut self, connection: quinn::Connection) {
+    pub(super) fn attach_connection(&mut self, connection: quinn::Connection) {
         self.connection = Some(connection);
     }
 
-    fn connection(&self) -> Option<&quinn::Connection> {
+    pub(super) fn connection(&self) -> Option<&quinn::Connection> {
         self.connection.as_ref()
     }
 
-    fn close_with(mut self, reason: &'static [u8]) {
+    pub(super) fn close_with(mut self, reason: &'static [u8]) {
         if let Some(conn) = self.connection.take() {
             conn.close(quinn::VarInt::from_u32(0), reason);
         }
         if let Some(endpoint) = self.endpoint.take() {
             endpoint.close(quinn::VarInt::from_u32(0), reason);
         }
-    }
-
-    fn into_parts(mut self) -> (quinn::Endpoint, quinn::Connection) {
-        (
-            self.endpoint
-                .take()
-                .expect("endpoint present when transferring ownership"),
-            self.connection
-                .take()
-                .expect("connection present when transferring ownership"),
-        )
     }
 }
 
@@ -443,12 +432,10 @@ async fn quic_session_with_roots(
         return Ok(RunnerSessionExit::Completed);
     }
 
-    let (client_endpoint, conn) = guard.into_parts();
-
     // Outgoing envelopes share one writer so future QUIC multistream work can
     // change the transport adapter without duplicating the session lifecycle.
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<RunnerEnvelope>(WS_OUTGOING_CAPACITY);
-    let writer_task = tokio::spawn(async move {
+    let writer_task = stream::AbortOnDropJoinHandle::new(tokio::spawn(async move {
         while let Some(env) = out_rx.recv().await {
             let envelope_kind = env.kind();
             let graceful = matches!(env, RunnerEnvelope::Goodbye { .. });
@@ -507,7 +494,7 @@ async fn quic_session_with_roots(
         } else {
             StreamWriterExit::TransportFailed
         }
-    });
+    }));
     serve_registered_stream(
         StreamTransport::Quic,
         cfg,
@@ -516,8 +503,7 @@ async fn quic_session_with_roots(
         out_tx,
         RegisteredStream::Quic {
             reader: QuicFrameReader::new(recv),
-            connection: conn,
-            endpoint: client_endpoint,
+            guard,
         },
         writer_task,
         projects,

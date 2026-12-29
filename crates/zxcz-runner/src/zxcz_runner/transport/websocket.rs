@@ -159,7 +159,11 @@ where
     // Split socket into writer (drains outgoing envelopes) and reader.
     let (sink, stream) = ws_stream.split();
     let (out_tx, out_rx) = tokio::sync::mpsc::channel::<RunnerEnvelope>(WS_OUTGOING_CAPACITY);
-    let writer_task = tokio::spawn(run_ws_writer(sink, out_rx, STREAM_FRAME_WRITE_TIMEOUT));
+    let writer_task = stream::AbortOnDropJoinHandle::new(tokio::spawn(run_ws_writer(
+        sink,
+        out_rx,
+        STREAM_FRAME_WRITE_TIMEOUT,
+    )));
     serve_registered_stream(
         StreamTransport::WebSocket,
         cfg,

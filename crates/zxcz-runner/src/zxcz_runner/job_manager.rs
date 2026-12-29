@@ -16,11 +16,11 @@ use super::shell::{
     PreparedShellProfileCache,
 };
 use super::shutdown::{lock_unpoison, ActivityTracker};
-use super::transport::RunnerSink;
-use std::collections::{HashMap, VecDeque};
+use super::transport::{JobUpdateSendOutcome, RunnerSink};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 use zxcz_core::runner_job_lifecycle::RunnerJobLifecycle;
@@ -110,6 +110,12 @@ impl PendingJobStart {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct InstalledRunnerSink {
+    pub(super) token: u64,
+    pub(super) sink: RunnerSink,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct JobManager {
     max_concurrent: Arc<AtomicUsize>,
     jobs: Arc<Mutex<HashMap<String, RunningJob>>>,
@@ -118,7 +124,8 @@ pub(crate) struct JobManager {
     lifecycle: Arc<Mutex<()>>,
     shutting_down: Arc<AtomicBool>,
     workers: ActivityTracker,
-    current_sink: Arc<Mutex<Option<RunnerSink>>>,
+    current_sink: Arc<Mutex<Option<InstalledRunnerSink>>>,
+    next_sink_token: Arc<AtomicU64>,
     pending_job_updates: Arc<Mutex<HashMap<String, JobUpdateDeliveryQueue>>>,
     /// Orders the gap between assigning/observing an update sequence and making
     /// that update visible to the delivery worker. The worker holds this only
@@ -133,6 +140,7 @@ impl JobManager {
         let jobs = Arc::new(Mutex::new(HashMap::new()));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let current_sink = Arc::new(Mutex::new(None));
+        let next_sink_token = Arc::new(AtomicU64::new(1));
         let pending_job_updates = Arc::new(Mutex::new(HashMap::new()));
         let job_update_delivery_order = Arc::new(Mutex::new(()));
         let delivery_signal = Arc::new(JobUpdateDeliverySignal::default());
@@ -164,6 +172,7 @@ impl JobManager {
             shutting_down,
             workers: ActivityTracker::default(),
             current_sink,
+            next_sink_token,
             pending_job_updates,
             job_update_delivery_order,
             delivery_signal,

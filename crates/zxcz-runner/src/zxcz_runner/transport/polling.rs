@@ -298,8 +298,7 @@ pub(super) fn run_polling_session(
                         runner_instance_id: runner_instance_id.to_string(),
                         shutdown: Arc::clone(&shutdown),
                     });
-                    jobs.install_sink(sink);
-                    jobs.replay_snapshots_since(&registered_jobs);
+                    let _ = jobs.install_sink_and_replay(sink, &registered_jobs);
                     if recovering {
                         eprintln!(
                             "zxcz-runner polling session refreshed during recovery client_id={}",

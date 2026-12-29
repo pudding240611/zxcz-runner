@@ -249,17 +249,54 @@ pub(super) fn job_update_from_delivery(
     update
 }
 
-/// Deterministically select the next pending job update for delivery:
-/// 1. Prioritize terminal (`finished == true`) updates so cancellations,
-///    timeouts, and completions are never starved behind noisy stdout jobs.
-/// 2. Among candidates of equal priority, round-robin in sorted `job_id` order
-///    past `last_job_id` so every active job makes fair progress under WAN
-///    backpressure instead of starving on HashMap iteration order.
+const MAX_CONSECUTIVE_TERMINAL_DELIVERIES: usize = 4;
+
+/// Tracks independent round-robin cursors for terminal vs. active job updates
+/// plus a consecutive-terminal quota so neither terminal bursts nor terminal
+/// job-ID ordering can starve active streaming jobs.
+#[derive(Debug, Default)]
+pub(super) struct DeliveryScheduleState {
+    pub(super) last_terminal_job_id: Option<String>,
+    pub(super) last_active_job_id: Option<String>,
+    pub(super) consecutive_terminals: usize,
+}
+
+impl DeliveryScheduleState {
+    pub(super) fn reset(&mut self) {
+        self.last_terminal_job_id = None;
+        self.last_active_job_id = None;
+        self.consecutive_terminals = 0;
+    }
+
+    pub(super) fn record_progress(&mut self, job_id: String, finished: bool) {
+        if finished {
+            self.last_terminal_job_id = Some(job_id);
+            self.consecutive_terminals = self.consecutive_terminals.saturating_add(1);
+        } else {
+            self.last_active_job_id = Some(job_id);
+            self.consecutive_terminals = 0;
+        }
+    }
+}
+
+/// Deterministically select the next eligible pending job update for delivery:
+/// 1. Terminal (`finished == true`) and active (`finished == false`) updates
+///    maintain separate sorted `job_id` round-robin cursors so terminal IDs
+///    never reset active rotation.
+/// 2. Terminal updates are prioritized up to `MAX_CONSECUTIVE_TERMINAL_DELIVERIES`
+///    in a row, after which an eligible active update is interleaved to prevent
+///    active starvation during terminal bursts.
+/// 3. Jobs currently cooling down in `retry_after` (`until > now`) are skipped
+///    so transient per-job errors never head-of-line block other jobs.
 pub(super) fn select_next_pending_delivery(
     pending: &HashMap<String, JobUpdateDeliveryQueue>,
-    last_job_id: Option<&str>,
+    schedule: &DeliveryScheduleState,
+    retry_after: &HashMap<String, Instant>,
+    now: Instant,
 ) -> Option<(String, PendingJobUpdateDelivery)> {
-    let pick_round_robin = |want_finished: bool| -> Option<(String, PendingJobUpdateDelivery)> {
+    let pick_round_robin = |want_finished: bool,
+                            last_cursor: Option<&str>|
+     -> Option<(String, PendingJobUpdateDelivery)> {
         let mut after_last: Option<(&str, &PendingJobUpdateDelivery)> = None;
         let mut first_overall: Option<(&str, &PendingJobUpdateDelivery)> = None;
         for (job_id, queue) in pending {
@@ -269,11 +306,17 @@ pub(super) fn select_next_pending_delivery(
             if update.finished != want_finished {
                 continue;
             }
+            if retry_after
+                .get(job_id)
+                .is_some_and(|&deadline| deadline > now)
+            {
+                continue;
+            }
             let id = job_id.as_str();
             if first_overall.is_none_or(|(best, _)| id < best) {
                 first_overall = Some((id, update));
             }
-            if let Some(last) = last_job_id {
+            if let Some(last) = last_cursor {
                 if id > last && after_last.is_none_or(|(best, _)| id < best) {
                     after_last = Some((id, update));
                 }
@@ -283,19 +326,27 @@ pub(super) fn select_next_pending_delivery(
             .or(first_overall)
             .map(|(id, update)| (id.to_string(), update.clone()))
     };
-    pick_round_robin(true).or_else(|| pick_round_robin(false))
+    if schedule.consecutive_terminals >= MAX_CONSECUTIVE_TERMINAL_DELIVERIES {
+        pick_round_robin(false, schedule.last_active_job_id.as_deref())
+            .or_else(|| pick_round_robin(true, schedule.last_terminal_job_id.as_deref()))
+    } else {
+        pick_round_robin(true, schedule.last_terminal_job_id.as_deref())
+            .or_else(|| pick_round_robin(false, schedule.last_active_job_id.as_deref()))
+    }
 }
 
 pub(super) fn spawn_job_update_delivery_worker(
     jobs: Weak<Mutex<HashMap<String, RunningJob>>>,
-    current_sink: Weak<Mutex<Option<RunnerSink>>>,
+    current_sink: Weak<Mutex<Option<InstalledRunnerSink>>>,
     pending_job_updates: Weak<Mutex<HashMap<String, JobUpdateDeliveryQueue>>>,
     job_update_delivery_order: Weak<Mutex<()>>,
     signal: Arc<JobUpdateDeliverySignal>,
 ) {
     std::thread::spawn(move || {
         let mut observed_generation = signal.generation();
-        let mut last_job_id: Option<String> = None;
+        let mut schedule = DeliveryScheduleState::default();
+        let mut retry_after: HashMap<String, Instant> = HashMap::new();
+        let mut last_sink_token: Option<u64> = None;
         loop {
             let Some(pending_map) = pending_job_updates.upgrade() else {
                 break;
@@ -303,23 +354,68 @@ pub(super) fn spawn_job_update_delivery_worker(
             let Some(delivery_order) = job_update_delivery_order.upgrade() else {
                 break;
             };
-            let candidate = {
-                // A producer holds this from sequence assignment/snapshot
-                // observation through queue insertion. Selecting under the same
-                // gate prevents a higher sequence from escaping while an older
-                // generated update is still between the Job and delivery locks.
-                let _delivery_order = lock_unpoison(&delivery_order);
-                let pending = lock_unpoison(&pending_map);
-                select_next_pending_delivery(&pending, last_job_id.as_deref())
+            let Some(sink_slot) = current_sink.upgrade() else {
+                break;
             };
-            let Some((job_id, pending_update)) = candidate else {
-                last_job_id = None;
+
+            let installed = lock_unpoison(&sink_slot).clone();
+            let Some(installed) = installed else {
+                last_sink_token = None;
+                retry_after.clear();
                 let Some(next) =
                     signal.wait_for_change(observed_generation, Duration::from_secs(60))
                 else {
                     break;
                 };
                 observed_generation = next;
+                continue;
+            };
+            if last_sink_token != Some(installed.token) {
+                last_sink_token = Some(installed.token);
+                retry_after.clear();
+            }
+
+            let now = Instant::now();
+            retry_after.retain(|_, deadline| *deadline > now);
+            let (candidate, next_backoff_wait) = {
+                // A producer holds this from sequence assignment/snapshot
+                // observation through queue insertion. Selecting under the same
+                // gate prevents a higher sequence from escaping while an older
+                // generated update is still between the Job and delivery locks.
+                let _delivery_order = lock_unpoison(&delivery_order);
+                let pending = lock_unpoison(&pending_map);
+                let picked = select_next_pending_delivery(&pending, &schedule, &retry_after, now);
+                let wait = if picked.is_none() {
+                    pending
+                        .keys()
+                        .filter_map(|id| retry_after.get(id).copied())
+                        .filter(|&deadline| deadline > now)
+                        .min()
+                        .map(|earliest| {
+                            earliest
+                                .saturating_duration_since(now)
+                                .min(JOB_UPDATE_DELIVERY_RETRY)
+                        })
+                } else {
+                    None
+                };
+                (picked, wait)
+            };
+            let Some((job_id, pending_update)) = candidate else {
+                if let Some(wait) = next_backoff_wait {
+                    let Some(next) = signal.wait_for_change(observed_generation, wait) else {
+                        break;
+                    };
+                    observed_generation = next;
+                } else {
+                    schedule.reset();
+                    let Some(next) =
+                        signal.wait_for_change(observed_generation, Duration::from_secs(60))
+                    else {
+                        break;
+                    };
+                    observed_generation = next;
+                }
                 continue;
             };
 
@@ -333,24 +429,12 @@ pub(super) fn spawn_job_update_delivery_worker(
             };
             let Some(update) = update else {
                 lock_unpoison(&pending_map).remove(&job_id);
+                retry_after.remove(&job_id);
                 continue;
             };
 
-            let Some(sink_slot) = current_sink.upgrade() else {
-                break;
-            };
-            let sink = lock_unpoison(&sink_slot).clone();
-            let Some(sink) = sink else {
-                let Some(next) =
-                    signal.wait_for_change(observed_generation, Duration::from_secs(60))
-                else {
-                    break;
-                };
-                observed_generation = next;
-                continue;
-            };
-
-            let send_result = if matches!(
+            let sink = installed.sink;
+            let send_outcome = if matches!(
                 &sink,
                 RunnerSink::WebSocket { .. } | RunnerSink::Quic { .. }
             ) {
@@ -368,22 +452,18 @@ pub(super) fn spawn_job_update_delivery_worker(
                 if !still_pending {
                     continue;
                 }
-                sink.try_send_job_update(&update)
+                sink.try_send_job_update_classified(&update)
             } else {
-                sink.try_send_job_update(&update)
+                sink.try_send_job_update_classified(&update)
             };
 
-            match send_result {
-                Ok(true) => {
-                    // Advance the round-robin cursor only when the transport
-                    // accepted this update; under single-slot backpressure
-                    // (`Ok(false)`), keeping the previous cursor avoids
-                    // skipping the stalled job and starving it behind an
-                    // earlier-sorted job.
-                    last_job_id = Some(job_id.clone());
+            match send_outcome {
+                JobUpdateSendOutcome::Sent => {
+                    retry_after.remove(&job_id);
+                    schedule.record_progress(job_id.clone(), pending_update.finished);
                     let still_current = lock_unpoison(&sink_slot)
                         .as_ref()
-                        .is_some_and(|current| current.same_job_update_target(&sink));
+                        .is_some_and(|current| current.token == installed.token);
                     if still_current {
                         let mut pending = lock_unpoison(&pending_map);
                         let remove = if let Some(queue) = pending.get_mut(&job_id) {
@@ -400,7 +480,47 @@ pub(super) fn spawn_job_update_delivery_worker(
                         }
                     }
                 }
-                Ok(false) | Err(_) => {
+                JobUpdateSendOutcome::RejectedPermanent { error, unknown_job } => {
+                    // Permanent server rejection (such as `unknown shell job`
+                    // after server-side history pruning) must never stall the
+                    // delivery worker or block unrelated jobs.
+                    tracing::warn!(
+                        job_id = %job_id,
+                        update_seq = pending_update.update_seq,
+                        unknown_job,
+                        error = %error,
+                        "runner job update permanently rejected; dropping pending entry"
+                    );
+                    retry_after.remove(&job_id);
+                    schedule.record_progress(job_id.clone(), pending_update.finished);
+                    let still_current = lock_unpoison(&sink_slot)
+                        .as_ref()
+                        .is_some_and(|current| current.token == installed.token);
+                    if still_current {
+                        let mut pending = lock_unpoison(&pending_map);
+                        if unknown_job {
+                            pending.remove(&job_id);
+                        } else if let Some(queue) = pending.get_mut(&job_id) {
+                            queue.acknowledge(pending_update.update_seq);
+                            if queue.is_empty() && !queue.suspended_until_reconciliation {
+                                pending.remove(&job_id);
+                            }
+                        }
+                        if pending.is_empty() && pending.capacity() > 256 {
+                            pending.shrink_to(64);
+                        }
+                    }
+                }
+                JobUpdateSendOutcome::RetryTransient(_) => {
+                    // Apply per-job retry backoff and advance the cursor so
+                    // other ready jobs continue delivering immediately.
+                    retry_after.insert(job_id.clone(), Instant::now() + JOB_UPDATE_DELIVERY_RETRY);
+                    schedule.record_progress(job_id, pending_update.finished);
+                }
+                JobUpdateSendOutcome::Backpressure => {
+                    // Keep the round-robin cursor unchanged under single-slot
+                    // stream backpressure so the stalled job gets the next
+                    // freed slot instead of starving behind earlier job IDs.
                     let Some(next) =
                         signal.wait_for_change(observed_generation, JOB_UPDATE_DELIVERY_RETRY)
                     else {
@@ -541,13 +661,51 @@ pub(super) fn run_job_heartbeat_worker(
     }
 }
 impl JobManager {
-    pub(crate) fn install_sink(&self, sink: RunnerSink) {
-        *lock_unpoison(&self.current_sink) = Some(sink);
+    pub(crate) fn install_sink(&self, sink: RunnerSink) -> u64 {
+        let token = self.next_sink_token.fetch_add(1, Ordering::AcqRel);
+        *lock_unpoison(&self.current_sink) = Some(InstalledRunnerSink { token, sink });
         self.delivery_signal.notify();
+        token
     }
 
+    /// Uninstall the active sink ONLY if it matches the caller's unique
+    /// session `token`, preventing an older cancelled/closing session from
+    /// tearing down a newly registered session's sink.
+    pub(crate) fn uninstall_sink(&self, token: u64) -> bool {
+        let mut slot = lock_unpoison(&self.current_sink);
+        if slot.as_ref().is_some_and(|current| current.token == token) {
+            *slot = None;
+            drop(slot);
+            self.delivery_signal.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Atomically prepare pending replay queues against `registered` and
+    /// publish the new `sink` under the same `job_update_delivery_order` lock
+    /// BEFORE waking the delivery worker. Eliminates the reconnect race where
+    /// an already-registered update could be sent twice.
+    pub(in crate::zxcz_runner) fn install_sink_and_replay(
+        &self,
+        sink: RunnerSink,
+        registered: &ShellJobInventory,
+    ) -> u64 {
+        let _delivery_order = lock_unpoison(&self.job_update_delivery_order);
+        self.reconcile_pending_for_registered_locked(registered);
+        let token = self.next_sink_token.fetch_add(1, Ordering::AcqRel);
+        *lock_unpoison(&self.current_sink) = Some(InstalledRunnerSink { token, sink });
+        drop(_delivery_order);
+        self.delivery_signal.notify();
+        token
+    }
+
+    #[cfg(test)]
     pub(super) fn current_sink(&self) -> Option<RunnerSink> {
-        lock_unpoison(&self.current_sink).clone()
+        lock_unpoison(&self.current_sink)
+            .as_ref()
+            .map(|installed| installed.sink.clone())
     }
 
     pub(super) fn queue_recorded_update(&self, update: RunnerJobUpdateRequest, semantic: bool) {
@@ -566,11 +724,7 @@ impl JobManager {
         self.delivery_signal.notify();
     }
 
-    pub(in crate::zxcz_runner) fn replay_snapshots_since(&self, registered: &ShellJobInventory) {
-        if self.current_sink().is_none() {
-            return;
-        }
-        let _delivery_order = lock_unpoison(&self.job_update_delivery_order);
+    fn reconcile_pending_for_registered_locked(&self, registered: &ShellJobInventory) {
         let registered_by_job = registered
             .jobs
             .iter()
@@ -590,6 +744,15 @@ impl JobManager {
         for snapshot in snapshots {
             let registered_snapshot = registered_by_job.get(snapshot.job_id.as_str()).copied();
             let registered_seq = registered_snapshot.map(|item| item.update_seq).unwrap_or(0);
+            let is_terminal = runner_job_is_terminal(&snapshot.status);
+            let had_pending = pending.contains_key(&snapshot.job_id);
+            // Already-settled historical terminal jobs that were neither in
+            // `registered` nor waiting in `pending_job_updates` do not need
+            // synthetic replay (which would hit `unknown shell job` on Server
+            // after server-side history cleanup).
+            if is_terminal && registered_snapshot.is_none() && !had_pending {
+                continue;
+            }
             let queue = pending.entry(snapshot.job_id.clone()).or_default();
             queue.discard_through(registered_seq);
 
@@ -602,7 +765,7 @@ impl JobManager {
                 // authoritative update.
                 if registered_snapshot.is_some()
                     || registered_seq >= snapshot.update_seq
-                    || runner_job_is_terminal(&snapshot.status)
+                    || is_terminal
                 {
                     queue.suspended_until_reconciliation = false;
                 } else {
@@ -619,7 +782,7 @@ impl JobManager {
                     error: snapshot.error.clone(),
                     command_execution_state: snapshot.command_execution_state,
                     activity: snapshot.activity,
-                    finished: runner_job_is_terminal(&snapshot.status),
+                    finished: is_terminal,
                     liveness_only: false,
                 };
                 let _ = queue.enqueue(marker, true);
@@ -631,7 +794,16 @@ impl JobManager {
         for job_id in remove {
             pending.remove(&job_id);
         }
-        drop(pending);
+    }
+
+    #[cfg(test)]
+    pub(in crate::zxcz_runner) fn replay_snapshots_since(&self, registered: &ShellJobInventory) {
+        if self.current_sink().is_none() {
+            return;
+        }
+        let _delivery_order = lock_unpoison(&self.job_update_delivery_order);
+        self.reconcile_pending_for_registered_locked(registered);
+        drop(_delivery_order);
         self.delivery_signal.notify();
     }
 
@@ -666,7 +838,7 @@ mod resilience_tests {
     }
 
     #[test]
-    fn delivery_selection_prioritizes_terminal_updates_and_round_robins_active_jobs() {
+    fn delivery_selection_uses_separate_cursors_and_caps_consecutive_terminals() {
         let mut pending: HashMap<String, JobUpdateDeliveryQueue> = HashMap::new();
         for id in ["job-a", "job-b", "job-c"] {
             let mut q = JobUpdateDeliveryQueue::default();
@@ -674,24 +846,61 @@ mod resilience_tests {
             pending.insert(id.to_string(), q);
         }
 
-        // Round-robin walks job-a -> job-b -> job-c -> job-a without starvation.
-        let (first, _) = select_next_pending_delivery(&pending, None).unwrap();
-        let (second, _) = select_next_pending_delivery(&pending, Some(&first)).unwrap();
-        let (third, _) = select_next_pending_delivery(&pending, Some(&second)).unwrap();
-        let (fourth, _) = select_next_pending_delivery(&pending, Some(&third)).unwrap();
-        assert_eq!(
-            vec![first, second, third, fourth],
-            vec!["job-a", "job-b", "job-c", "job-a"]
-        );
+        let now = Instant::now();
+        let retry_after = HashMap::new();
+        let mut schedule = DeliveryScheduleState::default();
 
-        // Terminal update on job-c jumps ahead of active updates on job-a/job-b.
-        pending
-            .get_mut("job-c")
-            .unwrap()
-            .enqueue(pending_item(2, true), true);
-        let (picked, item) = select_next_pending_delivery(&pending, None).unwrap();
-        assert_eq!(picked, "job-c");
-        assert!(item.finished);
+        // Active round-robin walks job-a -> job-b -> job-c -> job-a without starvation.
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            let (picked, item) =
+                select_next_pending_delivery(&pending, &schedule, &retry_after, now).unwrap();
+            schedule.record_progress(picked.clone(), item.finished);
+            order.push(picked);
+        }
+        assert_eq!(order, vec!["job-a", "job-b", "job-c", "job-a"]);
+
+        // Terminal update on `job-z` must NOT reset active cursor (`last_active_job_id == "job-a"`),
+        // so the next active pick is `job-b`, not `job-a`.
+        let mut term_z = JobUpdateDeliveryQueue::default();
+        term_z.enqueue(pending_item(2, true), true);
+        pending.insert("job-z".to_string(), term_z);
+        let (picked_z, item_z) =
+            select_next_pending_delivery(&pending, &schedule, &retry_after, now).unwrap();
+        assert_eq!(picked_z, "job-z");
+        assert!(item_z.finished);
+        schedule.record_progress(picked_z, item_z.finished);
+        pending.remove("job-z");
+        let (next_active, item_active) =
+            select_next_pending_delivery(&pending, &schedule, &retry_after, now).unwrap();
+        assert_eq!(next_active, "job-b");
+        assert!(!item_active.finished);
+        schedule.record_progress(next_active, item_active.finished);
+
+        // Under a burst of terminal completions, at most
+        // MAX_CONSECUTIVE_TERMINAL_DELIVERIES run before an active job interleaves.
+        for i in 0..6 {
+            let mut q = JobUpdateDeliveryQueue::default();
+            q.enqueue(pending_item(10, true), true);
+            pending.insert(format!("term-{i}"), q);
+        }
+        let mut burst = Vec::new();
+        for _ in 0..(MAX_CONSECUTIVE_TERMINAL_DELIVERIES + 1) {
+            let (picked, item) =
+                select_next_pending_delivery(&pending, &schedule, &retry_after, now).unwrap();
+            schedule.record_progress(picked.clone(), item.finished);
+            burst.push((picked, item.finished));
+        }
+        assert!(
+            burst[..MAX_CONSECUTIVE_TERMINAL_DELIVERIES]
+                .iter()
+                .all(|(_, fin)| *fin),
+            "first {MAX_CONSECUTIVE_TERMINAL_DELIVERIES} picks should be terminal: {burst:?}"
+        );
+        assert!(
+            !burst[MAX_CONSECUTIVE_TERMINAL_DELIVERIES].1,
+            "active update must interleave after terminal quota: {burst:?}"
+        );
     }
 
     #[test]
@@ -851,5 +1060,215 @@ mod resilience_tests {
         assert_eq!(terminal.update_seq, Some(terminal_seq));
         assert_eq!(terminal.status, "completed");
         assert_eq!(terminal.exit_code, Some(0));
+    }
+
+    #[test]
+    fn atomic_install_sink_and_replay_does_not_emit_duplicate_already_registered_terminal() {
+        let manager = JobManager::new(1);
+        let job_id = "job-already-registered";
+        {
+            let mut jobs = lock_unpoison(&manager.jobs);
+            jobs.insert(
+                job_id.to_string(),
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: test_job_snapshot(job_id),
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: true,
+                },
+            );
+        }
+        // Finish while offline so `pending_job_updates` holds the terminal seq.
+        manager.update_and_send(
+            job_id,
+            RunnerJobDelta {
+                status: "completed".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(15),
+                finished: true,
+                ..Default::default()
+            },
+        );
+        let registered = manager.inventory();
+        assert!(registered.jobs.iter().any(|s| s.job_id == job_id));
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let token = manager.install_sink_and_replay(
+            RunnerSink::WebSocket {
+                tx,
+                client_id: "client-1".to_string(),
+                runner_instance_id: "runner-1".to_string(),
+            },
+            &registered,
+        );
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            rx.try_recv().is_err(),
+            "atomic install_sink_and_replay must discard already-registered terminal seq before waking worker"
+        );
+        assert!(manager.uninstall_sink(token));
+        assert!(!manager.uninstall_sink(token));
+    }
+
+    #[test]
+    fn http_unknown_shell_job_permanent_rejection_does_not_head_of_line_block_other_jobs() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock http server");
+        let addr = listener.local_addr().unwrap();
+        let accepted_jobs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let accepted_clone = Arc::clone(&accepted_jobs);
+        let server_stop = Arc::new(AtomicBool::new(false));
+        let server_stop_clone = Arc::clone(&server_stop);
+        listener.set_nonblocking(true).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !server_stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                let mut raw = vec![0u8; 16 * 1024];
+                let mut len = 0usize;
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                loop {
+                    match stream.read(&mut raw[len..]) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            len += n;
+                            if header_end.is_none() {
+                                if let Some(pos) =
+                                    raw[..len].windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    let end = pos + 4;
+                                    header_end = Some(end);
+                                    let hdrs = String::from_utf8_lossy(&raw[..pos]);
+                                    for line in hdrs.lines() {
+                                        if let Some((k, v)) = line.split_once(':') {
+                                            if k.eq_ignore_ascii_case("content-length") {
+                                                content_length = v.trim().parse().unwrap_or(0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end {
+                                if len >= end + content_length {
+                                    break;
+                                }
+                            }
+                            if len == raw.len() {
+                                raw.resize(raw.len() * 2, 0);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let body_bytes = header_end.map_or(&raw[..0], |end| &raw[end..len]);
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(body_bytes).unwrap_or_default();
+                let job_id = parsed["job_id"].as_str().unwrap_or("").to_string();
+                let (status_line, resp_body) = if job_id == "job-a-stale" {
+                    (
+                        "HTTP/1.1 400 Bad Request",
+                        r#"{"success":false,"job":null,"error":"unknown shell job: job-a-stale"}"#,
+                    )
+                } else {
+                    lock_unpoison(&accepted_clone).push(job_id);
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"{"success":true,"job":null,"error":null}"#,
+                    )
+                };
+                let resp = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let manager = JobManager::new(2);
+        for job_id in ["job-a-stale", "job-b-live"] {
+            lock_unpoison(&manager.jobs).insert(
+                job_id.to_string(),
+                RunningJob {
+                    client_id: "client-1".to_string(),
+                    runner_instance_id: "runner-1".to_string(),
+                    snapshot: test_job_snapshot(job_id),
+                    child: None,
+                    stop_requested: Arc::new(AtomicBool::new(false)),
+                    slot_reserved: true,
+                },
+            );
+        }
+        // `job-a-stale` sorts first AND is terminal, so under head-of-line
+        // blocking it would permanently prevent `job-b-live` from delivering.
+        manager.update_and_send(
+            "job-a-stale",
+            RunnerJobDelta {
+                status: "completed".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(10),
+                finished: true,
+                ..Default::default()
+            },
+        );
+        manager.update_and_send(
+            "job-b-live",
+            RunnerJobDelta {
+                status: "running".to_string(),
+                stdout_chunk: Some("hello\n".to_string()),
+                ..Default::default()
+            },
+        );
+
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let token = manager.install_sink(RunnerSink::Http(
+            crate::zxcz_runner::transport::HttpSendConfig {
+                client,
+                server_url: format!("http://{addr}"),
+                token: "test-token".to_string(),
+                client_id: "client-1".to_string(),
+                runner_instance_id: "runner-1".to_string(),
+                shutdown: Arc::new(AtomicBool::new(false)),
+            },
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if lock_unpoison(&accepted_jobs)
+                .iter()
+                .any(|id| id == "job-b-live")
+                && !lock_unpoison(&manager.pending_job_updates).contains_key("job-a-stale")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        server_stop.store(true, Ordering::Relaxed);
+        let _ = manager.uninstall_sink(token);
+        let _ = server.join();
+
+        assert!(
+            lock_unpoison(&accepted_jobs)
+                .iter()
+                .any(|id| id == "job-b-live"),
+            "job-b-live must be delivered without head-of-line blocking behind stale job-a-stale"
+        );
+        assert!(
+            !lock_unpoison(&manager.pending_job_updates).contains_key("job-a-stale"),
+            "permanently rejected unknown shell job must be evicted from pending queue"
+        );
     }
 }

@@ -8,13 +8,13 @@
 use super::*;
 use crate::zxcz_runner::file_dispatch::handle_file_operation;
 use crate::zxcz_runner::host_privacy::{
-    effective_host_privacy_tier, resolve_os_isolation_failure, HostFingerprintRedactor,
-    REDACTED_HOST, REDACTED_HOST_IP, REDACTED_HOST_TZ,
+    effective_host_privacy_tier, resolve_os_isolation_failure, resolve_os_isolation_probe_error,
+    HostFingerprintRedactor, REDACTED_HOST, REDACTED_HOST_IP, REDACTED_HOST_TZ,
 };
 use std::sync::atomic::AtomicBool;
 use zxcz_core::runner_operation::{RunnerFileOperation, RunnerFilePayload};
 use zxcz_core::runner_protocol::HostPrivacyTier;
-use zxcz_process::LinuxNamespaceUnavailableReason;
+use zxcz_process::{LinuxNamespaceProbeError, LinuxNamespaceUnavailableReason};
 use zxcz_runner_config::{HostPrivacyConfig, HostPrivacyOsIsolation};
 
 #[test]
@@ -132,6 +132,220 @@ fn file_read_blocks_host_identity_paths_directly_and_via_symlink_escape() {
             symlink_res.stdout.is_none(),
             "blocked symlink must not return file contents"
         );
+
+        // 3. Direct read of /etc/machine-info fails closed with sensitive_path
+        // even before touching disk.
+        let machine_info_req = RunnerFileOperation::Read(RunnerFilePayload {
+            path: "/etc/machine-info".to_string(),
+            cwd: Some("/".to_string()),
+            sub_repo: None,
+            content: None,
+            start_line: Some(1),
+            end_line: Some(20),
+            max_bytes: Some(4096),
+            expected_sha256: None,
+            expected_prefix: None,
+            create_dirs: false,
+        });
+        let machine_info_res = handle_file_operation(&policy, &machine_info_req);
+        assert!(
+            machine_info_res
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("sensitive_path"),
+            "expected /etc/machine-info to be rejected as sensitive_path, got: {:?}",
+            machine_info_res.error
+        );
+
+        // 4. sub_repo symlink escape to /etc/hosts fails closed with outside_project
+        let sub_dir = tmp.path().join("subrepo");
+        std::fs::create_dir_all(sub_dir.join(".git")).unwrap();
+        std::fs::write(sub_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", sub_dir.join("escape.txt")).unwrap();
+        let sub_req = RunnerFileOperation::Read(RunnerFilePayload {
+            path: "escape.txt".to_string(),
+            cwd: Some(tmp.path().to_str().unwrap().to_string()),
+            sub_repo: Some("subrepo".to_string()),
+            content: None,
+            start_line: Some(1),
+            end_line: Some(20),
+            max_bytes: Some(4096),
+            expected_sha256: None,
+            expected_prefix: None,
+            create_dirs: false,
+        });
+        let sub_res = handle_file_operation(&policy, &sub_req);
+        assert!(
+            sub_res.error.is_some() && sub_res.stdout.is_none(),
+            "expected sub_repo symlink escape to fail closed: {:?}",
+            sub_res
+        );
+
+        // 5. Relative escaping symlink (`../../../../etc/machine-info`) and
+        // intermediate directory symlink (`dir_to_etc/machine-info`) must fail
+        // closed as sensitive_path/outside_project without oracling not_found.
+        std::os::unix::fs::symlink(
+            "../../../../../../../../etc/machine-info",
+            tmp.path().join("rel-machine-info.txt"),
+        )
+        .unwrap();
+        let rel_res = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "rel-machine-info.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert!(
+            rel_res
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("sensitive_path") || e.contains("outside_project")),
+            "relative escape symlink must not oracle not_found, got: {:?}",
+            rel_res.error
+        );
+
+        std::os::unix::fs::symlink("/etc", tmp.path().join("dir-to-etc")).unwrap();
+        let mid_res = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "dir-to-etc/machine-info".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert!(
+            mid_res
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("sensitive_path") || e.contains("outside_project")),
+            "intermediate dir symlink escape must not oracle not_found, got: {:?}",
+            mid_res.error
+        );
+
+        // 6. Legitimate dangling symlinks whose resolved target remains inside
+        // the workspace (both relative and in-workspace absolute, in root and
+        // sub_repo) must return `not_found`, not `outside_project`.
+        std::os::unix::fs::symlink(
+            tmp.path().join("missing-in-root.txt"),
+            tmp.path().join("dangling-abs-in-root.txt"),
+        )
+        .unwrap();
+        let root_dangling = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "dangling-abs-in-root.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            root_dangling.error.as_deref(),
+            Some("read_file failed: not_found")
+        );
+
+        std::os::unix::fs::symlink("missing-in-sub.txt", sub_dir.join("dangling-in-sub.txt"))
+            .unwrap();
+        let sub_dangling = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "dangling-in-sub.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: Some("subrepo".to_string()),
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            sub_dangling.error.as_deref(),
+            Some("read_file failed: not_found")
+        );
+
+        // 7. Bounce-out-then-back-in symlink chain (escaping workspace via an
+        // outside directory and pointing back to an in-workspace file) must be
+        // rejected at the first outside hop so external directory existence
+        // cannot be probed via read success/failure.
+        let outside_bounce = tempfile::tempdir().unwrap();
+        let in_root_file = tmp.path().join("inside-note.txt");
+        std::fs::write(&in_root_file, "inside-ok\n").unwrap();
+        let in_sub_file = sub_dir.join("inside-sub.txt");
+        std::fs::write(&in_sub_file, "sub-ok\n").unwrap();
+        std::os::unix::fs::symlink(tmp.path(), outside_bounce.path().join("back-root")).unwrap();
+        std::os::unix::fs::symlink(&sub_dir, outside_bounce.path().join("back-sub")).unwrap();
+        std::os::unix::fs::symlink(outside_bounce.path(), tmp.path().join("bounce-out")).unwrap();
+        std::os::unix::fs::symlink(outside_bounce.path(), sub_dir.join("bounce-out")).unwrap();
+
+        let root_bounce = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "bounce-out/back-root/inside-note.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            root_bounce.error.as_deref(),
+            Some("read_file failed: outside_project"),
+            "root bounce-out-then-back-in symlink must be rejected as outside_project"
+        );
+        assert!(root_bounce.stdout.is_none());
+
+        let sub_bounce = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "bounce-out/back-sub/inside-sub.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: Some("subrepo".to_string()),
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            sub_bounce.error.as_deref(),
+            Some("read_file failed: outside_project"),
+            "sub_repo bounce-out-then-back-in symlink must be rejected as outside_project"
+        );
+        assert!(sub_bounce.stdout.is_none());
     }
 }
 
@@ -248,6 +462,57 @@ fn os_isolation_required_fails_closed_and_auto_falls_back_explicitly() {
     assert_eq!(
         effective_host_privacy_tier(&partial_cfg),
         HostPrivacyTier::Partial
+    );
+
+    // Seccomp-blocked container (`SIGSYS` on unshare/mount) must fail closed in
+    // `required` mode with explicit seccomp diagnostics, and degrade cleanly to
+    // `EnvAndRedaction` (never falsely claiming `OsNamespace`) in `auto` mode.
+    let seccomp_err = LinuxNamespaceProbeError::new(
+        LinuxNamespaceUnavailableReason::SeccompBlocked,
+        "seccomp_signal",
+        None,
+        Some(libc::SIGSYS),
+    );
+    let required_seccomp_msg = resolve_os_isolation_probe_error(&required_cfg, seccomp_err)
+        .expect_err("required mode must refuse to start when seccomp blocks unshare");
+    assert!(
+        required_seccomp_msg.contains("reason=seccomp_blocked"),
+        "{required_seccomp_msg}"
+    );
+    assert!(
+        required_seccomp_msg.contains("signal=SIGSYS("),
+        "{required_seccomp_msg}"
+    );
+    assert!(
+        required_seccomp_msg.contains("refusing to start"),
+        "{required_seccomp_msg}"
+    );
+
+    let auto_seccomp_tier = resolve_os_isolation_probe_error(&auto_cfg, seccomp_err)
+        .expect("auto mode must degrade cleanly in seccomp-restricted containers");
+    assert_eq!(auto_seccomp_tier, HostPrivacyTier::EnvAndRedaction);
+
+    // Container without CAP_SYS_ADMIN (`unshare` returns EPERM) reports clear
+    // errno + remediation hint and degrades cleanly under `auto`.
+    let no_cap_err = LinuxNamespaceProbeError::new(
+        LinuxNamespaceUnavailableReason::UnprivilegedUsernsRestricted,
+        "unshare",
+        Some(libc::EPERM),
+        None,
+    );
+    let required_nocap_msg = resolve_os_isolation_probe_error(&required_cfg, no_cap_err)
+        .expect_err("required mode must refuse to start without CAP_SYS_ADMIN");
+    assert!(
+        required_nocap_msg.contains("errno=EPERM("),
+        "{required_nocap_msg}"
+    );
+    assert!(
+        required_nocap_msg.contains("CAP_SYS_ADMIN"),
+        "{required_nocap_msg}"
+    );
+    assert_eq!(
+        resolve_os_isolation_probe_error(&auto_cfg, no_cap_err).unwrap(),
+        HostPrivacyTier::EnvAndRedaction
     );
 }
 

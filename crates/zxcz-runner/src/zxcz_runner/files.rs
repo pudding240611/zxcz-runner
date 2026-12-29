@@ -363,13 +363,525 @@ fn relative_path_escapes_root_lexically(path: &str) -> bool {
     false
 }
 
+const MAX_CONFINED_SYMLINK_HOPS: usize = 40;
+
+fn lexical_normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            std::path::Component::RootDir => out.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) {
+                    out.pop();
+                } else if !out.is_absolute() {
+                    out.push(component.as_os_str());
+                }
+            }
+            std::path::Component::Normal(seg) => out.push(seg),
+        }
+    }
+    out
+}
+
+enum PendingPathStep {
+    Parent,
+    Normal(std::ffi::OsString),
+}
+
+fn push_relative_steps_front(
+    pending: &mut std::collections::VecDeque<PendingPathStep>,
+    path: &Path,
+) {
+    let mut steps = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => steps.push(PendingPathStep::Parent),
+            std::path::Component::Normal(seg) => {
+                steps.push(PendingPathStep::Normal(seg.to_os_string()))
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
+        }
+    }
+    for step in steps.into_iter().rev() {
+        pending.push_front(step);
+    }
+}
+
+fn classify_escaped_target(
+    base: &Path,
+    pending: &std::collections::VecDeque<PendingPathStep>,
+) -> ReadFileReason {
+    let mut full = base.to_path_buf();
+    for step in pending {
+        match step {
+            PendingPathStep::Parent => full.push(".."),
+            PendingPathStep::Normal(seg) => full.push(seg),
+        }
+    }
+    let normalized = lexical_normalize_path(&full);
+    if zxcz_core::sensitive_paths::is_host_identity_path(&normalized.to_string_lossy()) {
+        ReadFileReason::SensitivePath
+    } else {
+        ReadFileReason::OutsideProject
+    }
+}
+
+fn strip_boundary_prefix_if_non_escaping<'a>(
+    abs_path: &'a Path,
+    canonical_boundary: &Path,
+    raw_boundary: &Path,
+) -> Option<&'a Path> {
+    if let Ok(rel) = abs_path.strip_prefix(canonical_boundary) {
+        return Some(rel);
+    }
+    if let Ok(rel) = abs_path.strip_prefix(raw_boundary) {
+        if !relative_path_escapes_root_lexically(&rel.to_string_lossy()) {
+            return Some(rel);
+        }
+    }
+    None
+}
+
+/// Resolve `candidate` strictly component-by-component within
+/// `canonical_boundary` without ever issuing `stat`/`lstat`/`read_link`
+/// outside `canonical_boundary`.
+///
+/// - Any lexical or intermediate symlink hop that leaves `canonical_boundary`
+///   immediately fails with `SensitivePath` (for host-identity targets such as
+///   `/etc/machine-info`) or `OutsideProject`, even if a subsequent component
+///   would bounce back into `canonical_boundary` (closing external path
+///   existence side channels on both success and failure paths).
+/// - Legitimate dangling symlinks whose resolved target remains strictly inside
+///   `canonical_boundary` (and is neither a host-identity nor a secret path)
+///   return `read_file_reason_from_io(&err)` (e.g. `NotFound`).
+#[cfg(not(unix))]
+fn resolve_confined_path(
+    canonical_boundary: &Path,
+    raw_boundary: &Path,
+    candidate: &Path,
+) -> Result<PathBuf, ReadFileReason> {
+    let mut pending: std::collections::VecDeque<PendingPathStep> =
+        std::collections::VecDeque::new();
+    let mut current = canonical_boundary.to_path_buf();
+
+    if candidate.is_absolute() {
+        let Some(rel) =
+            strip_boundary_prefix_if_non_escaping(candidate, canonical_boundary, raw_boundary)
+        else {
+            return Err(classify_escaped_target(candidate, &pending));
+        };
+        push_relative_steps_front(&mut pending, rel);
+    } else {
+        push_relative_steps_front(&mut pending, candidate);
+    }
+
+    let mut hops = 0usize;
+    while let Some(step) = pending.pop_front() {
+        match step {
+            PendingPathStep::Parent => {
+                if current == canonical_boundary {
+                    return Err(classify_escaped_target(&current.join(".."), &pending));
+                }
+                current.pop();
+            }
+            PendingPathStep::Normal(seg) => {
+                let next = current.join(&seg);
+                if zxcz_core::sensitive_paths::is_host_identity_path(&next.to_string_lossy()) {
+                    return Err(ReadFileReason::SensitivePath);
+                }
+                match std::fs::symlink_metadata(&next) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        hops += 1;
+                        if hops > MAX_CONFINED_SYMLINK_HOPS {
+                            return Err(ReadFileReason::IoError);
+                        }
+                        let Ok(link_target) = std::fs::read_link(&next) else {
+                            return Err(ReadFileReason::OutsideProject);
+                        };
+                        if link_target.is_absolute() {
+                            if let Some(rel) = strip_boundary_prefix_if_non_escaping(
+                                &link_target,
+                                canonical_boundary,
+                                raw_boundary,
+                            ) {
+                                current = canonical_boundary.to_path_buf();
+                                push_relative_steps_front(&mut pending, rel);
+                            } else {
+                                return Err(classify_escaped_target(&link_target, &pending));
+                            }
+                        } else {
+                            push_relative_steps_front(&mut pending, &link_target);
+                        }
+                    }
+                    Ok(meta) => {
+                        if !pending.is_empty() && !meta.file_type().is_dir() {
+                            let mut final_path = next;
+                            for rem in &pending {
+                                match rem {
+                                    PendingPathStep::Parent => final_path.push(".."),
+                                    PendingPathStep::Normal(s) => final_path.push(s),
+                                }
+                            }
+                            let normalized = lexical_normalize_path(&final_path);
+                            if zxcz_core::sensitive_paths::is_host_identity_path(
+                                &normalized.to_string_lossy(),
+                            ) {
+                                return Err(ReadFileReason::SensitivePath);
+                            }
+                            if !zxcz_runner_config::paths::path_is_within(
+                                &normalized,
+                                canonical_boundary,
+                            ) {
+                                return Err(ReadFileReason::OutsideProject);
+                            }
+                            return Err(ReadFileReason::IoError);
+                        }
+                        current = next;
+                    }
+                    Err(err) => {
+                        let mut final_path = next;
+                        for rem in &pending {
+                            match rem {
+                                PendingPathStep::Parent => final_path.push(".."),
+                                PendingPathStep::Normal(s) => final_path.push(s),
+                            }
+                        }
+                        let normalized = lexical_normalize_path(&final_path);
+                        if zxcz_core::sensitive_paths::is_host_identity_path(
+                            &normalized.to_string_lossy(),
+                        ) {
+                            return Err(ReadFileReason::SensitivePath);
+                        }
+                        if !zxcz_runner_config::paths::path_is_within(
+                            &normalized,
+                            canonical_boundary,
+                        ) {
+                            return Err(ReadFileReason::OutsideProject);
+                        }
+                        if let Ok(rel) = normalized.strip_prefix(canonical_boundary) {
+                            if zxcz_core::sensitive_paths::is_secret_path(&rel.to_string_lossy()) {
+                                return Err(ReadFileReason::SensitivePath);
+                            }
+                        }
+                        return Err(read_file_reason_from_io(&err));
+                    }
+                }
+            }
+        }
+    }
+
+    if zxcz_core::sensitive_paths::is_host_identity_path(&current.to_string_lossy()) {
+        return Err(ReadFileReason::SensitivePath);
+    }
+    if !zxcz_runner_config::paths::path_is_within(&current, canonical_boundary) {
+        return Err(ReadFileReason::OutsideProject);
+    }
+    Ok(current)
+}
+
+#[cfg(unix)]
+fn readlinkat_confined(
+    dir_fd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+) -> std::io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut cap = 1024usize;
+    const MAX_CAP: usize = 64 * 1024;
+    loop {
+        let mut buf = vec![0u8; cap];
+        let n = unsafe {
+            libc::readlinkat(
+                dir_fd,
+                name.as_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let len = n as usize;
+        if len < buf.len() {
+            buf.truncate(len);
+            return Ok(PathBuf::from(OsString::from_vec(buf)));
+        }
+        if cap >= MAX_CAP {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "symlink target too long",
+            ));
+        }
+        cap = (cap * 2).min(MAX_CAP);
+    }
+}
+
+#[cfg(unix)]
+fn classify_unopened_tail(
+    canonical_boundary: &Path,
+    next: &Path,
+    pending: &std::collections::VecDeque<PendingPathStep>,
+    io_err: Option<&std::io::Error>,
+) -> ReadFileReason {
+    let mut final_path = next.to_path_buf();
+    for rem in pending {
+        match rem {
+            PendingPathStep::Parent => final_path.push(".."),
+            PendingPathStep::Normal(s) => final_path.push(s),
+        }
+    }
+    let normalized = lexical_normalize_path(&final_path);
+    if zxcz_core::sensitive_paths::is_host_identity_path(&normalized.to_string_lossy()) {
+        return ReadFileReason::SensitivePath;
+    }
+    if !zxcz_runner_config::paths::path_is_within(&normalized, canonical_boundary) {
+        return ReadFileReason::OutsideProject;
+    }
+    if let Ok(rel) = normalized.strip_prefix(canonical_boundary) {
+        if zxcz_core::sensitive_paths::is_secret_path(&rel.to_string_lossy()) {
+            return ReadFileReason::SensitivePath;
+        }
+    }
+    io_err.map_or(ReadFileReason::IoError, read_file_reason_from_io)
+}
+
+/// TOCTOU-free dirfd-confined path resolution and regular-file open on Unix.
+///
+/// Walks `candidate` component by component relative to the pinned `boundary_fd`
+/// using `fstatat(AT_SYMLINK_NOFOLLOW)`, `readlinkat`, and `openat(O_NOFOLLOW |
+/// O_CLOEXEC)` so a concurrently swapped ancestor directory can never redirect
+/// resolution outside `canonical_boundary` or leak external path existence.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn open_confined_regular_file_unix(
+    boundary_fd: std::os::fd::RawFd,
+    canonical_boundary: &Path,
+    raw_boundary: &Path,
+    candidate: &Path,
+    request_path: &str,
+    enclosing_project_root: Option<&Path>,
+    is_sub_repo: bool,
+    before_leaf: impl FnOnce(),
+) -> Result<(std::fs::File, PathBuf), ReadFileReason> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut pending: std::collections::VecDeque<PendingPathStep> =
+        std::collections::VecDeque::new();
+    let mut dir_stack: Vec<OwnedFd> = Vec::new();
+    let mut current = canonical_boundary.to_path_buf();
+
+    if candidate.is_absolute() {
+        let Some(rel) =
+            strip_boundary_prefix_if_non_escaping(candidate, canonical_boundary, raw_boundary)
+        else {
+            return Err(classify_escaped_target(candidate, &pending));
+        };
+        push_relative_steps_front(&mut pending, rel);
+    } else {
+        push_relative_steps_front(&mut pending, candidate);
+    }
+
+    let mut hops = 0usize;
+    while let Some(step) = pending.pop_front() {
+        match step {
+            PendingPathStep::Parent => {
+                if dir_stack.is_empty() {
+                    return Err(classify_escaped_target(&current.join(".."), &pending));
+                }
+                dir_stack.pop();
+                current.pop();
+            }
+            PendingPathStep::Normal(seg) => {
+                let next = current.join(&seg);
+                if zxcz_core::sensitive_paths::is_host_identity_path(&next.to_string_lossy()) {
+                    return Err(ReadFileReason::SensitivePath);
+                }
+                let c_seg =
+                    CString::new(seg.as_bytes()).map_err(|_| ReadFileReason::InvalidPath)?;
+                let cur_fd = dir_stack.last().map_or(boundary_fd, AsRawFd::as_raw_fd);
+                let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+                let rc = unsafe {
+                    libc::fstatat(
+                        cur_fd,
+                        c_seg.as_ptr(),
+                        st.as_mut_ptr(),
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    )
+                };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    return Err(classify_unopened_tail(
+                        canonical_boundary,
+                        &next,
+                        &pending,
+                        Some(&err),
+                    ));
+                }
+                let mode = unsafe { st.assume_init().st_mode } & libc::S_IFMT;
+                if mode == libc::S_IFLNK {
+                    hops += 1;
+                    if hops > MAX_CONFINED_SYMLINK_HOPS {
+                        return Err(ReadFileReason::IoError);
+                    }
+                    let Ok(link_target) = readlinkat_confined(cur_fd, &c_seg) else {
+                        return Err(ReadFileReason::OutsideProject);
+                    };
+                    if link_target.is_absolute() {
+                        if let Some(rel) = strip_boundary_prefix_if_non_escaping(
+                            &link_target,
+                            canonical_boundary,
+                            raw_boundary,
+                        ) {
+                            dir_stack.clear();
+                            current = canonical_boundary.to_path_buf();
+                            push_relative_steps_front(&mut pending, rel);
+                        } else {
+                            return Err(classify_escaped_target(&link_target, &pending));
+                        }
+                    } else {
+                        push_relative_steps_front(&mut pending, &link_target);
+                    }
+                    continue;
+                }
+
+                if !pending.is_empty() {
+                    if mode != libc::S_IFDIR {
+                        return Err(classify_unopened_tail(
+                            canonical_boundary,
+                            &next,
+                            &pending,
+                            None,
+                        ));
+                    }
+                    let fd = unsafe {
+                        libc::openat(
+                            cur_fd,
+                            c_seg.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if fd < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.raw_os_error() == Some(libc::ELOOP) {
+                            return Err(ReadFileReason::OutsideProject);
+                        }
+                        return Err(classify_unopened_tail(
+                            canonical_boundary,
+                            &next,
+                            &pending,
+                            Some(&err),
+                        ));
+                    }
+                    dir_stack.push(unsafe { OwnedFd::from_raw_fd(fd) });
+                    current = next;
+                    continue;
+                }
+
+                // Final leaf component: enforce containment and secret-path
+                // policies before opening directly relative to the pinned `cur_fd`.
+                if zxcz_core::sensitive_paths::is_host_identity_path(&next.to_string_lossy()) {
+                    return Err(ReadFileReason::SensitivePath);
+                }
+                if !zxcz_runner_config::paths::path_is_within(&next, canonical_boundary) {
+                    return Err(ReadFileReason::OutsideProject);
+                }
+                if let Some(project_root) = enclosing_project_root {
+                    if !zxcz_runner_config::paths::path_is_within(&next, project_root) {
+                        return Err(ReadFileReason::OutsideProject);
+                    }
+                }
+                let boundary_rel = next
+                    .strip_prefix(canonical_boundary)
+                    .map_err(|_| ReadFileReason::InvalidPath)?;
+                if zxcz_core::sensitive_paths::is_secret_path(request_path)
+                    || zxcz_core::sensitive_paths::is_secret_path(&boundary_rel.to_string_lossy())
+                {
+                    return Err(ReadFileReason::SensitivePath);
+                }
+                if let Some(project_root) = enclosing_project_root {
+                    let project_rel = next
+                        .strip_prefix(project_root)
+                        .map_err(|_| ReadFileReason::InvalidPath)?;
+                    if zxcz_core::sensitive_paths::is_secret_path(&project_rel.to_string_lossy()) {
+                        return Err(ReadFileReason::SensitivePath);
+                    }
+                }
+                if mode != libc::S_IFREG {
+                    return Err(ReadFileReason::NotFile);
+                }
+
+                before_leaf();
+
+                let fd = unsafe {
+                    libc::openat(
+                        cur_fd,
+                        c_seg.as_ptr(),
+                        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::ELOOP) {
+                        return Err(if is_sub_repo {
+                            ReadFileReason::OutsideProject
+                        } else {
+                            read_file_reason_from_io(&err)
+                        });
+                    }
+                    if err.raw_os_error() == Some(libc::EISDIR) {
+                        return Err(ReadFileReason::NotFile);
+                    }
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        && !super::file_access::unix_dir_still_current(&current, cur_fd)
+                    {
+                        return Err(if is_sub_repo {
+                            ReadFileReason::OutsideProject
+                        } else {
+                            ReadFileReason::IoError
+                        });
+                    }
+                    return Err(read_file_reason_from_io(&err));
+                }
+                let file = unsafe { std::fs::File::from_raw_fd(fd) };
+                let meta = file
+                    .metadata()
+                    .map_err(|err| read_file_reason_from_io(&err))?;
+                if !meta.is_file() || meta.file_type().is_symlink() {
+                    return Err(ReadFileReason::NotFile);
+                }
+                if !super::file_access::unix_dir_still_current(&current, cur_fd) {
+                    return Err(if is_sub_repo {
+                        ReadFileReason::OutsideProject
+                    } else {
+                        ReadFileReason::IoError
+                    });
+                }
+                return Ok((file, next));
+            }
+        }
+    }
+
+    // Request named the boundary directory itself (no leaf file component).
+    Err(ReadFileReason::NotFile)
+}
+
 pub(crate) fn open_file_read_target_in_project_with_hook(
     request: &RunnerFilePayload,
     resolved: &Path,
     before_leaf: impl FnOnce(),
 ) -> Result<(std::fs::File, PathBuf), ReadFileReason> {
-    let project_root = request.cwd.as_deref().ok_or(ReadFileReason::InvalidPath)?;
-    let project_root = Path::new(project_root)
+    let raw_project_root = request.cwd.as_deref().ok_or(ReadFileReason::InvalidPath)?;
+    let raw_project_root_path = Path::new(raw_project_root);
+    let project_root = raw_project_root_path
         .canonicalize()
         .map_err(|error| read_file_reason_from_io(&error))?;
 
@@ -456,86 +968,60 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
             canonical_sub_repo
         };
         let candidate = sub_repo_path.join(&request.path);
-        let target = match candidate.canonicalize() {
-            Ok(target) => target,
-            Err(error) => {
-                // On ANY canonicalize error (NotFound, NotADirectory/ENOTDIR,
-                // PermissionDenied/EACCES, ELOOP, etc.), first walk the relative
-                // path under sub_repo_path without following symlinks. If any
-                // segment or the leaf itself is a symlink whose boundary cannot
-                // be proven inside canonical_sub_repo, fail closed as
-                // OutsideProject so error codes never oracle external host state.
-                if std::fs::symlink_metadata(&candidate)
-                    .is_ok_and(|meta| meta.file_type().is_symlink())
-                {
-                    return Err(ReadFileReason::OutsideProject);
-                }
-                let mut cursor = sub_repo_path.clone();
-                for component in Path::new(&request.path).components() {
-                    if let std::path::Component::Normal(seg) = component {
-                        cursor.push(seg);
-                        match std::fs::symlink_metadata(&cursor) {
-                            Ok(meta) if meta.file_type().is_symlink() => {
-                                return Err(ReadFileReason::OutsideProject);
-                            }
-                            Ok(_) => {}
-                            Err(_) => break,
-                        }
-                    }
-                }
-                return Err(read_file_reason_from_io(&error));
-            }
-        };
-        if !zxcz_runner_config::paths::path_is_within(&target, &canonical_sub_repo)
-            || !zxcz_runner_config::paths::path_is_within(&target, &project_root)
-        {
-            return Err(ReadFileReason::OutsideProject);
-        }
-        let sub_relative = target
-            .strip_prefix(&canonical_sub_repo)
-            .map_err(|_| ReadFileReason::InvalidPath)?;
-        let project_relative = target
-            .strip_prefix(&project_root)
-            .map_err(|_| ReadFileReason::InvalidPath)?;
-        if zxcz_core::sensitive_paths::is_secret_path(&request.path)
-            || zxcz_core::sensitive_paths::is_secret_path(&sub_relative.to_string_lossy())
-            || zxcz_core::sensitive_paths::is_secret_path(&project_relative.to_string_lossy())
-        {
+        if zxcz_core::sensitive_paths::is_host_identity_path(&candidate.to_string_lossy()) {
             return Err(ReadFileReason::SensitivePath);
         }
-        if !target.is_file() {
-            return Err(ReadFileReason::NotFile);
-        }
         #[cfg(unix)]
-        let file = {
+        {
             use std::os::fd::AsRawFd;
-            let file = super::file_access::open_regular_file_from_pinned_dir_unix(
+            let (file, target) = open_confined_regular_file_unix(
                 sub_fd.as_raw_fd(),
+                &canonical_sub_repo,
                 &sub_repo_path,
-                sub_relative,
+                &candidate,
+                &request.path,
+                Some(&project_root),
+                true,
                 before_leaf,
-            )
-            .map_err(|error| {
-                if error.raw_os_error() == Some(libc::ELOOP) {
-                    ReadFileReason::OutsideProject
-                } else {
-                    read_file_reason_from_io(&error)
-                }
-            })?;
+            )?;
             if !super::file_access::unix_dir_still_current(&sub_repo_path, sub_fd.as_raw_fd())
                 || !super::file_access::unix_dir_still_current(&project_root, root_fd.as_raw_fd())
             {
                 return Err(ReadFileReason::OutsideProject);
             }
-            file
-        };
+            return Ok((file, target));
+        }
         #[cfg(not(unix))]
-        let file = {
+        {
+            let target = resolve_confined_path(&canonical_sub_repo, &sub_repo_path, &candidate)?;
+            if !zxcz_runner_config::paths::path_is_within(&target, &canonical_sub_repo)
+                || !zxcz_runner_config::paths::path_is_within(&target, &project_root)
+            {
+                return Err(ReadFileReason::OutsideProject);
+            }
+            if zxcz_core::sensitive_paths::is_host_identity_path(&target.to_string_lossy()) {
+                return Err(ReadFileReason::SensitivePath);
+            }
+            let sub_relative = target
+                .strip_prefix(&canonical_sub_repo)
+                .map_err(|_| ReadFileReason::InvalidPath)?;
+            let project_relative = target
+                .strip_prefix(&project_root)
+                .map_err(|_| ReadFileReason::InvalidPath)?;
+            if zxcz_core::sensitive_paths::is_secret_path(&request.path)
+                || zxcz_core::sensitive_paths::is_secret_path(&sub_relative.to_string_lossy())
+                || zxcz_core::sensitive_paths::is_secret_path(&project_relative.to_string_lossy())
+            {
+                return Err(ReadFileReason::SensitivePath);
+            }
+            if !target.is_file() {
+                return Err(ReadFileReason::NotFile);
+            }
             let _ = before_leaf;
-            super::file_access::open_regular_file(&target)
-                .map_err(|error| read_file_reason_from_io(&error))?
-        };
-        return Ok((file, target));
+            let file = super::file_access::open_regular_file(&target)
+                .map_err(|error| read_file_reason_from_io(&error))?;
+            return Ok((file, target));
+        }
     }
 
     if zxcz_core::sensitive_paths::is_host_identity_path(&request.path)
@@ -543,36 +1029,51 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
     {
         return Err(ReadFileReason::SensitivePath);
     }
-    let target = resolved
-        .canonicalize()
-        .map_err(|error| read_file_reason_from_io(&error))?;
-    if zxcz_core::sensitive_paths::is_host_identity_path(&target.to_string_lossy()) {
-        return Err(ReadFileReason::SensitivePath);
-    }
-    if !zxcz_runner_config::paths::path_is_within(&target, &project_root) {
-        return Err(ReadFileReason::OutsideProject);
-    }
-    let relative = target
-        .strip_prefix(&project_root)
-        .map_err(|_| ReadFileReason::InvalidPath)?;
-    if zxcz_core::sensitive_paths::is_secret_path(&request.path)
-        || zxcz_core::sensitive_paths::is_secret_path(&relative.to_string_lossy())
-    {
-        return Err(ReadFileReason::SensitivePath);
-    }
-    if !target.is_file() {
-        return Err(ReadFileReason::NotFile);
-    }
     #[cfg(unix)]
-    let file = super::file_access::open_regular_file_unix(&target, before_leaf)
-        .map_err(|error| read_file_reason_from_io(&error))?;
+    {
+        use std::os::fd::AsRawFd;
+        let root_fd = super::file_access::open_unix_directory_pinned(&project_root)
+            .map_err(|error| read_file_reason_from_io(&error))?;
+        let (file, target) = open_confined_regular_file_unix(
+            root_fd.as_raw_fd(),
+            &project_root,
+            raw_project_root_path,
+            resolved,
+            &request.path,
+            None,
+            false,
+            before_leaf,
+        )?;
+        if !super::file_access::unix_dir_still_current(&project_root, root_fd.as_raw_fd()) {
+            return Err(ReadFileReason::IoError);
+        }
+        Ok((file, target))
+    }
     #[cfg(not(unix))]
-    let file = {
+    {
+        let target = resolve_confined_path(&project_root, raw_project_root_path, resolved)?;
+        if zxcz_core::sensitive_paths::is_host_identity_path(&target.to_string_lossy()) {
+            return Err(ReadFileReason::SensitivePath);
+        }
+        if !zxcz_runner_config::paths::path_is_within(&target, &project_root) {
+            return Err(ReadFileReason::OutsideProject);
+        }
+        let relative = target
+            .strip_prefix(&project_root)
+            .map_err(|_| ReadFileReason::InvalidPath)?;
+        if zxcz_core::sensitive_paths::is_secret_path(&request.path)
+            || zxcz_core::sensitive_paths::is_secret_path(&relative.to_string_lossy())
+        {
+            return Err(ReadFileReason::SensitivePath);
+        }
+        if !target.is_file() {
+            return Err(ReadFileReason::NotFile);
+        }
         let _ = before_leaf;
-        super::file_access::open_regular_file(&target)
-            .map_err(|error| read_file_reason_from_io(&error))?
-    };
-    Ok((file, target))
+        let file = super::file_access::open_regular_file(&target)
+            .map_err(|error| read_file_reason_from_io(&error))?;
+        Ok((file, target))
+    }
 }
 
 pub(super) fn open_file_read_target_in_project(

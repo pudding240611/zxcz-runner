@@ -56,8 +56,14 @@ impl ManagedChild {
         if let Some(ns) = options.linux_namespace {
             unsafe {
                 command.pre_exec(move || {
-                    crate::linux_namespace::apply_linux_namespace_in_child(&ns)
-                        .map_err(|_| io::Error::from_raw_os_error(libc::EPERM))
+                    crate::linux_namespace::apply_linux_namespace_in_child(&ns).map_err(|failure| {
+                        let errno = if failure.errno > 0 {
+                            failure.errno
+                        } else {
+                            libc::EPERM
+                        };
+                        io::Error::from_raw_os_error(errno)
+                    })
                 });
             }
         }

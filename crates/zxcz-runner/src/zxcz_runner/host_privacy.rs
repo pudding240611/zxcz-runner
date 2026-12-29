@@ -15,8 +15,8 @@ use zxcz_core::runner_protocol::{
     JOB_SNAPSHOT_STREAM_MAX_BYTES,
 };
 use zxcz_process::{
-    probe_linux_namespace_isolation, LinuxNamespaceConfig, LinuxNamespaceUnavailableReason,
-    SpawnOptions,
+    probe_linux_namespace_isolation_detailed, LinuxNamespaceConfig, LinuxNamespaceProbeError,
+    LinuxNamespaceUnavailableReason, SpawnOptions,
 };
 use zxcz_runner_config::{HostPrivacyConfig, HostPrivacyOsIsolation, DEFAULT_MAX_OUTPUT_BYTES};
 
@@ -122,12 +122,21 @@ const HOST_IDENTITY_ENV_KEYS: &[&str] = &[
     "LOGNAME",
     "LNAME",
     "USERNAME",
+    "SUDO_USER",
+    "SUDO_UID",
+    "SUDO_GID",
+    "SUDO_COMMAND",
+    "REMOTEHOST",
     "MAIL",
     "SSH_CLIENT",
     "SSH_CONNECTION",
     "SSH_TTY",
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "DESKTOP_SESSION",
+    "GDMSESSION",
+    "GNOME_DESKTOP_SESSION_ID",
+    "KDE_FULL_SESSION",
     "SESSION_MANAGER",
     "DBUS_SESSION_BUS_ADDRESS",
     "KONSOLE_DBUS_SESSION",
@@ -235,6 +244,7 @@ pub(crate) fn apply_host_privacy_env_to_command(cmd: &mut Command, privacy: &Hos
     }
     if privacy.neutralize_timezone {
         cmd.env_remove("LC_TIME");
+        cmd.env_remove("LANGUAGE");
         cmd.env("TZ", "UTC");
         cmd.env("LC_ALL", "C.UTF-8");
         cmd.env("LANG", "C.UTF-8");
@@ -251,6 +261,7 @@ pub(crate) fn apply_host_privacy_env_to_map(
     }
     if privacy.neutralize_timezone {
         env.remove("LC_TIME");
+        env.remove("LANGUAGE");
         env.insert("TZ".to_string(), "UTC".to_string());
         env.insert("LC_ALL".to_string(), "C.UTF-8".to_string());
         env.insert("LANG".to_string(), "C.UTF-8".to_string());
@@ -453,31 +464,46 @@ pub(crate) fn init_os_isolation(privacy: &HostPrivacyConfig) -> Result<HostPriva
     match prepare_and_probe_linux_namespace() {
         Ok(ns) => {
             let _ = ACTIVE_LINUX_NAMESPACE.set(Some(ns));
-            Ok(effective_host_privacy_tier(privacy))
+            let tier = effective_host_privacy_tier(privacy);
+            eprintln!(
+                "zxcz-runner host_privacy: Linux OS namespace isolation active (tier={tier:?}, scope=linux_user_uts_mount_shared_net_pid)"
+            );
+            Ok(tier)
         }
-        Err(reason) => {
+        Err(error) => {
             let _ = ACTIVE_LINUX_NAMESPACE.set(None);
-            resolve_os_isolation_failure(privacy, reason)
+            resolve_os_isolation_probe_error(privacy, error)
         }
     }
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_os_isolation_failure(
     privacy: &HostPrivacyConfig,
     reason: LinuxNamespaceUnavailableReason,
 ) -> Result<HostPrivacyTier, String> {
+    resolve_os_isolation_probe_error(
+        privacy,
+        LinuxNamespaceProbeError::new(reason, "probe", None, None),
+    )
+}
+
+pub(crate) fn resolve_os_isolation_probe_error(
+    privacy: &HostPrivacyConfig,
+    error: LinuxNamespaceProbeError,
+) -> Result<HostPrivacyTier, String> {
+    let summary = error.diagnostic_summary();
+    let hint = error.remediation_hint();
     match privacy.os_isolation {
         HostPrivacyOsIsolation::Required => Err(format!(
-            "host_privacy.os_isolation = \"required\" cannot be satisfied on this host (reason: {}); \
-             refusing to start (set host_privacy.os_isolation = \"auto\" or enable unprivileged Linux user namespaces)",
-            reason.as_str()
+            "host_privacy.os_isolation = \"required\" cannot be satisfied on this host ({summary}); \
+             {hint}; refusing to start (set host_privacy.os_isolation = \"auto\" or enable unprivileged Linux user namespaces)"
         )),
         HostPrivacyOsIsolation::Auto => {
             let fallback = software_host_privacy_tier(privacy);
             eprintln!(
-                "zxcz-runner host_privacy: Linux OS namespace isolation unavailable (reason: {}); falling back to tier={:?}",
-                reason.as_str(),
-                fallback
+                "zxcz-runner host_privacy: Linux OS namespace isolation unavailable ({summary}); \
+                 {hint}; falling back to tier={fallback:?}"
             );
             Ok(fallback)
         }
@@ -525,11 +551,16 @@ pub(crate) fn active_spawn_options() -> SpawnOptions {
     }
 }
 
-fn prepare_and_probe_linux_namespace(
-) -> Result<Arc<LinuxNamespaceConfig>, LinuxNamespaceUnavailableReason> {
+fn prepare_and_probe_linux_namespace() -> Result<Arc<LinuxNamespaceConfig>, LinuxNamespaceProbeError>
+{
     #[cfg(not(target_os = "linux"))]
     {
-        Err(LinuxNamespaceUnavailableReason::UnsupportedPlatform)
+        Err(LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::UnsupportedPlatform,
+            "platform",
+            None,
+            None,
+        ))
     }
     #[cfg(target_os = "linux")]
     {
@@ -538,18 +569,37 @@ fn prepare_and_probe_linux_namespace(
         let tempdir = tempfile::Builder::new()
             .prefix("zxcz-runner-sandbox-")
             .tempdir()
-            .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
+            .map_err(|err| {
+                LinuxNamespaceProbeError::new(
+                    LinuxNamespaceUnavailableReason::MountNamespaceUnavailable,
+                    "stage_tempdir",
+                    err.raw_os_error(),
+                    None,
+                )
+            })?;
         let dir = tempdir.path().to_path_buf();
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
 
         let stage_etc = dir.join("etc-stage");
-        std::fs::create_dir(&stage_etc)
-            .map_err(|_| LinuxNamespaceUnavailableReason::MountNamespaceUnavailable)?;
+        std::fs::create_dir(&stage_etc).map_err(|err| {
+            LinuxNamespaceProbeError::new(
+                LinuxNamespaceUnavailableReason::MountNamespaceUnavailable,
+                "stage_etc_dir",
+                err.raw_os_error(),
+                None,
+            )
+        })?;
 
-        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc))
-            .map_err(|_| LinuxNamespaceUnavailableReason::ProbeFailed)?;
+        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc)).map_err(|_| {
+            LinuxNamespaceProbeError::new(
+                LinuxNamespaceUnavailableReason::ProbeFailed,
+                "prepare_config",
+                None,
+                None,
+            )
+        })?;
 
-        probe_linux_namespace_isolation(&cfg)?;
+        probe_linux_namespace_isolation_detailed(&cfg)?;
         let _ = ACTIVE_SANDBOX_DIR.set(tempdir);
         Ok(Arc::new(cfg))
     }
@@ -734,6 +784,12 @@ impl HostFingerprintRedactor {
             if let Some(target_str) = link_target.to_str() {
                 if let Some((_, zone)) = target_str.split_once("zoneinfo/") {
                     record_tz_name(&mut tz_names, zone);
+                    if let Some(stripped) = zone
+                        .strip_prefix("posix/")
+                        .or_else(|| zone.strip_prefix("right/"))
+                    {
+                        record_tz_name(&mut tz_names, stripped);
+                    }
                 }
             }
         }
@@ -741,11 +797,13 @@ impl HostFingerprintRedactor {
         if let (Some(abbr), Some(compact)) = (tz_abbr.as_deref(), tz_offset_compact.as_deref()) {
             tz_combos.insert(format!("{abbr}{compact}"));
             tz_combos.insert(format!("{abbr} {compact}"));
+            tz_combos.insert(format!("{abbr}, {compact}"));
             tz_combos.insert(format!("{compact} {abbr}"));
         }
         if let (Some(abbr), Some(colon)) = (tz_abbr.as_deref(), tz_offset_colon.as_deref()) {
             tz_combos.insert(format!("{abbr}{colon}"));
             tz_combos.insert(format!("{abbr} {colon}"));
+            tz_combos.insert(format!("{abbr}, {colon}"));
             tz_combos.insert(format!("{colon} {abbr}"));
         }
 
@@ -806,11 +864,13 @@ impl HostFingerprintRedactor {
         if let (Some(abbr), Some(compact)) = (tz_abbr.as_deref(), tz_offset_compact.as_deref()) {
             tz_combos.insert(format!("{abbr}{compact}"));
             tz_combos.insert(format!("{abbr} {compact}"));
+            tz_combos.insert(format!("{abbr}, {compact}"));
             tz_combos.insert(format!("{compact} {abbr}"));
         }
         if let (Some(abbr), Some(colon)) = (tz_abbr.as_deref(), tz_offset_colon.as_deref()) {
             tz_combos.insert(format!("{abbr}{colon}"));
             tz_combos.insert(format!("{abbr} {colon}"));
+            tz_combos.insert(format!("{abbr}, {colon}"));
             tz_combos.insert(format!("{colon} {abbr}"));
         }
 
@@ -988,10 +1048,13 @@ impl HostFingerprintRedactor {
         }
 
         // 2. Collected non-loopback IPv6 (literal + parsed non-canonical/mixed
-        // IPv4-embedded forms, aware of adjacent credential/edge cut boundaries)
-        // and IPv4 addresses.
+        // IPv4-embedded forms, aware of adjacent credential/edge cut boundaries),
+        // uncollected link-local/ULA IPv6 (`fe80::/10`, `fc00::/7`) in command
+        // output, and collected IPv4 addresses.
+        let redact_private_ipv6 = !is_source_code;
         let mut all_v6: Vec<Ipv6Addr> = Vec::new();
         for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
+            let before_len = spans.len();
             collect_boundary_spans(
                 input,
                 0,
@@ -1002,8 +1065,15 @@ impl HostFingerprintRedactor {
                 REDACTED_HOST_IP,
                 &mut spans,
             );
+            if let Ok(_parsed) = ip.parse::<Ipv6Addr>() {
+                for span in &mut spans[before_len..] {
+                    span.end = consume_ipv6_zone_and_cidr_suffix(input.as_bytes(), span.end, false);
+                }
+            }
         }
-        if (!self.fingerprints.ipv6_addrs.is_empty() || !extra.ipv6_addrs.is_empty())
+        if (redact_private_ipv6
+            || !self.fingerprints.ipv6_addrs.is_empty()
+            || !extra.ipv6_addrs.is_empty())
             && input.contains(':')
         {
             all_v6.extend_from_slice(&self.fingerprints.ipv6_addrs);
@@ -1014,9 +1084,14 @@ impl HostFingerprintRedactor {
             cut_starts.dedup();
             cut_ends.sort_unstable();
             cut_ends.dedup();
-            for (start, end) in
-                scan_parsed_ipv6_matches_with_cuts(input, &all_v6, None, &cut_starts, &cut_ends)
-            {
+            for (start, end) in scan_parsed_ipv6_matches_with_cuts(
+                input,
+                &all_v6,
+                redact_private_ipv6,
+                None,
+                &cut_starts,
+                &cut_ends,
+            ) {
                 spans.push(RedactSpan {
                     start,
                     end,
@@ -1039,10 +1114,11 @@ impl HostFingerprintRedactor {
         }
 
         // 3. Generic network interface output lines (`inet`, `inet6`, `ether`,
-        // `link/ether`, `addr:`, `Bcast:`) collected on the original unrewritten
-        // `input` so hostnames like `"inet"` or `"ether"` cannot erase keywords
-        // before uncollected addresses/MACs are matched.
-        collect_interface_output_spans(input, PRIORITY_IP, &mut spans);
+        // `link/ether`, `addr:`, `Bcast:`, `Mask:`, `P-t-P:`) always run on the
+        // original unrewritten `input`; command-table parsers (`ip route`,
+        // `ip neigh`, `ss`/`netstat`, `permaddr`) run in command-output mode
+        // (`!is_source_code`).
+        collect_interface_output_spans(input, PRIORITY_IP, !is_source_code, &mut spans);
 
         // 4. Hostnames (skip <=3-char bare tokens in source-code mode).
         for host in self
@@ -1092,40 +1168,58 @@ impl HostFingerprintRedactor {
                 &mut spans,
             );
         }
+        if !is_source_code {
+            collect_timedatectl_tz_spans(input, PRIORITY_TZ, &mut spans);
+        }
         if self.fingerprints.tz_abbr.is_some()
             || self.fingerprints.tz_offset_compact.is_some()
             || self.fingerprints.tz_offset_colon.is_some()
         {
-            let mut line_offset = 0usize;
+            let mut record_offset = 0usize;
             for line in input.split_inclusive('\n') {
-                let trimmed_line = line.trim_end_matches(['\r', '\n']);
-                if line_has_tz_context(trimmed_line) {
-                    for tz_token in [
-                        self.fingerprints.tz_abbr.as_deref(),
-                        self.fingerprints.tz_offset_compact.as_deref(),
-                        self.fingerprints.tz_offset_colon.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        collect_boundary_spans(
-                            trimmed_line,
-                            line_offset,
-                            tz_token,
-                            false,
-                            is_tz_boundary,
-                            PRIORITY_TZ,
-                            REDACTED_HOST_TZ,
-                            &mut spans,
-                        );
+                for record in line.split_inclusive('\0') {
+                    let trimmed_record = record.trim_end_matches(['\r', '\n', '\0']);
+                    if line_has_tz_context(trimmed_record) {
+                        if let Some(abbr) = self.fingerprints.tz_abbr.as_deref() {
+                            collect_boundary_spans(
+                                trimmed_record,
+                                record_offset,
+                                abbr,
+                                false,
+                                is_tz_boundary,
+                                PRIORITY_TZ,
+                                REDACTED_HOST_TZ,
+                                &mut spans,
+                            );
+                        }
+                        for tz_offset in [
+                            self.fingerprints.tz_offset_compact.as_deref(),
+                            self.fingerprints.tz_offset_colon.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            collect_boundary_spans(
+                                trimmed_record,
+                                record_offset,
+                                tz_offset,
+                                false,
+                                is_tz_offset_boundary,
+                                PRIORITY_TZ,
+                                REDACTED_HOST_TZ,
+                                &mut spans,
+                            );
+                        }
                     }
+                    record_offset += record.len();
                 }
-                line_offset += line.len();
             }
         }
 
-        // Merge strictly overlapping intervals (`next.start < cur.end`) and
-        // emit the redacted output in a single pass.
+        // Merge strictly overlapping intervals (`next.start < cur.end`) in a
+        // single linear pass (O(M log M) total after sort, never quadratic),
+        // then extend edge-anchored spans across any straddling URL userinfo
+        // (`scheme://user:pass@`) in one linear pass and emit the redacted text.
         let mut out = if spans.is_empty() {
             input.to_string()
         } else {
@@ -1152,6 +1246,66 @@ impl HostFingerprintRedactor {
                 }
                 merged.push(span);
             }
+            if left_truncated {
+                if let Some(first) = merged.first() {
+                    if first.start == 0 {
+                        let extended_end = find_overlapping_url_userinfo_end(input, first.end);
+                        if extended_end > first.end {
+                            let mut lead = merged[0];
+                            lead.end = extended_end;
+                            let mut compacted = Vec::with_capacity(merged.len());
+                            let mut idx = 1usize;
+                            while idx < merged.len() && merged[idx].start < lead.end {
+                                if merged[idx].end > lead.end {
+                                    lead.end = merged[idx].end;
+                                }
+                                if merged[idx].priority > lead.priority {
+                                    lead.priority = merged[idx].priority;
+                                    lead.placeholder = merged[idx].placeholder;
+                                }
+                                idx += 1;
+                            }
+                            compacted.push(lead);
+                            compacted.extend_from_slice(&merged[idx..]);
+                            merged = compacted;
+                        }
+                    }
+                }
+            }
+            if right_unterminated {
+                if let Some(last) = merged.last() {
+                    if last.end == input.len() {
+                        let line_start = input.rfind('\n').map_or(0, |p| p + 1);
+                        if last.start >= line_start {
+                            let trailing = &input[line_start..];
+                            let rel_start = find_overlapping_url_userinfo_start(
+                                trailing,
+                                last.start - line_start,
+                            );
+                            let extended_start = line_start + rel_start;
+                            if extended_start < last.start {
+                                let mut tail_span = merged.pop().expect("non-empty merged");
+                                tail_span.start = extended_start;
+                                while let Some(prev) = merged.last() {
+                                    if prev.end > tail_span.start {
+                                        let prev = merged.pop().expect("checked last");
+                                        if prev.start < tail_span.start {
+                                            tail_span.start = prev.start;
+                                        }
+                                        if prev.priority > tail_span.priority {
+                                            tail_span.priority = prev.priority;
+                                            tail_span.placeholder = prev.placeholder;
+                                        }
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                merged.push(tail_span);
+                            }
+                        }
+                    }
+                }
+            }
             let mut built = String::with_capacity(input.len());
             let mut cursor = 0usize;
             for span in merged {
@@ -1166,19 +1320,22 @@ impl HostFingerprintRedactor {
         // Idempotent defense-in-depth passes after single-pass splicing:
         // `<redacted-...>` delimiters naturally separate any previously adjacent
         // hex/colon tokens and interface lines.
-        if !all_v6.is_empty() && out.contains(':') {
-            out = redact_parsed_ipv6_tokens(&out, &all_v6);
+        if (redact_private_ipv6 || !all_v6.is_empty()) && out.contains(':') {
+            out = redact_parsed_ipv6_tokens(&out, &all_v6, redact_private_ipv6);
         }
-        out = redact_interface_output_lines(&out);
+        out = redact_interface_output_lines(&out, !is_source_code);
 
         (out, right_scrubbed)
     }
 
-    /// When a raw buffer was left-truncated, index 0 is the only position where
-    /// a sensitive literal can be split in half. Match the longest suffix of any
-    /// collected credential, IP/CIDR, hostname, or timezone at `text[0..]`,
-    /// expand rightward across any overlapping full fingerprint intervals on the
-    /// original unrewritten text, and return `Some((best_k, placeholder))`.
+    /// When a raw buffer was left-truncated, index 0 (or immediately after any
+    /// leading `\u{FFFD}` replacement run produced by lossy decoding of an
+    /// orphaned UTF-8 continuation sequence at the byte cut seam) is the only
+    /// position where a sensitive literal can be split in half. Match the
+    /// longest suffix of any collected credential, IP/CIDR, expanded IPv6,
+    /// hostname, or timezone, expand rightward across any overlapping full
+    /// fingerprint intervals on the original unrewritten text, and return
+    /// `Some((best_k, placeholder))`.
     fn compute_truncated_leading_cut(
         &self,
         text: &str,
@@ -1191,43 +1348,76 @@ impl HostFingerprintRedactor {
         let mut best_k = 0usize;
         let mut best_placeholder = REDACTED_HOST;
 
+        // Probe both index 0 and immediately after any leading `\u{FFFD}` run
+        // (up to 3 replacement chars from a split UTF-8 multibyte scalar at the
+        // raw byte truncation boundary).
+        let mut probe_offsets = [0usize; 2];
+        let mut probe_count = 1usize;
+        let mut fffd_end = 0usize;
+        let mut fffd_chars = 0usize;
+        for ch in text.chars() {
+            if ch == '\u{FFFD}' && fffd_chars < 3 {
+                fffd_end += ch.len_utf8();
+                fffd_chars += 1;
+            } else {
+                break;
+            }
+        }
+        if fffd_end > 0 && fffd_end < text.len() {
+            probe_offsets[1] = fffd_end;
+            probe_count = 2;
+        }
+
         let mut check_suffix = |fp: &str,
                                 placeholder: &'static str,
                                 min_k: usize,
                                 case_insensitive: bool,
-                                require_non_ident_after: bool| {
+                                require_non_ident_after: bool,
+                                extend_ipv6_tail: bool| {
             if fp.len() <= min_k {
                 return;
             }
-            let max_k = text.len().min(fp.len() - 1);
-            for k in (min_k..=max_k).rev() {
-                if k <= best_k {
-                    break;
-                }
-                let fp_start = fp.len() - k;
-                if !fp.is_char_boundary(fp_start) || !text.is_char_boundary(k) {
+            for &offset in &probe_offsets[..probe_count] {
+                let slice = &text[offset..];
+                if slice.is_empty() {
                     continue;
                 }
-                let suffix = &fp[fp_start..];
-                let prefix = &text[..k];
-                let matched = if case_insensitive && suffix.is_ascii() {
-                    prefix.eq_ignore_ascii_case(suffix)
-                } else {
-                    prefix == suffix
-                };
-                if !matched {
-                    continue;
-                }
-                if require_non_ident_after {
-                    if let Some(next_ch) = text[k..].chars().next() {
-                        if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '-' {
-                            continue;
+                let max_k = slice.len().min(fp.len() - 1);
+                for k in (min_k..=max_k).rev() {
+                    let mut abs_end = offset + k;
+                    if !extend_ipv6_tail && abs_end <= best_k {
+                        break;
+                    }
+                    let fp_start = fp.len() - k;
+                    if !fp.is_char_boundary(fp_start) || !slice.is_char_boundary(k) {
+                        continue;
+                    }
+                    let suffix = &fp[fp_start..];
+                    let prefix = &slice[..k];
+                    let matched = if case_insensitive && suffix.is_ascii() {
+                        prefix.eq_ignore_ascii_case(suffix)
+                    } else {
+                        prefix == suffix
+                    };
+                    if !matched {
+                        continue;
+                    }
+                    if require_non_ident_after {
+                        if let Some(next_ch) = slice[k..].chars().next() {
+                            if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '-' {
+                                continue;
+                            }
                         }
                     }
+                    if extend_ipv6_tail {
+                        abs_end = consume_leading_ipv6_tail_suffix(text.as_bytes(), abs_end);
+                    }
+                    if abs_end > best_k {
+                        best_k = abs_end;
+                        best_placeholder = placeholder;
+                    }
+                    break;
                 }
-                best_k = k;
-                best_placeholder = placeholder;
-                break;
             }
         };
 
@@ -1237,16 +1427,31 @@ impl HostFingerprintRedactor {
             .iter()
             .chain(extra.proxy_credentials.iter())
         {
-            check_suffix(cred, REDACTED_HOST, 2, false, false);
+            check_suffix(cred, REDACTED_HOST, 2, false, false, false);
         }
         for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
-            check_suffix(cidr, REDACTED_HOST_IP, 3, false, true);
+            check_suffix(cidr, REDACTED_HOST_IP, 3, false, true, false);
         }
         for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
-            check_suffix(ip, REDACTED_HOST_IP, 3, false, true);
+            check_suffix(ip, REDACTED_HOST_IP, 3, false, true, false);
         }
         for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
-            check_suffix(ip, REDACTED_HOST_IP, 3, true, true);
+            check_suffix(ip, REDACTED_HOST_IP, 3, true, true, true);
+        }
+        let mut all_collected_v6 = self.fingerprints.ipv6_addrs.clone();
+        all_collected_v6.extend_from_slice(&extra.ipv6_addrs);
+        for v6 in &all_collected_v6 {
+            let segs = v6.segments();
+            let padded = format!(
+                "{:04x}:{:04x}:{:04x}:{:04x}:{:04x}:{:04x}:{:04x}:{:04x}",
+                segs[0], segs[1], segs[2], segs[3], segs[4], segs[5], segs[6], segs[7]
+            );
+            let unpadded = format!(
+                "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+                segs[0], segs[1], segs[2], segs[3], segs[4], segs[5], segs[6], segs[7]
+            );
+            check_suffix(&padded, REDACTED_HOST_IP, 5, true, true, true);
+            check_suffix(&unpadded, REDACTED_HOST_IP, 5, true, true, true);
         }
         for host in self
             .fingerprints
@@ -1254,7 +1459,7 @@ impl HostFingerprintRedactor {
             .iter()
             .chain(extra.hostnames.iter())
         {
-            check_suffix(host, REDACTED_HOST, 3, true, true);
+            check_suffix(host, REDACTED_HOST, 3, true, true, false);
         }
         for tz in self
             .fingerprints
@@ -1262,137 +1467,31 @@ impl HostFingerprintRedactor {
             .iter()
             .chain(self.fingerprints.tz_names.iter())
         {
-            check_suffix(tz, REDACTED_HOST_TZ, 3, false, true);
+            check_suffix(tz, REDACTED_HOST_TZ, 3, false, true, false);
         }
-
-        // Before rewriting `[0..best_k]`, merge with any overlapping or adjacent
-        // full fingerprint match `[m_start..m_end]` (`m_start <= best_k && m_end > best_k`)
-        // on the original unrewritten text. Otherwise a suffix of credential A
-        // matching the prefix of full credential B would split B and leave B's
-        // tail unredacted.
-        if best_k > 0 {
-            let extend_union = |best_k: &mut usize,
-                                needle: &str,
-                                case_insensitive: bool,
-                                boundary_ok: Option<
-                fn(Option<char>, Option<char>, Option<char>) -> bool,
-            >| {
-                if needle.is_empty() || text.len() < needle.len() {
-                    return;
-                }
-                let mut window_end = best_k.saturating_add(needle.len()).min(text.len());
-                while window_end < text.len() && !text.is_char_boundary(window_end) {
-                    window_end += 1;
-                }
-                let slice = &text[..window_end];
-                let haystack_lower;
-                let needle_lower;
-                let (haystack_search, needle_search) = if case_insensitive && needle.is_ascii() {
-                    haystack_lower = slice.to_ascii_lowercase();
-                    needle_lower = needle.to_ascii_lowercase();
-                    (haystack_lower.as_str(), needle_lower.as_str())
-                } else {
-                    (slice, needle)
-                };
-                let mut search_from = 0usize;
-                while search_from <= *best_k
-                    && search_from <= haystack_search.len().saturating_sub(needle_search.len())
+        drop(check_suffix);
+        if !all_collected_v6.is_empty() {
+            for &offset in &probe_offsets[..probe_count] {
+                if let Some(rel_end) =
+                    match_leading_mixed_ipv6_suffix(&text[offset..], &all_collected_v6).or_else(
+                        || match_leading_ipv6_low32_ipv4(&text[offset..], &all_collected_v6),
+                    )
                 {
-                    let Some(rel_pos) = haystack_search[search_from..].find(needle_search) else {
-                        break;
-                    };
-                    let start = search_from + rel_pos;
-                    if start > *best_k {
-                        break;
+                    let abs_end = offset + rel_end;
+                    if abs_end > best_k {
+                        best_k = abs_end;
+                        best_placeholder = REDACTED_HOST_IP;
                     }
-                    let end = start + needle_search.len();
-                    if end > *best_k && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                        let ok = match boundary_ok {
-                            Some(pred) => {
-                                let prev = text[..start].chars().next_back();
-                                let mut after = text[end..].chars();
-                                pred(prev, after.next(), after.next())
-                            }
-                            None => true,
-                        };
-                        if ok {
-                            *best_k = end;
-                        }
-                    }
-                    let step = text[start..].chars().next().map_or(1, char::len_utf8);
-                    search_from = start + step;
-                }
-            };
-
-            let mut all_v6 = self.fingerprints.ipv6_addrs.clone();
-            all_v6.extend_from_slice(&extra.ipv6_addrs);
-
-            loop {
-                let prev_k = best_k;
-                for cred in self
-                    .fingerprints
-                    .proxy_credentials
-                    .iter()
-                    .chain(extra.proxy_credentials.iter())
-                {
-                    extend_union(&mut best_k, cred, false, None);
-                }
-                for cidr in self.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
-                    extend_union(&mut best_k, cidr, false, Some(is_ip_boundary));
-                }
-                for ip in self.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
-                    extend_union(&mut best_k, ip, false, Some(is_ipv4_boundary));
-                }
-                for ip in self.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
-                    extend_union(&mut best_k, ip, true, Some(is_ipv6_boundary));
-                }
-                if !all_v6.is_empty() && text.contains(':') {
-                    best_k = find_overlapping_parsed_ipv6_end(text, best_k, &all_v6);
-                }
-                best_k = find_overlapping_url_userinfo_end(text, best_k);
-                for host in self
-                    .fingerprints
-                    .hostnames
-                    .iter()
-                    .chain(extra.hostnames.iter())
-                {
-                    if is_source_code && host.len() <= 3 {
-                        continue;
-                    }
-                    extend_union(&mut best_k, host, true, Some(is_hostname_boundary));
-                }
-                for tz in self
-                    .fingerprints
-                    .tz_combos
-                    .iter()
-                    .chain(self.fingerprints.tz_names.iter())
-                {
-                    extend_union(&mut best_k, tz, false, Some(is_tz_boundary));
-                }
-                let first_line = text
-                    .split('\n')
-                    .next()
-                    .unwrap_or(text)
-                    .trim_end_matches('\r');
-                if contains_hms_time(first_line)
-                    || first_line.contains("TZ=")
-                    || first_line.contains("Time zone:")
-                {
-                    for tz_token in [
-                        self.fingerprints.tz_abbr.as_deref(),
-                        self.fingerprints.tz_offset_compact.as_deref(),
-                        self.fingerprints.tz_offset_colon.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        extend_union(&mut best_k, tz_token, false, Some(is_tz_boundary));
-                    }
-                }
-                if best_k == prev_k {
-                    break;
                 }
             }
+        }
+
+        // Overlapping full fingerprint/IP/timezone intervals are merged linearly
+        // in `redact_with_extra_and_edge_cuts`; only extend across a straddling
+        // `scheme://user:pass@` URL userinfo here in O(N).
+        let _ = is_source_code;
+        if best_k > 0 {
+            best_k = find_overlapping_url_userinfo_end(text, best_k);
         }
 
         (best_k > 0).then_some((best_k, best_placeholder))
@@ -1534,15 +1633,20 @@ struct RedactSpan {
 
 fn line_has_tz_context(line: &str) -> bool {
     let trimmed = line.trim_end_matches(['\r', '\n']);
-    contains_hms_time(trimmed) || trimmed.contains("TZ=") || trimmed.contains("Time zone:")
+    contains_hms_time(trimmed)
+        || trimmed.contains("TZ=")
+        || trimmed.contains("Time zone:")
+        || trimmed.contains("Timezone=")
+        || trimmed.contains("Local time:")
 }
 
 /// Find the end byte offset of a leading truncated URL userinfo fragment
-/// (`<pass_tail>@<host>`) before the first whitespace/quote/slash when no `://`
-/// precedes `@`.
+/// (`<pass_tail>@<host>`) before the first whitespace/quote/slash/NUL when no `://`
+/// precedes `@`, also tolerating leading `\u{FFFD}` bytes from a split UTF-8
+/// scalar at a left-truncation seam.
 fn find_leading_truncated_userinfo_end(text: &str) -> Option<usize> {
     let first_delim = text
-        .find([' ', '\t', '\r', '\n', '"', '\'', '/'])
+        .find([' ', '\t', '\r', '\n', '\0', '"', '\'', '/'])
         .unwrap_or(text.len());
     let leading_token = &text[..first_delim];
     if !leading_token.contains("://") {
@@ -1578,7 +1682,32 @@ fn compute_trailing_credential_prefix_cut(
     let trailing = &text[line_start..];
     let mut cut_in_trailing: Option<usize> = None;
 
-    // 1. Prefix of any collected proxy credential reaching the exact end of `trailing`.
+    // If raw byte truncation split a multibyte UTF-8 scalar at the right edge,
+    // lossy UTF-8 decoding emits up to 3 trailing `\u{FFFD}` chars. Probe both
+    // the full `trailing` slice and the prefix immediately before any trailing
+    // `\u{FFFD}` run so known credential prefixes cannot escape right-edge
+    // scrubbing and the trailing `\u{FFFD}` bytes are redacted together.
+    let mut trimmed_end = trailing.len();
+    let mut fffd_count = 0usize;
+    while trimmed_end > 0 && fffd_count < 3 {
+        if let Some(ch) = trailing[..trimmed_end].chars().next_back() {
+            if ch == '\u{FFFD}' {
+                trimmed_end -= ch.len_utf8();
+                fffd_count += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    let mut probe_ends = [trailing.len(), 0usize];
+    let mut probe_count = 1usize;
+    if trimmed_end < trailing.len() && trimmed_end > 0 {
+        probe_ends[1] = trimmed_end;
+        probe_count = 2;
+    }
+
+    // 1. Prefix of any collected proxy credential reaching the end of `trailing`
+    //    (or immediately before trailing UTF-8 truncation `\u{FFFD}` bytes).
     for cred in redactor
         .fingerprints
         .proxy_credentials
@@ -1588,24 +1717,37 @@ fn compute_trailing_credential_prefix_cut(
         if cred.len() <= 3 {
             continue;
         }
-        let max_k = trailing.len().min(cred.len() - 1);
-        for k in (3..=max_k).rev() {
-            if !cred.is_char_boundary(k) {
-                continue;
-            }
-            let pos = trailing.len() - k;
-            if !trailing.is_char_boundary(pos) {
-                continue;
-            }
-            if &trailing[pos..] == &cred[..k] {
-                let left_ok = pos == 0
-                    || trailing[..pos]
-                        .chars()
-                        .next_back()
-                        .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
-                if left_ok {
-                    cut_in_trailing = Some(cut_in_trailing.map_or(pos, |prev| prev.min(pos)));
-                    break;
+        for &probe_end in &probe_ends[..probe_count] {
+            let probe = &trailing[..probe_end];
+            let max_k = probe.len().min(cred.len() - 1);
+            for k in (3..=max_k).rev() {
+                if !cred.is_char_boundary(k) {
+                    continue;
+                }
+                let pos = probe.len() - k;
+                if !probe.is_char_boundary(pos) {
+                    continue;
+                }
+                if &probe[pos..] == &cred[..k] {
+                    // At a trailing `\u{FFFD}` UTF-8 truncation seam (or for a
+                    // long >=6-byte known credential prefix), follow the same
+                    // substring-anywhere rule as full credentials so adjacent
+                    // alphanumeric/underscore prefixes never shield a leaked
+                    // credential fragment. Short 3..5-byte ASCII prefixes
+                    // without `\u{FFFD}` keep the non-identifier left boundary
+                    // to avoid matching ordinary English words.
+                    let at_utf8_seam = probe_end < trailing.len();
+                    let left_ok = at_utf8_seam
+                        || k >= 6
+                        || pos == 0
+                        || probe[..pos]
+                            .chars()
+                            .next_back()
+                            .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
+                    if left_ok {
+                        cut_in_trailing = Some(cut_in_trailing.map_or(pos, |prev| prev.min(pos)));
+                        break;
+                    }
                 }
             }
         }
@@ -1618,7 +1760,7 @@ fn compute_trailing_credential_prefix_cut(
         let authority = &trailing[sep + 3..];
         let is_unclosed = !authority.is_empty()
             && !authority.starts_with('[')
-            && !authority.contains([' ', '\t', '\r', '\n', '"', '\'', '/', '?', '#', '@']);
+            && !authority.contains([' ', '\t', '\r', '\n', '\0', '"', '\'', '/', '?', '#', '@']);
         if is_unclosed {
             if let Some(colon) = authority.find(':') {
                 let after_colon = &authority[colon + 1..];
@@ -1641,130 +1783,7 @@ fn compute_trailing_credential_prefix_cut(
         }
     }
 
-    let mut rel_cut = cut_in_trailing?;
-
-    // Fixed-point leftward union loop: before rewriting `trailing[rel_cut..]`,
-    // expand `rel_cut` leftward across any full fingerprint / parsed IPv6 / URL
-    // userinfo interval `[m_start, m_end)` with `m_start < rel_cut && m_end >= rel_cut`
-    // so rewriting the suffix cannot split a full credential ending at the tail.
-    let mut all_v6 = redactor.fingerprints.ipv6_addrs.clone();
-    all_v6.extend_from_slice(&extra.ipv6_addrs);
-    loop {
-        let prev_cut = rel_cut;
-        let extend_left = |rel_cut: &mut usize,
-                           needle: &str,
-                           case_insensitive: bool,
-                           boundary_ok: Option<
-            fn(Option<char>, Option<char>, Option<char>) -> bool,
-        >| {
-            if needle.is_empty() || trailing.len() < needle.len() {
-                return;
-            }
-            let haystack_lower;
-            let needle_lower;
-            let (haystack_search, needle_search) = if case_insensitive && needle.is_ascii() {
-                haystack_lower = trailing.to_ascii_lowercase();
-                needle_lower = needle.to_ascii_lowercase();
-                (haystack_lower.as_str(), needle_lower.as_str())
-            } else {
-                (trailing, needle)
-            };
-            let mut search_from = 0usize;
-            while search_from < *rel_cut
-                && search_from <= haystack_search.len().saturating_sub(needle_search.len())
-            {
-                let Some(rel_pos) = haystack_search[search_from..].find(needle_search) else {
-                    break;
-                };
-                let start = search_from + rel_pos;
-                if start >= *rel_cut {
-                    break;
-                }
-                let end = start + needle_search.len();
-                if end >= *rel_cut
-                    && trailing.is_char_boundary(start)
-                    && trailing.is_char_boundary(end)
-                {
-                    let ok = match boundary_ok {
-                        Some(pred) => {
-                            let prev = trailing[..start].chars().next_back();
-                            let mut after = trailing[end..].chars();
-                            pred(prev, after.next(), after.next())
-                        }
-                        None => true,
-                    };
-                    if ok {
-                        *rel_cut = start;
-                        break;
-                    }
-                }
-                let step = trailing[start..].chars().next().map_or(1, char::len_utf8);
-                search_from = start + step;
-            }
-        };
-
-        for cred in redactor
-            .fingerprints
-            .proxy_credentials
-            .iter()
-            .chain(extra.proxy_credentials.iter())
-        {
-            extend_left(&mut rel_cut, cred, false, None);
-        }
-        for cidr in redactor.fingerprints.cidrs.iter().chain(extra.cidrs.iter()) {
-            extend_left(&mut rel_cut, cidr, false, Some(is_ip_boundary));
-        }
-        for ip in redactor.fingerprints.ipv6s.iter().chain(extra.ipv6s.iter()) {
-            extend_left(&mut rel_cut, ip, true, Some(is_ipv6_boundary));
-        }
-        if !all_v6.is_empty() && trailing.contains(':') {
-            for (start, end) in scan_parsed_ipv6_matches(trailing, &all_v6, Some(rel_cut)) {
-                if start < rel_cut && end >= rel_cut {
-                    rel_cut = start;
-                }
-            }
-        }
-        for ip in redactor.fingerprints.ipv4s.iter().chain(extra.ipv4s.iter()) {
-            extend_left(&mut rel_cut, ip, false, Some(is_ipv4_boundary));
-        }
-        for host in redactor
-            .fingerprints
-            .hostnames
-            .iter()
-            .chain(extra.hostnames.iter())
-        {
-            extend_left(&mut rel_cut, host, true, Some(is_hostname_boundary));
-        }
-        for tz in redactor
-            .fingerprints
-            .tz_combos
-            .iter()
-            .chain(redactor.fingerprints.tz_names.iter())
-        {
-            extend_left(&mut rel_cut, tz, false, Some(is_tz_boundary));
-        }
-        if contains_hms_time(trailing)
-            || trailing.contains("TZ=")
-            || trailing.contains("Time zone:")
-        {
-            for tz_token in [
-                redactor.fingerprints.tz_abbr.as_deref(),
-                redactor.fingerprints.tz_offset_compact.as_deref(),
-                redactor.fingerprints.tz_offset_colon.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                extend_left(&mut rel_cut, tz_token, false, Some(is_tz_boundary));
-            }
-        }
-        rel_cut = find_overlapping_url_userinfo_start(trailing, rel_cut);
-
-        if rel_cut == prev_cut {
-            break;
-        }
-    }
-
+    let rel_cut = find_overlapping_url_userinfo_start(trailing, cut_in_trailing?);
     Some(line_start + rel_cut)
 }
 
@@ -1792,7 +1811,7 @@ fn find_overlapping_url_userinfo_start(text: &str, mut rel_cut: usize) -> usize 
         let authority_start = sep + 3;
         let rest = &text[authority_start..];
         let authority_end_rel = rest
-            .find([' ', '\t', '\r', '\n', '"', '\'', '/', '?', '#'])
+            .find([' ', '\t', '\r', '\n', '\0', '"', '\'', '/', '?', '#'])
             .unwrap_or(rest.len());
         let authority = &rest[..authority_end_rel];
         if let Some(at_rel) = authority.rfind('@') {
@@ -2107,7 +2126,8 @@ fn extract_proxy_fingerprints(
             host_port
         };
         let host = host.trim_start_matches('.');
-        if let Ok(ip) = host.parse::<IpAddr>() {
+        let host_no_zone = host.split('%').next().unwrap_or(host);
+        if let Ok(ip) = host_no_zone.parse::<IpAddr>() {
             record_ip(ipv4s, ipv6s, ip);
         } else if host.len() >= 3 {
             record_hostname(hostnames, host);
@@ -2115,15 +2135,305 @@ fn extract_proxy_fingerprints(
     }
 }
 
+fn is_zone_unreserved_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~')
+}
+
+fn is_pct_encoded_at(bytes: &[u8], idx: usize) -> bool {
+    idx + 2 < bytes.len()
+        && bytes[idx] == b'%'
+        && bytes[idx + 1].is_ascii_hexdigit()
+        && bytes[idx + 2].is_ascii_hexdigit()
+}
+
+/// Consume an optional IPv6 zone identifier at `end`:
+/// - RFC 6874 URI form: `%25` followed by unreserved zone chars and/or `%HH`
+///   percent-encoded octets (e.g. `%25eth0`, `%25eth0%2E10`, `%25br%2D0`).
+/// - Plain text form: `%` followed by `[A-Za-z0-9._-~]+` (e.g. `%eth0`).
+fn consume_ipv6_zone_suffix(bytes: &[u8], end: usize) -> usize {
+    if bytes.get(end) != Some(&b'%') {
+        return end;
+    }
+    if end + 2 < bytes.len() && bytes[end + 1] == b'2' && bytes[end + 2] == b'5' {
+        let mut z = end + 3;
+        let zone_start = z;
+        while z < bytes.len() {
+            if is_zone_unreserved_byte(bytes[z]) {
+                z += 1;
+            } else if is_pct_encoded_at(bytes, z) {
+                z += 3;
+            } else {
+                break;
+            }
+        }
+        if z > zone_start {
+            return z;
+        }
+    }
+    let mut z = end + 1;
+    while z < bytes.len() && is_zone_unreserved_byte(bytes[z]) {
+        z += 1;
+    }
+    if z > end + 1 {
+        z
+    } else {
+        end
+    }
+}
+
+/// Extend a left-truncated IPv6 tail across an optional zone ID (`%eth0`,
+/// `%25enp0s3%2E10`) and optional CIDR prefix (`/64`, `/128`).
+fn consume_leading_ipv6_tail_suffix(bytes: &[u8], mut end: usize) -> usize {
+    end = consume_ipv6_zone_suffix(bytes, end);
+    if bytes.get(end) == Some(&b'/') {
+        let mut p = end + 1;
+        while p < bytes.len() && p - (end + 1) < 3 && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p > end + 1 {
+            let prefix_ok = std::str::from_utf8(&bytes[end + 1..p])
+                .ok()
+                .and_then(|s| s.parse::<u8>().ok())
+                .is_some_and(|prefix| prefix <= 128);
+            let after_ok = bytes.get(p).map_or(true, |&b| {
+                !b.is_ascii_alphanumeric() && b != b'.' && b != b':' && b != b'/'
+            });
+            if prefix_ok && after_ok {
+                end = p;
+            }
+        }
+    }
+    end
+}
+
+fn parse_ipv6_tail_groups(part_str: &str, allow_dotted_ipv4_tail: bool) -> Option<Vec<u16>> {
+    if part_str.is_empty() {
+        return Some(Vec::new());
+    }
+    let parts: Vec<&str> = part_str.split(':').collect();
+    let mut groups = Vec::with_capacity(parts.len() + 1);
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            return None;
+        }
+        if allow_dotted_ipv4_tail && idx + 1 == parts.len() && part.contains('.') {
+            let v4: std::net::Ipv4Addr = part.parse().ok()?;
+            let octets = v4.octets();
+            groups.push(u16::from_be_bytes([octets[0], octets[1]]));
+            groups.push(u16::from_be_bytes([octets[2], octets[3]]));
+        } else {
+            if part.len() > 4 {
+                return None;
+            }
+            groups.push(u16::from_str_radix(part, 16).ok()?);
+        }
+    }
+    Some(groups)
+}
+
+/// Match a leading mixed-zero-padding, compressed, or dotted-IPv4-embedded IPv6
+/// tail fragment (e.g. `00:1234:5678%eth0/64`, `0:ffff:192.0.2.9`, `::192.0.2.1`,
+/// or `db8::192.0.2.1`) against the trailing segments of any collected `Ipv6Addr`.
+fn match_leading_mixed_ipv6_suffix(slice: &str, addrs: &[Ipv6Addr]) -> Option<usize> {
+    let bytes = slice.as_bytes();
+    let mut end = 0usize;
+    let mut colons = 0usize;
+    while end < bytes.len()
+        && (bytes[end].is_ascii_hexdigit()
+            || bytes[end] == b':'
+            || (colons >= 1 && bytes[end] == b'.'))
+    {
+        if bytes[end] == b':' {
+            colons += 1;
+        }
+        end += 1;
+    }
+    let end = trim_trailing_dots(bytes, 0, end);
+    if colons == 0 || end < 3 || end > MAX_IPV6_LITERAL_LEN {
+        return None;
+    }
+    if let Some(next_ch) = slice[end..].chars().next() {
+        if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '-' {
+            return None;
+        }
+    }
+    let token = &slice[..end];
+    if let Some(dc_pos) = token.find("::") {
+        let left_str = token[..dc_pos]
+            .strip_prefix(':')
+            .unwrap_or(&token[..dc_pos]);
+        let right_str = &token[dc_pos + 2..];
+        if right_str.contains("::") {
+            return None;
+        }
+        let left_groups = parse_ipv6_tail_groups(left_str, false)?;
+        let right_groups = parse_ipv6_tail_groups(right_str, true)?;
+        let total = left_groups.len() + right_groups.len();
+        if total == 0 || total >= 8 {
+            return None;
+        }
+        let has_nonzero =
+            left_groups.iter().any(|&g| g != 0) || right_groups.iter().any(|&g| g != 0);
+        if !has_nonzero {
+            return None;
+        }
+        let right_start = 8 - right_groups.len();
+        for addr in addrs {
+            let segs = addr.segments();
+            if segs[right_start..] != right_groups[..] {
+                continue;
+            }
+            if left_groups.is_empty() {
+                if right_start > 0 && segs[right_start - 1] == 0 {
+                    return Some(consume_leading_ipv6_tail_suffix(bytes, end));
+                }
+            } else {
+                let max_zero_len = right_start.saturating_sub(left_groups.len());
+                for zero_len in 1..=max_zero_len {
+                    let zero_start = right_start - zero_len;
+                    let left_start = zero_start - left_groups.len();
+                    if left_start > 0
+                        && segs[zero_start..right_start].iter().all(|&g| g == 0)
+                        && segs[left_start..zero_start] == left_groups[..]
+                    {
+                        return Some(consume_leading_ipv6_tail_suffix(bytes, end));
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    let rest = token.strip_prefix(':').unwrap_or(token);
+    let groups = parse_ipv6_tail_groups(rest, true)?;
+    if groups.len() < 2 || groups.len() >= 8 {
+        return None;
+    }
+    // Require at least one non-zero group so plain `00:00` timestamps never match.
+    if !groups.iter().any(|&g| g != 0) {
+        return None;
+    }
+    for addr in addrs {
+        let segs = addr.segments();
+        let seg_start = 8 - groups.len();
+        if segs[seg_start..] == groups[..] {
+            return Some(consume_leading_ipv6_tail_suffix(bytes, end));
+        }
+    }
+    None
+}
+
+/// Match a leading dotted-IPv4 literal (`a.b.c.d`, optionally followed by an
+/// IPv6 zone/CIDR suffix) when it equals the low 32 bits of a collected
+/// `Ipv6Addr` — covering left truncation landing right after the last `:` of
+/// an IPv4-in-IPv6 literal (e.g. `2001:db8::192.0.2.1` -> `192.0.2.1`).
+fn match_leading_ipv6_low32_ipv4(slice: &str, addrs: &[Ipv6Addr]) -> Option<usize> {
+    let bytes = slice.as_bytes();
+    let mut end = 0usize;
+    let mut dots = 0usize;
+    while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+        if bytes[end] == b'.' {
+            dots += 1;
+        }
+        end += 1;
+    }
+    let end = trim_trailing_dots(bytes, 0, end);
+    if dots < 3 || !(7..=15).contains(&end) {
+        return None;
+    }
+    if let Some(next_ch) = slice[end..].chars().next() {
+        if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '-' {
+            return None;
+        }
+    }
+    let v4: std::net::Ipv4Addr = slice[..end].parse().ok()?;
+    let octets = v4.octets();
+    let hi = u16::from_be_bytes([octets[0], octets[1]]);
+    let lo = u16::from_be_bytes([octets[2], octets[3]]);
+    if addrs.iter().any(|addr| {
+        let segs = addr.segments();
+        segs[6] == hi && segs[7] == lo
+    }) {
+        return Some(consume_leading_ipv6_tail_suffix(bytes, end));
+    }
+    None
+}
+
+/// True when `start` begins inside a field/key identifier whose trailing
+/// characters happened to be hex digits (e.g. `id:fe80::1`, `host_a:fd00::1`,
+/// `host-a:fe80::1`, `node-f:fe80::1`, `peer-id:fd12::1`), while returning
+/// `false` for standalone IPv6 literals or bare leading dashes (`-2001:fe80::1`).
+fn preceded_by_field_key_prefix(bytes: &[u8], start: usize) -> bool {
+    if start == 0 {
+        return false;
+    }
+    let prev = bytes[start - 1];
+    if prev.is_ascii_alphabetic() || prev == b'_' {
+        return true;
+    }
+    if prev == b'-' {
+        let mut idx = start - 1;
+        while idx > 0 {
+            let b = bytes[idx - 1];
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                return true;
+            }
+            if b == b'-' {
+                idx -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
+/// True when an IPv6 address belongs to link-local (`fe80::/10`) or ULA
+/// (`fc00::/7`, covering `fc00::/8` and `fd00::/8`).
+fn is_link_local_or_ula_ipv6(ip: Ipv6Addr) -> bool {
+    let seg0 = ip.segments()[0];
+    (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00
+}
+
+/// Extend an IPv6 span end across an optional zone ID (`%eth0`, `%enp0s3`,
+/// `%25eth0%2E10`) and, when `consume_cidr` is true, an optional `/prefix`
+/// CIDR length (`0..=128`) so private IPv6 prefixes like `fe80::/64` or
+/// `fd00::/8` leave neither interface names nor prefix stubs behind.
+fn consume_ipv6_zone_and_cidr_suffix(bytes: &[u8], mut end: usize, consume_cidr: bool) -> usize {
+    end = consume_ipv6_zone_suffix(bytes, end);
+    if consume_cidr && bytes.get(end) == Some(&b'/') {
+        let mut p = end + 1;
+        while p < bytes.len() && p - (end + 1) < 3 && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p > end + 1 {
+            let prefix_ok = std::str::from_utf8(&bytes[end + 1..p])
+                .ok()
+                .and_then(|s| s.parse::<u8>().ok())
+                .is_some_and(|prefix| prefix <= 128);
+            let after_ok = bytes.get(p).map_or(true, |&b| {
+                !b.is_ascii_alphanumeric() && b != b'.' && b != b':' && b != b'/'
+            });
+            if prefix_ok && after_ok {
+                end = p;
+            }
+        }
+    }
+    end
+}
+
 /// Scan `text` for parsed IPv6 tokens (including IPv4-embedded mixed forms
-/// such as `::ffff:192.0.2.1` and `2001:db8::192.0.2.1`, as well as sentence-
-/// ending periods) matching any address in `targets`.
+/// such as `::ffff:192.0.2.1` and `2001:db8::192.0.2.1`, sentence-ending
+/// periods, link-local zone IDs `%eth0`/`%25eth0`, and when
+/// `redact_private_ipv6` is true, any link-local `fe80::/10` or ULA `fc00::/7`
+/// address/CIDR).
 fn scan_parsed_ipv6_matches(
     text: &str,
     targets: &[Ipv6Addr],
+    redact_private_ipv6: bool,
     max_start: Option<usize>,
 ) -> Vec<(usize, usize)> {
-    scan_parsed_ipv6_matches_with_cuts(text, targets, max_start, &[], &[])
+    scan_parsed_ipv6_matches_with_cuts(text, targets, redact_private_ipv6, max_start, &[], &[])
 }
 
 /// Longest valid Rust `Ipv6Addr` literal (`ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255`)
@@ -2151,12 +2461,18 @@ fn trim_trailing_dots(bytes: &[u8], start: usize, mut end: usize) -> usize {
 fn scan_parsed_ipv6_matches_with_cuts(
     text: &str,
     targets: &[Ipv6Addr],
+    redact_private_ipv6: bool,
     max_start: Option<usize>,
     cut_starts: &[usize],
     cut_ends: &[usize],
 ) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut matches = Vec::new();
+    let matches_policy = |parsed: Ipv6Addr| -> (bool, bool) {
+        let in_targets = targets.contains(&parsed);
+        let is_private = redact_private_ipv6 && is_link_local_or_ula_ipv6(parsed);
+        (in_targets || is_private, is_private)
+    };
     let try_full_span = |start: usize, raw_end: usize, matches: &mut Vec<(usize, usize)>| -> bool {
         let candidate_end = trim_trailing_dots(bytes, start, raw_end);
         let len = candidate_end.saturating_sub(start);
@@ -2166,12 +2482,15 @@ fn scan_parsed_ipv6_matches_with_cuts(
         let token = &text[start..candidate_end];
         if token.bytes().filter(|&b| b == b':').count() >= 2 {
             if let Ok(parsed) = token.parse::<Ipv6Addr>() {
-                if targets.contains(&parsed) {
+                let (matched, is_private) = matches_policy(parsed);
+                if matched {
                     let right_ok = bytes
                         .get(candidate_end)
                         .map_or(true, |&b| !b.is_ascii_hexdigit() && b != b':');
                     if right_ok {
-                        matches.push((start, candidate_end));
+                        let extended_end =
+                            consume_ipv6_zone_and_cidr_suffix(bytes, candidate_end, is_private);
+                        matches.push((start, extended_end));
                         return true;
                     }
                 }
@@ -2204,9 +2523,24 @@ fn scan_parsed_ipv6_matches_with_cuts(
             }
             let raw_end = i;
             if colon_count >= 2 && raw_end - start >= MIN_IPV6_LITERAL_LEN {
-                if !try_full_span(start, raw_end, &mut matches)
-                    && (!cut_starts.is_empty() || !cut_ends.is_empty())
-                {
+                let mut matched_direct = try_full_span(start, raw_end, &mut matches);
+                // Retry immediately after a leading field-separator colon (e.g.
+                // `addr:fe80::1`, `key:fd00::1`, `addr:::ffff:192.0.2.1`), or
+                // after the first colon when `start` begins inside a key
+                // identifier whose trailing characters happened to be hex
+                // digits (e.g. `id:fe80::1`, `bind:fd00::1`, `ip6:fe80::1`).
+                if !matched_direct && bytes[start] == b':' && start + 1 < raw_end {
+                    matched_direct = try_full_span(start + 1, raw_end, &mut matches);
+                }
+                if !matched_direct && preceded_by_field_key_prefix(bytes, start) {
+                    if let Some(rel_colon) = bytes[start..raw_end].iter().position(|&b| b == b':') {
+                        let after_colon = start + rel_colon + 1;
+                        if after_colon < raw_end {
+                            matched_direct = try_full_span(after_colon, raw_end, &mut matches);
+                        }
+                    }
+                }
+                if !matched_direct && (!cut_starts.is_empty() || !cut_ends.is_empty()) {
                     while cut_end_cursor < cut_ends.len() && cut_ends[cut_end_cursor] <= start {
                         cut_end_cursor += 1;
                     }
@@ -2284,13 +2618,21 @@ fn scan_parsed_ipv6_matches_with_cuts(
                                     continue;
                                 }
                                 if let Ok(parsed) = text[cs..ce].parse::<Ipv6Addr>() {
-                                    if targets.contains(&parsed) {
+                                    let (matched, is_private) = matches_policy(parsed);
+                                    if matched {
                                         let right_ok = is_cut_end
                                             || bytes.get(ce).map_or(true, |&b| {
                                                 !b.is_ascii_hexdigit() && b != b':'
                                             });
                                         if right_ok {
-                                            matches.push((cs, ce));
+                                            let extended_end = if is_cut_end {
+                                                ce
+                                            } else {
+                                                consume_ipv6_zone_and_cidr_suffix(
+                                                    bytes, ce, is_private,
+                                                )
+                                            };
+                                            matches.push((cs, extended_end));
                                         }
                                     }
                                 }
@@ -2306,8 +2648,12 @@ fn scan_parsed_ipv6_matches_with_cuts(
     matches
 }
 
-fn redact_parsed_ipv6_tokens(text: &str, targets: &[Ipv6Addr]) -> String {
-    let matches = scan_parsed_ipv6_matches(text, targets, None);
+fn redact_parsed_ipv6_tokens(
+    text: &str,
+    targets: &[Ipv6Addr],
+    redact_private_ipv6: bool,
+) -> String {
+    let matches = scan_parsed_ipv6_matches(text, targets, redact_private_ipv6, None);
     if matches.is_empty() {
         return text.to_string();
     }
@@ -2323,17 +2669,6 @@ fn redact_parsed_ipv6_tokens(text: &str, targets: &[Ipv6Addr]) -> String {
     }
     out.push_str(&text[last..]);
     out
-}
-
-/// Return the extended right boundary `>= best_k` if any parsed IPv6 token
-/// matching `targets` starts at `<= best_k` and ends beyond `best_k`.
-fn find_overlapping_parsed_ipv6_end(text: &str, mut best_k: usize, targets: &[Ipv6Addr]) -> usize {
-    for (_start, end) in scan_parsed_ipv6_matches(text, targets, Some(best_k)) {
-        if end > best_k {
-            best_k = end;
-        }
-    }
-    best_k
 }
 
 /// Return the extended right boundary `>= best_k` if a `scheme://user:pass@host`
@@ -2362,7 +2697,7 @@ fn find_overlapping_url_userinfo_end(text: &str, mut best_k: usize) -> usize {
         let authority_start = sep + 3;
         let rest = &text[authority_start..];
         let authority_end_rel = rest
-            .find([' ', '\t', '\r', '\n', '"', '\'', '/', '?', '#'])
+            .find([' ', '\t', '\r', '\n', '\0', '"', '\'', '/', '?', '#'])
             .unwrap_or(rest.len());
         let authority = &rest[..authority_end_rel];
         if let Some(at_rel) = authority.rfind('@') {
@@ -2499,6 +2834,19 @@ fn os_hostname() -> Option<String> {
     None
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_if_inet6_line(line: &str) -> Option<Ipv6Addr> {
+    let hex = line.split_whitespace().next()?;
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut octets = [0u8; 16];
+    for (i, slot) in octets.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(Ipv6Addr::from(octets))
+}
+
 #[cfg(unix)]
 fn collect_interface_ips(ipv4s: &mut BTreeSet<String>, ipv6s: &mut BTreeSet<String>) {
     let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -2516,6 +2864,13 @@ fn collect_interface_ips(ipv4s: &mut BTreeSet<String>, ipv6s: &mut BTreeSet<Stri
                     let sin6 = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
                     let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
                     record_ip(ipv4s, ipv6s, IpAddr::V6(ip));
+                    // On BSD/macOS kernels, link-local IPv6 addresses from
+                    // getifaddrs embed the interface scope ID in segments[1].
+                    let mut segs = ip.segments();
+                    if (segs[0] & 0xffc0) == 0xfe80 && segs[1] != 0 {
+                        segs[1] = 0;
+                        record_ip(ipv4s, ipv6s, IpAddr::V6(Ipv6Addr::from(segs)));
+                    }
                 }
             }
             cursor = ifa.ifa_next;
@@ -2534,6 +2889,15 @@ fn collect_interface_ips(ipv4s: &mut BTreeSet<String>, ipv6s: &mut BTreeSet<Stri
                 if let Some(ip) = last_ip.take() {
                     record_ip(ipv4s, ipv6s, IpAddr::V4(ip));
                 }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Ok(content) = std::fs::read_to_string("/proc/net/if_inet6") {
+        for line in content.lines() {
+            if let Some(ip) = parse_proc_if_inet6_line(line) {
+                record_ip(ipv4s, ipv6s, IpAddr::V6(ip));
             }
         }
     }
@@ -2621,6 +2985,23 @@ fn is_hostname_boundary(prev: Option<char>, next: Option<char>, _next_after: Opt
 
 fn is_tz_boundary(prev: Option<char>, next: Option<char>, _next_after: Option<char>) -> bool {
     let ok_prev = !matches!(prev, Some(c) if c.is_ascii_alphanumeric() || c == '_');
+    let ok_next = !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '_');
+    ok_prev && ok_next
+}
+
+/// Boundary check for signed UTC offsets (`+0800`, `+08:00`, `-0700`, `-07:00`)
+/// on lines already known to carry timestamp/timezone context: permits an ASCII
+/// digit immediately before `+`/`-` so ISO-8601 / RFC 3339 timestamps such as
+/// `2026-12-28T18:38:53-07:00` or `2026-12-28T18:38:53.123+0800` are redacted.
+fn is_tz_offset_boundary(
+    prev: Option<char>,
+    next: Option<char>,
+    _next_after: Option<char>,
+) -> bool {
+    let ok_prev = !matches!(
+        prev,
+        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '+' || c == '-'
+    );
     let ok_next = !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '_');
     ok_prev && ok_next
 }
@@ -2726,24 +3107,210 @@ fn is_iface_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | 0x0B | 0x0C | b'\r')
 }
 
-fn has_interface_output_marker(text: &str) -> bool {
-    text.contains("inet")
+/// Redact non-UTC system timezone values emitted by `timedatectl` /
+/// `timedatectl show` (even when `systemd-timedated` reports a different system
+/// zone than the Runner process's startup `TZ` environment variable).
+fn collect_timedatectl_tz_spans(text: &str, priority: u8, spans: &mut Vec<RedactSpan>) {
+    if !text.contains("Time zone:") && !text.contains("Timezone=") {
+        return;
+    }
+    if text.contains('\0') {
+        // NUL-delimited stream (such as `/proc/self/environ`): split strictly by
+        // `\0` BEFORE examining newlines so multiline values containing
+        // `\nTimezone=...` inside another variable are never misclassified as
+        // top-level `Timezone=` records.
+        let mut record_offset = 0usize;
+        for record in text.split_inclusive('\0') {
+            let raw = record.trim_end_matches('\0');
+            if let Some(val) = raw.strip_prefix("Timezone=") {
+                let val_trimmed = val.trim_end_matches(['\r', '\n']);
+                let val_start = "Timezone=".len();
+                if !val_trimmed.is_empty() && !is_neutral_tz(val_trimmed) {
+                    spans.push(RedactSpan {
+                        start: record_offset + val_start,
+                        end: record_offset + val_start + val_trimmed.len(),
+                        priority,
+                        placeholder: REDACTED_HOST_TZ,
+                    });
+                }
+            }
+            record_offset += record.len();
+        }
+        return;
+    }
+    let mut line_offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(pos) = trimmed.find("Time zone:") {
+            let after_label = pos + "Time zone:".len();
+            let rest = &trimmed[after_label..];
+            let leading_ws = rest.len() - rest.trim_start().len();
+            let val_start = after_label + leading_ws;
+            let val = trimmed[val_start..].trim_end();
+            if !val.is_empty() {
+                let zone_token = val.split_whitespace().next().unwrap_or("");
+                if !zone_token.is_empty() && !is_neutral_tz(zone_token) {
+                    spans.push(RedactSpan {
+                        start: line_offset + val_start,
+                        end: line_offset + val_start + val.len(),
+                        priority,
+                        placeholder: REDACTED_HOST_TZ,
+                    });
+                }
+            }
+        }
+        let mut search_from = 0usize;
+        while let Some(rel_pos) = trimmed[search_from..].find("Timezone=") {
+            let pos = search_from + rel_pos;
+            let boundary_ok =
+                pos == 0 || matches!(trimmed.as_bytes()[pos - 1], b' ' | b'\t' | b';' | b',');
+            if boundary_ok {
+                let val_start = pos + "Timezone=".len();
+                let rest = &trimmed[val_start..];
+                let val_len = rest.find([' ', '\t', ';', ',']).unwrap_or(rest.len());
+                let val = &rest[..val_len];
+                if !val.is_empty() && !is_neutral_tz(val) {
+                    spans.push(RedactSpan {
+                        start: line_offset + val_start,
+                        end: line_offset + val_start + val_len,
+                        priority,
+                        placeholder: REDACTED_HOST_TZ,
+                    });
+                }
+                search_from = val_start + val_len;
+            } else {
+                search_from = pos + "Timezone=".len();
+            }
+        }
+        line_offset += line.len();
+    }
+}
+
+fn has_interface_output_marker(text: &str, include_command_tables: bool) -> bool {
+    if text.contains("inet")
         || text.contains("ether")
         || text.contains("addr:")
         || text.contains("Bcast:")
         || text.contains("Mask:")
         || text.contains("P-t-P:")
+    {
+        return true;
+    }
+    if !include_command_tables {
+        return false;
+    }
+    text.contains(" dev ")
+        || text.contains("\tdev\t")
+        || text.contains(" via ")
+        || text.contains("\tvia\t")
+        || text.contains("lladdr")
+        || text.contains("LISTEN")
+        || text.contains("ESTAB")
+        || text.contains("UNCONN")
+        || text.contains("SYN-")
+        || text.contains("SYN_")
+        || text.contains("FIN-WAIT")
+        || text.contains("FIN_WAIT")
+        || text.contains("TIME-WAIT")
+        || text.contains("TIME_WAIT")
+        || text.contains("CLOSE-WAIT")
+        || text.contains("CLOSE_WAIT")
+        || text.contains("LAST-ACK")
+        || text.contains("LAST_ACK")
+        || text.contains("CLOSING")
+        || text.contains("CLOSE")
+        || text.contains("tcp")
+        || text.contains("udp")
+        || text.contains("sctp")
+        || text.contains("raw")
+        || text.contains("icmp")
 }
 
-fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<RedactSpan>) {
-    if !has_interface_output_marker(text) {
+fn is_socket_state_token(tok: &str) -> bool {
+    matches!(
+        tok,
+        "LISTEN"
+            | "ESTAB"
+            | "ESTABLISHED"
+            | "UNCONN"
+            | "SYN-SENT"
+            | "SYN_SENT"
+            | "SYN-RECV"
+            | "SYN_RECV"
+            | "FIN-WAIT-1"
+            | "FIN_WAIT1"
+            | "FIN-WAIT-2"
+            | "FIN_WAIT2"
+            | "TIME-WAIT"
+            | "TIME_WAIT"
+            | "CLOSE-WAIT"
+            | "CLOSE_WAIT"
+            | "LAST-ACK"
+            | "LAST_ACK"
+            | "CLOSING"
+            | "CLOSE"
+    )
+}
+
+fn is_socket_netid_token(tok: &str) -> bool {
+    matches!(
+        tok,
+        "tcp" | "udp" | "tcp6" | "udp6" | "raw" | "raw6" | "sctp" | "icmp" | "icmp6"
+    )
+}
+
+/// If `token` is a socket endpoint (`192.0.2.10:22`, `192.0.2.10%eth0:68`,
+/// `[fe80::1%eth0]:22`, `fe80::1%eth0:22`, `[::ffff:192.0.2.10]:8080`), return
+/// the byte range `(rel_start, rel_end)` of the non-loopback/non-unspecified
+/// host(+zone) portion to redact while keeping brackets and `:port` intact.
+fn socket_endpoint_host_span(token: &str) -> Option<(usize, usize)> {
+    let valid_port = |port: &str| {
+        !port.is_empty()
+            && (port == "*"
+                || port
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    };
+    if let Some(rest) = token.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let after = &rest[close + 1..];
+        let port = after.strip_prefix(':')?;
+        if !valid_port(port) {
+            return None;
+        }
+        let host = &rest[..close];
+        if is_non_loopback_ip_or_cidr(host) {
+            return Some((1, 1 + close));
+        }
+        return None;
+    }
+    let colon = token.rfind(':')?;
+    let host = &token[..colon];
+    let port = &token[colon + 1..];
+    if host.is_empty() || !valid_port(port) {
+        return None;
+    }
+    if is_non_loopback_ip_or_cidr(host) {
+        Some((0, colon))
+    } else {
+        None
+    }
+}
+
+fn collect_interface_output_spans(
+    text: &str,
+    priority: u8,
+    include_command_tables: bool,
+    spans: &mut Vec<RedactSpan>,
+) {
+    if !has_interface_output_marker(text, include_command_tables) {
         return;
     }
     let mut line_offset = 0usize;
     let mut tokens: Vec<(usize, usize)> = Vec::new();
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        if has_interface_output_marker(trimmed) {
+        if has_interface_output_marker(trimmed, include_command_tables) {
             tokens.clear();
             let bytes = trimmed.as_bytes();
             let mut idx = 0usize;
@@ -2778,8 +3345,52 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
                     .or_else(|| tok.strip_prefix("P-t-P:"))
                     .is_some_and(is_any_ip_or_cidr)
             });
+            let has_dev =
+                include_command_tables && tokens.iter().any(|&(s, e)| &trimmed[s..e] == "dev");
+            let has_via =
+                include_command_tables && tokens.iter().any(|&(s, e)| &trimmed[s..e] == "via");
+            let is_route_line = include_command_tables
+                && ((has_dev
+                    && tokens.iter().any(|&(s, e)| {
+                        matches!(
+                            &trimmed[s..e],
+                            "via" | "src" | "proto" | "scope" | "metric" | "pref" | "default"
+                        )
+                    }))
+                    || (has_via
+                        && tokens.first().is_some_and(|&(s, e)| {
+                            let first = &trimmed[s..e];
+                            first == "default" || is_any_ip_or_cidr(first)
+                        })));
+            let is_neigh_line = has_dev
+                && tokens.iter().any(|&(s, e)| {
+                    matches!(
+                        &trimmed[s..e],
+                        "lladdr"
+                            | "REACHABLE"
+                            | "STALE"
+                            | "DELAY"
+                            | "PROBE"
+                            | "PERMANENT"
+                            | "FAILED"
+                            | "INCOMPLETE"
+                    )
+                });
+            let is_socket_line = include_command_tables && tokens.len() >= 4 && {
+                let first = &trimmed[tokens[0].0..tokens[0].1];
+                let second = &trimmed[tokens[1].0..tokens[1].1];
+                let third = &trimmed[tokens[2].0..tokens[2].1];
+                (is_socket_state_token(first)
+                    && second.bytes().all(|b| b.is_ascii_digit())
+                    && third.bytes().all(|b| b.is_ascii_digit()))
+                    || (is_socket_netid_token(first)
+                        && (is_socket_state_token(second)
+                            || (second.bytes().all(|b| b.is_ascii_digit())
+                                && third.bytes().all(|b| b.is_ascii_digit()))))
+            };
+
             let mut prev_keyword = "";
-            for &(start, end) in &tokens {
+            for (tok_idx, &(start, end)) in tokens.iter().enumerate() {
                 let token = &trimmed[start..end];
                 if let Some(rest) = token
                     .strip_prefix("addr:")
@@ -2810,13 +3421,39 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
                         priority,
                         placeholder: REDACTED_HOST_IP,
                     });
-                } else if matches!(prev_keyword, "link/ether" | "ether") && looks_like_mac(token) {
+                } else if (matches!(prev_keyword, "link/ether" | "ether")
+                    || (include_command_tables
+                        && (prev_keyword == "lladdr"
+                            || (has_iface_keyword && matches!(prev_keyword, "permaddr" | "brd")))))
+                    && looks_like_mac(token)
+                {
                     spans.push(RedactSpan {
                         start: line_offset + start,
                         end: line_offset + end,
                         priority,
                         placeholder: REDACTED_HOST_IP,
                     });
+                } else if (is_route_line
+                    && (tok_idx == 0 || matches!(prev_keyword, "via" | "src" | "from")))
+                    || (is_neigh_line && tok_idx == 0)
+                {
+                    if is_non_loopback_ip_or_cidr(token) {
+                        spans.push(RedactSpan {
+                            start: line_offset + start,
+                            end: line_offset + end,
+                            priority,
+                            placeholder: REDACTED_HOST_IP,
+                        });
+                    }
+                } else if is_socket_line {
+                    if let Some((rel_s, rel_e)) = socket_endpoint_host_span(token) {
+                        spans.push(RedactSpan {
+                            start: line_offset + start + rel_s,
+                            end: line_offset + start + rel_e,
+                            priority,
+                            placeholder: REDACTED_HOST_IP,
+                        });
+                    }
                 }
                 prev_keyword = token;
             }
@@ -2825,9 +3462,9 @@ fn collect_interface_output_spans(text: &str, priority: u8, spans: &mut Vec<Reda
     }
 }
 
-fn redact_interface_output_lines(text: &str) -> String {
+fn redact_interface_output_lines(text: &str, include_command_tables: bool) -> String {
     let mut spans = Vec::new();
-    collect_interface_output_spans(text, 0, &mut spans);
+    collect_interface_output_spans(text, 0, include_command_tables, &mut spans);
     if spans.is_empty() {
         return text.to_string();
     }
@@ -3832,6 +4469,10 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             "HOST",
             "USER",
             "LOGNAME",
+            "SUDO_USER",
+            "SUDO_COMMAND",
+            "REMOTEHOST",
+            "DESKTOP_SESSION",
             "SSH_CLIENT",
             "SSH_CONNECTION",
             "SSH_TTY",
@@ -3859,5 +4500,492 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
         ] {
             assert!(!is_host_identity_env_key(kept), "expected kept: {kept}");
         }
+    }
+
+    #[test]
+    fn redacts_ipv6_link_local_ula_zone_ids_and_parses_proc_if_inet6() {
+        // Parse Linux /proc/net/if_inet6 format (link-local, ULA, and loopback).
+        assert_eq!(
+            parse_proc_if_inet6_line("fe8000000000000002155dfffe123456 02 40 20 80     eth0"),
+            Some("fe80::215:5dff:fe12:3456".parse::<Ipv6Addr>().unwrap())
+        );
+        assert_eq!(
+            parse_proc_if_inet6_line("fd123456789a00000000000000000001 03 40 00 80      wg0"),
+            Some("fd12:3456:789a::1".parse::<Ipv6Addr>().unwrap())
+        );
+        assert_eq!(parse_proc_if_inet6_line("not-valid-hex 02 40"), None);
+
+        // Even with zero collected host IPs, command output must redact
+        // uncollected IPv6 link-local (fe80::/10) with zone IDs (%eth0 / %25eth0)
+        // and ULA (fc00::/7, i.e., fc00::/8 and fd00::/8) addresses/CIDRs, while
+        // preserving loopback (::1) and RFC 3849 documentation IPv6 (2001:db8::).
+        let empty = HostFingerprintRedactor::from_fingerprints(&[], &[], &[], &[], None, None);
+        let cmd_out = "\
+ll=fe80::1%eth0 url=http://[fe80::215:5dff:fe12:3456%25enp0s3]:8080/ping
+ula_fc=fc00:1234::1 ula_fd=fd12:3456:789a::42/64 expanded=FD00:0000:0000:0000:0000:0000:0000:0009
+prefix=fe80::/64 loopback=::1 doc=2001:db8::5
+";
+        let redacted = empty.redact(cmd_out);
+        assert!(!redacted.contains("fe80::"), "{redacted}");
+        assert!(!redacted.contains("%eth0"), "{redacted}");
+        assert!(!redacted.contains("%25enp0s3"), "{redacted}");
+        assert!(!redacted.contains("fc00:1234"), "{redacted}");
+        assert!(!redacted.contains("fd12:3456"), "{redacted}");
+        assert!(!redacted.contains("FD00:0000"), "{redacted}");
+        assert!(
+            redacted.contains("url=http://[<redacted-host-ip>]:8080/ping"),
+            "{redacted}"
+        );
+        assert!(
+            redacted.contains("prefix=<redacted-host-ip> loopback=::1 doc=2001:db8::5"),
+            "{redacted}"
+        );
+
+        // Source-code mode preserves uncollected ULA/link-local literals so reading
+        // code or test fixtures does not false-positive, while STILL redacting
+        // saved interface/MAC dumps (`inet`, `link/ether`).
+        let src = "const TEST_ULA: &str = \"fd00::1\"; const TEST_LL: &str = \"fe80::1\";";
+        assert_eq!(
+            empty.redact_with_extra(src, &ExtraProxyFingerprints::default(), true),
+            src
+        );
+        let saved_dump = "inet 192.0.2.10/24\nlink/ether aa:bb:cc:dd:ee:ff\n";
+        let redacted_dump =
+            empty.redact_with_extra(saved_dump, &ExtraProxyFingerprints::default(), true);
+        assert!(!redacted_dump.contains("192.0.2.10"), "{redacted_dump}");
+        assert!(
+            !redacted_dump.contains("aa:bb:cc:dd:ee:ff"),
+            "{redacted_dump}"
+        );
+
+        // Proxy env with zone-scoped IPv6 collects the address cleanly.
+        let mut creds = BTreeSet::new();
+        let mut hosts = BTreeSet::new();
+        let mut cidrs = BTreeSet::new();
+        let mut v4s = BTreeSet::new();
+        let mut v6s = BTreeSet::new();
+        extract_proxy_fingerprints(
+            "http://[fe80::1%25eth0]:8080,fe80::2%en0,fd00::/8",
+            &mut creds,
+            &mut hosts,
+            &mut cidrs,
+            &mut v4s,
+            &mut v6s,
+        );
+        assert!(v6s.contains("fe80::1"), "{v6s:?}");
+        assert!(v6s.contains("fe80::2"), "{v6s:?}");
+        assert!(cidrs.contains("fd00::/8"), "{cidrs:?}");
+    }
+
+    #[test]
+    fn redacts_ip_route_neigh_ss_timedatectl_rfc3339_and_nul_environ_outputs() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["mock-runner-host.internal.example"],
+            &[],
+            &["192.0.2.10"],
+            &["Asia/Shanghai"],
+            Some("CST"),
+            Some(8 * 3600),
+        );
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["envuser:envpass".to_string()],
+            hostnames: vec!["proxy.internal.example".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+
+        // 1. ip link / ip route (with and without `dev`) / ip -6 route / ip neigh
+        let ip_out = "\
+    link/ether aa:bb:cc:dd:ee:ff brd 11:22:33:44:55:66 permaddr 02:42:ac:11:00:02
+default via 192.0.2.1 dev eth0 proto dhcp src 192.0.2.10 metric 100
+default via 198.51.100.1
+192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.10
+default via fe80::1 dev eth0 proto ra metric 100
+fd12:3456::/64 dev wg0 proto kernel metric 256
+192.0.2.1 dev eth0 lladdr aa:bb:cc:dd:ee:01 REACHABLE
+";
+        let ip_redacted = redactor.redact_with_extra(ip_out, &extra, false);
+        assert!(!ip_redacted.contains("aa:bb:cc:dd:ee:ff"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("11:22:33:44:55:66"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("02:42:ac:11:00:02"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("192.0.2.1"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("198.51.100.1"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("192.0.2.0/24"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("fe80::1"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("fd12:3456::/64"), "{ip_redacted}");
+        assert!(!ip_redacted.contains("aa:bb:cc:dd:ee:01"), "{ip_redacted}");
+
+        // 2. ss -tunap / ss -tulnp / raw & netstat state variants
+        let ss_out = "\
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+tcp   LISTEN 0      128    127.0.0.1:8080     0.0.0.0:*
+tcp   LISTEN 0      128    192.0.2.10:22      0.0.0.0:*
+tcp   ESTAB  0      0      192.0.2.10:22      198.51.100.7:54321
+tcp   ESTAB  0      0      [fe80::1%eth0]:22  [fe80::2%eth0]:54321
+tcp   ESTAB  0      0      [fd00:abcd::1]:443 [fd00:abcd::2]:51234
+raw   0      0      192.0.2.10:0              198.51.100.9:0
+ESTABLISHED 0 0 192.0.2.10:443 198.51.100.8:55555
+LISTEN 0 128 [::1]:3000 [::]:*
+";
+        let ss_redacted = redactor.redact_with_extra(ss_out, &extra, false);
+        assert!(ss_redacted.contains("127.0.0.1:8080"), "{ss_redacted}");
+        assert!(ss_redacted.contains("0.0.0.0:*"), "{ss_redacted}");
+        assert!(ss_redacted.contains("[::1]:3000"), "{ss_redacted}");
+        assert!(!ss_redacted.contains("192.0.2.10"), "{ss_redacted}");
+        assert!(!ss_redacted.contains("198.51.100.7"), "{ss_redacted}");
+        assert!(!ss_redacted.contains("198.51.100.8"), "{ss_redacted}");
+        assert!(!ss_redacted.contains("198.51.100.9"), "{ss_redacted}");
+        assert!(!ss_redacted.contains("fe80::"), "{ss_redacted}");
+        assert!(!ss_redacted.contains("%eth0"), "{ss_redacted}");
+        assert!(!ss_redacted.contains("fd00:abcd"), "{ss_redacted}");
+        assert!(
+            ss_redacted.contains("[<redacted-host-ip>]:22"),
+            "{ss_redacted}"
+        );
+        assert!(
+            ss_redacted.contains("<redacted-host-ip>:54321"),
+            "{ss_redacted}"
+        );
+
+        // 3. timedatectl status / show (including a different non-UTC system zone
+        // than the Runner's startup TZ) + ISO-8601 / RFC 3339 timestamps
+        let td_out = "\
+               Local time: Tue 2026-12-29 09:38:53 CST
+           Universal time: Tue 2026-12-29 01:38:53 UTC
+                Time zone: Asia/Shanghai (CST, +0800)
+                Time zone: Europe/Berlin (CET, +0100)
+Timezone=Asia/Shanghai
+Timezone=America/Los_Angeles
+Timezone=UTC
+rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
+";
+        let td_redacted = redactor.redact_with_extra(td_out, &extra, false);
+        assert!(!td_redacted.contains("Asia/Shanghai"), "{td_redacted}");
+        assert!(!td_redacted.contains("Europe/Berlin"), "{td_redacted}");
+        assert!(
+            !td_redacted.contains("America/Los_Angeles"),
+            "{td_redacted}"
+        );
+        assert!(!td_redacted.contains("CET"), "{td_redacted}");
+        assert!(!td_redacted.contains("+0100"), "{td_redacted}");
+        assert!(!td_redacted.contains("CST"), "{td_redacted}");
+        assert!(!td_redacted.contains("+0800"), "{td_redacted}");
+        assert!(!td_redacted.contains("+08:00"), "{td_redacted}");
+        assert!(td_redacted.contains("Timezone=UTC"), "{td_redacted}");
+        assert!(td_redacted.contains("01:38:53 UTC"), "{td_redacted}");
+
+        // 4. NUL-delimited /proc/self/environ output: secrets redacted and TZ
+        // context in one NUL record does NOT bleed into an unrelated record.
+        let environ_out = "PATH=/usr/bin\0BUILD_TS=2026-12-29T09:38:53+08:00\0UNRELATED_OFFSET=+0800\0HTTP_PROXY=http://envuser:envpass@proxy.internal.example:8080\0HOSTNAME=mock-runner-host.internal.example\0";
+        let environ_redacted = redactor.redact_with_extra(environ_out, &extra, false);
+        assert!(!environ_redacted.contains("envuser"), "{environ_redacted}");
+        assert!(!environ_redacted.contains("envpass"), "{environ_redacted}");
+        assert!(
+            !environ_redacted.contains("proxy.internal.example"),
+            "{environ_redacted}"
+        );
+        assert!(
+            !environ_redacted.contains("mock-runner-host"),
+            "{environ_redacted}"
+        );
+        assert!(
+            !environ_redacted.contains("09:38:53+08:00"),
+            "{environ_redacted}"
+        );
+        assert!(
+            environ_redacted.contains("UNRELATED_OFFSET=+0800"),
+            "TZ context must not bleed across NUL records: {environ_redacted}"
+        );
+        assert!(
+            environ_redacted.contains("PATH=/usr/bin"),
+            "{environ_redacted}"
+        );
+    }
+
+    #[test]
+    fn left_truncated_non_utf8_seam_and_expanded_ipv6_suffix_are_scrubbed() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["mock-runner-host.internal.example"],
+            &[],
+            &["192.0.2.10", "fe80::1234:5678"],
+            &[],
+            None,
+            None,
+        );
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["user:密码secret_token".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+
+        // Simulates raw byte truncation splitting multibyte UTF-8 inside a
+        // non-ASCII credential so `from_utf8_lossy` emits leading `\u{FFFD}`
+        // before the remaining suffix.
+        let split_utf8_cred = "\u{fffd}\u{fffd}secret_token@proxy.example/ok";
+        let out_cred =
+            redactor.redact_with_extra_and_truncation(split_utf8_cred, &extra, false, true);
+        assert!(
+            !out_cred.contains("secret_token"),
+            "non-UTF-8 truncated credential suffix leaked: {out_cred}"
+        );
+
+        // Simulates raw byte truncation leaving `\u{FFFD}` before a hostname suffix.
+        let split_utf8_host = "\u{fffd}runner-host.internal.example ok";
+        let out_host =
+            redactor.redact_with_extra_and_truncation(split_utf8_host, &extra, false, true);
+        assert!(
+            !out_host.contains("runner-host.internal.example"),
+            "non-UTF-8 truncated hostname suffix leaked: {out_host}"
+        );
+
+        // Simulates raw byte truncation mid-way through an expanded 8-group IPv6,
+        // mixed zero-padding, and zone ID + CIDR suffix (`%eth0/64`).
+        let split_expanded_v6 = "0000:0000:1234:5678 connected";
+        let out_v6 =
+            redactor.redact_with_extra_and_truncation(split_expanded_v6, &extra, false, true);
+        assert_eq!(out_v6, format!("{REDACTED_HOST_IP} connected"));
+        assert!(!out_v6.contains("1234:5678"), "{out_v6}");
+
+        let split_zone_v6 = "1234:5678%eth0/64 connected";
+        let out_zone_v6 =
+            redactor.redact_with_extra_and_truncation(split_zone_v6, &extra, false, true);
+        assert_eq!(out_zone_v6, format!("{REDACTED_HOST_IP} connected"));
+        assert!(
+            !out_zone_v6.contains("1234:5678")
+                && !out_zone_v6.contains("%eth0")
+                && !out_zone_v6.contains("/64"),
+            "left-truncated IPv6 zone/CIDR tail leaked: {out_zone_v6}"
+        );
+
+        let split_mixed_pad = "00:1234:5678%25enp0s3/64 done";
+        let out_mixed =
+            redactor.redact_with_extra_and_truncation(split_mixed_pad, &extra, false, true);
+        assert_eq!(out_mixed, format!("{REDACTED_HOST_IP} done"));
+        assert!(
+            !out_mixed.contains("1234:5678") && !out_mixed.contains("enp0s3"),
+            "mixed zero-padded IPv6 tail leaked: {out_mixed}"
+        );
+
+        // Cross-chunk streaming split of IPv4, IPv6 ULA, hostname, and invalid
+        // UTF-8 bytes across non-terminal -> terminal snapshots.
+        let mut decoder = crate::zxcz_runner::output_text::OutputTextDecoder::new(
+            crate::zxcz_runner::output_text::OutputTextSource::LocalProcess,
+        );
+        let chunk1 = decoder.push(b"peer=\xff192.0.", false);
+        let mut snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: chunk1,
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+            ..Default::default()
+        };
+        // Non-terminal holds back the incomplete line containing partial IP.
+        redact_stream_snapshot(&mut snap, &redactor, &extra, true);
+        assert!(
+            snap.tail.is_empty(),
+            "partial IP must be held back: {}",
+            snap.tail
+        );
+        assert_eq!(snap.next_line, 1);
+
+        // Second chunk completes the IP, a split UTF-8 char, and a ULA IPv6.
+        let mut raw_full = b"peer=\xff192.0.".to_vec();
+        raw_full.extend_from_slice("2.10 🙂 fd00:1234::9 mock-runner-host\n".as_bytes());
+        let mut full_decoder = crate::zxcz_runner::output_text::OutputTextDecoder::new(
+            crate::zxcz_runner::output_text::OutputTextSource::LocalProcess,
+        );
+        let part_a = full_decoder.push(&raw_full[..16], false);
+        let part_b = full_decoder.push(&raw_full[16..], true);
+        let mut term_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: format!("{part_a}{part_b}"),
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+            ..Default::default()
+        };
+        redact_stream_snapshot(&mut term_snap, &redactor, &extra, false);
+        assert!(!term_snap.tail.contains("192.0.2.10"), "{}", term_snap.tail);
+        assert!(!term_snap.tail.contains("fd00:1234"), "{}", term_snap.tail);
+        assert!(
+            !term_snap.tail.contains("mock-runner-host"),
+            "{}",
+            term_snap.tail
+        );
+        assert!(term_snap.tail.contains("🙂"), "{}", term_snap.tail);
+        assert_eq!(term_snap.next_line, 2);
+    }
+
+    #[test]
+    fn codex_r1_ipv6_edge_cases_utf8_trailing_cred_and_nul_timezone_records() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["mock-runner-host"],
+            &[],
+            &["2001:db8::192.0.2.1", "::ffff:192.0.2.9", "fd00::1234:5678"],
+            &[],
+            None,
+            None,
+        );
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec!["svc_tok:café_secret".to_string()],
+            ..ExtraProxyFingerprints::default()
+        };
+
+        // Finding #7 & R2 P2 #3: left-truncated dotted-IPv4-embedded IPv6 tails,
+        // including cuts landing right after the last `:` with no colon left.
+        for tail in [
+            "ffff:192.0.2.9 connected",
+            "0:ffff:192.0.2.9 connected",
+            "::192.0.2.1 connected",
+            "db8::192.0.2.1 connected",
+            ":192.0.2.1%eth0/128 connected",
+            "192.0.2.1 connected",
+            "192.0.2.9%eth0/128 connected",
+        ] {
+            let out = redactor.redact_with_extra_and_truncation(tail, &extra, false, true);
+            assert_eq!(
+                out,
+                format!("{REDACTED_HOST_IP} connected"),
+                "left-truncated dotted-IPv4 IPv6 tail leaked for `{tail}`: {out}"
+            );
+        }
+
+        // Finding #8: ULA & collected IPv6 with plain and multi-%HH URI zone IDs.
+        let zone_input = "a=fd00::42%eth0 b=fd00::42%25eth0%2E10 c=fe80::1%25br%2D0%2E100 d=[2001:db8::192.0.2.1%25enp0s3%2E20]:443";
+        let zone_out = redactor.redact_with_extra(zone_input, &extra, false);
+        for leaked in [
+            "fd00::42",
+            "fe80::1",
+            "192.0.2.1",
+            "%eth0",
+            "%25eth0",
+            "%2E10",
+            "%2D0",
+            "%2E100",
+            "enp0s3",
+            "%2E20",
+        ] {
+            assert!(
+                !zone_out.contains(leaked),
+                "zone or IPv6 leaked `{leaked}` in: {zone_out}"
+            );
+        }
+        assert!(
+            zone_out.contains(&format!("d=[{REDACTED_HOST_IP}]:443")),
+            "expected bracketed URI IPv6+zone redaction: {zone_out}"
+        );
+
+        // Finding #9 & R2 P2 #4: IPv6 immediately after field-separator colons
+        // including hyphenated keys ending in hex digits (`host-a:`, `node-f:`, `peer-id:`).
+        let colon_input = "addr:fe80::1 key:fd00::1 id:fe80::2 bind:fd00::2 ip6:fe80::3 host-a:fe80::4 node-f:fd12::5 peer-id:fd12::6 addr:::ffff:192.0.2.9 global=2001:fe80::1";
+        let colon_out = redactor.redact_with_extra(colon_input, &extra, false);
+        assert_eq!(
+            colon_out,
+            format!(
+                "addr:{REDACTED_HOST_IP} key:{REDACTED_HOST_IP} id:{REDACTED_HOST_IP} bind:{REDACTED_HOST_IP} ip6:{REDACTED_HOST_IP} host-a:{REDACTED_HOST_IP} node-f:{REDACTED_HOST_IP} peer-id:{REDACTED_HOST_IP} addr:{REDACTED_HOST_IP} global=2001:fe80::1"
+            )
+        );
+
+        // Finding #10 & R2 P2 #5a: trailing `\u{FFFD}` from UTF-8 truncation must
+        // scrub known credential prefixes even when adjacent to alphanumeric/underscore.
+        for (input, expected) in [
+            (
+                "ok\nsvc_tok:caf\u{FFFD}",
+                format!("ok\n{REDACTED_HOST_CREDENTIAL}"),
+            ),
+            (
+                "ok\nprefix_svc_tok:caf\u{FFFD}",
+                format!("ok\nprefix_{REDACTED_HOST_CREDENTIAL}"),
+            ),
+            (
+                "ok\nx1svc_tok:caf\u{FFFD}",
+                format!("ok\nx1{REDACTED_HOST_CREDENTIAL}"),
+            ),
+        ] {
+            let mut utf8_trunc_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+                tail: input.to_string(),
+                first_retained_line: 1,
+                next_line: 3,
+                truncated: false,
+                total_bytes: None,
+                ..Default::default()
+            };
+            redact_stream_snapshot(&mut utf8_trunc_snap, &redactor, &extra, false);
+            assert_eq!(utf8_trunc_snap.tail, expected, "input={input:?}");
+            assert!(!utf8_trunc_snap.tail.contains("svc_tok"));
+            assert!(!utf8_trunc_snap.tail.contains('\u{FFFD}'));
+            assert!(utf8_trunc_snap.truncated);
+        }
+
+        // Finding #11, R2 P2 #5b & R3 P2 #4: NUL-separated records split by `\0`
+        // BEFORE inspecting newlines so multiline values inside unrelated keys
+        // (e.g. `MULTILINE=line1\nTimezone=Europe/Berlin\0`) are never mistaken
+        // for top-level `Timezone=` records, while real `Timezone=` entries are.
+        let nul_env = "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0MULTILINE=first\nTimezone=Europe/Paris\0Timezone=Asia/Shanghai\0Timezone=UTC\0";
+        let nul_out = redactor.redact_with_extra(nul_env, &extra, false);
+        assert_eq!(
+            nul_out,
+            format!(
+                "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0MULTILINE=first\nTimezone=Europe/Paris\0Timezone={REDACTED_HOST_TZ}\0Timezone=UTC\0"
+            )
+        );
+        assert!(!nul_out.contains("Asia/Shanghai"));
+
+        // R3 P2 #3: Left-truncated dotted IPv4-in-IPv6 tail with zero upper 16-bit
+        // halfword (`0.0.x.y`) still matches collected IPv6 low 32 bits cleanly.
+        let low_zero_redactor = HostFingerprintRedactor::from_fingerprints(
+            &[],
+            &[],
+            &["2001:db8::0.0.2.19"],
+            &[],
+            None,
+            None,
+        );
+        let trunc_low_zero = low_zero_redactor.redact_with_extra_and_truncation(
+            "0.0.2.19/64 ok",
+            &extra,
+            false,
+            true,
+        );
+        assert_eq!(trunc_low_zero, format!("{REDACTED_HOST_IP} ok"));
+        assert!(!trunc_low_zero.contains("0.0.2.19"));
+    }
+
+    #[test]
+    fn truncation_edge_union_stays_linear_on_long_overlapping_credential_chain() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(&[], &[], &[], &[], None, None);
+        // Build a long overlapping chain of >4,000 bytes (>1,000 overlapping
+        // spans) touching both left-truncated and right-truncated boundaries.
+        let extra = ExtraProxyFingerprints {
+            proxy_credentials: vec![
+                "x-a-b-".to_string(),
+                "a-b-a-".to_string(),
+                "-b-a-b".to_string(),
+                "b-a-b-end".to_string(),
+            ],
+            ..ExtraProxyFingerprints::default()
+        };
+        let chain = "a-b-".repeat(1000);
+        let left_input = format!("{chain}a-b tail");
+        let right_input = format!("head {chain}a-b-a-b-en");
+
+        let started = std::time::Instant::now();
+        let left_out = redactor.redact_with_extra_and_truncation(&left_input, &extra, false, true);
+        let mut right_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+            tail: right_input,
+            first_retained_line: 1,
+            next_line: 2,
+            truncated: false,
+            total_bytes: None,
+            ..Default::default()
+        };
+        redact_stream_snapshot(&mut right_snap, &redactor, &extra, false);
+        let elapsed = started.elapsed();
+
+        assert_eq!(left_out, format!("{REDACTED_HOST} tail"));
+        assert_eq!(right_snap.tail, format!("head {REDACTED_HOST_CREDENTIAL}"));
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "overlapping edge union took unexpectedly long ({elapsed:?}), possible quadratic regression"
+        );
     }
 }

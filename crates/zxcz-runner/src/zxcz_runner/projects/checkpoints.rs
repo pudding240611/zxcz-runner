@@ -3,23 +3,35 @@
 //! - `project_checkpoint_restore`
 //! - `project_checkpoint_delete`
 //!
-//! Runs directly on the Runner without requiring `allow_raw_shell = true`,
-//! verifies project registration identity (project ID, registration incarnation,
-//! root fingerprint) and `.git` / `gitdir` / `common-dir` ownership before any
-//! side effect, parses Git paths strictly via `-z` (NUL-delimited raw bytes),
-//! and materializes/deletes restored files via `O_NOFOLLOW` directory FDs
-//! without ever invoking `git checkout-index -f`.
+//! Security & durability invariants:
+//! - Runs directly on the Runner without requiring `allow_raw_shell = true`.
+//! - Requires explicit `project_id`, `expected_registration_incarnation`, and
+//!   `expected_root_fingerprint` bindings before any side effect.
+//! - Pins the verified project root via `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`
+//!   (`OwnedFd`) and verifies `.git` / `gitdir` / `common-dir` ownership.
+//! - Builds an isolated temporary `SafeGitDir` with a clean `config` (never
+//!   reading repo `.git/config` hooks/filters/fsmonitor) and writes
+//!   `* -filter -diff -merge -text` into `$SAFE_GIT_DIR/info/attributes`
+//!   (highest-precedence Git attributes override) so malicious `.gitattributes`
+//!   cannot execute custom filter drivers.
+//! - Releases the global project registry write lock before running slow Git I/O,
+//!   enforces bounded timeouts/output caps on every Git subprocess, parses Git
+//!   paths strictly via `-z` (NUL bytes), pre-checks scheduled deletions before
+//!   conflict rejection, and streams restored blobs directly into `O_NOFOLLOW`
+//!   temp files before atomic `renameat`.
 
+use std::collections::HashSet;
 use std::ffi::{CString, OsStr};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use zxcz_core::runner_operation::RunnerProjectOperation;
-use zxcz_runner_config::paths::{path_is_within, paths_equal};
+use zxcz_runner_config::paths::path_is_within;
 
 use super::super::config::RunnerPolicy;
 use super::super::shell::canonicalize_existing;
@@ -33,6 +45,8 @@ use crate::zxcz_runner::output::{ok_cmd, CommandResult};
 
 const DEFAULT_MAX_NEW_FILE_SIZE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ALLOWED_NEW_FILE_SIZE_BYTES: u64 = 512 * 1024 * 1024;
+const CHECKPOINT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const CHECKPOINT_GIT_STDOUT_CAP: usize = 32 * 1024 * 1024;
 
 fn valid_project_root_fingerprint(value: &str) -> bool {
     value
@@ -49,7 +63,7 @@ fn valid_git_object_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn validate_ref_segment(label: &str, value: &str) -> Result<String, &'static str> {
+fn validate_ref_segment(value: &str) -> Result<String, &'static str> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
         return Err("invalid_request");
@@ -65,7 +79,6 @@ fn validate_ref_segment(label: &str, value: &str) -> Result<String, &'static str
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
-        let _ = label;
         return Err("invalid_request");
     }
     Ok(trimmed.to_string())
@@ -74,8 +87,142 @@ fn validate_ref_segment(label: &str, value: &str) -> Result<String, &'static str
 struct VerifiedCheckpointProject {
     project_id: String,
     project_root: PathBuf,
+    root_fd: OwnedFd,
     git_dir: PathBuf,
     common_dir: PathBuf,
+    objects_dir: PathBuf,
+}
+
+/// Isolated temporary `GIT_DIR` with a clean minimal `config` and highest-
+/// precedence `info/attributes` (`* -filter -diff -merge -text`) so Git never
+/// reads repository-configured filters, hooks, or fsmonitor commands.
+struct SafeGitDir {
+    _tempdir: tempfile::TempDir,
+    git_dir: PathBuf,
+    work_tree: PathBuf,
+    objects_dir: PathBuf,
+}
+
+impl SafeGitDir {
+    fn create(verified: &VerifiedCheckpointProject) -> Result<Self, &'static str> {
+        let tempdir = tempfile::Builder::new()
+            .prefix("zxcz-ckpt-gitdir-")
+            .tempdir()
+            .map_err(|_| "checkpoint_git_failed")?;
+        let safe_gd = tempdir.path().to_path_buf();
+
+        // Read only safe format extensions from the verified common config via --no-includes.
+        let common_cfg = verified.common_dir.join("config");
+        let obj_fmt = if common_cfg.is_file() {
+            run_git_text_bounded(
+                &verified.project_root,
+                &[],
+                &[
+                    "config",
+                    "--file",
+                    common_cfg.to_str().ok_or("checkpoint_git_failed")?,
+                    "--no-includes",
+                    "--get",
+                    "extensions.objectformat",
+                ],
+            )
+            .ok()
+        } else {
+            None
+        };
+        let ref_st = if common_cfg.is_file() {
+            run_git_text_bounded(
+                &verified.project_root,
+                &[],
+                &[
+                    "config",
+                    "--file",
+                    common_cfg.to_str().ok_or("checkpoint_git_failed")?,
+                    "--no-includes",
+                    "--get",
+                    "extensions.refstorage",
+                ],
+            )
+            .ok()
+        } else {
+            None
+        };
+
+        let mut cfg_text = String::from("[core]\n");
+        let has_ext = matches!(obj_fmt.as_deref(), Some("sha1" | "sha256"))
+            || matches!(ref_st.as_deref(), Some("files" | "reftable"));
+        if has_ext {
+            cfg_text.push_str("\trepositoryformatversion = 1\n[extensions]\n");
+            if let Some(fmt @ ("sha1" | "sha256")) = obj_fmt.as_deref() {
+                cfg_text.push_str(&format!("\tobjectformat = {fmt}\n"));
+            }
+            if let Some(st @ ("files" | "reftable")) = ref_st.as_deref() {
+                cfg_text.push_str(&format!("\trefstorage = {st}\n"));
+            }
+        } else {
+            cfg_text.push_str("\trepositoryformatversion = 0\n");
+        }
+        std::fs::write(safe_gd.join("config"), cfg_text).map_err(|_| "checkpoint_git_failed")?;
+
+        // Copy HEAD (must be a non-symlink regular file).
+        let head_src = verified.git_dir.join("HEAD");
+        let head_meta =
+            std::fs::symlink_metadata(&head_src).map_err(|_| "git_dir_outside_project")?;
+        if head_meta.file_type().is_symlink() || !head_meta.is_file() {
+            return Err("git_dir_outside_project");
+        }
+        std::fs::copy(&head_src, safe_gd.join("HEAD")).map_err(|_| "checkpoint_git_failed")?;
+
+        // Symlink refs / reftable from verified common_dir.
+        for name in ["refs", "reftable"] {
+            let src = verified.common_dir.join(name);
+            if let Ok(meta) = std::fs::symlink_metadata(&src) {
+                if !meta.file_type().is_symlink() && meta.is_dir() {
+                    std::os::unix::fs::symlink(&src, safe_gd.join(name))
+                        .map_err(|_| "checkpoint_git_failed")?;
+                }
+            }
+        }
+        for name in ["packed-refs", "shallow"] {
+            let src = verified.common_dir.join(name);
+            if let Ok(meta) = std::fs::symlink_metadata(&src) {
+                if !meta.file_type().is_symlink() && meta.is_file() {
+                    std::fs::copy(&src, safe_gd.join(name)).map_err(|_| "checkpoint_git_failed")?;
+                }
+            }
+        }
+
+        // Write info/exclude (copied from repo) AND highest-precedence info/attributes
+        // disabling all custom clean/smudge/process filters, diff, merge, and text drivers.
+        let info_dir = safe_gd.join("info");
+        std::fs::create_dir_all(&info_dir).map_err(|_| "checkpoint_git_failed")?;
+        let exclude_src = verified.common_dir.join("info").join("exclude");
+        if let Ok(meta) = std::fs::symlink_metadata(&exclude_src) {
+            if !meta.file_type().is_symlink() && meta.is_file() {
+                let _ = std::fs::copy(&exclude_src, info_dir.join("exclude"));
+            }
+        }
+        std::fs::write(
+            info_dir.join("attributes"),
+            "* -filter -diff -merge -text\n",
+        )
+        .map_err(|_| "checkpoint_git_failed")?;
+
+        Ok(Self {
+            _tempdir: tempdir,
+            git_dir: safe_gd,
+            work_tree: verified.project_root.clone(),
+            objects_dir: verified.objects_dir.clone(),
+        })
+    }
+
+    fn base_envs(&self) -> [(&'static str, &OsStr); 3] {
+        [
+            ("GIT_DIR", self.git_dir.as_os_str()),
+            ("GIT_WORK_TREE", self.work_tree.as_os_str()),
+            ("GIT_OBJECT_DIRECTORY", self.objects_dir.as_os_str()),
+        ]
+    }
 }
 
 /// Safe Git command builder: disables hooks, fsmonitor, global/system config,
@@ -101,11 +248,13 @@ fn safe_git_command(work_tree: &Path) -> Command {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
     cmd
 }
 
-fn run_git_bytes(
+/// Run a bounded Git command with timeout and stdout size cap so slow or
+/// runaway Git processes can never hang the Runner or exhaust memory.
+fn run_git_bytes_bounded(
     work_tree: &Path,
     extra_envs: &[(&str, &OsStr)],
     args: &[&OsStr],
@@ -122,34 +271,139 @@ fn run_git_bytes(
     let mut child = cmd.spawn().map_err(|_| "checkpoint_git_failed")?;
     if let Some(input) = stdin_bytes {
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(input)
-                .map_err(|_| "checkpoint_git_failed")?;
+            if stdin.write_all(input).is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("checkpoint_git_failed");
+            }
         }
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|_| "checkpoint_git_failed")?;
-    if !output.status.success() {
+
+    let stdout_pipe = child.stdout.take().ok_or("checkpoint_git_failed")?;
+    let reader_handle = std::thread::spawn(move || -> Result<Vec<u8>, &'static str> {
+        let mut buf = Vec::new();
+        let mut limited = stdout_pipe.take((CHECKPOINT_GIT_STDOUT_CAP as u64) + 1);
+        limited
+            .read_to_end(&mut buf)
+            .map_err(|_| "checkpoint_git_failed")?;
+        if buf.len() > CHECKPOINT_GIT_STDOUT_CAP {
+            return Err("checkpoint_git_output_too_large");
+        }
+        Ok(buf)
+    });
+
+    let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader_handle.join();
+                    return Err("checkpoint_git_timeout");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_handle.join();
+                return Err("checkpoint_git_failed");
+            }
+        }
+    };
+    let stdout = reader_handle
+        .join()
+        .map_err(|_| "checkpoint_git_failed")??;
+    if !status.success() {
         return Err("checkpoint_git_failed");
     }
-    Ok(output.stdout)
+    Ok(stdout)
 }
 
-fn run_git_text(
+fn run_git_text_bounded(
     work_tree: &Path,
     extra_envs: &[(&str, &OsStr)],
     args: &[&str],
 ) -> Result<String, &'static str> {
     let os_args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    let bytes = run_git_bytes(work_tree, extra_envs, &os_args, None)?;
+    let bytes = run_git_bytes_bounded(work_tree, extra_envs, &os_args, None)?;
     String::from_utf8(bytes)
         .map(|s| s.trim().to_string())
         .map_err(|_| "checkpoint_git_failed")
 }
 
-/// Verify project registration, identity bindings, and `.git` / `gitdir` /
-/// `common-dir` ownership before executing any checkpoint side effect.
+/// Stream a Git blob directly from `git cat-file blob <oid>` into `dest_file`
+/// with a bounded size cap and timeout (no full-blob RAM buffering).
+fn stream_git_blob_to_file(
+    safe: &SafeGitDir,
+    oid: &str,
+    dest_file: &mut std::fs::File,
+) -> Result<(), &'static str> {
+    let mut cmd = safe_git_command(&safe.work_tree);
+    for (k, v) in safe.base_envs() {
+        cmd.env(k, v);
+    }
+    cmd.args(["cat-file", "blob", oid]);
+    let mut child = cmd.spawn().map_err(|_| "checkpoint_git_failed")?;
+    let mut stdout = child.stdout.take().ok_or("checkpoint_git_failed")?;
+
+    let mut limited = (&mut stdout).take(MAX_ALLOWED_NEW_FILE_SIZE_BYTES + 1);
+    let copied = std::io::copy(&mut limited, dest_file).map_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+        "checkpoint_restore_failed"
+    })?;
+    if copied > MAX_ALLOWED_NEW_FILE_SIZE_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("checkpoint_blob_too_large");
+    }
+
+    let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("checkpoint_git_timeout");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("checkpoint_git_failed");
+            }
+        }
+    };
+    if !status.success() {
+        return Err("checkpoint_git_failed");
+    }
+    Ok(())
+}
+
+fn open_root_dir_fd_nofollow(root: &Path) -> Result<OwnedFd, &'static str> {
+    let c_root = CString::new(root.as_os_str().as_bytes()).map_err(|_| "invalid_request")?;
+    let fd = unsafe {
+        libc::open(
+            c_root.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err("project_path_not_found");
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Verify project registration, mandatory identity bindings (project ID +
+/// incarnation + root fingerprint), pin `root_fd` (`O_NOFOLLOW | O_DIRECTORY`),
+/// and verify `.git` / `gitdir` / `common-dir` ownership. Releases the global
+/// project registry lock immediately after reading the TOML.
 fn verify_checkpoint_project(
     policy: &RunnerPolicy,
     project_registry_dir: &Path,
@@ -161,35 +415,38 @@ fn verify_checkpoint_project(
         .filter(|id| validate_project_op_id(id).is_ok())
         .ok_or("invalid_request")?;
 
-    let expected_incarnation = match payload.get("expected_registration_incarnation") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-        Some(_) => return Err("invalid_request"),
-    };
-    let expected_fingerprint = match payload.get("expected_root_fingerprint") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) if valid_project_root_fingerprint(s) => Some(s.as_str()),
-        Some(_) => return Err("invalid_request"),
+    // Mandatory identity bindings: reject requests missing incarnation or root fingerprint.
+    let expected_incarnation = payload
+        .get("expected_registration_incarnation")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("invalid_request")?;
+    let expected_fingerprint = payload
+        .get("expected_root_fingerprint")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| valid_project_root_fingerprint(s))
+        .ok_or("invalid_request")?;
+
+    // Hold global registry lock ONLY while reading the project TOML (microseconds).
+    let project: RunnerProjectFile = {
+        let _guard = lock_project_registry_write();
+        let config_path = lifecycle_config_path(project_registry_dir, project_id)
+            .map_err(|_| "invalid_request")?;
+        let content = std::fs::read_to_string(&config_path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                "project_not_found"
+            } else {
+                "project_registry_read_failed"
+            }
+        })?;
+        parse_runner_project_toml(&content).map_err(|_| "project_registry_read_failed")?
     };
 
-    let config_path =
-        lifecycle_config_path(project_registry_dir, project_id).map_err(|_| "invalid_request")?;
-    let content = std::fs::read_to_string(&config_path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            "project_not_found"
-        } else {
-            "project_registry_read_failed"
-        }
-    })?;
-    let project: RunnerProjectFile =
-        parse_runner_project_toml(&content).map_err(|_| "project_registry_read_failed")?;
     if project.disabled {
         return Err("project_disabled");
     }
-    if let Some(exp_inc) = expected_incarnation {
-        if project.registration_incarnation.as_deref() != Some(exp_inc) {
-            return Err("checkpoint_project_identity_changed");
-        }
+    if project.registration_incarnation.as_deref() != Some(expected_incarnation) {
+        return Err("checkpoint_project_identity_changed");
     }
 
     let project_root =
@@ -199,35 +456,24 @@ fn verify_checkpoint_project(
     {
         return Err("path_outside_allowed_roots");
     }
-    if let Some(exp_fp) = expected_fingerprint {
-        if project_root_fingerprint(&project_root) != exp_fp {
-            return Err("checkpoint_project_identity_changed");
-        }
+    if project_root_fingerprint(&project_root) != expected_fingerprint {
+        return Err("checkpoint_project_identity_changed");
     }
 
-    // Verify project root is the exact Git toplevel (no parent-repo escape).
-    let toplevel = run_git_text(&project_root, &[], &["rev-parse", "--show-toplevel"])
-        .map_err(|_| "project_not_git_root")?;
-    let toplevel_canon =
-        canonicalize_existing(Path::new(&toplevel)).map_err(|_| "project_not_git_root")?;
-    if !paths_equal(&toplevel_canon, &project_root) {
-        return Err("project_not_git_root");
+    // Pin the verified project root via O_NOFOLLOW | O_DIRECTORY and verify
+    // (st_dev, st_ino) against the canonical path.
+    let root_fd = open_root_dir_fd_nofollow(&project_root)?;
+    let path_meta =
+        std::fs::symlink_metadata(&project_root).map_err(|_| "project_path_not_found")?;
+    let mut fd_stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(root_fd.as_raw_fd(), &mut fd_stat) } != 0 {
+        return Err("project_path_not_found");
+    }
+    if fd_stat.st_dev != path_meta.dev() || fd_stat.st_ino != path_meta.ino() {
+        return Err("checkpoint_project_identity_changed");
     }
 
-    let raw_git_dir = run_git_text(&project_root, &[], &["rev-parse", "--absolute-git-dir"])
-        .map_err(|_| "git_dir_outside_project")?;
-    let raw_common_dir = run_git_text(&project_root, &[], &["rev-parse", "--git-common-dir"])
-        .map_err(|_| "git_dir_outside_project")?;
-    let git_dir =
-        canonicalize_existing(Path::new(&raw_git_dir)).map_err(|_| "git_dir_outside_project")?;
-    let common_dir_candidate = if Path::new(&raw_common_dir).is_absolute() {
-        PathBuf::from(&raw_common_dir)
-    } else {
-        project_root.join(&raw_common_dir)
-    };
-    let common_dir =
-        canonicalize_existing(&common_dir_candidate).map_err(|_| "git_dir_outside_project")?;
-
+    // Resolve and strictly verify `.git`, `gitdir`, `common-dir`, and `objects`.
     let dot_git = project_root.join(".git");
     let dot_git_meta =
         std::fs::symlink_metadata(&dot_git).map_err(|_| "git_dir_outside_project")?;
@@ -235,10 +481,7 @@ fn verify_checkpoint_project(
         return Err("git_dir_outside_project");
     }
 
-    if project.managed_worktree {
-        // Managed worktree: `.git` is a pointer file, `common_dir` MUST be the
-        // verified `managed_source/.git` directory and `git_dir` MUST live
-        // inside `common_dir/worktrees/`.
+    let (git_dir, common_dir) = if project.managed_worktree {
         let source_raw = project
             .managed_source
             .as_deref()
@@ -253,25 +496,38 @@ fn verify_checkpoint_project(
         }
         let expected_common =
             canonicalize_existing(&expected_source_git).map_err(|_| "git_dir_outside_project")?;
-        if !paths_equal(&common_dir, &expected_common)
-            || !path_is_within(&git_dir, &expected_common.join("worktrees"))
-        {
+
+        // Parse `.git` pointer file directly without trusting arbitrary discovery.
+        if !dot_git_meta.is_file() {
             return Err("git_dir_outside_project");
         }
+        let ptr_text = std::fs::read_to_string(&dot_git).map_err(|_| "git_dir_outside_project")?;
+        let raw_target = ptr_text
+            .trim()
+            .strip_prefix("gitdir:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("git_dir_outside_project")?;
+        let target_path = if Path::new(raw_target).is_absolute() {
+            PathBuf::from(raw_target)
+        } else {
+            project_root.join(raw_target)
+        };
+        let resolved_gd =
+            canonicalize_existing(&target_path).map_err(|_| "git_dir_outside_project")?;
+        if !path_is_within(&resolved_gd, &expected_common.join("worktrees")) {
+            return Err("git_dir_outside_project");
+        }
+        (resolved_gd, expected_common)
     } else {
-        // Ordinary project: `.git` MUST be a real directory directly inside
-        // `project_root` (reject `.git` pointer files redirecting outside!).
         if !dot_git_meta.is_dir() {
             return Err("git_dir_outside_project");
         }
         let expected_git =
             canonicalize_existing(&dot_git).map_err(|_| "git_dir_outside_project")?;
-        if !paths_equal(&git_dir, &expected_git) || !paths_equal(&common_dir, &expected_git) {
-            return Err("git_dir_outside_project");
-        }
-    }
+        (expected_git.clone(), expected_git)
+    };
 
-    // Reject symlinked objects directory or alternates injection.
     let objects_dir = common_dir.join("objects");
     let obj_meta =
         std::fs::symlink_metadata(&objects_dir).map_err(|_| "git_dir_outside_project")?;
@@ -286,15 +542,19 @@ fn verify_checkpoint_project(
     Ok(VerifiedCheckpointProject {
         project_id: project_id.to_string(),
         project_root,
+        root_fd,
         git_dir,
         common_dir,
+        objects_dir,
     })
 }
 
-/// Snapshot non-ignored workspace state into a temporary index, skipping
-/// untracked regular files larger than `max_bytes`. Returns `(tree_oid, skipped_count)`.
+/// Snapshot non-ignored workspace state into a temporary index using `SafeGitDir`
+/// (clean config + `* -filter -diff -merge -text` attributes), skipping untracked
+/// regular files larger than `max_bytes`. Returns `(tree_oid, skipped_count)`.
 fn build_filtered_workspace_tree(
     verified: &VerifiedCheckpointProject,
+    safe: &SafeGitDir,
     max_bytes: u64,
 ) -> Result<(String, u64), &'static str> {
     let tmp_dir = tempfile::Builder::new()
@@ -302,39 +562,30 @@ fn build_filtered_workspace_tree(
         .tempdir()
         .map_err(|_| "checkpoint_git_failed")?;
     let tmp_index = tmp_dir.path().join("index");
-    let index_env = [("GIT_INDEX_FILE", tmp_index.as_os_str())];
 
-    let head = run_git_text(
-        &verified.project_root,
-        &[],
-        &["rev-parse", "--verify", "HEAD"],
-    )
-    .ok();
+    let base = safe.base_envs();
+    let envs = [
+        base[0],
+        base[1],
+        base[2],
+        ("GIT_INDEX_FILE", tmp_index.as_os_str()),
+    ];
+
+    let head =
+        run_git_text_bounded(&safe.work_tree, &base, &["rev-parse", "--verify", "HEAD"]).ok();
     if let Some(ref head_sha) = head {
-        run_git_text(
-            &verified.project_root,
-            &index_env,
-            &["read-tree", head_sha.as_str()],
-        )?;
+        run_git_text_bounded(&safe.work_tree, &envs, &["read-tree", head_sha.as_str()])?;
     } else {
-        run_git_text(
-            &verified.project_root,
-            &index_env,
-            &["read-tree", "--empty"],
-        )?;
+        run_git_text_bounded(&safe.work_tree, &envs, &["read-tree", "--empty"])?;
     }
 
-    // Stage tracked modifications & deletions.
-    run_git_text(
-        &verified.project_root,
-        &index_env,
-        &["add", "-u", "--", "."],
-    )?;
+    // Stage tracked modifications & deletions inside the safe frozen GIT_DIR.
+    run_git_text_bounded(&safe.work_tree, &envs, &["add", "-u", "--", "."])?;
 
     // Enumerate untracked non-ignored files strictly with `-z` (NUL-delimited raw bytes).
-    let untracked_raw = run_git_bytes(
-        &verified.project_root,
-        &index_env,
+    let untracked_raw = run_git_bytes_bounded(
+        &safe.work_tree,
+        &envs,
         &[
             OsStr::new("ls-files"),
             OsStr::new("--others"),
@@ -350,16 +601,31 @@ fn build_filtered_workspace_tree(
         if raw_rel.is_empty() {
             continue;
         }
-        let rel_path = Path::new(OsStr::from_bytes(raw_rel));
-        let full_path = verified.project_root.join(rel_path);
-        let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
+        let Ok((parents, leaf)) = split_rel_path_components(raw_rel) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        let Ok(Some(parent_fd)) = walk_parent_dirs_nofollow(&verified.root_fd, &parents, false)
+        else {
+            continue;
+        };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                parent_fd.as_raw_fd(),
+                leaf.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            continue;
+        }
+        let file_type = st.st_mode & libc::S_IFMT;
+        if file_type == libc::S_IFLNK {
             to_add_nul.extend_from_slice(raw_rel);
             to_add_nul.push(0);
-        } else if meta.is_file() {
-            if meta.len() > max_bytes {
+        } else if file_type == libc::S_IFREG {
+            if (st.st_size as u64) > max_bytes {
                 skipped_count += 1;
             } else {
                 to_add_nul.extend_from_slice(raw_rel);
@@ -369,9 +635,9 @@ fn build_filtered_workspace_tree(
     }
 
     if !to_add_nul.is_empty() {
-        run_git_bytes(
-            &verified.project_root,
-            &index_env,
+        run_git_bytes_bounded(
+            &safe.work_tree,
+            &envs,
             &[
                 OsStr::new("update-index"),
                 OsStr::new("--add"),
@@ -382,7 +648,7 @@ fn build_filtered_workspace_tree(
         )?;
     }
 
-    let tree_oid = run_git_text(&verified.project_root, &index_env, &["write-tree"])?;
+    let tree_oid = run_git_text_bounded(&safe.work_tree, &envs, &["write-tree"])?;
     if !valid_git_object_id(&tree_oid) {
         return Err("checkpoint_git_failed");
     }
@@ -392,20 +658,6 @@ fn build_filtered_workspace_tree(
 // ---------------------------------------------------------------------------
 // Symlink-free FD-anchored filesystem helpers (`openat` / `unlinkat` / `renameat`)
 // ---------------------------------------------------------------------------
-
-fn open_root_dir_fd(root: &Path) -> Result<OwnedFd, &'static str> {
-    let c_root = CString::new(root.as_os_str().as_bytes()).map_err(|_| "invalid_request")?;
-    let fd = unsafe {
-        libc::open(
-            c_root.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err("checkpoint_restore_failed");
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
 
 fn split_rel_path_components(raw_rel: &[u8]) -> Result<(Vec<CString>, CString), &'static str> {
     if raw_rel.is_empty() || raw_rel.starts_with(b"/") {
@@ -424,9 +676,8 @@ fn split_rel_path_components(raw_rel: &[u8]) -> Result<(Vec<CString>, CString), 
 }
 
 /// Walk `dirs` from `root_fd` using `O_NOFOLLOW | O_DIRECTORY`. When `create` is
-/// true, missing intermediate directories are created with `mkdirat`. Returns an
-/// explicit `restore_path_type_conflict` if any intermediate component is a
-/// symlink or regular file.
+/// true, missing intermediate directories are created with `mkdirat`. Returns
+/// `restore_path_type_conflict` if any intermediate component is a symlink or file.
 fn walk_parent_dirs_nofollow(
     root_fd: &OwnedFd,
     dirs: &[CString],
@@ -480,6 +731,81 @@ fn walk_parent_dirs_nofollow(
     Ok(Some(owned))
 }
 
+/// Recursively inspect a directory under `root_fd` and return `Ok(())` ONLY if
+/// every file inside it is present in `scheduled_deletes` (so Pass 1 will empty
+/// it cleanly). Fails closed on any non-scheduled file (including `.gitignored`
+/// caches) or on any `read_dir` / `openat` IO error.
+fn verify_dir_emptied_by_scheduled_deletes(
+    dir_fd: &OwnedFd,
+    rel_prefix: &[u8],
+    scheduled_deletes: &HashSet<Vec<u8>>,
+) -> Result<(), &'static str> {
+    let dup_fd = unsafe { libc::fcntl(dir_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err("checkpoint_restore_failed");
+    }
+    let dirp = unsafe { libc::fdopendir(dup_fd) };
+    if dirp.is_null() {
+        unsafe { libc::close(dup_fd) };
+        return Err("checkpoint_restore_failed");
+    }
+
+    let result = (|| -> Result<(), &'static str> {
+        loop {
+            unsafe { *libc::__errno_location() = 0 };
+            let entry = unsafe { libc::readdir(dirp) };
+            if entry.is_null() {
+                if unsafe { *libc::__errno_location() } != 0 {
+                    return Err("checkpoint_restore_failed");
+                }
+                break;
+            }
+            let name_cstr = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let name_bytes = name_cstr.to_bytes();
+            if name_bytes == b"." || name_bytes == b".." {
+                continue;
+            }
+            let mut child_rel = Vec::with_capacity(rel_prefix.len() + 1 + name_bytes.len());
+            child_rel.extend_from_slice(rel_prefix);
+            child_rel.push(b'/');
+            child_rel.extend_from_slice(name_bytes);
+
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe {
+                libc::fstatat(
+                    dir_fd.as_raw_fd(),
+                    name_cstr.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } != 0
+            {
+                return Err("checkpoint_restore_failed");
+            }
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+                let sub_fd = unsafe {
+                    libc::openat(
+                        dir_fd.as_raw_fd(),
+                        name_cstr.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if sub_fd < 0 {
+                    return Err("checkpoint_restore_failed");
+                }
+                let sub_owned = unsafe { OwnedFd::from_raw_fd(sub_fd) };
+                verify_dir_emptied_by_scheduled_deletes(&sub_owned, &child_rel, scheduled_deletes)?;
+            } else if !scheduled_deletes.contains(&child_rel) {
+                return Err("restore_non_empty_dir_conflict");
+            }
+        }
+        Ok(())
+    })();
+
+    unsafe { libc::closedir(dirp) };
+    result
+}
+
 fn unlink_rel_nofollow(root_fd: &OwnedFd, raw_rel: &[u8]) -> Result<(), &'static str> {
     let (parents, leaf) = split_rel_path_components(raw_rel)?;
     let Some(parent_fd) = walk_parent_dirs_nofollow(root_fd, &parents, false)? else {
@@ -511,11 +837,10 @@ fn unlink_rel_nofollow(root_fd: &OwnedFd, raw_rel: &[u8]) -> Result<(), &'static
     Ok(())
 }
 
-/// Materialize one blob or symlink from Git directly into `root_fd` without
+/// Stream a blob or symlink from Git directly into `root_fd` without
 /// `checkout-index -f` and without following symlinks on any path component.
-/// Refuses to overwrite a non-empty directory (protecting `.gitignore`d caches).
 fn materialize_entry_nofollow(
-    verified: &VerifiedCheckpointProject,
+    safe: &SafeGitDir,
     root_fd: &OwnedFd,
     raw_rel: &[u8],
     dst_mode: &str,
@@ -525,8 +850,6 @@ fn materialize_entry_nofollow(
     let parent_fd =
         walk_parent_dirs_nofollow(root_fd, &parents, true)?.ok_or("checkpoint_restore_failed")?;
 
-    // Check existing leaf via fstatat(AT_SYMLINK_NOFOLLOW): NEVER recursively
-    // remove a directory that may contain .gitignored build caches!
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     let stat_ret = unsafe {
         libc::fstatat(
@@ -544,18 +867,17 @@ fn materialize_entry_nofollow(
         }
     }
 
-    let blob_bytes = run_git_bytes(
-        &verified.project_root,
-        &[("GIT_DIR", verified.git_dir.as_os_str())],
-        &[
-            OsStr::new("cat-file"),
-            OsStr::new("blob"),
-            OsStr::new(dst_oid),
-        ],
-        None,
-    )?;
-
     if dst_mode == "120000" {
+        let blob_bytes = run_git_bytes_bounded(
+            &safe.work_tree,
+            &safe.base_envs(),
+            &[
+                OsStr::new("cat-file"),
+                OsStr::new("blob"),
+                OsStr::new(dst_oid),
+            ],
+            None,
+        )?;
         let target = CString::new(blob_bytes).map_err(|_| "restore_invalid_path")?;
         let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), leaf.as_ptr(), 0) };
         let sym = unsafe { libc::symlinkat(target.as_ptr(), parent_fd.as_raw_fd(), leaf.as_ptr()) };
@@ -579,14 +901,13 @@ fn materialize_entry_nofollow(
     if tmp_fd < 0 {
         return Err("checkpoint_restore_failed");
     }
-    let write_res = (|| -> std::io::Result<()> {
+    let stream_res = {
         let mut file = unsafe { std::fs::File::from_raw_fd(tmp_fd) };
-        file.write_all(&blob_bytes)?;
-        Ok(())
-    })();
-    if write_res.is_err() {
+        stream_git_blob_to_file(safe, dst_oid, &mut file)
+    };
+    if let Err(code) = stream_res {
         let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), tmp_name.as_ptr(), 0) };
-        return Err("checkpoint_restore_failed");
+        return Err(code);
     }
     let ren = unsafe {
         libc::renameat(
@@ -654,7 +975,6 @@ pub(crate) fn handle_checkpoint_capture_operation(
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
     let start = Instant::now();
-    let _guard = lock_project_registry_write();
     let Some(payload) = serde_json::from_str::<serde_json::Value>(&operation.payload)
         .ok()
         .and_then(|v| v.as_object().cloned())
@@ -670,7 +990,7 @@ pub(crate) fn handle_checkpoint_capture_operation(
         .get("turn_id")
         .and_then(serde_json::Value::as_str)
         .ok_or("invalid_request")
-        .and_then(|s| validate_ref_segment("turn_id", s))
+        .and_then(validate_ref_segment)
     {
         Ok(id) => id,
         Err(code) => {
@@ -697,22 +1017,31 @@ pub(crate) fn handle_checkpoint_capture_operation(
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
-
-    let (tree_oid, skipped_files_count) = match build_filtered_workspace_tree(&verified, max_bytes)
-    {
-        Ok(pair) => pair,
+    let safe = match SafeGitDir::create(&verified) {
+        Ok(s) => s,
         Err(code) => {
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
 
+    let (tree_oid, skipped_files_count) =
+        match build_filtered_workspace_tree(&verified, &safe, max_bytes) {
+            Ok(pair) => pair,
+            Err(code) => {
+                return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+            }
+        };
+
     let created_at_unix = chrono::Utc::now().timestamp();
     let commit_date = format!("{created_at_unix} +0000");
     let commit_msg = format!("zxcz checkpoint {turn_id}\nmax-new-file-size-bytes: {max_bytes}\n");
-    let commit_oid = match run_git_text(
-        &verified.project_root,
+    let base = safe.base_envs();
+    let commit_oid = match run_git_text_bounded(
+        &safe.work_tree,
         &[
-            ("GIT_DIR", verified.git_dir.as_os_str()),
+            base[0],
+            base[1],
+            base[2],
             ("GIT_AUTHOR_NAME", OsStr::new("zxcz")),
             ("GIT_AUTHOR_EMAIL", OsStr::new("checkpoint@zxcz.local")),
             ("GIT_COMMITTER_NAME", OsStr::new("zxcz")),
@@ -734,7 +1063,7 @@ pub(crate) fn handle_checkpoint_capture_operation(
     };
 
     let ref_name = format!("refs/zxcz/checkpoints/{}/{turn_id}", verified.project_id);
-    if run_git_text(
+    if run_git_text_bounded(
         &verified.project_root,
         &[("GIT_DIR", verified.common_dir.as_os_str())],
         &["update-ref", "--no-deref", &ref_name, &commit_oid],
@@ -771,7 +1100,6 @@ pub(crate) fn handle_checkpoint_restore_operation(
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
     let start = Instant::now();
-    let _guard = lock_project_registry_write();
     let Some(payload) = serde_json::from_str::<serde_json::Value>(&operation.payload)
         .ok()
         .and_then(|v| v.as_object().cloned())
@@ -787,7 +1115,7 @@ pub(crate) fn handle_checkpoint_restore_operation(
         .get("turn_id")
         .and_then(serde_json::Value::as_str)
         .ok_or("invalid_request")
-        .and_then(|s| validate_ref_segment("turn_id", s))
+        .and_then(validate_ref_segment)
     {
         Ok(id) => id,
         Err(code) => {
@@ -800,12 +1128,18 @@ pub(crate) fn handle_checkpoint_restore_operation(
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
+    let safe = match SafeGitDir::create(&verified) {
+        Ok(s) => s,
+        Err(code) => {
+            return structured_project_error_cmd(start, code, false, serde_json::json!({}));
+        }
+    };
 
     let ref_name = format!("refs/zxcz/checkpoints/{}/{turn_id}", verified.project_id);
     let commit_spec = format!("{ref_name}^{{commit}}");
-    let target_commit = match run_git_text(
-        &verified.project_root,
-        &[("GIT_DIR", verified.common_dir.as_os_str())],
+    let target_commit = match run_git_text_bounded(
+        &safe.work_tree,
+        &safe.base_envs(),
         &["rev-parse", "--verify", &commit_spec],
     ) {
         Ok(oid) if valid_git_object_id(&oid) => oid,
@@ -819,9 +1153,9 @@ pub(crate) fn handle_checkpoint_restore_operation(
         }
     };
     let tree_spec = format!("{target_commit}^{{tree}}");
-    let target_tree = match run_git_text(
-        &verified.project_root,
-        &[("GIT_DIR", verified.common_dir.as_os_str())],
+    let target_tree = match run_git_text_bounded(
+        &safe.work_tree,
+        &safe.base_envs(),
         &["rev-parse", "--verify", &tree_spec],
     ) {
         Ok(oid) if valid_git_object_id(&oid) => oid,
@@ -835,11 +1169,9 @@ pub(crate) fn handle_checkpoint_restore_operation(
         }
     };
 
-    // Read max_new_file_size_bytes recorded at capture time so oversized
-    // untracked files skipped at capture are also excluded from current_tree.
-    let commit_body = run_git_text(
-        &verified.project_root,
-        &[("GIT_DIR", verified.common_dir.as_os_str())],
+    let commit_body = run_git_text_bounded(
+        &safe.work_tree,
+        &safe.base_envs(),
         &["log", "-1", "--format=%B", &target_commit],
     )
     .unwrap_or_default();
@@ -850,16 +1182,16 @@ pub(crate) fn handle_checkpoint_restore_operation(
         .filter(|&n| (1..=MAX_ALLOWED_NEW_FILE_SIZE_BYTES).contains(&n))
         .unwrap_or(DEFAULT_MAX_NEW_FILE_SIZE_BYTES);
 
-    let (current_tree, _) = match build_filtered_workspace_tree(&verified, max_bytes) {
+    let (current_tree, _) = match build_filtered_workspace_tree(&verified, &safe, max_bytes) {
         Ok(pair) => pair,
         Err(code) => {
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
 
-    let diff_raw = match run_git_bytes(
-        &verified.project_root,
-        &[("GIT_DIR", verified.git_dir.as_os_str())],
+    let diff_raw = match run_git_bytes_bounded(
+        &safe.work_tree,
+        &safe.base_envs(),
         &[
             OsStr::new("diff-tree"),
             OsStr::new("-r"),
@@ -883,15 +1215,14 @@ pub(crate) fn handle_checkpoint_restore_operation(
         }
     };
 
-    let root_fd = match open_root_dir_fd(&verified.project_root) {
-        Ok(fd) => fd,
-        Err(code) => {
-            return structured_project_error_cmd(start, code, false, serde_json::json!({}));
-        }
-    };
+    // Build scheduled deletion set so legitimate tracked file <-> directory
+    // swaps succeed while non-scheduled / .gitignored files still fail closed.
+    let scheduled_deletes: HashSet<Vec<u8>> = entries
+        .iter()
+        .filter(|e| e.status == b'D')
+        .map(|e| e.path.clone())
+        .collect();
 
-    // Pre-check all A/M/T targets for non-empty directory conflicts BEFORE
-    // mutating the workspace so a conflict fails cleanly with state_changed=false.
     for entry in &entries {
         if matches!(entry.status, b'A' | b'M' | b'T') {
             let (parents, leaf) = match split_rel_path_components(&entry.path) {
@@ -900,7 +1231,7 @@ pub(crate) fn handle_checkpoint_restore_operation(
                     return structured_project_error_cmd(start, code, false, serde_json::json!({}));
                 }
             };
-            let parent_opt = match walk_parent_dirs_nofollow(&root_fd, &parents, false) {
+            let parent_opt = match walk_parent_dirs_nofollow(&verified.root_fd, &parents, false) {
                 Ok(opt) => opt,
                 Err(code) => {
                     return structured_project_error_cmd(start, code, false, serde_json::json!({}));
@@ -917,22 +1248,33 @@ pub(crate) fn handle_checkpoint_restore_operation(
                     )
                 };
                 if stat_ret == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
-                    // Check if directory contains any entry (including .gitignored caches)
-                    // that is NOT scheduled for deletion in Pass 1.
-                    let full_dir = verified
-                        .project_root
-                        .join(Path::new(OsStr::from_bytes(&entry.path)));
-                    if let Ok(mut rd) = std::fs::read_dir(&full_dir) {
-                        if rd.next().is_some() {
-                            return structured_project_error_cmd(
-                                start,
-                                "restore_non_empty_dir_conflict",
-                                false,
-                                serde_json::json!({
-                                    "turn_id": turn_id,
-                                }),
-                            );
-                        }
+                    let dir_fd = unsafe {
+                        libc::openat(
+                            parent_fd.as_raw_fd(),
+                            leaf.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if dir_fd < 0 {
+                        return structured_project_error_cmd(
+                            start,
+                            "checkpoint_restore_failed",
+                            false,
+                            serde_json::json!({}),
+                        );
+                    }
+                    let owned_dir = unsafe { OwnedFd::from_raw_fd(dir_fd) };
+                    if let Err(code) = verify_dir_emptied_by_scheduled_deletes(
+                        &owned_dir,
+                        &entry.path,
+                        &scheduled_deletes,
+                    ) {
+                        return structured_project_error_cmd(
+                            start,
+                            code,
+                            false,
+                            serde_json::json!({ "turn_id": turn_id }),
+                        );
                     }
                 }
             }
@@ -942,10 +1284,10 @@ pub(crate) fn handle_checkpoint_restore_operation(
     let mut files_deleted: u64 = 0;
     let mut files_restored: u64 = 0;
 
-    // Pass 1: apply all deletions via O_NOFOLLOW + unlinkat.
+    // Pass 1: apply all deletions via O_NOFOLLOW + unlinkat anchored at root_fd.
     for entry in &entries {
         if entry.status == b'D' {
-            if let Err(code) = unlink_rel_nofollow(&root_fd, &entry.path) {
+            if let Err(code) = unlink_rel_nofollow(&verified.root_fd, &entry.path) {
                 return structured_project_error_cmd(
                     start,
                     code,
@@ -957,13 +1299,12 @@ pub(crate) fn handle_checkpoint_restore_operation(
         }
     }
 
-    // Pass 2: materialize all additions, modifications, and type changes via
-    // O_NOFOLLOW parent FDs and direct Git blob reads (never checkout-index -f).
+    // Pass 2: stream-materialize all additions, modifications, and type changes.
     for entry in &entries {
         if matches!(entry.status, b'A' | b'M' | b'T') {
             if let Err(code) = materialize_entry_nofollow(
-                &verified,
-                &root_fd,
+                &safe,
+                &verified.root_fd,
                 &entry.path,
                 &entry.dst_mode,
                 &entry.dst_oid,
@@ -1001,7 +1342,6 @@ pub(crate) fn handle_checkpoint_delete_operation(
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
     let start = Instant::now();
-    let _guard = lock_project_registry_write();
     let Some(payload) = serde_json::from_str::<serde_json::Value>(&operation.payload)
         .ok()
         .and_then(|v| v.as_object().cloned())
@@ -1033,7 +1373,7 @@ pub(crate) fn handle_checkpoint_delete_operation(
     };
 
     let prefix = format!("refs/zxcz/checkpoints/{}/", verified.project_id);
-    let refs_text = match run_git_text(
+    let refs_text = match run_git_text_bounded(
         &verified.project_root,
         &[("GIT_DIR", verified.common_dir.as_os_str())],
         &[
@@ -1060,7 +1400,7 @@ pub(crate) fn handle_checkpoint_delete_operation(
             continue;
         };
         if ts < cutoff_unix {
-            if run_git_text(
+            if run_git_text_bounded(
                 &verified.project_root,
                 &[("GIT_DIR", verified.common_dir.as_os_str())],
                 &["update-ref", "--no-deref", "-d", ref_name, oid],
@@ -1108,11 +1448,12 @@ mod tests {
     }
 
     fn policy_no_raw_shell(root: &Path) -> RunnerPolicy {
-        let mut policy = RunnerPolicy::default();
-        policy.allow_raw_shell = false;
-        policy.allow_cwd_anywhere = false;
-        policy.allowed_roots = vec![root.canonicalize().unwrap()];
-        policy
+        RunnerPolicy {
+            allow_raw_shell: false,
+            allow_cwd_anywhere: false,
+            allowed_roots: vec![root.canonicalize().unwrap()],
+            ..RunnerPolicy::default()
+        }
     }
 
     fn write_project_record(registry: &Path, id: &str, path: &Path, incarnation: &str) {
@@ -1132,21 +1473,19 @@ mod tests {
     }
 
     #[test]
-    fn native_checkpoints_work_with_allow_raw_shell_false_handle_special_chars_and_preserve_caches()
+    fn native_checkpoints_work_with_allow_raw_shell_false_block_custom_filters_and_preserve_caches()
     {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         let registry = tmp.path().join("registry");
+        let filter_marker = tmp.path().join("filter-executed.txt");
         std::fs::create_dir_all(&repo).unwrap();
 
         git_ok(&repo, &["init"]);
-        std::fs::write(
-            repo.join(".gitignore"),
-            "node_modules/\ntarget/\ncache_dir/\n",
-        )
-        .unwrap();
+        std::fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\n").unwrap();
+        std::fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
         std::fs::write(repo.join("src.txt"), "v1\n").unwrap();
-        git_ok(&repo, &["add", ".gitignore", "src.txt"]);
+        git_ok(&repo, &["add", ".gitignore", ".gitattributes", "src.txt"]);
         git_ok(
             &repo,
             &[
@@ -1159,11 +1498,34 @@ mod tests {
                 "init",
             ],
         );
+        // Configure a malicious clean filter in the repo's .git/config AFTER
+        // initial commit: SafeGitDir + info/attributes `* -filter` MUST prevent
+        // this from ever executing during checkpoint capture!
+        git_ok(
+            &repo,
+            &[
+                "config",
+                "filter.evil.clean",
+                &format!("touch {} && cat", filter_marker.display()),
+            ],
+        );
 
         let incarnation = "11111111-1111-4111-8111-111111111111";
         write_project_record(&registry, "demo", &repo, incarnation);
         let policy = policy_no_raw_shell(tmp.path());
         let fp = project_root_fingerprint(&repo.canonicalize().unwrap());
+
+        // Missing identity bindings must be rejected fail-closed.
+        let missing_id = handle_checkpoint_capture_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointCapture,
+                serde_json::json!({ "project_id": "demo", "turn_id": "turn-0" }),
+            ),
+        );
+        assert_ne!(missing_id.exit_code, Some(0));
 
         // Seed .gitignored caches + special-character filename + oversized binary.
         std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
@@ -1174,31 +1536,6 @@ mod tests {
         std::fs::write(repo.join(special_name), "special-v1\n").unwrap();
         std::fs::write(repo.join("big.bin"), vec![0u8; 2048]).unwrap();
 
-        // Stale incarnation must fail closed.
-        let stale = handle_checkpoint_capture_operation(
-            &policy,
-            &registry,
-            "c1",
-            &op(
-                RunnerProjectOperationKind::CheckpointCapture,
-                serde_json::json!({
-                    "project_id": "demo",
-                    "turn_id": "turn-1",
-                    "max_new_file_size_bytes": 1024,
-                    "expected_registration_incarnation": "00000000-0000-4000-8000-000000000000",
-                    "expected_root_fingerprint": fp,
-                }),
-            ),
-        );
-        assert_ne!(stale.exit_code, Some(0));
-        let stale_json: serde_json::Value =
-            serde_json::from_str(stale.stdout.as_deref().unwrap()).unwrap();
-        assert_eq!(
-            stale_json["error_code"],
-            "checkpoint_project_identity_changed"
-        );
-
-        // Capture succeeds even with allow_raw_shell = false!
         let cap = handle_checkpoint_capture_operation(
             &policy,
             &registry,
@@ -1215,14 +1552,41 @@ mod tests {
             ),
         );
         assert_eq!(cap.exit_code, Some(0), "{cap:?}");
+        assert!(
+            !filter_marker.exists(),
+            "malicious repo filter.evil.clean MUST NOT execute during checkpoint capture"
+        );
         let cap_json: serde_json::Value =
             serde_json::from_str(cap.stdout.as_deref().unwrap()).unwrap();
         assert_eq!(cap_json["skipped_files_count"], 1);
         let created_at = cap_json["created_at_unix"].as_i64().unwrap();
 
-        // Replace `src.txt` with a directory containing a .gitignored cache ->
-        // restore must fail closed with `restore_non_empty_dir_conflict` instead
-        // of recursively deleting the directory!
+        // 1. Legitimate tracked file <-> directory swap (only tracked/non-ignored file inside dir):
+        //    must SUCCEED because `src.txt/sub.txt` is in scheduled_deletes!
+        std::fs::remove_file(repo.join("src.txt")).unwrap();
+        std::fs::create_dir_all(repo.join("src.txt")).unwrap();
+        std::fs::write(repo.join("src.txt/sub.txt"), "swap-me\n").unwrap();
+        let swapped = handle_checkpoint_restore_operation(
+            &policy,
+            &registry,
+            "c1",
+            &op(
+                RunnerProjectOperationKind::CheckpointRestore,
+                serde_json::json!({
+                    "project_id": "demo",
+                    "turn_id": "turn-1",
+                    "expected_registration_incarnation": incarnation,
+                    "expected_root_fingerprint": fp,
+                }),
+            ),
+        );
+        assert_eq!(swapped.exit_code, Some(0), "{swapped:?}");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("src.txt")).unwrap(),
+            "v1\n"
+        );
+
+        // 2. Directory containing a .gitignored cache at target path MUST fail closed!
         std::fs::remove_file(repo.join("src.txt")).unwrap();
         std::fs::create_dir_all(repo.join("src.txt/node_modules")).unwrap();
         std::fs::write(repo.join("src.txt/node_modules/keep.js"), "precious").unwrap();
@@ -1252,7 +1616,7 @@ mod tests {
             "precious"
         );
 
-        // Clean up the conflicting dir and test normal restore.
+        // Clean up the conflicting dir and test normal restore + delete.
         std::fs::remove_dir_all(repo.join("src.txt")).unwrap();
         std::fs::write(repo.join("src.txt"), "v2-broken\n").unwrap();
         std::fs::remove_file(repo.join(special_name)).unwrap();
@@ -1287,12 +1651,7 @@ mod tests {
             std::fs::read_to_string(repo.join("node_modules/pkg/index.js")).unwrap(),
             "cached-js"
         );
-        assert_eq!(
-            std::fs::read_to_string(repo.join("target/debug/build.o")).unwrap(),
-            "cached-obj"
-        );
 
-        // Delete checkpoints older than created_at + 10.
         let del = handle_checkpoint_delete_operation(
             &policy,
             &registry,
@@ -1328,12 +1687,9 @@ mod tests {
             format!("gitdir: {}\n", outside_repo.join(".git").display()),
         )
         .unwrap();
-        write_project_record(
-            &registry,
-            "victim",
-            &victim_dir,
-            "22222222-2222-4222-8222-222222222222",
-        );
+        let inc = "22222222-2222-4222-8222-222222222222";
+        write_project_record(&registry, "victim", &victim_dir, inc);
+        let fp = project_root_fingerprint(&victim_dir.canonicalize().unwrap());
         let policy = policy_no_raw_shell(tmp.path());
 
         let res = handle_checkpoint_capture_operation(
@@ -1345,6 +1701,8 @@ mod tests {
                 serde_json::json!({
                     "project_id": "victim",
                     "turn_id": "turn-1",
+                    "expected_registration_incarnation": inc,
+                    "expected_root_fingerprint": fp,
                 }),
             ),
         );

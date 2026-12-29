@@ -930,8 +930,8 @@ async fn attach_zxcz_v1_capabilities(
             default_project.is_none(),
             false,
             default_project.is_none(),
-            default_project.is_none(),
-            default_project.is_none(),
+            false,
+            false,
         ),
     };
     let supported_tools = cli::supported_tool_names(auth, default_project.is_some(), exposure);

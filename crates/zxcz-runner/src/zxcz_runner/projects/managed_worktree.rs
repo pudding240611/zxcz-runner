@@ -968,6 +968,8 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             }
         }
         let destination_string = managed_worktree_git_cli_path(&destination);
+        // Step 1: create worktree metadata without checking out any files so
+        // repo-configured custom smudge/process filters cannot execute.
         let add_result = run_git_bounded(
             &source_root,
             &[
@@ -975,14 +977,9 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
                 "core.fsmonitor=false",
                 "-c",
                 "core.hooksPath=/dev/null",
-                "-c",
-                "filter.lfs.process=",
-                "-c",
-                "filter.lfs.smudge=",
-                "-c",
-                "filter.lfs.clean=",
                 "worktree",
                 "add",
+                "--no-checkout",
                 "--detach",
                 destination_string.as_str(),
                 base_sha.as_str(),
@@ -990,6 +987,48 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             MANAGED_WORKTREE_GIT_TIMEOUT,
             None,
         );
+        // Step 2: materialize files with highest-precedence `$GIT_DIR/info/attributes`
+        // disabling all custom clean/smudge/process filters (`* -filter`).
+        let add_result = match add_result {
+            Ok(output) if output.status.success() => {
+                let wt_git_dir =
+                    managed_worktree_git_text(&destination, &["rev-parse", "--absolute-git-dir"]);
+                if let Ok(gd) = wt_git_dir {
+                    let info_dir = PathBuf::from(&gd).join("info");
+                    let _ = std::fs::create_dir_all(&info_dir);
+                    let attrs_path = info_dir.join("attributes");
+                    let prior_attrs = std::fs::read(&attrs_path).ok();
+                    let _ = std::fs::write(&attrs_path, "* -filter -diff -merge -text\n");
+                    let co_res = run_git_bounded(
+                        &destination,
+                        &[
+                            "-c",
+                            "core.fsmonitor=false",
+                            "-c",
+                            "core.hooksPath=/dev/null",
+                            "checkout",
+                            "--force",
+                            "--quiet",
+                            "HEAD",
+                        ],
+                        MANAGED_WORKTREE_GIT_TIMEOUT,
+                        None,
+                    );
+                    match prior_attrs {
+                        Some(bytes) => {
+                            let _ = std::fs::write(&attrs_path, bytes);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&attrs_path);
+                        }
+                    }
+                    co_res
+                } else {
+                    Ok(output)
+                }
+            }
+            other => other,
+        };
         match &add_result {
             Ok(output) if output.status.success() => created_worktree = true,
             Ok(_) if !destination.exists() => {
@@ -1265,10 +1304,12 @@ enum LiveProcessCwdCheck {
 /// inside that worktree.
 #[cfg(target_os = "linux")]
 fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::os::unix::fs::MetadataExt;
 
     let self_pid = std::process::id();
+    let self_sid = unsafe { libc::getsid(0) };
+    let self_pgid = unsafe { libc::getpgrp() };
     let self_uid = match std::fs::metadata("/proc/self") {
         Ok(meta) => meta.uid(),
         Err(_) => return LiveProcessCwdCheck::ScanFailed,
@@ -1278,8 +1319,8 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
         Err(_) => return LiveProcessCwdCheck::ScanFailed,
     };
 
-    // Snapshot (pid -> ppid) so we can detect ALL descendants (children,
-    // grandchildren, etc.) of this Runner if any descendant is non-dumpable.
+    // Snapshot (pid -> ppid) so we can detect ALL descendants (arbitrarily deep
+    // children/grandchildren/...) of this Runner without any fixed depth cap.
     let mut pids = Vec::new();
     let mut ppid_map: HashMap<u32, u32> = HashMap::new();
     for entry in entries {
@@ -1309,7 +1350,8 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
 
     let is_descendant_of_self = |start_pid: u32| -> bool {
         let mut cursor = start_pid;
-        for _ in 0..64 {
+        let mut visited = HashSet::new();
+        while visited.insert(cursor) {
             let Some(&parent) = ppid_map.get(&cursor) else {
                 return false;
             };
@@ -1341,13 +1383,21 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
                 }
             }
             Err(err) if matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)) => {
-                // Confirmed exited process between readdir and readlink.
+                // A live process whose cwd was unlinked also yields ENOENT on
+                // `/proc/<pid>/cwd`. Skip ONLY if `/proc/<pid>` itself is gone
+                // (confirming the process actually exited); otherwise fail closed.
+                if proc_dir.exists() {
+                    return LiveProcessCwdCheck::ScanFailed;
+                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                // Fail closed on ANY descendant (child, grandchild, ...) of this
-                // Runner whose cwd cannot be inspected, or if process metadata
-                // cannot be read to confirm it is an unrelated non-dumpable daemon.
-                if is_descendant_of_self(pid) {
+                // Fail closed on ANY descendant (any depth) or same-session/pgid
+                // process whose cwd cannot be inspected.
+                let pid_i32 = pid as libc::pid_t;
+                let same_session_or_pgid = (self_sid > 0
+                    && unsafe { libc::getsid(pid_i32) } == self_sid)
+                    || (self_pgid > 0 && unsafe { libc::getpgid(pid_i32) } == self_pgid);
+                if is_descendant_of_self(pid) || same_session_or_pgid {
                     return LiveProcessCwdCheck::ScanFailed;
                 }
                 match std::fs::metadata(&proc_dir) {
@@ -1355,16 +1405,16 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
                         // Process owned by another OS user (e.g. root PID 1).
                     }
                     Ok(_) if ppid_map.contains_key(&pid) => {
-                        // Unrelated same-UID non-dumpable daemon (e.g. gpg-agent /
-                        // systemd --user / zxcz-server); not a descendant of this Runner.
+                        // Unrelated same-UID non-dumpable daemon in a distinct
+                        // session/pgid (e.g. gpg-agent / systemd --user).
                     }
                     Err(meta_err)
                         if matches!(
                             meta_err.raw_os_error(),
                             Some(libc::ENOENT) | Some(libc::ESRCH)
-                        ) =>
+                        ) && !proc_dir.exists() =>
                     {
-                        // Process exited.
+                        // Confirmed exited.
                     }
                     _ => return LiveProcessCwdCheck::ScanFailed,
                 }
@@ -1700,45 +1750,46 @@ pub(crate) fn handle_remove_managed_worktree_operation(
                 );
             }
         };
-        if project.managed_base_sha.as_deref() != Some(head_sha.as_str()) {
-            let reachable = managed_worktree_git_text(
-                &source_root,
-                &[
-                    "for-each-ref",
-                    "--contains",
-                    head_sha.as_str(),
-                    "--format=%(refname)",
-                    "refs/heads",
-                    "refs/tags",
-                    "refs/remotes",
-                    "refs/zxcz/checkpoints",
-                ],
-            );
-            match reachable {
-                Ok(refs) if refs.trim().is_empty() => {
-                    return structured_project_error_cmd(
-                        start,
-                        "managed_worktree_unreferenced_commits",
-                        false,
-                        serde_json::json!({
-                            "project_id": project_id,
-                            "path": worktree_canonical.to_string_lossy(),
-                            "head": head_sha,
-                        }),
-                    );
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    return structured_project_error_cmd(
-                        start,
-                        "worktree_git_failed",
-                        false,
-                        serde_json::json!({
-                            "project_id": project_id,
-                            "path": worktree_canonical.to_string_lossy(),
-                        }),
-                    );
-                }
+        // Always verify HEAD is reachable from a persistent ref that will
+        // survive worktree removal (even if HEAD == base_sha, since the original
+        // branch may have been force-pushed or deleted since creation).
+        let reachable = managed_worktree_git_text(
+            &source_root,
+            &[
+                "for-each-ref",
+                "--contains",
+                head_sha.as_str(),
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/tags",
+                "refs/remotes",
+                "refs/zxcz/checkpoints",
+            ],
+        );
+        match reachable {
+            Ok(refs) if refs.trim().is_empty() => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_unreferenced_commits",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                        "head": head_sha,
+                    }),
+                );
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_git_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
             }
         }
     }

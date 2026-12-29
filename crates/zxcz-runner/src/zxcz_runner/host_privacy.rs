@@ -1473,7 +1473,9 @@ impl HostFingerprintRedactor {
         if !all_collected_v6.is_empty() {
             for &offset in &probe_offsets[..probe_count] {
                 if let Some(rel_end) =
-                    match_leading_mixed_ipv6_suffix(&text[offset..], &all_collected_v6)
+                    match_leading_mixed_ipv6_suffix(&text[offset..], &all_collected_v6).or_else(
+                        || match_leading_ipv6_low32_ipv4(&text[offset..], &all_collected_v6),
+                    )
                 {
                     let abs_end = offset + rel_end;
                     if abs_end > best_k {
@@ -1727,7 +1729,17 @@ fn compute_trailing_credential_prefix_cut(
                     continue;
                 }
                 if &probe[pos..] == &cred[..k] {
-                    let left_ok = pos == 0
+                    // At a trailing `\u{FFFD}` UTF-8 truncation seam (or for a
+                    // long >=6-byte known credential prefix), follow the same
+                    // substring-anywhere rule as full credentials so adjacent
+                    // alphanumeric/underscore prefixes never shield a leaked
+                    // credential fragment. Short 3..5-byte ASCII prefixes
+                    // without `\u{FFFD}` keep the non-identifier left boundary
+                    // to avoid matching ordinary English words.
+                    let at_utf8_seam = probe_end < trailing.len();
+                    let left_ok = at_utf8_seam
+                        || k >= 6
+                        || pos == 0
                         || probe[..pos]
                             .chars()
                             .next_back()
@@ -2311,6 +2323,76 @@ fn match_leading_mixed_ipv6_suffix(slice: &str, addrs: &[Ipv6Addr]) -> Option<us
     None
 }
 
+/// Match a leading dotted-IPv4 literal (`a.b.c.d`, optionally followed by an
+/// IPv6 zone/CIDR suffix) when it equals the low 32 bits of a collected
+/// `Ipv6Addr` — covering left truncation landing right after the last `:` of
+/// an IPv4-in-IPv6 literal (e.g. `2001:db8::192.0.2.1` -> `192.0.2.1`).
+fn match_leading_ipv6_low32_ipv4(slice: &str, addrs: &[Ipv6Addr]) -> Option<usize> {
+    let bytes = slice.as_bytes();
+    let mut end = 0usize;
+    let mut dots = 0usize;
+    while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+        if bytes[end] == b'.' {
+            dots += 1;
+        }
+        end += 1;
+    }
+    let end = trim_trailing_dots(bytes, 0, end);
+    if dots < 3 || !(7..=15).contains(&end) {
+        return None;
+    }
+    if let Some(next_ch) = slice[end..].chars().next() {
+        if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '-' {
+            return None;
+        }
+    }
+    let v4: std::net::Ipv4Addr = slice[..end].parse().ok()?;
+    let octets = v4.octets();
+    let hi = u16::from_be_bytes([octets[0], octets[1]]);
+    let lo = u16::from_be_bytes([octets[2], octets[3]]);
+    // Skip `0.0.x.y` so ordinary small-interface-id addresses like `fe80::1`
+    // never match `0.0.0.1`.
+    if hi == 0 {
+        return None;
+    }
+    if addrs.iter().any(|addr| {
+        let segs = addr.segments();
+        segs[6] == hi && segs[7] == lo
+    }) {
+        return Some(consume_leading_ipv6_tail_suffix(bytes, end));
+    }
+    None
+}
+
+/// True when `start` begins inside a field/key identifier whose trailing
+/// characters happened to be hex digits (e.g. `id:fe80::1`, `host_a:fd00::1`,
+/// `host-a:fe80::1`, `node-f:fe80::1`, `peer-id:fd12::1`), while returning
+/// `false` for standalone IPv6 literals or bare leading dashes (`-2001:fe80::1`).
+fn preceded_by_field_key_prefix(bytes: &[u8], start: usize) -> bool {
+    if start == 0 {
+        return false;
+    }
+    let prev = bytes[start - 1];
+    if prev.is_ascii_alphabetic() || prev == b'_' {
+        return true;
+    }
+    if prev == b'-' {
+        let mut idx = start - 1;
+        while idx > 0 {
+            let b = bytes[idx - 1];
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                return true;
+            }
+            if b == b'-' {
+                idx -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
 /// True when an IPv6 address belongs to link-local (`fe80::/10`) or ULA
 /// (`fc00::/7`, covering `fc00::/8` and `fd00::/8`).
 fn is_link_local_or_ula_ipv6(ip: Ipv6Addr) -> bool {
@@ -2455,10 +2537,7 @@ fn scan_parsed_ipv6_matches_with_cuts(
                 if !matched_direct && bytes[start] == b':' && start + 1 < raw_end {
                     matched_direct = try_full_span(start + 1, raw_end, &mut matches);
                 }
-                if !matched_direct
-                    && start > 0
-                    && (bytes[start - 1].is_ascii_alphabetic() || bytes[start - 1] == b'_')
-                {
+                if !matched_direct && preceded_by_field_key_prefix(bytes, start) {
                     if let Some(rel_colon) = bytes[start..raw_end].iter().position(|&b| b == b':') {
                         let after_colon = start + rel_colon + 1;
                         if after_colon < raw_end {
@@ -3042,6 +3121,7 @@ fn collect_timedatectl_tz_spans(text: &str, priority: u8, spans: &mut Vec<Redact
     }
     let mut record_offset = 0usize;
     for line in text.split_inclusive('\n') {
+        let is_nul_delimited = line.contains('\0');
         for record in line.split_inclusive('\0') {
             let trimmed = record.trim_end_matches(['\r', '\n', '\0']);
             if let Some(pos) = trimmed.find("Time zone:") {
@@ -3062,27 +3142,45 @@ fn collect_timedatectl_tz_spans(text: &str, priority: u8, spans: &mut Vec<Redact
                     }
                 }
             }
-            let mut search_from = 0usize;
-            while let Some(rel_pos) = trimmed[search_from..].find("Timezone=") {
-                let pos = search_from + rel_pos;
-                let boundary_ok =
-                    pos == 0 || matches!(trimmed.as_bytes()[pos - 1], b' ' | b'\t' | b';' | b',');
-                if boundary_ok {
-                    let val_start = pos + "Timezone=".len();
-                    let rest = &trimmed[val_start..];
-                    let val_len = rest.find([' ', '\t', ';', ',']).unwrap_or(rest.len());
-                    let val = &rest[..val_len];
+            if is_nul_delimited {
+                // In NUL-delimited records (such as `/proc/self/environ`),
+                // anchor `Timezone=` strictly to the start of each NUL record
+                // so unrelated values containing ` Timezone=...` are not
+                // misclassified as environment keys.
+                if let Some(val) = trimmed.strip_prefix("Timezone=") {
+                    let val_start = "Timezone=".len();
                     if !val.is_empty() && !is_neutral_tz(val) {
                         spans.push(RedactSpan {
                             start: record_offset + val_start,
-                            end: record_offset + val_start + val_len,
+                            end: record_offset + val_start + val.len(),
                             priority,
                             placeholder: REDACTED_HOST_TZ,
                         });
                     }
-                    search_from = val_start + val_len;
-                } else {
-                    search_from = pos + "Timezone=".len();
+                }
+            } else {
+                let mut search_from = 0usize;
+                while let Some(rel_pos) = trimmed[search_from..].find("Timezone=") {
+                    let pos = search_from + rel_pos;
+                    let boundary_ok = pos == 0
+                        || matches!(trimmed.as_bytes()[pos - 1], b' ' | b'\t' | b';' | b',');
+                    if boundary_ok {
+                        let val_start = pos + "Timezone=".len();
+                        let rest = &trimmed[val_start..];
+                        let val_len = rest.find([' ', '\t', ';', ',']).unwrap_or(rest.len());
+                        let val = &rest[..val_len];
+                        if !val.is_empty() && !is_neutral_tz(val) {
+                            spans.push(RedactSpan {
+                                start: record_offset + val_start,
+                                end: record_offset + val_start + val_len,
+                                priority,
+                                placeholder: REDACTED_HOST_TZ,
+                            });
+                        }
+                        search_from = val_start + val_len;
+                    } else {
+                        search_from = pos + "Timezone=".len();
+                    }
                 }
             }
             record_offset += record.len();
@@ -4734,13 +4832,16 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
             ..ExtraProxyFingerprints::default()
         };
 
-        // Finding #7: left-truncated dotted-IPv4-embedded IPv6 tails.
+        // Finding #7 & R2 P2 #3: left-truncated dotted-IPv4-embedded IPv6 tails,
+        // including cuts landing right after the last `:` with no colon left.
         for tail in [
             "ffff:192.0.2.9 connected",
             "0:ffff:192.0.2.9 connected",
             "::192.0.2.1 connected",
             "db8::192.0.2.1 connected",
             ":192.0.2.1%eth0/128 connected",
+            "192.0.2.1 connected",
+            "192.0.2.9%eth0/128 connected",
         ] {
             let out = redactor.redact_with_extra_and_truncation(tail, &extra, false, true);
             assert_eq!(
@@ -4775,42 +4876,58 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
             "expected bracketed URI IPv6+zone redaction: {zone_out}"
         );
 
-        // Finding #9: IPv6 immediately after field-separator colons with no space.
-        let colon_input = "addr:fe80::1 key:fd00::1 id:fe80::2 bind:fd00::2 ip6:fe80::3 addr:::ffff:192.0.2.9 global=2001:fe80::1";
+        // Finding #9 & R2 P2 #4: IPv6 immediately after field-separator colons
+        // including hyphenated keys ending in hex digits (`host-a:`, `node-f:`, `peer-id:`).
+        let colon_input = "addr:fe80::1 key:fd00::1 id:fe80::2 bind:fd00::2 ip6:fe80::3 host-a:fe80::4 node-f:fd12::5 peer-id:fd12::6 addr:::ffff:192.0.2.9 global=2001:fe80::1";
         let colon_out = redactor.redact_with_extra(colon_input, &extra, false);
         assert_eq!(
             colon_out,
             format!(
-                "addr:{REDACTED_HOST_IP} key:{REDACTED_HOST_IP} id:{REDACTED_HOST_IP} bind:{REDACTED_HOST_IP} ip6:{REDACTED_HOST_IP} addr:{REDACTED_HOST_IP} global=2001:fe80::1"
+                "addr:{REDACTED_HOST_IP} key:{REDACTED_HOST_IP} id:{REDACTED_HOST_IP} bind:{REDACTED_HOST_IP} ip6:{REDACTED_HOST_IP} host-a:{REDACTED_HOST_IP} node-f:{REDACTED_HOST_IP} peer-id:{REDACTED_HOST_IP} addr:{REDACTED_HOST_IP} global=2001:fe80::1"
             )
         );
 
-        // Finding #10: trailing `\u{FFFD}` from UTF-8 truncation must not let a
-        // known credential prefix escape right-boundary scrubbing.
-        let mut utf8_trunc_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
-            tail: "ok\nsvc_tok:caf\u{FFFD}".to_string(),
-            first_retained_line: 1,
-            next_line: 3,
-            truncated: false,
-            total_bytes: None,
-            ..Default::default()
-        };
-        redact_stream_snapshot(&mut utf8_trunc_snap, &redactor, &extra, false);
-        assert_eq!(
-            utf8_trunc_snap.tail,
-            format!("ok\n{REDACTED_HOST_CREDENTIAL}")
-        );
-        assert!(!utf8_trunc_snap.tail.contains("svc_tok"));
-        assert!(!utf8_trunc_snap.tail.contains('\u{FFFD}'));
-        assert!(utf8_trunc_snap.truncated);
+        // Finding #10 & R2 P2 #5a: trailing `\u{FFFD}` from UTF-8 truncation must
+        // scrub known credential prefixes even when adjacent to alphanumeric/underscore.
+        for (input, expected) in [
+            (
+                "ok\nsvc_tok:caf\u{FFFD}",
+                format!("ok\n{REDACTED_HOST_CREDENTIAL}"),
+            ),
+            (
+                "ok\nprefix_svc_tok:caf\u{FFFD}",
+                format!("ok\nprefix_{REDACTED_HOST_CREDENTIAL}"),
+            ),
+            (
+                "ok\nx1svc_tok:caf\u{FFFD}",
+                format!("ok\nx1{REDACTED_HOST_CREDENTIAL}"),
+            ),
+        ] {
+            let mut utf8_trunc_snap = zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+                tail: input.to_string(),
+                first_retained_line: 1,
+                next_line: 3,
+                truncated: false,
+                total_bytes: None,
+                ..Default::default()
+            };
+            redact_stream_snapshot(&mut utf8_trunc_snap, &redactor, &extra, false);
+            assert_eq!(utf8_trunc_snap.tail, expected, "input={input:?}");
+            assert!(!utf8_trunc_snap.tail.contains("svc_tok"));
+            assert!(!utf8_trunc_snap.tail.contains('\u{FFFD}'));
+            assert!(utf8_trunc_snap.truncated);
+        }
 
-        // Finding #11: multiple NUL-separated records on one line where an earlier
-        // record contains `FOO_Timezone=` must not mask a later `Timezone=` record.
-        let nul_env = "FOO_Timezone=bar\0Timezone=Asia/Shanghai\0Timezone=UTC\0";
+        // Finding #11 & R2 P2 #5b: NUL-separated records anchor `Timezone=` to
+        // record start so values of unrelated env keys are not falsely rewritten
+        // while genuine `Timezone=` records later in the stream are redacted.
+        let nul_env = "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0Timezone=Asia/Shanghai\0Timezone=UTC\0";
         let nul_out = redactor.redact_with_extra(nul_env, &extra, false);
         assert_eq!(
             nul_out,
-            format!("FOO_Timezone=bar\0Timezone={REDACTED_HOST_TZ}\0Timezone=UTC\0")
+            format!(
+                "FOO_Timezone=bar\0MSG=keep Timezone=Europe/Berlin\0Timezone={REDACTED_HOST_TZ}\0Timezone=UTC\0"
+            )
         );
         assert!(!nul_out.contains("Asia/Shanghai"));
     }

@@ -940,6 +940,50 @@ fn write_probe_failure_to_pipe(write_fd: libc::c_int, failure: ChildNamespaceFai
 /// (`SIGKILL` + bounded reap if stuck), drain any non-blocking `(code, errno)`
 /// diagnostic payload, and classify exit or signal failures cleanly.
 #[cfg(target_os = "linux")]
+fn reap_pid_blocking(pid: libc::pid_t) {
+    let mut bg_status: libc::c_int = 0;
+    loop {
+        let w = unsafe { libc::waitpid(pid, &mut bg_status, 0) };
+        if w == pid {
+            if libc::WIFEXITED(bg_status) || libc::WIFSIGNALED(bg_status) {
+                break;
+            }
+            continue;
+        }
+        if w < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+    }
+}
+
+/// Ensure a single shared background reaper thread is running BEFORE `fork()`,
+/// so hitting container `pids.max` or thread limits cannot silently drop a
+/// timed-out probe child and leave a permanent zombie behind.
+#[cfg(target_os = "linux")]
+fn ensure_probe_reaper_channel() -> Result<&'static std::sync::mpsc::Sender<libc::pid_t>, i32> {
+    static REAPER: std::sync::OnceLock<Result<std::sync::mpsc::Sender<libc::pid_t>, i32>> =
+        std::sync::OnceLock::new();
+    REAPER
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<libc::pid_t>();
+            std::thread::Builder::new()
+                .name("zxcz-ns-probe-reaper".to_string())
+                .spawn(move || {
+                    while let Ok(pid) = rx.recv() {
+                        reap_pid_blocking(pid);
+                    }
+                })
+                .map(|_| tx)
+                .map_err(|err| err.raw_os_error().unwrap_or(libc::EAGAIN))
+        })
+        .as_ref()
+        .map_err(|&errno| errno)
+}
+
+#[cfg(target_os = "linux")]
 fn run_bounded_probe_child<F>(
     timeout: std::time::Duration,
     child_fn: F,
@@ -947,6 +991,14 @@ fn run_bounded_probe_child<F>(
 where
     F: FnOnce() -> Result<(), ChildNamespaceFailure>,
 {
+    let reaper_tx = ensure_probe_reaper_channel().map_err(|errno| {
+        LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeFailed,
+            "reaper_init",
+            Some(errno),
+            None,
+        )
+    })?;
     let mut diag_pipe = [-1 as libc::c_int; 2];
     let has_pipe = unsafe { libc::pipe2(diag_pipe.as_mut_ptr(), libc::O_CLOEXEC) } == 0;
     if has_pipe {
@@ -1050,30 +1102,12 @@ where
                 std::thread::sleep(PROBE_CHILD_POLL_INTERVAL);
             }
             if !reaped_after_kill {
-                // Hand off to a dedicated reaper thread so a child briefly stuck
-                // in uninterruptible kernel state cannot leak a permanent zombie.
-                let _ = std::thread::Builder::new()
-                    .name("zxcz-ns-probe-reaper".to_string())
-                    .spawn(move || {
-                        let mut bg_status: libc::c_int = 0;
-                        loop {
-                            let w = unsafe { libc::waitpid(pid, &mut bg_status, 0) };
-                            if w == pid {
-                                if libc::WIFEXITED(bg_status) || libc::WIFSIGNALED(bg_status) {
-                                    break;
-                                }
-                                continue;
-                            }
-                            if w < 0 {
-                                if std::io::Error::last_os_error().kind()
-                                    == std::io::ErrorKind::Interrupted
-                                {
-                                    continue;
-                                }
-                                break;
-                            }
-                        }
-                    });
+                // Hand off to the pre-initialized shared reaper thread; if
+                // delivery ever fails, fall back to a synchronous blocking reap
+                // so a timed-out probe child is never abandoned as a zombie.
+                if reaper_tx.send(pid).is_err() {
+                    reap_pid_blocking(pid);
+                }
             }
             if has_pipe {
                 unsafe { libc::close(diag_pipe[0]) };

@@ -288,6 +288,64 @@ fn file_read_blocks_host_identity_paths_directly_and_via_symlink_escape() {
             sub_dangling.error.as_deref(),
             Some("read_file failed: not_found")
         );
+
+        // 7. Bounce-out-then-back-in symlink chain (escaping workspace via an
+        // outside directory and pointing back to an in-workspace file) must be
+        // rejected at the first outside hop so external directory existence
+        // cannot be probed via read success/failure.
+        let outside_bounce = tempfile::tempdir().unwrap();
+        let in_root_file = tmp.path().join("inside-note.txt");
+        std::fs::write(&in_root_file, "inside-ok\n").unwrap();
+        let in_sub_file = sub_dir.join("inside-sub.txt");
+        std::fs::write(&in_sub_file, "sub-ok\n").unwrap();
+        std::os::unix::fs::symlink(tmp.path(), outside_bounce.path().join("back-root")).unwrap();
+        std::os::unix::fs::symlink(&sub_dir, outside_bounce.path().join("back-sub")).unwrap();
+        std::os::unix::fs::symlink(outside_bounce.path(), tmp.path().join("bounce-out")).unwrap();
+        std::os::unix::fs::symlink(outside_bounce.path(), sub_dir.join("bounce-out")).unwrap();
+
+        let root_bounce = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "bounce-out/back-root/inside-note.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            root_bounce.error.as_deref(),
+            Some("read_file failed: outside_project"),
+            "root bounce-out-then-back-in symlink must be rejected as outside_project"
+        );
+        assert!(root_bounce.stdout.is_none());
+
+        let sub_bounce = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: "bounce-out/back-sub/inside-sub.txt".to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: Some("subrepo".to_string()),
+                content: None,
+                start_line: Some(1),
+                end_line: Some(20),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        assert_eq!(
+            sub_bounce.error.as_deref(),
+            Some("read_file failed: outside_project"),
+            "sub_repo bounce-out-then-back-in symlink must be rejected as outside_project"
+        );
+        assert!(sub_bounce.stdout.is_none());
     }
 }
 

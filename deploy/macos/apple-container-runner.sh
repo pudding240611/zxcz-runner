@@ -137,19 +137,27 @@ if [ "$WORKSPACE_REAL" = "/" ]; then
   exit 1
 fi
 
-CONFIG_DIR_REAL=$(cd -P -- "$(dirname -- "$CONFIG_PATH")" && pwd -P && printf x)
+CONFIG_DIR_RAW=$(dirname -- "$CONFIG_PATH" && printf x)
+CONFIG_DIR_RAW="${CONFIG_DIR_RAW%x}"
+CONFIG_DIR_RAW="${CONFIG_DIR_RAW%$'\n'}"
+validate_no_unsafe_mount_chars "config parent dir" "$CONFIG_DIR_RAW"
+
+CONFIG_DIR_REAL=$(cd -P -- "$CONFIG_DIR_RAW" && pwd -P && printf x)
 CONFIG_DIR_REAL="${CONFIG_DIR_REAL%x}"
 CONFIG_DIR_REAL="${CONFIG_DIR_REAL%$'\n'}"
+validate_no_unsafe_mount_chars "resolved config parent dir" "$CONFIG_DIR_REAL"
 
 CONFIG_BASE=$(basename -- "$CONFIG_PATH" && printf x)
 CONFIG_BASE="${CONFIG_BASE%x}"
 CONFIG_BASE="${CONFIG_BASE%$'\n'}"
+validate_no_unsafe_mount_chars "config basename" "$CONFIG_BASE"
 
 CONFIG_REAL="${CONFIG_DIR_REAL}/${CONFIG_BASE}"
 
 # Resolve any symlink chain on the config file itself (portable across macOS
-# BSD and Linux GNU without requiring `readlink -f`) so a symlink outside the
-# workspace pointing to a config file inside the workspace is also rejected.
+# BSD and Linux GNU without requiring `readlink -f`), validating EVERY hop
+# losslessly so a symlink target or parent directory with trailing newlines or
+# commas is immediately rejected.
 CONFIG_LINK="$CONFIG_REAL"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   if [ ! -L "$CONFIG_LINK" ]; then
@@ -158,21 +166,37 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   LINK_TARGET=$(readlink -- "$CONFIG_LINK" && printf x)
   LINK_TARGET="${LINK_TARGET%x}"
   LINK_TARGET="${LINK_TARGET%$'\n'}"
+  validate_no_unsafe_mount_chars "config symlink target" "$LINK_TARGET"
   case "$LINK_TARGET" in
     /*) CONFIG_LINK="$LINK_TARGET" ;;
-    *) CONFIG_LINK="$(dirname -- "$CONFIG_LINK")/${LINK_TARGET}" ;;
+    *)
+      LINK_PARENT=$(dirname -- "$CONFIG_LINK" && printf x)
+      LINK_PARENT="${LINK_PARENT%x}"
+      LINK_PARENT="${LINK_PARENT%$'\n'}"
+      validate_no_unsafe_mount_chars "config symlink parent" "$LINK_PARENT"
+      CONFIG_LINK="${LINK_PARENT}/${LINK_TARGET}"
+      ;;
   esac
 done
 if [ -L "$CONFIG_LINK" ]; then
   echo "error: runner config symlink depth exceeded" >&2
   exit 1
 fi
-CONFIG_FINAL_DIR=$(cd -P -- "$(dirname -- "$CONFIG_LINK")" && pwd -P && printf x)
+CONFIG_FINAL_PARENT=$(dirname -- "$CONFIG_LINK" && printf x)
+CONFIG_FINAL_PARENT="${CONFIG_FINAL_PARENT%x}"
+CONFIG_FINAL_PARENT="${CONFIG_FINAL_PARENT%$'\n'}"
+validate_no_unsafe_mount_chars "resolved config parent" "$CONFIG_FINAL_PARENT"
+
+CONFIG_FINAL_DIR=$(cd -P -- "$CONFIG_FINAL_PARENT" && pwd -P && printf x)
 CONFIG_FINAL_DIR="${CONFIG_FINAL_DIR%x}"
 CONFIG_FINAL_DIR="${CONFIG_FINAL_DIR%$'\n'}"
+validate_no_unsafe_mount_chars "resolved config dir" "$CONFIG_FINAL_DIR"
+
 CONFIG_FINAL_BASE=$(basename -- "$CONFIG_LINK" && printf x)
 CONFIG_FINAL_BASE="${CONFIG_FINAL_BASE%x}"
 CONFIG_FINAL_BASE="${CONFIG_FINAL_BASE%$'\n'}"
+validate_no_unsafe_mount_chars "resolved config basename" "$CONFIG_FINAL_BASE"
+
 CONFIG_FINAL_REAL="${CONFIG_FINAL_DIR}/${CONFIG_FINAL_BASE}"
 
 # Re-validate canonicalized paths after symlink resolution.
@@ -219,7 +243,7 @@ case "$STAGE_CONFIG_DIR_REAL" in
     ;;
 esac
 
-cp -- "$CONFIG_REAL" "${STAGE_CONFIG_DIR_REAL}/runner.toml"
+cp -- "$CONFIG_FINAL_REAL" "${STAGE_CONFIG_DIR_REAL}/runner.toml"
 chmod 0600 "${STAGE_CONFIG_DIR_REAL}/runner.toml"
 
 CMD=(

@@ -153,19 +153,31 @@ if [ "$DRY_RUN" -eq 0 ]; then
   fi
 fi
 
-# Stage ONLY the single target config file inside a private 0700 temp directory
-# so sibling host configs/credentials in the same parent directory are never
-# mounted into the container.
-STAGE_CONFIG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/zxcz-runner-cfg.XXXXXX")
+# Stage ONLY the single target config file inside a private 0700 directory
+# rooted strictly under system `/tmp` (never honoring an untrusted `TMPDIR`
+# that might point inside the authorized workspace), and verify no overlap
+# with the workspace before copying runner credentials.
+STAGE_CONFIG_DIR=$(mktemp -d /tmp/zxcz-runner-cfg.XXXXXX)
 chmod 0700 "$STAGE_CONFIG_DIR"
 cleanup_stage() {
   rm -rf -- "$STAGE_CONFIG_DIR"
 }
 trap cleanup_stage EXIT HUP INT TERM
 
-cp -- "$CONFIG_REAL" "${STAGE_CONFIG_DIR}/runner.toml"
-chmod 0600 "${STAGE_CONFIG_DIR}/runner.toml"
-validate_no_unsafe_mount_chars "staged config dir" "$STAGE_CONFIG_DIR"
+STAGE_CONFIG_DIR_REAL=$(cd -P -- "$STAGE_CONFIG_DIR" && pwd -P && printf x)
+STAGE_CONFIG_DIR_REAL="${STAGE_CONFIG_DIR_REAL%x}"
+STAGE_CONFIG_DIR_REAL="${STAGE_CONFIG_DIR_REAL%$'\n'}"
+validate_no_unsafe_mount_chars "staged config dir" "$STAGE_CONFIG_DIR_REAL"
+
+case "$STAGE_CONFIG_DIR_REAL" in
+  "$WORKSPACE_REAL"|"$WORKSPACE_REAL"/*)
+    echo "error: staged config directory overlaps authorized workspace; refusing to expose runner config" >&2
+    exit 1
+    ;;
+esac
+
+cp -- "$CONFIG_REAL" "${STAGE_CONFIG_DIR_REAL}/runner.toml"
+chmod 0600 "${STAGE_CONFIG_DIR_REAL}/runner.toml"
 
 CMD=(
   container run
@@ -175,8 +187,9 @@ CMD=(
   --memory "$MEMORY"
   --read-only
   --tmpfs /tmp:rw,noexec,nosuid,size=512m
+  -e ZXCZ_RUNNER_REQUIRE_OS_ISOLATION=1
   --mount "type=virtiofs,source=${WORKSPACE_REAL},target=/workspace"
-  --mount "type=virtiofs,source=${STAGE_CONFIG_DIR},target=/run/zxcz-runner/config,readonly"
+  --mount "type=virtiofs,source=${STAGE_CONFIG_DIR_REAL},target=/run/zxcz-runner/config,readonly"
   "$IMAGE"
   --config /run/zxcz-runner/config/runner.toml
 )

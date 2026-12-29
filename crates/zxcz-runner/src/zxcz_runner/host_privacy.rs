@@ -455,16 +455,30 @@ pub(crate) fn init_host_privacy_fingerprints() {
     let _ = global_host_redactor();
 }
 
+fn env_requires_os_isolation() -> bool {
+    matches!(
+        std::env::var("ZXCZ_RUNNER_REQUIRE_OS_ISOLATION")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
 /// Evaluate and initialize Linux OS-level namespace isolation at Runner startup.
 pub(crate) fn init_os_isolation(privacy: &HostPrivacyConfig) -> Result<HostPrivacyTier, String> {
-    if privacy.os_isolation == HostPrivacyOsIsolation::Off {
+    let mut effective_privacy = privacy.clone();
+    if env_requires_os_isolation() {
+        effective_privacy.os_isolation = HostPrivacyOsIsolation::Required;
+    }
+    if effective_privacy.os_isolation == HostPrivacyOsIsolation::Off {
         let _ = ACTIVE_LINUX_NAMESPACE.set(None);
-        return Ok(software_host_privacy_tier(privacy));
+        return Ok(software_host_privacy_tier(&effective_privacy));
     }
     match prepare_and_probe_linux_namespace() {
         Ok(ns) => {
             let _ = ACTIVE_LINUX_NAMESPACE.set(Some(ns));
-            let tier = effective_host_privacy_tier(privacy);
+            let tier = effective_host_privacy_tier(&effective_privacy);
             eprintln!(
                 "zxcz-runner host_privacy: Linux OS namespace isolation active (tier={tier:?}, scope=linux_user_uts_mount_shared_net_pid)"
             );
@@ -472,7 +486,7 @@ pub(crate) fn init_os_isolation(privacy: &HostPrivacyConfig) -> Result<HostPriva
         }
         Err(error) => {
             let _ = ACTIVE_LINUX_NAMESPACE.set(None);
-            resolve_os_isolation_probe_error(privacy, error)
+            resolve_os_isolation_probe_error(&effective_privacy, error)
         }
     }
 }
@@ -554,7 +568,14 @@ pub(crate) fn active_spawn_options() -> SpawnOptions {
 /// Return process spawn options for a Linux job with active namespace masking
 /// plus default `BestEffort` Landlock filesystem confinement scoped to the
 /// authorized `writable_roots` and system `/tmp`.
-pub(crate) fn active_job_spawn_options(writable_roots: &[std::path::PathBuf]) -> SpawnOptions {
+///
+/// Degrades smoothly ONLY when the kernel/container lacks Landlock ABI support
+/// (`!landlock.is_active()`). Any real preparation error (such as failing to
+/// open an authorized writable root) is propagated fail-closed so the job is
+/// never started unprotected.
+pub(crate) fn active_job_spawn_options(
+    writable_roots: &[std::path::PathBuf],
+) -> std::io::Result<SpawnOptions> {
     let options = active_spawn_options();
     #[cfg(target_os = "linux")]
     {
@@ -574,19 +595,18 @@ pub(crate) fn active_job_spawn_options(writable_roots: &[std::path::PathBuf]) ->
         if !roots.is_empty() {
             let root_refs: Vec<&std::path::Path> =
                 roots.iter().map(std::path::PathBuf::as_path).collect();
-            if let Ok(landlock) = zxcz_process::PreparedLandlockSandbox::prepare(
+            let landlock = zxcz_process::PreparedLandlockSandbox::prepare(
                 &root_refs,
                 zxcz_process::SandboxEnforcementMode::BestEffort,
-            ) {
-                if landlock.is_active() {
-                    return options.with_linux_landlock(Arc::new(landlock));
-                }
+            )?;
+            if landlock.is_active() {
+                return Ok(options.with_linux_landlock(Arc::new(landlock)));
             }
         }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = writable_roots;
-    options
+    Ok(options)
 }
 
 fn prepare_and_probe_linux_namespace() -> Result<Arc<LinuxNamespaceConfig>, LinuxNamespaceProbeError>

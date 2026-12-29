@@ -115,6 +115,27 @@ impl ManagedChild {
         })
     }
 
+    /// Spawn a command wrapped in macOS Tier 2 Seatbelt (`/usr/bin/sandbox-exec`)
+    /// with process-group ownership preserved. Callers may configure stdio,
+    /// environment, and `current_dir` via `configure` before spawn.
+    #[cfg(target_os = "macos")]
+    pub fn spawn_with_macos_seatbelt<S, I, A, F>(
+        program: S,
+        args: I,
+        seatbelt: &crate::MacOsSeatbeltConfig,
+        configure: F,
+    ) -> io::Result<Self>
+    where
+        S: AsRef<std::ffi::OsStr>,
+        I: IntoIterator<Item = A>,
+        A: AsRef<std::ffi::OsStr>,
+        F: FnOnce(&mut Command),
+    {
+        let mut cmd = crate::macos_sandbox::build_sandbox_exec_command(program, args, seatbelt)?;
+        configure(&mut cmd);
+        Self::spawn(&mut cmd)
+    }
+
     /// PID of the direct child (which is also the process group id).
     pub fn id(&self) -> u32 {
         self.child.id()

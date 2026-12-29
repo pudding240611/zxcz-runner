@@ -1,28 +1,38 @@
 #!/usr/bin/env bash
 # Tier 1 macOS strong isolation launcher for zxcz-runner using `apple/container`.
 #
-# Runs the Linux `zxcz-runner` container image inside an Apple Virtualization
+# Runs a Linux `zxcz-runner` container image inside an Apple Virtualization
 # Linux microVM with:
 #   - read-only root filesystem (`--read-only`)
 #   - ephemeral writable `/tmp` tmpfs
-#   - virtiofs mounts restricted strictly to the explicitly authorized workspace
-#     directory and read-only runner config file
+#   - virtiofs mount for ONLY the explicitly authorized workspace directory
+#   - private `0700` staging directory containing ONLY the single runner config
+#     file mounted read-only (never exposing sibling host config files)
 #   - zero Swift/Virtualization dependencies inside the Rust codebase
 #
 # Prerequisites (macOS 15+ on Apple Silicon):
 #   brew install --cask container   # or install from https://github.com/apple/container
 #   container system start
 #
+# Building a local Linux arm64 `zxcz-runner` image (see deploy/macos/README.md):
+#   cargo build --release --target aarch64-unknown-linux-gnu -p zxcz-runner
+#   container build -t zxcz-runner:local -f - . <<'EOF'
+#   FROM debian:bookworm-slim
+#   RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+#   COPY target/aarch64-unknown-linux-gnu/release/zxcz-runner /usr/local/bin/zxcz-runner
+#   ENTRYPOINT ["/usr/local/bin/zxcz-runner"]
+#   EOF
+#
 # Usage:
 #   ./deploy/macos/apple-container-runner.sh \
+#     --image zxcz-runner:local \
 #     --workspace /path/to/authorized/workspace \
 #     --config /path/to/zxcz-runner.toml \
-#     [--image ghcr.io/pudding240611/zxcz-runner:latest] \
 #     [--cpus 4] [--memory 4G] [--name zxcz-runner] [--dry-run]
 
 set -euo pipefail
 
-IMAGE="${ZXCZ_RUNNER_IMAGE:-ghcr.io/pudding240611/zxcz-runner:latest}"
+IMAGE="${ZXCZ_RUNNER_IMAGE:-}"
 WORKSPACE=""
 CONFIG_PATH=""
 CONTAINER_NAME="zxcz-runner"
@@ -31,8 +41,19 @@ MEMORY="4G"
 DRY_RUN=0
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
+}
+
+validate_no_unsafe_mount_chars() {
+  local label="$1"
+  local value="$2"
+  case "$value" in
+    *,*|*$'\n'*|*$'\r'*)
+      echo "error: ${label} must not contain commas or newlines" >&2
+      exit 1
+      ;;
+  esac
 }
 
 while [ $# -gt 0 ]; do
@@ -75,10 +96,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -z "$IMAGE" ]; then
+  echo "error: --image (or ZXCZ_RUNNER_IMAGE) is required; see --help or deploy/macos/README.md for local build instructions" >&2
+  usage 2
+fi
+
 if [ -z "$WORKSPACE" ] || [ -z "$CONFIG_PATH" ]; then
   echo "error: --workspace and --config are required" >&2
   usage 2
 fi
+
+# Validate raw user arguments BEFORE command substitution so trailing newlines
+# cannot be silently stripped prior to validation.
+validate_no_unsafe_mount_chars "--workspace" "$WORKSPACE"
+validate_no_unsafe_mount_chars "--config" "$CONFIG_PATH"
+validate_no_unsafe_mount_chars "--name" "$CONTAINER_NAME"
+validate_no_unsafe_mount_chars "--image" "$IMAGE"
 
 if [ ! -d "$WORKSPACE" ]; then
   echo "error: workspace directory does not exist: $WORKSPACE" >&2
@@ -92,18 +125,11 @@ fi
 WORKSPACE_REAL=$(cd -- "$WORKSPACE" && pwd -P)
 CONFIG_DIR_REAL=$(cd -- "$(dirname -- "$CONFIG_PATH")" && pwd -P)
 CONFIG_BASE=$(basename -- "$CONFIG_PATH")
+CONFIG_REAL="${CONFIG_DIR_REAL}/${CONFIG_BASE}"
 
-# Apple `container --mount` splits fields on commas and accepts only directory
-# sources for virtiofs mounts. Fail closed if any mount component contains a
-# comma or newline so mount options can never be injected or re-targeted.
-for field_val in "$WORKSPACE_REAL" "$CONFIG_DIR_REAL" "$CONFIG_BASE" "$CONTAINER_NAME"; do
-  case "$field_val" in
-    *,*|*$'\n'*|*$'\r'*)
-      echo "error: mount path or container name must not contain commas or newlines: $field_val" >&2
-      exit 1
-      ;;
-  esac
-done
+# Re-validate canonicalized paths after symlink resolution.
+validate_no_unsafe_mount_chars "resolved workspace" "$WORKSPACE_REAL"
+validate_no_unsafe_mount_chars "resolved config" "$CONFIG_REAL"
 
 if [ "$DRY_RUN" -eq 0 ]; then
   if ! command -v container >/dev/null 2>&1; then
@@ -111,6 +137,20 @@ if [ "$DRY_RUN" -eq 0 ]; then
     exit 1
   fi
 fi
+
+# Stage ONLY the single target config file inside a private 0700 temp directory
+# so sibling host configs/credentials in the same parent directory are never
+# mounted into the container.
+STAGE_CONFIG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/zxcz-runner-cfg.XXXXXX")
+chmod 0700 "$STAGE_CONFIG_DIR"
+cleanup_stage() {
+  rm -rf -- "$STAGE_CONFIG_DIR"
+}
+trap cleanup_stage EXIT HUP INT TERM
+
+cp -- "$CONFIG_REAL" "${STAGE_CONFIG_DIR}/runner.toml"
+chmod 0600 "${STAGE_CONFIG_DIR}/runner.toml"
+validate_no_unsafe_mount_chars "staged config dir" "$STAGE_CONFIG_DIR"
 
 CMD=(
   container run
@@ -121,9 +161,9 @@ CMD=(
   --read-only
   --tmpfs /tmp:rw,noexec,nosuid,size=512m
   --mount "type=virtiofs,source=${WORKSPACE_REAL},target=/workspace"
-  --mount "type=virtiofs,source=${CONFIG_DIR_REAL},target=/etc/zxcz-runner,readonly"
+  --mount "type=virtiofs,source=${STAGE_CONFIG_DIR},target=/etc/zxcz-runner,readonly"
   "$IMAGE"
-  zxcz-runner --config "/etc/zxcz-runner/${CONFIG_BASE}"
+  --config /etc/zxcz-runner/runner.toml
 )
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -132,4 +172,4 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-exec "${CMD[@]}"
+"${CMD[@]}"

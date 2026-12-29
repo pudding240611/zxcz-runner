@@ -43,19 +43,52 @@ pub struct MacOsSeatbeltConfig {
     pub allow_network: bool,
 }
 
+/// Return `true` if `candidate` is safely confined inside a recognized system
+/// temporary root (`/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`)
+/// or inside `project_root`, preventing a broad `TMPDIR` (such as `/` or `$HOME`)
+/// from widening Seatbelt write grants.
+fn is_safe_seatbelt_tmpdir(candidate: &Path, project_root: &Path) -> bool {
+    if !candidate.is_absolute() {
+        return false;
+    }
+    let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    let resolved_project =
+        std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+
+    let allowed_bases: [&Path; 5] = [
+        Path::new("/tmp"),
+        Path::new("/private/tmp"),
+        Path::new("/var/folders"),
+        Path::new("/private/var/folders"),
+        resolved_project.as_path(),
+    ];
+    allowed_bases
+        .iter()
+        .any(|base| resolved == *base || resolved.starts_with(base))
+}
+
 impl MacOsSeatbeltConfig {
     /// Build a default Tier 2 Seatbelt configuration for one project root and
     /// optional user home directory (used to populate sensitive read-deny paths).
     pub fn for_project(project_root: PathBuf, home_dir: Option<&Path>) -> Self {
+        let env_tmpdir = std::env::var("TMPDIR").ok();
+        Self::for_project_with_tmpdir(project_root, home_dir, env_tmpdir.as_deref())
+    }
+
+    pub(crate) fn for_project_with_tmpdir(
+        project_root: PathBuf,
+        home_dir: Option<&Path>,
+        tmpdir: Option<&str>,
+    ) -> Self {
         let mut writable_roots = vec![
-            project_root,
+            project_root.clone(),
             PathBuf::from("/tmp"),
             PathBuf::from("/private/tmp"),
         ];
-        if let Ok(tmpdir) = std::env::var("TMPDIR") {
-            let trimmed = tmpdir.trim();
-            if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
-                writable_roots.push(PathBuf::from(trimmed));
+        if let Some(raw_tmpdir) = tmpdir.map(str::trim).filter(|s| !s.is_empty()) {
+            let candidate = PathBuf::from(raw_tmpdir);
+            if is_safe_seatbelt_tmpdir(&candidate, &project_root) {
+                writable_roots.push(candidate);
             }
         }
         let denied_read_paths = home_dir
@@ -320,5 +353,39 @@ mod tests {
             allow_network: true,
         };
         assert!(build_seatbelt_policy_and_params(&cfg).is_err());
+    }
+
+    #[test]
+    fn seatbelt_ignores_broad_tmpdir_and_allows_confined_tmpdir() {
+        let project = PathBuf::from("/Users/alice/work/repo");
+        let home = Path::new("/Users/alice");
+
+        for broad in ["/", "/Users/alice", "/Users", "/etc"] {
+            let cfg = MacOsSeatbeltConfig::for_project_with_tmpdir(
+                project.clone(),
+                Some(home),
+                Some(broad),
+            );
+            assert!(
+                !cfg.writable_roots.contains(&PathBuf::from(broad)),
+                "broad TMPDIR '{broad}' must not be granted Seatbelt write access"
+            );
+        }
+
+        for safe in [
+            "/var/folders/ab/cd1234/T",
+            "/private/var/folders/ab/cd1234/T",
+            "/Users/alice/work/repo/.tmp",
+        ] {
+            let cfg = MacOsSeatbeltConfig::for_project_with_tmpdir(
+                project.clone(),
+                Some(home),
+                Some(safe),
+            );
+            assert!(
+                cfg.writable_roots.contains(&PathBuf::from(safe)),
+                "confined TMPDIR '{safe}' should be allowed"
+            );
+        }
     }
 }

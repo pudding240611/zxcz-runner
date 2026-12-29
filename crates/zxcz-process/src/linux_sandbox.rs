@@ -199,7 +199,7 @@ impl PreparedLandlockSandbox {
                     };
                 }
                 Err(errno)
-                    if matches!(errno, libc::ENOSYS | libc::EOPNOTSUPP)
+                    if matches!(errno, libc::ENOSYS | libc::EOPNOTSUPP | libc::EPERM)
                         && mode == SandboxEnforcementMode::BestEffort =>
                 {
                     return Ok(Self {
@@ -402,6 +402,10 @@ mod seccomp_bpf {
     const BPF_JMP: u16 = 0x05;
     const BPF_JEQ: u16 = 0x10;
     #[cfg(target_arch = "x86_64")]
+    const BPF_JGT: u16 = 0x20;
+    #[cfg(target_arch = "x86_64")]
+    const BPF_JGE: u16 = 0x30;
+    #[cfg(target_arch = "x86_64")]
     const BPF_JSET: u16 = 0x40;
     const BPF_K: u16 = 0x00;
     const BPF_RET: u16 = 0x06;
@@ -491,11 +495,20 @@ mod seccomp_bpf {
         // 2. Load syscall number.
         insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_NR));
 
-        // 3. On x86_64, reject x32 ABI syscalls (nr & 0x4000_0000 != 0).
+        // 3. On x86_64, reject x32 ABI syscalls:
+        //    - Flagged x32 ABI bit (`nr & 0x4000_0000 != 0`)
+        //    - Pre-Linux-5.4 unflagged x32 syscall range `512..=547` (per seccomp(2))
         #[cfg(target_arch = "x86_64")]
         {
             // If (nr & X32_SYSCALL_BIT) != 0, fall through to deny (jt=0, jf=1).
             insns.push(bpf_jump(BPF_JMP | BPF_JSET | BPF_K, X32_SYSCALL_BIT, 0, 1));
+            insns.push(deny_eperm);
+            // If 512 <= nr <= 547, return EPERM:
+            //   JGE 512 (jt=0, jf=2) -> if nr < 512 skip next 2 instructions
+            //   JGT 547 (jt=1, jf=0) -> if nr > 547 skip deny
+            //   RET EPERM
+            insns.push(bpf_jump(BPF_JMP | BPF_JGE | BPF_K, 512, 0, 2));
+            insns.push(bpf_jump(BPF_JMP | BPF_JGT | BPF_K, 547, 1, 0));
             insns.push(deny_eperm);
         }
 
@@ -701,6 +714,12 @@ mod tests {
         );
         assert!(filter.is_active());
         assert!(filter.instruction_count() > 10);
+        #[cfg(target_arch = "x86_64")]
+        {
+            // Verify pre-5.4 unflagged x32 range 512..=547 is encoded in the BPF filter.
+            assert!(filter.instructions.iter().any(|i| i.k == 512));
+            assert!(filter.instructions.iter().any(|i| i.k == 547));
+        }
 
         // Normal command execution must succeed under seccomp-bpf.
         let mut cmd = Command::new("/bin/sh");

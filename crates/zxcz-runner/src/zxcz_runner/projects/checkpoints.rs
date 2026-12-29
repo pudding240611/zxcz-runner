@@ -94,17 +94,16 @@ struct VerifiedCheckpointProject {
     common_dir_fd: OwnedFd,
     objects_dir: PathBuf,
     objects_dir_fd: OwnedFd,
+    refs_fd: Option<OwnedFd>,
+    reftable_fd: Option<OwnedFd>,
 }
 
 impl VerifiedCheckpointProject {
-    /// Re-verify that `project_root`, `git_dir`, and `common_dir` still point
-    /// to the exact `(st_dev, st_ino)` inodes pinned at verification time.
+    /// Re-verify that `project_root`, `git_dir`, `common_dir`, `objects_dir`,
+    /// `refs`, and (when present) `reftable` still point to the exact
+    /// `(st_dev, st_ino)` inodes pinned at verification time.
     fn verify_dir_identities(&self) -> Result<(), &'static str> {
-        for (path, fd) in [
-            (&self.project_root, &self.root_fd),
-            (&self.git_dir, &self.git_dir_fd),
-            (&self.common_dir, &self.common_dir_fd),
-        ] {
+        let check_one = |path: &Path, fd: &OwnedFd| -> Result<(), &'static str> {
             let meta = std::fs::symlink_metadata(path)
                 .map_err(|_| "checkpoint_project_identity_changed")?;
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -115,15 +114,72 @@ impl VerifiedCheckpointProject {
             if (st.st_dev as u64) != meta.dev() || (st.st_ino as u64) != meta.ino() {
                 return Err("checkpoint_project_identity_changed");
             }
+            Ok(())
+        };
+        check_one(&self.project_root, &self.root_fd)?;
+        check_one(&self.git_dir, &self.git_dir_fd)?;
+        check_one(&self.common_dir, &self.common_dir_fd)?;
+        check_one(&self.objects_dir, &self.objects_dir_fd)?;
+        if let Some(ref rfd) = self.refs_fd {
+            check_one(&self.common_dir.join("refs"), rfd)?;
+        }
+        if let Some(ref tfd) = self.reftable_fd {
+            check_one(&self.common_dir.join("reftable"), tfd)?;
         }
         Ok(())
     }
 }
 
+/// Open a child directory directly beneath `parent_fd` via
+/// `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`.
+/// When `create_if_missing` is true and `ENOENT` is returned, creates the
+/// directory safely with `mkdirat` and re-opens it with `O_NOFOLLOW`.
+fn open_subdir_fd_nofollow(
+    parent_fd: &OwnedFd,
+    name: &str,
+    create_if_missing: bool,
+) -> Result<Option<OwnedFd>, &'static str> {
+    let c_name = CString::new(name).map_err(|_| "checkpoint_git_failed")?;
+    let mut fd = unsafe {
+        libc::openat(
+            parent_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::ENOENT) if create_if_missing => {
+                let mk = unsafe { libc::mkdirat(parent_fd.as_raw_fd(), c_name.as_ptr(), 0o755) };
+                if mk != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
+                    return Err("checkpoint_git_failed");
+                }
+                fd = unsafe {
+                    libc::openat(
+                        parent_fd.as_raw_fd(),
+                        c_name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    return Err("git_dir_outside_project");
+                }
+            }
+            Some(libc::ENOENT) => return Ok(None),
+            Some(libc::ELOOP) | Some(libc::ENOTDIR) => return Err("git_dir_outside_project"),
+            _ => return Err("checkpoint_git_failed"),
+        }
+    }
+    Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
 /// Open and read a regular (non-symlink) file directly beneath `dir_fd` via
-/// `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC)`. Returns `Ok(None)` on `ENOENT`,
-/// `Err("git_dir_outside_project")` on symlink (`ELOOP`) or non-regular file,
-/// and `Ok(Some((bytes, mode_0777)))` on success.
+/// `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)` so a malicious
+/// FIFO/named pipe can never block before `fstat` enforces `S_ISREG`.
+/// Returns `Ok(None)` on `ENOENT`, `Err("git_dir_outside_project")` on symlink
+/// (`ELOOP`) or non-regular file (FIFO/socket/device/dir), and
+/// `Ok(Some((bytes, mode_0777)))` on success.
 fn read_regular_file_at_nofollow(
     dir_fd: &OwnedFd,
     name: &str,
@@ -133,7 +189,7 @@ fn read_regular_file_at_nofollow(
         libc::openat(
             dir_fd.as_raw_fd(),
             c_name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         )
     };
     if fd < 0 {
@@ -163,27 +219,6 @@ fn read_regular_file_at_nofollow(
         return Err("checkpoint_git_failed");
     }
     Ok(Some((buf, mode)))
-}
-
-/// Check via `fstatat(AT_SYMLINK_NOFOLLOW)` whether `name` under `dir_fd` is a
-/// real (non-symlink) directory.
-fn is_real_dir_at_nofollow(dir_fd: &OwnedFd, name: &str) -> bool {
-    let Ok(c_name) = CString::new(name) else {
-        return false;
-    };
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe {
-        libc::fstatat(
-            dir_fd.as_raw_fd(),
-            c_name.as_ptr(),
-            &mut st,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return false;
-    }
-    (st.st_mode & libc::S_IFMT) == libc::S_IFDIR
 }
 
 /// Bind a verified directory `OwnedFd` to `/proc/<runner_pid>/fd/<raw_fd>` on
@@ -366,13 +401,21 @@ impl SafeGitDir {
         };
         std::fs::write(safe_gd.join("HEAD"), &head_bytes).map_err(|_| "checkpoint_git_failed")?;
 
-        // Symlink refs / reftable through FD-bound `common_dir_fd` path on Linux.
-        let common_dir_bound = fd_bound_dir_path(&verified.common_dir_fd, &verified.common_dir);
-        for name in ["refs", "reftable"] {
-            if is_real_dir_at_nofollow(&verified.common_dir_fd, name) {
-                std::os::unix::fs::symlink(common_dir_bound.join(name), safe_gd.join(name))
-                    .map_err(|_| "checkpoint_git_failed")?;
-            }
+        // Symlink refs / reftable directly to their independently pinned FDs
+        // (`/proc/<runner_pid>/fd/<refs_fd>` on Linux, verified path on non-Linux).
+        if let Some(ref rfd) = verified.refs_fd {
+            std::os::unix::fs::symlink(
+                fd_bound_dir_path(rfd, &verified.common_dir.join("refs")),
+                safe_gd.join("refs"),
+            )
+            .map_err(|_| "checkpoint_git_failed")?;
+        }
+        if let Some(ref tfd) = verified.reftable_fd {
+            std::os::unix::fs::symlink(
+                fd_bound_dir_path(tfd, &verified.common_dir.join("reftable")),
+                safe_gd.join("reftable"),
+            )
+            .map_err(|_| "checkpoint_git_failed")?;
         }
         for name in ["packed-refs", "shallow"] {
             if let Some((bytes, _)) = read_regular_file_at_nofollow(&verified.common_dir_fd, name)?
@@ -741,11 +784,11 @@ fn verify_checkpoint_project(
         let expected_common =
             canonicalize_existing(&expected_source_git).map_err(|_| "git_dir_outside_project")?;
 
-        // Parse `.git` pointer file directly without trusting arbitrary discovery.
-        if !dot_git_meta.is_file() {
+        // Parse `.git` pointer file directly via `openat(O_NOFOLLOW | O_NONBLOCK)` + `S_ISREG`.
+        let Some((ptr_bytes, _)) = read_regular_file_at_nofollow(&root_fd, ".git")? else {
             return Err("git_dir_outside_project");
-        }
-        let ptr_text = std::fs::read_to_string(&dot_git).map_err(|_| "git_dir_outside_project")?;
+        };
+        let ptr_text = String::from_utf8(ptr_bytes).map_err(|_| "git_dir_outside_project")?;
         let raw_target = ptr_text
             .trim()
             .strip_prefix("gitdir:")
@@ -762,18 +805,16 @@ fn verify_checkpoint_project(
         if !path_is_within(&resolved_gd, &expected_common.join("worktrees")) {
             return Err("git_dir_outside_project");
         }
-        // Verify reciprocal linked-worktree pointers so a malicious `.git`
-        // file cannot point to a sibling worktree's gitdir:
+        // Verify reciprocal linked-worktree pointers via `openat(O_NOFOLLOW | O_NONBLOCK)`:
         // 1) `<gitdir>/gitdir` must resolve back to THIS worktree's `.git`
         // 2) `<gitdir>/commondir` must resolve to `expected_common`
-        let back_ptr_path = resolved_gd.join("gitdir");
-        let back_ptr_meta =
-            std::fs::symlink_metadata(&back_ptr_path).map_err(|_| "git_dir_outside_project")?;
-        if back_ptr_meta.file_type().is_symlink() || !back_ptr_meta.is_file() {
+        let resolved_gd_fd = open_root_dir_fd_nofollow(&resolved_gd)?;
+        let Some((back_ptr_bytes, _)) = read_regular_file_at_nofollow(&resolved_gd_fd, "gitdir")?
+        else {
             return Err("git_dir_outside_project");
-        }
+        };
         let back_ptr_raw =
-            std::fs::read_to_string(&back_ptr_path).map_err(|_| "git_dir_outside_project")?;
+            String::from_utf8(back_ptr_bytes).map_err(|_| "git_dir_outside_project")?;
         let back_ptr_trimmed = back_ptr_raw.trim();
         let back_ptr_target = if Path::new(back_ptr_trimmed).is_absolute() {
             PathBuf::from(back_ptr_trimmed)
@@ -787,14 +828,13 @@ fn verify_checkpoint_project(
         if resolved_back_ptr != canonical_dot_git {
             return Err("git_dir_outside_project");
         }
-        let common_ptr_path = resolved_gd.join("commondir");
-        let common_ptr_meta =
-            std::fs::symlink_metadata(&common_ptr_path).map_err(|_| "git_dir_outside_project")?;
-        if common_ptr_meta.file_type().is_symlink() || !common_ptr_meta.is_file() {
+        let Some((common_ptr_bytes, _)) =
+            read_regular_file_at_nofollow(&resolved_gd_fd, "commondir")?
+        else {
             return Err("git_dir_outside_project");
-        }
+        };
         let common_ptr_raw =
-            std::fs::read_to_string(&common_ptr_path).map_err(|_| "git_dir_outside_project")?;
+            String::from_utf8(common_ptr_bytes).map_err(|_| "git_dir_outside_project")?;
         let common_ptr_trimmed = common_ptr_raw.trim();
         let common_ptr_target = if Path::new(common_ptr_trimmed).is_absolute() {
             PathBuf::from(common_ptr_trimmed)
@@ -861,7 +901,10 @@ fn verify_checkpoint_project(
         return Err("git_dir_outside_project");
     }
 
-    Ok(VerifiedCheckpointProject {
+    let reftable_fd = open_subdir_fd_nofollow(&common_dir_fd, "reftable", false)?;
+    let refs_fd = open_subdir_fd_nofollow(&common_dir_fd, "refs", reftable_fd.is_none())?;
+
+    let verified = VerifiedCheckpointProject {
         project_id: project_id.to_string(),
         project_root,
         root_fd,
@@ -871,7 +914,11 @@ fn verify_checkpoint_project(
         common_dir_fd,
         objects_dir,
         objects_dir_fd,
-    })
+        refs_fd,
+        reftable_fd,
+    };
+    verified.verify_dir_identities()?;
+    Ok(verified)
 }
 
 /// Snapshot non-ignored workspace state into a temporary index using `SafeGitDir`
@@ -1482,6 +1529,9 @@ pub(crate) fn handle_checkpoint_capture_operation(
             serde_json::json!({}),
         );
     }
+    if let Err(code) = verified.verify_dir_identities() {
+        return structured_project_error_cmd(start, code, true, serde_json::json!({}));
+    }
 
     ok_cmd(
         start,
@@ -1731,6 +1781,14 @@ pub(crate) fn handle_checkpoint_restore_operation(
             files_restored += 1;
         }
     }
+    if let Err(code) = verified.verify_dir_identities() {
+        return structured_project_error_cmd(
+            start,
+            code,
+            files_deleted > 0 || files_restored > 0,
+            serde_json::json!({}),
+        );
+    }
 
     ok_cmd(
         start,
@@ -1808,9 +1866,6 @@ pub(crate) fn handle_checkpoint_delete_operation(
             return structured_project_error_cmd(start, code, false, serde_json::json!({}));
         }
     };
-    if let Err(code) = verified.verify_dir_identities() {
-        return structured_project_error_cmd(start, code, false, serde_json::json!({}));
-    }
     if let Err(code) = verified.verify_dir_identities() {
         return structured_project_error_cmd(start, code, false, serde_json::json!({}));
     }

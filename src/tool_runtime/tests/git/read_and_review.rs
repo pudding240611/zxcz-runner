@@ -1204,14 +1204,45 @@ async fn show_changes_agent_untracked_preview_uses_internal_posix_runtime() {
     std::fs::write(tmp.path().join("notes.txt"), "alpha\nbeta\n").unwrap();
 
     let runtime = test_runtime();
-    let project =
-        register_runner_project_at_path(&runtime, "show-untracked", "demo", tmp.path()).await;
+    let mut reg = crate::test_support::runner_registration(
+        "show-untracked",
+        "inst",
+        RunnerCapabilities {
+            shell: true,
+            explicit_shell_selection: true,
+            bash_login_shell: true,
+            git: true,
+            file_read: true,
+            file_write: true,
+            internal_posix_script: true,
+            ..Default::default()
+        },
+    );
+    reg.policy = Some(crate::runner_protocol::RunnerPolicySummary {
+        host_privacy_tier: Some(zxcz_core::runner_protocol::HostPrivacyTier::Off),
+        ..Default::default()
+    });
+    runtime.runner_registry.register(reg).await.unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        "show-untracked",
+        "inst",
+        vec![named_registered_project(
+            "show-untracked",
+            "demo",
+            "demo",
+            &tmp.path().to_string_lossy(),
+            1,
+        )],
+    )
+    .await;
+    let project = crate::tool_runtime::runner_project_runtime_id("show-untracked", "demo");
     let result = run_show_changes_via_agent(&runtime, "show-untracked", project, None, true).await;
 
     assert!(result.success, "{:?}", result.error);
     assert_eq!(result.output["counts"]["untracked"], 1);
     let preview = preview_for_path(&result.output, "notes.txt");
-    assert_eq!(preview["kind"], "text");
+    assert_eq!(preview["kind"], "text", "preview={preview}");
     assert_eq!(preview["lines"][0]["text"], "alpha");
     assert_eq!(preview["lines"][1]["text"], "beta");
 }

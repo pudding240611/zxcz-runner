@@ -2045,7 +2045,19 @@ async fn register_sub_repo_test_runner(
     root: &std::path::Path,
     git_snapshot_v1: bool,
 ) -> String {
-    let reg = crate::test_support::runner_registration(
+    register_sub_repo_test_runner_with_privacy_tier(runtime, client_id, root, git_snapshot_v1, None)
+        .await
+}
+
+#[cfg(unix)]
+async fn register_sub_repo_test_runner_with_privacy_tier(
+    runtime: &ToolRuntime,
+    client_id: &str,
+    root: &std::path::Path,
+    git_snapshot_v1: bool,
+    host_privacy_tier: Option<zxcz_core::runner_protocol::HostPrivacyTier>,
+) -> String {
+    let mut reg = crate::test_support::runner_registration(
         client_id,
         "inst",
         RunnerCapabilities {
@@ -2056,6 +2068,12 @@ async fn register_sub_repo_test_runner(
             ..Default::default()
         },
     );
+    if host_privacy_tier.is_some() {
+        reg.policy = Some(crate::runner_protocol::RunnerPolicySummary {
+            host_privacy_tier,
+            ..Default::default()
+        });
+    }
     runtime.runner_registry.register(reg).await.unwrap();
     crate::test_support::apply_project_inventory_snapshot(
         &runtime.runner_registry,
@@ -2139,7 +2157,14 @@ async fn sub_repo_git_reads_end_to_end_and_security_boundaries() {
 
     let rt = std::sync::Arc::new(test_runtime());
     let cid = "sub-repo-e2e";
-    let project = register_sub_repo_test_runner(&rt, cid, &root, true).await;
+    let project = register_sub_repo_test_runner_with_privacy_tier(
+        &rt,
+        cid,
+        &root,
+        true,
+        Some(zxcz_core::runner_protocol::HostPrivacyTier::Off),
+    )
+    .await;
     let legacy = register_sub_repo_test_runner(&rt, "sub-repo-old", &root, false).await;
     let auth = auth_context(None, true);
 
@@ -2474,15 +2499,39 @@ async fn untracked_preview_routes_native_capability_and_falls_back_for_legacy_ru
         "EXACT_SPACED_LINE"
     );
 
-    // Legacy Runner without UntrackedPreviewV1 falls back seamlessly to POSIX probe
+    // Legacy Runner without UntrackedPreviewV1 and without explicit privacy opt-out fails closed
     let legacy_cid = "legacy-preview-runner";
     let legacy_proj = register_sub_repo_test_runner(&rt, legacy_cid, &repo, true).await;
-    let legacy_res = dispatch_sub_repo_tool(
+    let legacy_closed = dispatch_sub_repo_tool(
         &rt,
         legacy_cid,
         &auth,
         "read_workspace_changes",
         json!({"project": legacy_proj, "include_diff": true}),
+    )
+    .await;
+    assert!(legacy_closed.success, "{legacy_closed:?}");
+    assert_eq!(
+        preview_for_path(&legacy_closed.output, "hello.txt")["reason"],
+        "host_privacy_requires_native_preview"
+    );
+
+    // Legacy Runner without UntrackedPreviewV1 falls back to POSIX probe when host privacy is explicitly Off
+    let legacy_off_cid = "legacy-preview-runner-privacy-off";
+    let legacy_off_proj = register_sub_repo_test_runner_with_privacy_tier(
+        &rt,
+        legacy_off_cid,
+        &repo,
+        true,
+        Some(zxcz_core::runner_protocol::HostPrivacyTier::Off),
+    )
+    .await;
+    let legacy_res = dispatch_sub_repo_tool(
+        &rt,
+        legacy_off_cid,
+        &auth,
+        "read_workspace_changes",
+        json!({"project": legacy_off_proj, "include_diff": true}),
     )
     .await;
     assert!(legacy_res.success, "{legacy_res:?}");

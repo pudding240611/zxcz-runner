@@ -163,9 +163,11 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   if [ ! -L "$CONFIG_LINK" ]; then
     break
   fi
-  LINK_TARGET=$(readlink -- "$CONFIG_LINK" && printf x)
-  LINK_TARGET="${LINK_TARGET%x}"
-  LINK_TARGET="${LINK_TARGET%$'\n'}"
+  # Use `readlink -n` (supported on both macOS BSD and Linux GNU) so readlink
+  # never appends a trailing newline; stripping only the sentinel `x` preserves
+  # any real trailing newline in the symlink target 100% losslessly.
+  LINK_RAW_X=$(readlink -n -- "$CONFIG_LINK" && printf 'x')
+  LINK_TARGET="${LINK_RAW_X%x}"
   validate_no_unsafe_mount_chars "config symlink target" "$LINK_TARGET"
   case "$LINK_TARGET" in
     /*) CONFIG_LINK="$LINK_TARGET" ;;

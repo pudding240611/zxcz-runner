@@ -963,6 +963,158 @@ impl ToolRuntime {
             .await
     }
 
+    /// Hub-only internal operation: resolve a registered source project by its
+    /// Runner project ID (e.g. `agent:<runner>:<project>`) without requiring the
+    /// Hub to know the remote host filesystem path, cross-check any explicitly
+    /// supplied `client_id` / `path` / `expected_source_identity`, auto-bind
+    /// `expected_source_identity` when available, and delegate to
+    /// `prepare_managed_worktree`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn prepare_managed_worktree_for_project(
+        &self,
+        project: &str,
+        client_id_override: Option<String>,
+        path_override: Option<String>,
+        base_ref: Option<String>,
+        operation_id: Option<String>,
+        resume_project_id: Option<String>,
+        mut expected_source_identity: Option<(String, String)>,
+        auth: Option<&AuthContext>,
+    ) -> ToolResult {
+        if let Err(error) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return ToolResult::err_with_output(
+                error,
+                json!({
+                    "error_kind": "authorization_denied",
+                    "state_changed": false,
+                }),
+            );
+        }
+        let resolved = match self.resolve_project_input_for_auth(project, auth).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return ToolResult::err_with_output(
+                    error,
+                    json!({
+                        "error_kind": "project_resolution_failed",
+                        "state_changed": false,
+                    }),
+                );
+            }
+        };
+        let client_id = resolved.config.client_id.clone();
+        if let Some(ref requested_client_id) = client_id_override {
+            if requested_client_id != &client_id {
+                return ToolResult::err_with_output(
+                    format!(
+                        "client_id '{}' does not match resolved project Runner '{}'",
+                        requested_client_id, client_id
+                    ),
+                    json!({
+                        "error_kind": "invalid_request",
+                        "failure_kind": "invalid_arguments",
+                        "field": "client_id",
+                        "state_changed": false,
+                    }),
+                );
+            }
+        }
+        if let Some(ref requested_path) = path_override {
+            if let Err(error) = validate_project_op_path(requested_path) {
+                return ToolResult::err_with_output(
+                    error,
+                    json!({
+                        "error_kind": "invalid_project_path",
+                        "failure_kind": "invalid_arguments",
+                        "field": "path",
+                        "state_changed": false,
+                    }),
+                );
+            }
+            let norm =
+                |p: &str| -> std::path::PathBuf { std::path::Path::new(p).components().collect() };
+            let norm_req = norm(requested_path);
+            let norm_res = norm(&resolved.config.path);
+            let paths_match = if norm_req == norm_res {
+                true
+            } else {
+                match (
+                    std::path::Path::new(requested_path).canonicalize(),
+                    std::path::Path::new(&resolved.config.path).canonicalize(),
+                ) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                }
+            };
+            if !paths_match {
+                return ToolResult::err_with_output(
+                    "path does not match resolved project root",
+                    json!({
+                        "error_kind": "invalid_request",
+                        "failure_kind": "invalid_arguments",
+                        "field": "path",
+                        "state_changed": false,
+                    }),
+                );
+            }
+        }
+        let local_id = super::runner_local_project_id(&resolved.resolved_id);
+        let actual_fp = if let Some(lid) = local_id {
+            let access = crate::runner_http::runner_access_from_auth(auth);
+            self.runner_registry
+                .get_runner_view_for_auth(&client_id, access.as_ref())
+                .await
+                .and_then(|view| {
+                    view.projects
+                        .iter()
+                        .find(|p| p.id == lid)
+                        .and_then(|p| p.root_fingerprint.clone())
+                })
+        } else {
+            None
+        };
+        match (&expected_source_identity, local_id, actual_fp) {
+            (Some((exp_id, exp_fp)), Some(lid), maybe_fp) => {
+                if exp_id != lid || maybe_fp.as_deref().is_some_and(|fp| exp_fp != fp) {
+                    return ToolResult::err_with_output(
+                        "expected_source_identity does not match resolved project",
+                        json!({
+                            "error_kind": "invalid_request",
+                            "failure_kind": "invalid_arguments",
+                            "field": "expected_source_project_id",
+                            "state_changed": false,
+                        }),
+                    );
+                }
+            }
+            (Some(_), None, _) => {
+                return ToolResult::err_with_output(
+                    "expected_source_identity does not match resolved project",
+                    json!({
+                        "error_kind": "invalid_request",
+                        "failure_kind": "invalid_arguments",
+                        "field": "expected_source_project_id",
+                        "state_changed": false,
+                    }),
+                );
+            }
+            (None, Some(lid), Some(fp)) => {
+                expected_source_identity = Some((lid.to_string(), fp));
+            }
+            (None, _, _) => {}
+        }
+        self.prepare_managed_worktree(
+            client_id,
+            resolved.config.path,
+            base_ref,
+            operation_id,
+            resume_project_id,
+            expected_source_identity,
+            auth,
+        )
+        .await
+    }
+
     /// Hub-only internal operation: remove a Runner-managed Git worktree after
     /// verifying no active jobs or live processes are using it. Intentionally
     /// absent from model-visible `tools/list` and `call_runtime_tool`.

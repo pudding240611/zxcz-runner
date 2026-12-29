@@ -40,8 +40,12 @@ pub async fn projects_resolve_or_register(
 
 #[derive(Debug, Deserialize)]
 struct PrepareManagedWorktreeRequest {
-    client_id: String,
-    path: String,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
     #[serde(default)]
     base_ref: Option<String>,
     #[serde(default)]
@@ -111,17 +115,86 @@ pub async fn projects_prepare_managed_worktree(
             return;
         }
     };
-    let result = runtime
-        .prepare_managed_worktree(
-            body.client_id,
-            body.path,
-            body.base_ref,
-            body.operation_id,
-            body.resume_project_id,
-            expected_source_identity,
-            auth.as_ref(),
+    let result = if let Some(project) = body.project {
+        if project.trim().is_empty() {
+            crate::tool_runtime::ToolResult::err_with_output(
+                "field 'project' must be a non-empty string",
+                serde_json::json!({
+                    "error_kind": "invalid_request",
+                    "state_changed": false,
+                }),
+            )
+        } else if body
+            .client_id
+            .as_deref()
+            .is_some_and(|c| c.trim().is_empty())
+        {
+            crate::tool_runtime::ToolResult::err_with_output(
+                "field 'client_id' must be a non-empty string",
+                serde_json::json!({
+                    "error_kind": "invalid_request",
+                    "state_changed": false,
+                }),
+            )
+        } else if body.path.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            crate::tool_runtime::ToolResult::err_with_output(
+                "field 'path' must be a non-empty string",
+                serde_json::json!({
+                    "error_kind": "invalid_request",
+                    "state_changed": false,
+                }),
+            )
+        } else {
+            runtime
+                .prepare_managed_worktree_for_project(
+                    &project,
+                    body.client_id,
+                    body.path,
+                    body.base_ref,
+                    body.operation_id,
+                    body.resume_project_id,
+                    expected_source_identity,
+                    auth.as_ref(),
+                )
+                .await
+        }
+    } else if let Some(path) = body.path {
+        let Some(client_id) = body.client_id.filter(|c| !c.trim().is_empty()) else {
+            render_result(
+                res,
+                &audit,
+                "prepare_managed_worktree",
+                None,
+                crate::tool_runtime::ToolResult::err_with_output(
+                    "missing required field 'client_id'",
+                    serde_json::json!({
+                        "error_kind": "invalid_request",
+                        "state_changed": false,
+                    }),
+                ),
+            );
+            return;
+        };
+        runtime
+            .prepare_managed_worktree(
+                client_id,
+                path,
+                body.base_ref,
+                body.operation_id,
+                body.resume_project_id,
+                expected_source_identity,
+                auth.as_ref(),
+            )
+            .await
+    } else {
+        crate::tool_runtime::ToolResult::err_with_output(
+            "missing required field 'path' or 'project'",
+            serde_json::json!({
+                "error_kind": "invalid_request",
+                "state_changed": false,
+            }),
         )
-        .await;
+    };
     render_result(res, &audit, "prepare_managed_worktree", None, result);
 }
 

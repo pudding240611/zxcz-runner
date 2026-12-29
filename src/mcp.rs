@@ -1205,19 +1205,33 @@ async fn handle_hub_internal_rpc(
             runtime.delete_checkpoints(&project, cutoff, auth).await
         }
         "zxcz/prepare_managed_worktree" => {
-            let Some(client_id) = obj.get("client_id").and_then(Value::as_str) else {
-                return McpOutcome::BadRequest(rpc_error(
-                    id,
-                    -32602,
-                    "missing required field 'client_id'",
-                ));
+            let parse_opt_non_empty_str = |field: &str| -> Result<Option<String>, McpOutcome> {
+                match obj.get(field) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
+                    Some(Value::String(_)) => Err(McpOutcome::BadRequest(rpc_error(
+                        id.clone(),
+                        -32602,
+                        format!("field '{field}' must be a non-empty string"),
+                    ))),
+                    Some(_) => Err(McpOutcome::BadRequest(rpc_error(
+                        id.clone(),
+                        -32602,
+                        format!("field '{field}' must be a string"),
+                    ))),
+                }
             };
-            let Some(path) = obj.get("path").and_then(Value::as_str) else {
-                return McpOutcome::BadRequest(rpc_error(
-                    id,
-                    -32602,
-                    "missing required field 'path'",
-                ));
+            let client_id = match parse_opt_non_empty_str("client_id") {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+            let path = match parse_opt_non_empty_str("path") {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+            let explicit_project = match parse_opt_non_empty_str("project") {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
             };
             let base_ref = obj
                 .get("base_ref")
@@ -1247,17 +1261,56 @@ async fn handle_hub_internal_rpc(
                     ));
                 }
             };
-            runtime
-                .prepare_managed_worktree(
-                    client_id.to_string(),
-                    path.to_string(),
-                    base_ref,
-                    operation_id,
-                    resume_project_id,
-                    expected_source_identity,
-                    auth,
-                )
-                .await
+            if let Some(project) = explicit_project {
+                runtime
+                    .prepare_managed_worktree_for_project(
+                        &project,
+                        client_id,
+                        path,
+                        base_ref,
+                        operation_id,
+                        resume_project_id,
+                        expected_source_identity,
+                        auth,
+                    )
+                    .await
+            } else if let Some(path) = path {
+                let Some(client_id) = client_id else {
+                    return McpOutcome::BadRequest(rpc_error(
+                        id,
+                        -32602,
+                        "missing required field 'client_id'",
+                    ));
+                };
+                runtime
+                    .prepare_managed_worktree(
+                        client_id,
+                        path,
+                        base_ref,
+                        operation_id,
+                        resume_project_id,
+                        expected_source_identity,
+                        auth,
+                    )
+                    .await
+            } else {
+                let project = match resolve_project_arg() {
+                    Ok(p) => p,
+                    Err(outcome) => return outcome,
+                };
+                runtime
+                    .prepare_managed_worktree_for_project(
+                        &project,
+                        client_id,
+                        None,
+                        base_ref,
+                        operation_id,
+                        resume_project_id,
+                        expected_source_identity,
+                        auth,
+                    )
+                    .await
+            }
         }
         "zxcz/remove_managed_worktree" => {
             let project = match resolve_project_arg() {

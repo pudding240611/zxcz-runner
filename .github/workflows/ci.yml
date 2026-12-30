@@ -47,3 +47,7 @@ jobs:
         run: |
           cargo test --locked -p zxcz-process
           cargo test --locked -p zxcz-store -p zxcz-tool-contracts -p zxcz-runner-registry --lib
+      - name: Run offline privacy canaries
+        run: |
+          cargo test --locked -p zxcz-runner privacy_canary
+          cargo test --locked -p zxcz-server --lib privacy_canary

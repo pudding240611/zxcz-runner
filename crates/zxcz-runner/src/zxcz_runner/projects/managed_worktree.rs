@@ -5,12 +5,14 @@ use zxcz_core::runner_operation::RunnerProjectOperation;
 use zxcz_runner_config::paths::paths_equal;
 
 use super::super::config::RunnerPolicy;
+use super::super::job_manager::JobManager;
 use super::super::shell::canonicalize_existing;
 use super::catalog::{
     effective_registration_source, parse_runner_project_toml, project_lineage, project_revision,
     project_root_fingerprint, project_wire_kind, run_git_bounded,
     AUTO_REGISTERED_REGISTRATION_SOURCE,
 };
+use super::lifecycle::{lifecycle_config_path, unregister_project_config, ProjectUnregisterError};
 use super::registration::{
     bounded_project_name, build_project_toml_with_registration_source, choose_auto_project_id,
     load_project_files_for_path_resolution, projects_matching_canonical_path,
@@ -87,8 +89,309 @@ fn managed_worktree_error(
     )
 }
 
+/// Resolve `(git_dir, common_dir)` directly from `worktree_root/.git` without
+/// executing any Git subprocess or trusting repository `.git/config`.
+fn resolve_worktree_git_dirs(worktree_root: &Path) -> Result<(PathBuf, PathBuf), &'static str> {
+    let dot_git = worktree_root.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).map_err(|_| "worktree_git_failed")?;
+    if meta.file_type().is_symlink() {
+        return Err("worktree_git_failed");
+    }
+    if meta.is_dir() {
+        let gd = canonicalize_existing(&dot_git).map_err(|_| "worktree_git_failed")?;
+        return Ok((gd.clone(), gd));
+    }
+    if !meta.is_file() {
+        return Err("worktree_git_failed");
+    }
+    let ptr = std::fs::read_to_string(&dot_git).map_err(|_| "worktree_git_failed")?;
+    let raw_target = ptr
+        .trim()
+        .strip_prefix("gitdir:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("worktree_git_failed")?;
+    let target = if Path::new(raw_target).is_absolute() {
+        PathBuf::from(raw_target)
+    } else {
+        worktree_root.join(raw_target)
+    };
+    let git_dir = canonicalize_existing(&target).map_err(|_| "worktree_git_failed")?;
+    let commondir_file = git_dir.join("commondir");
+    let common_dir = if let Ok(raw_cd) = std::fs::read_to_string(&commondir_file) {
+        let trimmed = raw_cd.trim();
+        let cd_path = if Path::new(trimmed).is_absolute() {
+            PathBuf::from(trimmed)
+        } else {
+            git_dir.join(trimmed)
+        };
+        canonicalize_existing(&cd_path).map_err(|_| "worktree_git_failed")?
+    } else {
+        git_dir.clone()
+    };
+    Ok((git_dir, common_dir))
+}
+
+/// Run a Git command inside its own private process group (`ManagedChild`) with
+/// a unified timeout (`MANAGED_WORKTREE_GIT_TIMEOUT`) and bounded channel wait.
+fn run_git_cmd_pgid_bounded(
+    mut cmd: std::process::Command,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>), &'static str> {
+    use std::io::Read;
+
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child =
+        zxcz_process::ManagedChild::spawn(&mut cmd).map_err(|_| "worktree_git_failed")?;
+    let deadline = Instant::now() + timeout;
+    let stdout_pipe = child
+        .child_mut()
+        .stdout
+        .take()
+        .ok_or("worktree_git_failed")?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    const MAX_GIT_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut limited = stdout_pipe.take((MAX_GIT_OUTPUT_BYTES as u64) + 1);
+        let res = match limited.read_to_end(&mut buf) {
+            Ok(_) if buf.len() > MAX_GIT_OUTPUT_BYTES => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "git stdout truncated",
+            )),
+            Ok(_) => Ok(buf),
+            Err(e) => Err(e),
+        };
+        let _ = tx.send(res);
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.terminate_tree();
+                    let _ = child.wait_tree_exit(Duration::from_millis(500));
+                    let _ = child.try_wait();
+                    return Err("worktree_git_failed");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.terminate_tree();
+                let _ = child.wait_tree_exit(Duration::from_millis(500));
+                return Err("worktree_git_failed");
+            }
+        }
+    };
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(200));
+    let stdout = rx
+        .recv_timeout(remaining)
+        .map_err(|_| "worktree_git_failed")?
+        .map_err(|_| "worktree_git_failed")?;
+    Ok((status, stdout))
+}
+
+/// Run `checkout` or `status` against `worktree_root` using a temporary
+/// isolated `$TMP_GIT_DIR` with:
+/// - clean empty `config` (never reads repo-local `.git/config`)
+/// - highest-precedence `$TMP_GIT_DIR/info/attributes` (`* -filter -diff
+///   -merge -text -working-tree-encoding`), which overrides in-tree
+///   `.gitattributes` without touching shared `commondir/info/attributes`
+/// - PGID-isolated bounded execution (`MANAGED_WORKTREE_GIT_TIMEOUT`)
+///
+/// When `sync_index_back` is true and the command succeeds, atomically copies
+/// `$TMP_GIT_DIR/index` back to the worktree's real `git_dir/index`.
+fn run_managed_worktree_git_isolated(
+    worktree_root: &Path,
+    args: &[&str],
+    sync_index_back: bool,
+) -> Result<(std::process::ExitStatus, Vec<u8>), &'static str> {
+    let (real_git_dir, common_dir) = resolve_worktree_git_dirs(worktree_root)?;
+    let temp = tempfile::Builder::new()
+        .prefix("zxcz-wt-gitdir-")
+        .tempdir()
+        .map_err(|_| "worktree_git_failed")?;
+    let tmp_gd = temp.path().join("gitdir");
+    std::fs::create_dir_all(tmp_gd.join("info")).map_err(|_| "worktree_git_failed")?;
+
+    // Extract ONLY safe whitelisted repository format extensions (objectformat
+    // sha1/sha256, refstorage files/reftable) from common_dir/config via
+    // --no-includes so SHA-256 repositories work while repo-local hooks/filters
+    // remain completely excluded.
+    let read_safe_ext = |key: &str| -> Option<String> {
+        let cfg_file = common_dir.join("config");
+        if !cfg_file.is_file() {
+            return None;
+        }
+        let mut c = std::process::Command::new("git");
+        zxcz_core::server_environment::scrub_sensitive_child_command_env(&mut c);
+        c.current_dir(worktree_root)
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "config",
+                "--file",
+                cfg_file.to_str()?,
+                "--no-includes",
+                "--get",
+                key,
+            ]);
+        let (st, out) = run_git_cmd_pgid_bounded(c, MANAGED_WORKTREE_GIT_TIMEOUT).ok()?;
+        if !st.success() {
+            return None;
+        }
+        String::from_utf8(out).ok().map(|s| s.trim().to_string())
+    };
+    let obj_fmt = read_safe_ext("extensions.objectformat");
+    let ref_st = read_safe_ext("extensions.refstorage");
+    let has_ext = matches!(obj_fmt.as_deref(), Some("sha1" | "sha256"))
+        || matches!(ref_st.as_deref(), Some("files" | "reftable"));
+    let mut cfg_text = String::from("[core]\n\tfsmonitor = false\n\thooksPath = /dev/null\n");
+    if has_ext {
+        cfg_text.push_str("\trepositoryformatversion = 1\n[extensions]\n");
+        if let Some(fmt @ ("sha1" | "sha256")) = obj_fmt.as_deref() {
+            cfg_text.push_str(&format!("\tobjectformat = {fmt}\n"));
+        }
+        if let Some(st @ ("files" | "reftable")) = ref_st.as_deref() {
+            cfg_text.push_str(&format!("\trefstorage = {st}\n"));
+        }
+    } else {
+        cfg_text.push_str("\trepositoryformatversion = 0\n");
+    }
+    std::fs::write(tmp_gd.join("config"), cfg_text).map_err(|_| "worktree_git_failed")?;
+
+    // Highest-precedence info/attributes (overrides in-tree `.gitattributes`).
+    std::fs::write(
+        tmp_gd.join("info").join("attributes"),
+        "* -filter -diff -merge -text -working-tree-encoding\n",
+    )
+    .map_err(|_| "worktree_git_failed")?;
+
+    let exclude_src = common_dir.join("info").join("exclude");
+    if exclude_src.is_file() {
+        let _ = std::fs::copy(&exclude_src, tmp_gd.join("info").join("exclude"));
+    }
+
+    // Copy HEAD and index (if present) from the worktree's own gitdir.
+    std::fs::copy(real_git_dir.join("HEAD"), tmp_gd.join("HEAD"))
+        .map_err(|_| "worktree_git_failed")?;
+    let real_index = real_git_dir.join("index");
+    if real_index.is_file() {
+        std::fs::copy(&real_index, tmp_gd.join("index")).map_err(|_| "worktree_git_failed")?;
+    }
+
+    #[cfg(unix)]
+    for name in ["refs", "reftable"] {
+        let src = common_dir.join(name);
+        if src.is_dir() {
+            let _ = std::os::unix::fs::symlink(&src, tmp_gd.join(name));
+        }
+    }
+    for name in ["packed-refs", "shallow"] {
+        let src = common_dir.join(name);
+        if src.is_file() {
+            let _ = std::fs::copy(&src, tmp_gd.join(name));
+        }
+    }
+
+    let mut cmd = std::process::Command::new("git");
+    zxcz_core::server_environment::scrub_sensitive_child_command_env(&mut cmd);
+    cmd.current_dir(worktree_root)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_DIR", &tmp_gd)
+        .env("GIT_WORK_TREE", worktree_root)
+        .env("GIT_OBJECT_DIRECTORY", common_dir.join("objects"))
+        .args(args);
+
+    let (status, stdout) = run_git_cmd_pgid_bounded(cmd, MANAGED_WORKTREE_GIT_TIMEOUT)?;
+    if sync_index_back && status.success() {
+        let tmp_index = tmp_gd.join("index");
+        if tmp_index.is_file() {
+            let staged_idx = real_git_dir.join(format!("index.zxcz-tmp-{}", std::process::id()));
+            std::fs::copy(&tmp_index, &staged_idx).map_err(|_| "worktree_git_failed")?;
+            std::fs::rename(&staged_idx, &real_index).map_err(|_| {
+                let _ = std::fs::remove_file(&staged_idx);
+                "worktree_git_failed"
+            })?;
+        }
+    }
+    Ok((status, stdout))
+}
+
+/// Check whether `worktree_root` has any `160000` gitlink (submodule) entry
+/// whose directory is populated or initialized (contains any entry or `.git`),
+/// without spawning any submodule Git process.
+fn worktree_has_populated_submodule(worktree_root: &Path) -> Result<bool, &'static str> {
+    let (status, stdout) =
+        run_managed_worktree_git_isolated(worktree_root, &["ls-files", "--stage", "-z"], false)?;
+    if !status.success() {
+        return Err("worktree_git_failed");
+    }
+    for record in stdout.split(|&b| b == 0) {
+        if !record.starts_with(b"160000 ") {
+            continue;
+        }
+        let Some(tab_pos) = record.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let rel_bytes = &record[tab_pos + 1..];
+        let Ok(rel_str) = std::str::from_utf8(rel_bytes) else {
+            return Err("worktree_git_failed");
+        };
+        if rel_str.is_empty()
+            || Path::new(rel_str).is_absolute()
+            || Path::new(rel_str)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("worktree_git_failed");
+        }
+        let sub_path = worktree_root.join(rel_str);
+        if let Ok(meta) = std::fs::symlink_metadata(&sub_path) {
+            if meta.file_type().is_symlink() {
+                return Ok(true);
+            }
+            if meta.is_dir() {
+                let mut rd = std::fs::read_dir(&sub_path).map_err(|_| "worktree_git_failed")?;
+                if rd.next().is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn managed_worktree_git_text_isolated(path: &Path, args: &[&str]) -> Result<String, &'static str> {
+    let (status, stdout) = run_managed_worktree_git_isolated(path, args, false)?;
+    if !status.success() {
+        return Err("worktree_git_failed");
+    }
+    String::from_utf8(stdout)
+        .map(|value| value.trim().to_string())
+        .map_err(|_| "worktree_git_failed")
+}
+
 fn managed_worktree_git_text(path: &Path, args: &[&str]) -> Result<String, &'static str> {
-    let output = run_git_bounded(path, args, MANAGED_WORKTREE_GIT_TIMEOUT, None)
+    let mut safe_args = Vec::with_capacity(args.len() + 4);
+    safe_args.extend_from_slice(&[
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]);
+    safe_args.extend_from_slice(args);
+    let output = run_git_bounded(path, &safe_args, MANAGED_WORKTREE_GIT_TIMEOUT, None)
         .map_err(|_| "worktree_git_failed")?;
     if !output.status.success() || output.stdout_capped || output.stderr_capped {
         return Err("worktree_git_failed");
@@ -522,7 +825,20 @@ fn resume_managed_worktree(
             )
         }
     };
-    if head != base_sha || !listed {
+    let head_descends_from_base = if head == base_sha {
+        true
+    } else {
+        match run_git_bounded(
+            &worktree,
+            &["merge-base", "--is-ancestor", base_sha, head.as_str()],
+            MANAGED_WORKTREE_GIT_TIMEOUT,
+            None,
+        ) {
+            Ok(output) => output.status.success(),
+            Err(_) => false,
+        }
+    };
+    if !head_descends_from_base || !listed {
         return managed_worktree_error(
             start,
             "managed_worktree_recovery_conflict",
@@ -759,7 +1075,16 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             )
         }
     };
-    let source_dirty = match managed_worktree_git_text(&source_root, &["status", "--porcelain"]) {
+    let source_dirty = match managed_worktree_git_text_isolated(
+        &source_root,
+        &[
+            "-c",
+            "status.submoduleSummary=false",
+            "status",
+            "--porcelain",
+            "--ignore-submodules=all",
+        ],
+    ) {
         Ok(status) => !status.is_empty(),
         Err(_) => {
             return managed_worktree_error(
@@ -945,11 +1270,17 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             }
         }
         let destination_string = managed_worktree_git_cli_path(&destination);
+        // Step 1: create worktree metadata without checking out any files.
         let add_result = run_git_bounded(
             &source_root,
             &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
                 "worktree",
                 "add",
+                "--no-checkout",
                 "--detach",
                 destination_string.as_str(),
                 base_sha.as_str(),
@@ -957,6 +1288,48 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
             MANAGED_WORKTREE_GIT_TIMEOUT,
             None,
         );
+        // Step 2: materialize files using an isolated `$TMP_GIT_DIR` with clean
+        // config and highest-precedence `$TMP_GIT_DIR/info/attributes` (never
+        // touching shared `commondir/info/attributes`), syncing the updated
+        // index back atomically. If isolation or checkout fails, immediately
+        // roll back the `--no-checkout` worktree and abort before registration.
+        if let Ok(output) = &add_result {
+            if output.status.success() {
+                match run_managed_worktree_git_isolated(
+                    &destination,
+                    &["checkout", "--force", "--quiet", "HEAD"],
+                    true,
+                ) {
+                    Ok((co_status, _)) if co_status.success() => {}
+                    _ => {
+                        let _ = run_git_bounded(
+                            &source_root,
+                            &[
+                                "-c",
+                                "core.fsmonitor=false",
+                                "-c",
+                                "core.hooksPath=/dev/null",
+                                "worktree",
+                                "remove",
+                                "--force",
+                                destination_string.as_str(),
+                            ],
+                            MANAGED_WORKTREE_GIT_TIMEOUT,
+                            None,
+                        );
+                        let _ = std::fs::remove_dir_all(&destination);
+                        return managed_worktree_error(
+                            start,
+                            "worktree_creation_failed",
+                            false,
+                            Some(&base_ref),
+                            Some(&base_sha),
+                            Some(source_dirty),
+                        );
+                    }
+                }
+            }
+        }
         match &add_result {
             Ok(output) if output.status.success() => created_worktree = true,
             Ok(_) if !destination.exists() => {
@@ -1216,5 +1589,831 @@ pub(crate) fn handle_prepare_managed_worktree_operation(
         },
         true,
         true,
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LiveProcessCwdCheck {
+    Clear,
+    Busy { pid: u32 },
+    ScanFailed,
+}
+
+/// Fail-closed scan of live processes whose `cwd` lies inside `worktree`.
+/// Implemented natively on Linux (`/proc/<pid>/cwd`) and macOS
+/// (`proc_listpids` + `proc_pidinfo(PROC_PIDVNODEPATHINFO)`). On unsupported
+/// platforms, `force == false` fails closed.
+fn check_live_process_cwd(worktree: &Path, force: bool) -> LiveProcessCwdCheck {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = force;
+        check_linux_live_process_cwd(worktree)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = force;
+        check_macos_live_process_cwd(worktree)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = worktree;
+        if force {
+            LiveProcessCwdCheck::Clear
+        } else {
+            LiveProcessCwdCheck::ScanFailed
+        }
+    }
+}
+
+/// Fail-closed scan of same-UID live processes on macOS via libproc
+/// (`proc_listpids` + `proc_pidinfo(PROC_PIDTBSDINFO / PROC_PIDVNODEPATHINFO)`).
+#[cfg(target_os = "macos")]
+fn check_macos_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
+    use std::ffi::CStr;
+
+    // XNU `<sys/proc_info.h>`: `PROC_ALL_PIDS` is not exported by `libc 0.2.186`.
+    const XNU_PROC_ALL_PIDS: u32 = 1;
+
+    let self_pid = std::process::id() as libc::pid_t;
+    let self_uid = unsafe { libc::geteuid() };
+
+    let buf_bytes = unsafe { libc::proc_listpids(XNU_PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if buf_bytes <= 0 {
+        return LiveProcessCwdCheck::ScanFailed;
+    }
+    let count = (buf_bytes as usize) / std::mem::size_of::<libc::pid_t>() + 64;
+    let mut pids: Vec<libc::pid_t> = vec![0; count];
+    let filled = unsafe {
+        libc::proc_listpids(
+            XNU_PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast::<libc::c_void>(),
+            (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+        )
+    };
+    if filled <= 0 {
+        return LiveProcessCwdCheck::ScanFailed;
+    }
+    let n = (filled as usize) / std::mem::size_of::<libc::pid_t>();
+    for &pid in &pids[..n] {
+        if pid <= 0 || pid == self_pid {
+            continue;
+        }
+        let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let bsd_sz = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let bsd_ret = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut bsd as *mut libc::proc_bsdinfo).cast::<libc::c_void>(),
+                bsd_sz,
+            )
+        };
+        if bsd_ret <= 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if matches!(err, Some(libc::ESRCH) | Some(libc::ENOENT)) {
+                continue;
+            }
+            if err == Some(libc::EPERM) {
+                continue;
+            }
+            return LiveProcessCwdCheck::ScanFailed;
+        }
+        if bsd.pbi_status == libc::SZOMB || bsd.pbi_uid != self_uid {
+            continue;
+        }
+        let mut vnode: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let vnode_sz = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let vnode_ret = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&mut vnode as *mut libc::proc_vnodepathinfo).cast::<libc::c_void>(),
+                vnode_sz,
+            )
+        };
+        if vnode_ret <= 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if matches!(err, Some(libc::ESRCH) | Some(libc::ENOENT)) {
+                continue;
+            }
+            return LiveProcessCwdCheck::ScanFailed;
+        }
+        // `libc::vnode_info_path::vip_path` has type `[[c_char; 32]; 32]`;
+        // read as a bounded byte slice via `from_bytes_until_nul` to avoid
+        // pointer type mismatch and prevent out-of-bounds reads if non-NUL.
+        let raw_bytes = unsafe {
+            std::slice::from_raw_parts(
+                vnode.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(&vnode.pvi_cdir.vip_path),
+            )
+        };
+        let Ok(raw_cdir) = CStr::from_bytes_until_nul(raw_bytes) else {
+            return LiveProcessCwdCheck::ScanFailed;
+        };
+        let Ok(cdir_str) = raw_cdir.to_str() else {
+            return LiveProcessCwdCheck::ScanFailed;
+        };
+        if cdir_str.is_empty() {
+            return LiveProcessCwdCheck::ScanFailed;
+        }
+        let target = Path::new(cdir_str);
+        if zxcz_runner_config::paths::path_is_within(target, worktree) {
+            return LiveProcessCwdCheck::Busy { pid: pid as u32 };
+        }
+        if let Ok(canonical) = std::fs::canonicalize(target) {
+            if zxcz_runner_config::paths::path_is_within(&canonical, worktree) {
+                return LiveProcessCwdCheck::Busy { pid: pid as u32 };
+            }
+        }
+    }
+    LiveProcessCwdCheck::Clear
+}
+
+/// Fail-closed scan of `/proc/<pid>/cwd` on Linux to prevent removing a managed
+/// worktree directory while a live process still has its working directory
+/// inside that worktree.
+#[cfg(target_os = "linux")]
+fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
+    use std::collections::{HashMap, HashSet};
+    use std::os::unix::fs::MetadataExt;
+
+    let self_pid = std::process::id();
+    let self_sid = unsafe { libc::getsid(0) };
+    let self_pgid = unsafe { libc::getpgrp() };
+    let self_uid = match std::fs::metadata("/proc/self") {
+        Ok(meta) => meta.uid(),
+        Err(_) => return LiveProcessCwdCheck::ScanFailed,
+    };
+    let entries = match std::fs::read_dir("/proc") {
+        Ok(entries) => entries,
+        Err(_) => return LiveProcessCwdCheck::ScanFailed,
+    };
+
+    // Snapshot (pid -> ppid) so we can detect ALL descendants (arbitrarily deep
+    // children/grandchildren/...) of this Runner without any fixed depth cap.
+    let mut pids = Vec::new();
+    let mut ppid_map: HashMap<u32, u32> = HashMap::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return LiveProcessCwdCheck::ScanFailed;
+        };
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        let Ok(pid) = name_str.parse::<u32>() else {
+            continue;
+        };
+        if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+            if let Some(ppid) = status.lines().find_map(|line| {
+                line.strip_prefix("PPid:")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            }) {
+                ppid_map.insert(pid, ppid);
+            }
+        }
+        pids.push((pid, entry.path()));
+    }
+    if pids.is_empty() {
+        return LiveProcessCwdCheck::ScanFailed;
+    }
+
+    let is_descendant_of_self = |start_pid: u32| -> bool {
+        let mut cursor = start_pid;
+        let mut visited = HashSet::new();
+        while visited.insert(cursor) {
+            let Some(&parent) = ppid_map.get(&cursor) else {
+                return false;
+            };
+            if parent == self_pid {
+                return true;
+            }
+            if parent == 0 || parent == cursor {
+                return false;
+            }
+            cursor = parent;
+        }
+        false
+    };
+
+    let proc_is_exited_or_zombie = |proc_dir: &Path| -> bool {
+        if !proc_dir.exists() {
+            return true;
+        }
+        match std::fs::read_to_string(proc_dir.join("stat")) {
+            Ok(stat_text) => stat_text
+                .rfind(')')
+                .and_then(|idx| stat_text.get(idx + 1..))
+                .and_then(|rest| rest.trim_start().chars().next())
+                .is_some_and(|state| matches!(state, 'Z' | 'X' | 'x')),
+            Err(err) => matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)),
+        }
+    };
+
+    for (pid, proc_dir) in pids {
+        if pid == self_pid {
+            continue;
+        }
+        let cwd_link = proc_dir.join("cwd");
+        match std::fs::read_link(&cwd_link) {
+            Ok(target) => {
+                if zxcz_runner_config::paths::path_is_within(&target, worktree) {
+                    return LiveProcessCwdCheck::Busy { pid };
+                }
+                if let Ok(canonical) = std::fs::canonicalize(&target) {
+                    if zxcz_runner_config::paths::path_is_within(&canonical, worktree) {
+                        return LiveProcessCwdCheck::Busy { pid };
+                    }
+                }
+            }
+            Err(err) if matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)) => {
+                // Skip ONLY if the process is confirmed exited or a dead/zombie
+                // (`Z`/`X`) entry; a live process whose cwd was unlinked still
+                // yields ENOENT on `/proc/<pid>/cwd` and must fail closed.
+                if !proc_is_exited_or_zombie(&proc_dir) {
+                    return LiveProcessCwdCheck::ScanFailed;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                if proc_is_exited_or_zombie(&proc_dir) {
+                    continue;
+                }
+                // Fail closed on ANY descendant (any depth), same-session/pgid,
+                // or same-UID live process whose cwd cannot be confirmed outside
+                // the worktree (no starttime exemption).
+                let pid_i32 = pid as libc::pid_t;
+                let same_session_or_pgid = (self_sid > 0
+                    && unsafe { libc::getsid(pid_i32) } == self_sid)
+                    || (self_pgid > 0 && unsafe { libc::getpgid(pid_i32) } == self_pgid);
+                if is_descendant_of_self(pid) || same_session_or_pgid {
+                    return LiveProcessCwdCheck::ScanFailed;
+                }
+                match std::fs::metadata(&proc_dir) {
+                    Ok(meta) if meta.uid() != self_uid => {
+                        // Process owned by another OS user (e.g. root PID 1).
+                    }
+                    Err(meta_err)
+                        if matches!(
+                            meta_err.raw_os_error(),
+                            Some(libc::ENOENT) | Some(libc::ESRCH)
+                        ) && !proc_dir.exists() =>
+                    {
+                        // Confirmed exited.
+                    }
+                    _ => return LiveProcessCwdCheck::ScanFailed,
+                }
+            }
+            Err(_) => {
+                // Any non-exit IO error fails closed.
+                return LiveProcessCwdCheck::ScanFailed;
+            }
+        }
+    }
+    LiveProcessCwdCheck::Clear
+}
+
+/// Controlled Hub-only removal of a Runner-managed Git worktree.
+///
+/// Enforces:
+/// 1. Target project is registered and has `managed_worktree = true`.
+/// 2. No active or queued Runner jobs reference the project or its worktree path.
+/// 3. On Linux, fail-closed scan of `/proc/<pid>/cwd` confirms no live process
+///    is currently positioned inside the worktree directory.
+/// 4. Unless `force == true`, refuses to delete a dirty worktree before mutating
+///    either Git or the project registry.
+pub(crate) fn handle_remove_managed_worktree_operation(
+    policy: &RunnerPolicy,
+    project_registry_dir: &Path,
+    client_id: &str,
+    jobs: &JobManager,
+    operation: &RunnerProjectOperation,
+) -> CommandResult {
+    let start = Instant::now();
+    let _registry_guard = lock_project_registry_write();
+    let Some(payload) = serde_json::from_str::<serde_json::Value>(&operation.payload)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+    else {
+        return structured_project_error_cmd(
+            start,
+            "invalid_request",
+            false,
+            serde_json::json!({}),
+        );
+    };
+    let Some(project_id) = payload
+        .get("project_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| validate_project_op_id(id).is_ok())
+    else {
+        return structured_project_error_cmd(
+            start,
+            "invalid_request",
+            false,
+            serde_json::json!({}),
+        );
+    };
+    let force = match payload.get("force") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(_) => {
+            return structured_project_error_cmd(
+                start,
+                "invalid_request",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    };
+    let expected_registration_incarnation = match payload.get("expected_registration_incarnation") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value)) if !value.trim().is_empty() => Some(value.as_str()),
+        Some(_) => {
+            return structured_project_error_cmd(
+                start,
+                "invalid_request",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    };
+    let expected_root_fingerprint = match payload.get("expected_root_fingerprint") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value)) if valid_project_root_fingerprint(value) => {
+            Some(value.as_str())
+        }
+        Some(_) => {
+            return structured_project_error_cmd(
+                start,
+                "invalid_request",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    };
+    for key in payload.keys() {
+        if !matches!(
+            key.as_str(),
+            "project_id"
+                | "force"
+                | "expected_registration_incarnation"
+                | "expected_root_fingerprint"
+        ) {
+            return structured_project_error_cmd(
+                start,
+                "invalid_request",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    }
+
+    let config_path = match lifecycle_config_path(project_registry_dir, project_id) {
+        Ok(path) => path,
+        Err(_) => {
+            return structured_project_error_cmd(
+                start,
+                "invalid_request",
+                false,
+                serde_json::json!({}),
+            );
+        }
+    };
+    let config_content = match std::fs::read_to_string(&config_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return structured_project_error_cmd(
+                start,
+                "project_not_found",
+                false,
+                serde_json::json!({ "project_id": project_id }),
+            );
+        }
+        Err(_) => {
+            return structured_project_error_cmd(
+                start,
+                "project_registry_read_failed",
+                false,
+                serde_json::json!({ "project_id": project_id }),
+            );
+        }
+    };
+    let project = match parse_runner_project_toml(&config_content) {
+        Ok(project) => project,
+        Err(_) => {
+            return structured_project_error_cmd(
+                start,
+                "project_registry_read_failed",
+                false,
+                serde_json::json!({ "project_id": project_id }),
+            );
+        }
+    };
+    if !project.managed_worktree {
+        return structured_project_error_cmd(
+            start,
+            "not_managed_worktree",
+            false,
+            serde_json::json!({ "project_id": project_id }),
+        );
+    }
+    if let Some(expected_incarnation) = expected_registration_incarnation {
+        if project.registration_incarnation.as_deref() != Some(expected_incarnation) {
+            return structured_project_error_cmd(
+                start,
+                "managed_worktree_identity_changed",
+                false,
+                serde_json::json!({ "project_id": project_id }),
+            );
+        }
+    }
+    let Some(source_raw) = project.managed_source.as_deref() else {
+        return structured_project_error_cmd(
+            start,
+            "managed_worktree_source_missing",
+            false,
+            serde_json::json!({ "project_id": project_id }),
+        );
+    };
+    let source_root = match canonicalize_existing(Path::new(source_raw)) {
+        Ok(path) => path,
+        Err(_) => {
+            return structured_project_error_cmd(
+                start,
+                "managed_worktree_source_missing",
+                false,
+                serde_json::json!({ "project_id": project_id }),
+            );
+        }
+    };
+
+    let worktree_raw = Path::new(&project.path);
+    let worktree_exists = worktree_raw.exists();
+    let worktree_canonical = if worktree_exists {
+        match canonicalize_existing(worktree_raw) {
+            Ok(path) => path,
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_root_unsafe",
+                    false,
+                    serde_json::json!({ "project_id": project_id }),
+                );
+            }
+        }
+    } else {
+        worktree_raw.to_path_buf()
+    };
+
+    if worktree_exists
+        && (validate_windows_project_root(&worktree_canonical).is_err()
+            || validate_project_path_policy(policy, &worktree_canonical).is_err())
+    {
+        return structured_project_error_cmd(
+            start,
+            "managed_worktree_root_unsafe",
+            false,
+            serde_json::json!({ "project_id": project_id }),
+        );
+    }
+    if worktree_exists {
+        if let Some(expected_fp) = expected_root_fingerprint {
+            if project_root_fingerprint(&worktree_canonical) != expected_fp {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_identity_changed",
+                    false,
+                    serde_json::json!({ "project_id": project_id }),
+                );
+            }
+        }
+    }
+
+    // 1. Atomically verify no active/queued Runner job targets this worktree
+    //    AND install a deletion fence under `JobManager.lifecycle` so no new
+    //    job can be admitted or started while removal runs.
+    let Some(_removal_fence) =
+        jobs.try_begin_worktree_removal(client_id, project_id, &worktree_canonical)
+    else {
+        return structured_project_error_cmd(
+            start,
+            "managed_worktree_busy_active_jobs",
+            false,
+            serde_json::json!({
+                "project_id": project_id,
+                "path": worktree_canonical.to_string_lossy(),
+            }),
+        );
+    };
+
+    // 2. Fail-closed scan of live external processes whose cwd lies inside the
+    //    worktree (Linux `/proc/<pid>/cwd`, macOS `proc_pidinfo`, fail-closed
+    //    when `!force` on other platforms).
+    if worktree_exists {
+        match check_live_process_cwd(&worktree_canonical, force) {
+            LiveProcessCwdCheck::Clear => {}
+            LiveProcessCwdCheck::Busy { pid } => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_busy_live_process",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                        "pid": pid,
+                    }),
+                );
+            }
+            LiveProcessCwdCheck::ScanFailed => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_proc_scan_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        }
+    }
+
+    // 3. When force == false and the worktree still exists, check cleanliness
+    //    and ensure HEAD has no unreferenced commits on a detached HEAD before mutating.
+    //    Force status.showUntrackedFiles=all so repo-local config cannot hide untracked files.
+    if worktree_exists && !force {
+        match managed_worktree_git_text_isolated(
+            &worktree_canonical,
+            &[
+                "-c",
+                "status.showUntrackedFiles=all",
+                "-c",
+                "status.submoduleSummary=false",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignore-submodules=all",
+            ],
+        ) {
+            Ok(status) if !status.is_empty() => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_dirty",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_git_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        }
+        // Protect populated/initialized submodules when force == false without
+        // invoking any submodule Git subprocess.
+        match worktree_has_populated_submodule(&worktree_canonical) {
+            Ok(true) => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_has_submodules",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+            Ok(false) => {}
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_git_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        }
+        // Protect commits on a detached HEAD that are not reachable from any
+        // persistent ref (branch/tag/remote/checkpoint) or the original base SHA.
+        let head_sha = match managed_worktree_git_text(
+            &worktree_canonical,
+            &["rev-parse", "--verify", "HEAD"],
+        ) {
+            Ok(sha) => sha,
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_git_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        };
+        // Always verify HEAD is reachable from a persistent ref that will
+        // survive worktree removal (even if HEAD == base_sha, since the original
+        // branch may have been force-pushed or deleted since creation).
+        let reachable = managed_worktree_git_text(
+            &source_root,
+            &[
+                "for-each-ref",
+                "--contains",
+                head_sha.as_str(),
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/tags",
+                "refs/remotes",
+                "refs/zxcz/checkpoints",
+            ],
+        );
+        match reachable {
+            Ok(refs) if refs.trim().is_empty() => {
+                return structured_project_error_cmd(
+                    start,
+                    "managed_worktree_unreferenced_commits",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                        "head": head_sha,
+                    }),
+                );
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return structured_project_error_cmd(
+                    start,
+                    "worktree_git_failed",
+                    false,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                    }),
+                );
+            }
+        }
+    }
+
+    // 4. Atomically unregister the Runner project TOML BEFORE removing the
+    // worktree so no concurrent job dispatch can resolve this project while
+    // `git worktree remove` runs, then re-verify no active job slipped in.
+    match unregister_project_config(&config_path) {
+        Ok(()) => {}
+        Err(ProjectUnregisterError::BeforeRename) => {
+            return structured_project_error_cmd(
+                start,
+                "worktree_unregister_failed",
+                false,
+                serde_json::json!({
+                    "project_id": project_id,
+                    "path": worktree_canonical.to_string_lossy(),
+                }),
+            );
+        }
+        Err(ProjectUnregisterError::AfterRename) => {
+            return structured_project_error_cmd(
+                start,
+                "operation_indeterminate",
+                true,
+                serde_json::json!({
+                    "project_id": project_id,
+                    "path": worktree_canonical.to_string_lossy(),
+                }),
+            );
+        }
+    }
+
+    // Re-check active jobs after TOML unregistration to close the TOCTOU window.
+    if jobs.has_active_job_for_project_or_path(client_id, project_id, &worktree_canonical) {
+        if let Err(rollback_err) =
+            write_project_toml_atomic(project_registry_dir, project_id, &config_content, true)
+        {
+            let rollback_err_label = match rollback_err {
+                ProjectTomlWriteError::BeforeRename => "before_rename",
+                ProjectTomlWriteError::AfterRename => "after_rename",
+            };
+            return structured_project_error_cmd(
+                start,
+                "operation_indeterminate",
+                true,
+                serde_json::json!({
+                    "project_id": project_id,
+                    "path": worktree_canonical.to_string_lossy(),
+                    "reason": "managed_worktree_busy_active_jobs",
+                    "registry_rollback_succeeded": false,
+                    "rollback_error": rollback_err_label,
+                }),
+            );
+        }
+        return structured_project_error_cmd(
+            start,
+            "managed_worktree_busy_active_jobs",
+            false,
+            serde_json::json!({
+                "project_id": project_id,
+                "path": worktree_canonical.to_string_lossy(),
+            }),
+        );
+    }
+
+    // 5. Remove the Git worktree (or prune stale metadata if directory is already absent).
+    //    Always pass `--force` here because Runner already performed isolated
+    //    cleanliness and ref-reachability checks under the deletion fence, so
+    //    Git must not run an unisolated internal `status` pass.
+    let mut git_removed = false;
+    if worktree_exists {
+        let cli_path = managed_worktree_git_cli_path(&worktree_canonical);
+        let args: Vec<&str> = vec![
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "remove",
+            "--force",
+            cli_path.as_str(),
+        ];
+        let remove_res = run_git_bounded(&source_root, &args, MANAGED_WORKTREE_GIT_TIMEOUT, None);
+        match remove_res {
+            Ok(output) if output.status.success() => {
+                git_removed = true;
+            }
+            _ => {
+                // `git worktree remove` was already invoked and may have
+                // partially deleted worktree files even if the root directory
+                // still exists; NEVER infer `state_changed: false` from
+                // `worktree_canonical.exists()`, and surface any registry
+                // rollback failure explicitly.
+                let rollback_res = write_project_toml_atomic(
+                    project_registry_dir,
+                    project_id,
+                    &config_content,
+                    true,
+                );
+                let (rollback_ok, rollback_err) = match rollback_res {
+                    Ok(_) => (true, None),
+                    Err(ProjectTomlWriteError::BeforeRename) => (false, Some("before_rename")),
+                    Err(ProjectTomlWriteError::AfterRename) => (false, Some("after_rename")),
+                };
+                return structured_project_error_cmd(
+                    start,
+                    "operation_indeterminate",
+                    true,
+                    serde_json::json!({
+                        "project_id": project_id,
+                        "path": worktree_canonical.to_string_lossy(),
+                        "reason": "worktree_removal_failed",
+                        "registry_rollback_succeeded": rollback_ok,
+                        "rollback_error": rollback_err,
+                    }),
+                );
+            }
+        }
+    } else {
+        let _ = run_git_bounded(
+            &source_root,
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "prune",
+            ],
+            MANAGED_WORKTREE_GIT_TIMEOUT,
+            None,
+        );
+    }
+
+    ok_cmd(
+        start,
+        serde_json::json!({
+            "id": format!("agent:{}:{}", client_id, project_id),
+            "agent_project_id": project_id,
+            "client_id": client_id,
+            "path": worktree_canonical.to_string_lossy(),
+            "removed": true,
+            "git_removed": git_removed,
+            "unregistered": true,
+            "state_changed": true,
+        }),
     )
 }

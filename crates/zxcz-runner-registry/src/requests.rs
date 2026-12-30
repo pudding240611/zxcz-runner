@@ -1461,6 +1461,10 @@ impl RunnerRegistry {
                 | "create_project"
                 | "resolve_or_register_project"
                 | "prepare_managed_worktree"
+                | "remove_managed_worktree"
+                | "project_checkpoint_capture"
+                | "project_checkpoint_restore"
+                | "project_checkpoint_delete"
                 | "project_lifecycle_enable"
                 | "project_lifecycle_disable"
                 | "project_lifecycle_unregister"
@@ -1474,6 +1478,10 @@ impl RunnerRegistry {
         let required_feature = match kind {
             "resolve_or_register_project" => Some(RunnerFeature::ProjectPathRegistration),
             "prepare_managed_worktree" => Some(RunnerFeature::ManagedWorktree),
+            "remove_managed_worktree" => Some(RunnerFeature::ManagedWorktreeRemove),
+            "project_checkpoint_capture"
+            | "project_checkpoint_restore"
+            | "project_checkpoint_delete" => Some(RunnerFeature::RemoteCheckpointsV1),
             "project_lifecycle_enable"
             | "project_lifecycle_disable"
             | "project_lifecycle_unregister" => Some(RunnerFeature::ProjectLifecycle),

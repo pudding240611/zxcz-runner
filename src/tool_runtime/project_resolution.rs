@@ -17,6 +17,9 @@ pub(crate) struct HandshakeRunnerMetadata {
     pub(crate) internal_posix_script: bool,
     pub(crate) sub_repo_file_read_v1: bool,
     pub(crate) git_read_native_v1: bool,
+    pub(crate) managed_worktree: bool,
+    pub(crate) managed_worktree_remove: bool,
+    pub(crate) remote_checkpoints_v1: bool,
 }
 
 fn os_from_target_triple(target: &str) -> Option<&'static str> {
@@ -107,6 +110,9 @@ impl ToolRuntime {
             internal_posix_script: metadata.internal_posix_script,
             sub_repo_file_read_v1: metadata.sub_repo_file_read_v1,
             git_read_native_v1: metadata.git_read_native_v1,
+            managed_worktree: metadata.managed_worktree,
+            managed_worktree_remove: metadata.managed_worktree_remove,
+            remote_checkpoints_v1: metadata.remote_checkpoints_v1,
         })
     }
 }

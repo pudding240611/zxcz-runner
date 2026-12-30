@@ -434,6 +434,10 @@ pub enum RunnerProjectOperationKind {
     GitBlob,
     GitLog,
     PrepareManagedWorktree,
+    RemoveManagedWorktree,
+    CheckpointCapture,
+    CheckpointRestore,
+    CheckpointDelete,
     LifecycleEnable,
     LifecycleDisable,
     LifecycleUnregister,
@@ -455,6 +459,10 @@ impl RunnerProjectOperationKind {
             Self::GitBlob => "project_git_blob",
             Self::GitLog => "project_git_log",
             Self::PrepareManagedWorktree => "prepare_managed_worktree",
+            Self::RemoveManagedWorktree => "remove_managed_worktree",
+            Self::CheckpointCapture => "project_checkpoint_capture",
+            Self::CheckpointRestore => "project_checkpoint_restore",
+            Self::CheckpointDelete => "project_checkpoint_delete",
             Self::LifecycleEnable => "project_lifecycle_enable",
             Self::LifecycleDisable => "project_lifecycle_disable",
             Self::LifecycleUnregister => "project_lifecycle_unregister",
@@ -472,6 +480,10 @@ impl RunnerProjectOperationKind {
             "project_git_blob" => Self::GitBlob,
             "project_git_log" => Self::GitLog,
             "prepare_managed_worktree" => Self::PrepareManagedWorktree,
+            "remove_managed_worktree" => Self::RemoveManagedWorktree,
+            "project_checkpoint_capture" => Self::CheckpointCapture,
+            "project_checkpoint_restore" => Self::CheckpointRestore,
+            "project_checkpoint_delete" => Self::CheckpointDelete,
             "project_lifecycle_enable" => Self::LifecycleEnable,
             "project_lifecycle_disable" => Self::LifecycleDisable,
             "project_lifecycle_unregister" => Self::LifecycleUnregister,
@@ -481,7 +493,10 @@ impl RunnerProjectOperationKind {
     }
 
     pub fn disables_execution(self) -> bool {
-        matches!(self, Self::LifecycleDisable | Self::LifecycleUnregister)
+        matches!(
+            self,
+            Self::LifecycleDisable | Self::LifecycleUnregister | Self::RemoveManagedWorktree
+        )
     }
 }
 
@@ -3290,6 +3305,10 @@ mod tests {
             RunnerProjectOperationKind::ResolveOrRegister,
             RunnerProjectOperationKind::ProbeIdentity,
             RunnerProjectOperationKind::PrepareManagedWorktree,
+            RunnerProjectOperationKind::RemoveManagedWorktree,
+            RunnerProjectOperationKind::CheckpointCapture,
+            RunnerProjectOperationKind::CheckpointRestore,
+            RunnerProjectOperationKind::CheckpointDelete,
             RunnerProjectOperationKind::LifecycleEnable,
             RunnerProjectOperationKind::LifecycleDisable,
             RunnerProjectOperationKind::LifecycleUnregister,
@@ -3367,6 +3386,10 @@ mod tests {
             "resolve_or_register_project",
             "project_probe_identity",
             "prepare_managed_worktree",
+            "remove_managed_worktree",
+            "project_checkpoint_capture",
+            "project_checkpoint_restore",
+            "project_checkpoint_delete",
             "project_lifecycle_enable",
             "project_lifecycle_disable",
             "project_lifecycle_unregister",

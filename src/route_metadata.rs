@@ -70,6 +70,11 @@ pub(crate) enum RouteId {
     ToolsCall,
 
     ProjectsResolveOrRegister,
+    ProjectsPrepareManagedWorktree,
+    ProjectsRemoveManagedWorktree,
+    CheckpointsCapture,
+    CheckpointsRestore,
+    CheckpointsDelete,
     RuntimeStatus,
     RuntimeUpgradeMaintenance,
     UsersCreate,

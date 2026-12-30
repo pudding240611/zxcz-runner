@@ -15,9 +15,14 @@ use salvo::prelude::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+mod checkpoints;
 mod projects;
 
-pub use projects::projects_resolve_or_register;
+pub use checkpoints::{checkpoints_capture, checkpoints_delete, checkpoints_restore};
+pub use projects::{
+    projects_prepare_managed_worktree, projects_remove_managed_worktree,
+    projects_resolve_or_register,
+};
 
 fn runtime(depot: &Depot) -> Option<Arc<ToolRuntime>> {
     depot.obtain::<Arc<ToolRuntime>>().ok().cloned()

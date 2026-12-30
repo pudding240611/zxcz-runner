@@ -932,6 +932,8 @@ async fn attach_zxcz_v1_capabilities(
         internal_posix_script_supported,
         sub_repo_file_read_supported,
         git_read_native_supported,
+        managed_worktrees_supported,
+        remote_checkpoints_supported,
     ) = match runtime
         .resolve_handshake_runner_metadata(default_project, auth)
         .await
@@ -947,6 +949,8 @@ async fn attach_zxcz_v1_capabilities(
                 runner.internal_posix_script,
                 runner.sub_repo_file_read_v1,
                 runner.git_read_native_v1,
+                runner.managed_worktree && runner.managed_worktree_remove,
+                runner.remote_checkpoints_v1,
             ),
             _ => (
                 "server",
@@ -958,6 +962,8 @@ async fn attach_zxcz_v1_capabilities(
                 runner.internal_posix_script,
                 runner.sub_repo_file_read_v1,
                 runner.git_read_native_v1,
+                runner.managed_worktree && runner.managed_worktree_remove,
+                runner.remote_checkpoints_v1,
             ),
         },
         None => (
@@ -970,6 +976,8 @@ async fn attach_zxcz_v1_capabilities(
             default_project.is_none(),
             false,
             default_project.is_none(),
+            false,
+            false,
         ),
     };
     let supported_tools = cli::supported_tool_names(auth, default_project.is_some(), exposure);
@@ -1003,6 +1011,8 @@ async fn attach_zxcz_v1_capabilities(
             "supported_tools": supported_tools,
             "git_snapshot": git_snapshot_supported,
             "multi_repo": git_snapshot_supported,
+            "remote_checkpoints": remote_checkpoints_supported,
+            "managed_worktrees": managed_worktrees_supported,
             "sub_repo_git_tools": sub_repo_git_tools,
             "sub_repo_file_tools": sub_repo_file_tools,
         });
@@ -1051,7 +1061,26 @@ async fn handle_mcp_request_inner(
         }
     }
 
+    let is_hub_internal_rpc = matches!(
+        request.method.as_str(),
+        "zxcz/capture_checkpoint"
+            | "zxcz/restore_checkpoint"
+            | "zxcz/delete_checkpoints"
+            | "zxcz/prepare_managed_worktree"
+            | "zxcz/remove_managed_worktree"
+    );
+
+    if auth.is_some() && is_hub_internal_rpc {
+        if let Err(description) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return scope_forbidden(auth, None, description);
+        }
+        if let Some(outcome) = require_mcp_scope(auth, zxcz_core::authority::SCOPE_PROJECT_WRITE) {
+            return outcome;
+        }
+    }
+
     if auth.is_some_and(|auth| !auth.is_bootstrap())
+        && !is_hub_internal_rpc
         && !matches!(
             request.method.as_str(),
             "initialize"
@@ -1110,12 +1139,243 @@ async fn handle_mcp_request_inner(
             .await;
         }
         "notifications/initialized" => rpc_result(id, json!({})),
+        "zxcz/capture_checkpoint"
+        | "zxcz/restore_checkpoint"
+        | "zxcz/delete_checkpoints"
+        | "zxcz/prepare_managed_worktree"
+        | "zxcz/remove_managed_worktree" => {
+            return handle_hub_internal_rpc(
+                runtime,
+                &request.method,
+                request.params,
+                id,
+                auth,
+                default_project,
+            )
+            .await;
+        }
         _ => {
             let body = rpc_error(id, -32601, format!("Method not found: {}", request.method));
             return McpOutcome::BadRequest(body);
         }
     };
     McpOutcome::Ok(response)
+}
+
+async fn handle_hub_internal_rpc(
+    runtime: &ToolRuntime,
+    method: &str,
+    params: Value,
+    id: Option<Value>,
+    auth: Option<&AuthContext>,
+    default_project: Option<&str>,
+) -> McpOutcome {
+    let Some(obj) = params.as_object() else {
+        return McpOutcome::BadRequest(rpc_error(id, -32602, "params must be a JSON object"));
+    };
+    let resolve_project_arg = || -> Result<String, McpOutcome> {
+        obj.get("project")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .or(default_project)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                McpOutcome::BadRequest(rpc_error(
+                    id.clone(),
+                    -32602,
+                    "missing required field 'project'",
+                ))
+            })
+    };
+    let result = match method {
+        "zxcz/capture_checkpoint" => {
+            let project = match resolve_project_arg() {
+                Ok(p) => p,
+                Err(outcome) => return outcome,
+            };
+            let Some(turn_id) = obj.get("turn_id").and_then(Value::as_str) else {
+                return McpOutcome::BadRequest(rpc_error(
+                    id,
+                    -32602,
+                    "missing required field 'turn_id'",
+                ));
+            };
+            let max_bytes = match obj.get("max_new_file_size_bytes") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) => Some(n),
+                    None => {
+                        return McpOutcome::BadRequest(rpc_error(
+                            id,
+                            -32602,
+                            "max_new_file_size_bytes must be a positive integer",
+                        ));
+                    }
+                },
+            };
+            runtime
+                .capture_checkpoint(&project, turn_id, max_bytes, auth)
+                .await
+        }
+        "zxcz/restore_checkpoint" => {
+            let project = match resolve_project_arg() {
+                Ok(p) => p,
+                Err(outcome) => return outcome,
+            };
+            let Some(turn_id) = obj.get("turn_id").and_then(Value::as_str) else {
+                return McpOutcome::BadRequest(rpc_error(
+                    id,
+                    -32602,
+                    "missing required field 'turn_id'",
+                ));
+            };
+            runtime.restore_checkpoint(&project, turn_id, auth).await
+        }
+        "zxcz/delete_checkpoints" => {
+            let project = match resolve_project_arg() {
+                Ok(p) => p,
+                Err(outcome) => return outcome,
+            };
+            let Some(raw_cutoff) = obj.get("keep_newer_than") else {
+                return McpOutcome::BadRequest(rpc_error(
+                    id,
+                    -32602,
+                    "missing required field 'keep_newer_than'",
+                ));
+            };
+            let cutoff = match crate::tool_runtime::checkpoints::parse_keep_newer_than(raw_cutoff) {
+                Ok(ts) => ts,
+                Err(error) => return McpOutcome::BadRequest(rpc_error(id, -32602, error)),
+            };
+            runtime.delete_checkpoints(&project, cutoff, auth).await
+        }
+        "zxcz/prepare_managed_worktree" => {
+            let parse_opt_non_empty_str = |field: &str| -> Result<Option<String>, McpOutcome> {
+                match obj.get(field) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
+                    Some(Value::String(_)) => Err(McpOutcome::BadRequest(rpc_error(
+                        id.clone(),
+                        -32602,
+                        format!("field '{field}' must be a non-empty string"),
+                    ))),
+                    Some(_) => Err(McpOutcome::BadRequest(rpc_error(
+                        id.clone(),
+                        -32602,
+                        format!("field '{field}' must be a string"),
+                    ))),
+                }
+            };
+            let client_id = match parse_opt_non_empty_str("client_id") {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+            let path = match parse_opt_non_empty_str("path") {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+            let explicit_project = match parse_opt_non_empty_str("project") {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+            let base_ref = obj
+                .get("base_ref")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let operation_id = obj
+                .get("operation_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let resume_project_id = obj
+                .get("resume_project_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let expected_source_identity = match (
+                obj.get("expected_source_project_id")
+                    .and_then(Value::as_str),
+                obj.get("expected_source_root_fingerprint")
+                    .and_then(Value::as_str),
+            ) {
+                (Some(pid), Some(fp)) => Some((pid.to_string(), fp.to_string())),
+                (None, None) => None,
+                _ => {
+                    return McpOutcome::BadRequest(rpc_error(
+                        id,
+                        -32602,
+                        "expected_source_project_id and expected_source_root_fingerprint must be provided together",
+                    ));
+                }
+            };
+            if let Some(project) = explicit_project {
+                runtime
+                    .prepare_managed_worktree_for_project(
+                        &project,
+                        client_id,
+                        path,
+                        base_ref,
+                        operation_id,
+                        resume_project_id,
+                        expected_source_identity,
+                        auth,
+                    )
+                    .await
+            } else if let Some(path) = path {
+                let Some(client_id) = client_id else {
+                    return McpOutcome::BadRequest(rpc_error(
+                        id,
+                        -32602,
+                        "missing required field 'client_id'",
+                    ));
+                };
+                runtime
+                    .prepare_managed_worktree(
+                        client_id,
+                        path,
+                        base_ref,
+                        operation_id,
+                        resume_project_id,
+                        expected_source_identity,
+                        auth,
+                    )
+                    .await
+            } else {
+                let project = match resolve_project_arg() {
+                    Ok(p) => p,
+                    Err(outcome) => return outcome,
+                };
+                runtime
+                    .prepare_managed_worktree_for_project(
+                        &project,
+                        client_id,
+                        None,
+                        base_ref,
+                        operation_id,
+                        resume_project_id,
+                        expected_source_identity,
+                        auth,
+                    )
+                    .await
+            }
+        }
+        "zxcz/remove_managed_worktree" => {
+            let project = match resolve_project_arg() {
+                Ok(p) => p,
+                Err(outcome) => return outcome,
+            };
+            let force = obj.get("force").and_then(Value::as_bool).unwrap_or(false);
+            runtime.remove_managed_worktree(&project, force, auth).await
+        }
+        _ => unreachable!("hub internal rpc method checked above"),
+    };
+    McpOutcome::Ok(rpc_result(
+        id,
+        json!({
+            "success": result.success,
+            "output": result.output,
+            "error": result.error,
+        }),
+    ))
 }
 
 fn require_mcp_scope(auth: Option<&AuthContext>, scope: &'static str) -> Option<McpOutcome> {

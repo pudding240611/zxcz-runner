@@ -363,7 +363,6 @@ fn resolve_or_register_op_payload(
 /// this shape is a contract: source identity and grant roots are only ever
 /// added together with their validated values, and the optional grant rides
 /// along unchanged through the indeterminate-retry re-submission.
-#[cfg(test)]
 fn managed_worktree_op_payload(
     source_path: String,
     base_ref: Option<String>,
@@ -845,6 +844,453 @@ impl ToolRuntime {
             .submit_project_op("resolve_or_register_project", client_id, payload, auth)
             .await;
         verify_runner_path_within_granted_roots(result, auth)
+    }
+
+    /// Hub-only internal operation: prepare or resume a Runner-managed Git
+    /// worktree from an authorized source project. Intentionally absent from
+    /// model-visible `tools/list` and `call_runtime_tool`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn prepare_managed_worktree(
+        &self,
+        client_id: String,
+        source_path: String,
+        base_ref: Option<String>,
+        operation_id: Option<String>,
+        resume_project_id: Option<String>,
+        expected_source_identity: Option<(String, String)>,
+        auth: Option<&AuthContext>,
+    ) -> ToolResult {
+        if let Err(error) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return ToolResult::err_with_output(
+                error,
+                json!({
+                    "error_kind": "authorization_denied",
+                    "state_changed": false,
+                }),
+            );
+        }
+        if let Err(error) = validate_project_op_path(&source_path) {
+            return ToolResult::err_with_output(
+                error,
+                json!({
+                    "error_kind": "invalid_project_path",
+                    "failure_kind": "invalid_arguments",
+                    "field": "path",
+                    "state_changed": false,
+                }),
+            );
+        }
+        let operation_id = match operation_id {
+            Some(id) => {
+                if uuid::Uuid::parse_str(&id).is_err() {
+                    return ToolResult::err_with_output(
+                        "operation_id must be a valid UUID",
+                        json!({
+                            "error_kind": "invalid_request",
+                            "failure_kind": "invalid_arguments",
+                            "field": "operation_id",
+                            "state_changed": false,
+                        }),
+                    );
+                }
+                id
+            }
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        let (canonical_source, granted_roots) = match grant_bound_project_path(&source_path, auth) {
+            Ok(pair) => pair,
+            Err(denied) => return denied,
+        };
+        // Project-scoped credentials must prove the source path belongs to an
+        // already visible registered project under their ProjectGrant, and bind
+        // the source identity so the Runner cannot resolve an unauthorized sibling.
+        let mut expected_source_identity = expected_source_identity;
+        if auth.is_some_and(AuthContext::is_project_scoped_model_subject) {
+            match self
+                .project_scoped_visible_project_for_exact_path(&client_id, &canonical_source, auth)
+                .await
+            {
+                Ok(Some(source_project)) => {
+                    if let Some(fp) = source_project.root_fingerprint {
+                        if let Some((ref exp_id, ref exp_fp)) = expected_source_identity {
+                            if exp_id != &source_project.id || exp_fp != &fp {
+                                return project_registry_scope_denied("managed worktree source");
+                            }
+                        } else {
+                            expected_source_identity = Some((source_project.id, fp));
+                        }
+                    }
+                }
+                Ok(None) => return project_registry_scope_denied("managed worktree source"),
+                Err(denied) => return denied,
+            }
+        }
+        let access = crate::runner_http::runner_access_from_auth(auth);
+        if let Some(client) = self
+            .runner_registry
+            .get_runner_semantic_view_for_auth(&client_id, access.as_ref())
+            .await
+        {
+            if let Err(error) = self
+                .runner_registry
+                .assert_runner_access(access.as_ref(), &client_id)
+                .await
+            {
+                return ToolResult::err(error);
+            }
+            if !client.supports(RunnerFeature::ManagedWorktree) {
+                return ToolResult::err_with_output(
+                    "agent_capability_unavailable: Runner does not support managed_worktree",
+                    json!({
+                        "error_kind": "agent_capability_unavailable",
+                        "failure_kind": "capability_unavailable",
+                        "capability": zxcz_core::runner_protocol::RUNNER_CAPABILITY_MANAGED_WORKTREE,
+                        "state_changed": false,
+                    }),
+                )
+                .with_recovery(RecoveryKind::NoAction);
+            }
+        }
+        let payload = managed_worktree_op_payload(
+            canonical_source,
+            base_ref,
+            operation_id,
+            resume_project_id,
+            expected_source_identity,
+            granted_roots,
+        );
+        self.submit_project_op("prepare_managed_worktree", client_id, payload, auth)
+            .await
+    }
+
+    /// Hub-only internal operation: resolve a registered source project by its
+    /// Runner project ID (e.g. `agent:<runner>:<project>`) without requiring the
+    /// Hub to know the remote host filesystem path, cross-check any explicitly
+    /// supplied `client_id` / `path` / `expected_source_identity`, auto-bind
+    /// `expected_source_identity` when available, and delegate to
+    /// `prepare_managed_worktree`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn prepare_managed_worktree_for_project(
+        &self,
+        project: &str,
+        client_id_override: Option<String>,
+        path_override: Option<String>,
+        base_ref: Option<String>,
+        operation_id: Option<String>,
+        resume_project_id: Option<String>,
+        mut expected_source_identity: Option<(String, String)>,
+        auth: Option<&AuthContext>,
+    ) -> ToolResult {
+        if let Err(error) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return ToolResult::err_with_output(
+                error,
+                json!({
+                    "error_kind": "authorization_denied",
+                    "state_changed": false,
+                }),
+            );
+        }
+        let resolved = match self.resolve_project_input_for_auth(project, auth).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return ToolResult::err_with_output(
+                    error,
+                    json!({
+                        "error_kind": "project_resolution_failed",
+                        "state_changed": false,
+                    }),
+                );
+            }
+        };
+        let client_id = resolved.config.client_id.clone();
+        if let Some(ref requested_client_id) = client_id_override {
+            if requested_client_id != &client_id {
+                return ToolResult::err_with_output(
+                    format!(
+                        "client_id '{}' does not match resolved project Runner '{}'",
+                        requested_client_id, client_id
+                    ),
+                    json!({
+                        "error_kind": "invalid_request",
+                        "failure_kind": "invalid_arguments",
+                        "field": "client_id",
+                        "state_changed": false,
+                    }),
+                );
+            }
+        }
+        if let Some(ref requested_path) = path_override {
+            if let Err(error) = validate_project_op_path(requested_path) {
+                return ToolResult::err_with_output(
+                    error,
+                    json!({
+                        "error_kind": "invalid_project_path",
+                        "failure_kind": "invalid_arguments",
+                        "field": "path",
+                        "state_changed": false,
+                    }),
+                );
+            }
+            let norm =
+                |p: &str| -> std::path::PathBuf { std::path::Path::new(p).components().collect() };
+            let norm_req = norm(requested_path);
+            let norm_res = norm(&resolved.config.path);
+            let paths_match = if norm_req == norm_res {
+                true
+            } else {
+                match (
+                    std::path::Path::new(requested_path).canonicalize(),
+                    std::path::Path::new(&resolved.config.path).canonicalize(),
+                ) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                }
+            };
+            if !paths_match {
+                return ToolResult::err_with_output(
+                    "path does not match resolved project root",
+                    json!({
+                        "error_kind": "invalid_request",
+                        "failure_kind": "invalid_arguments",
+                        "field": "path",
+                        "state_changed": false,
+                    }),
+                );
+            }
+        }
+        let local_id = super::runner_local_project_id(&resolved.resolved_id);
+        let actual_fp = if let Some(lid) = local_id {
+            let access = crate::runner_http::runner_access_from_auth(auth);
+            self.runner_registry
+                .get_runner_view_for_auth(&client_id, access.as_ref())
+                .await
+                .and_then(|view| {
+                    view.projects
+                        .iter()
+                        .find(|p| p.id == lid)
+                        .and_then(|p| p.root_fingerprint.clone())
+                })
+        } else {
+            None
+        };
+        match (&expected_source_identity, local_id, actual_fp) {
+            (Some((exp_id, exp_fp)), Some(lid), maybe_fp) => {
+                if exp_id != lid || maybe_fp.as_deref().is_some_and(|fp| exp_fp != fp) {
+                    return ToolResult::err_with_output(
+                        "expected_source_identity does not match resolved project",
+                        json!({
+                            "error_kind": "invalid_request",
+                            "failure_kind": "invalid_arguments",
+                            "field": "expected_source_project_id",
+                            "state_changed": false,
+                        }),
+                    );
+                }
+            }
+            (Some(_), None, _) => {
+                return ToolResult::err_with_output(
+                    "expected_source_identity does not match resolved project",
+                    json!({
+                        "error_kind": "invalid_request",
+                        "failure_kind": "invalid_arguments",
+                        "field": "expected_source_project_id",
+                        "state_changed": false,
+                    }),
+                );
+            }
+            (None, Some(lid), Some(fp)) => {
+                expected_source_identity = Some((lid.to_string(), fp));
+            }
+            (None, _, _) => {}
+        }
+        self.prepare_managed_worktree(
+            client_id,
+            resolved.config.path,
+            base_ref,
+            operation_id,
+            resume_project_id,
+            expected_source_identity,
+            auth,
+        )
+        .await
+    }
+
+    /// Hub-only internal operation: remove a Runner-managed Git worktree after
+    /// verifying no active jobs or live processes are using it. Intentionally
+    /// absent from model-visible `tools/list` and `call_runtime_tool`.
+    pub(crate) async fn remove_managed_worktree(
+        &self,
+        project: &str,
+        force: bool,
+        auth: Option<&AuthContext>,
+    ) -> ToolResult {
+        if let Err(error) = crate::auth::middleware::require_hub_control_plane_caller(auth) {
+            return ToolResult::err_with_output(
+                error,
+                json!({
+                    "error_kind": "authorization_denied",
+                    "state_changed": false,
+                }),
+            );
+        }
+        let resolved = match self.resolve_project_input_for_auth(project, auth).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return ToolResult::err_with_output(
+                    error,
+                    json!({
+                        "error_kind": "project_resolution_failed",
+                        "state_changed": false,
+                    }),
+                );
+            }
+        };
+        let client_id = resolved.config.client_id.clone();
+        let Some(local_project_id) =
+            super::runner_local_project_id(&resolved.resolved_id).map(str::to_string)
+        else {
+            return ToolResult::err_with_output(
+                "invalid managed worktree project id",
+                json!({
+                    "error_kind": "invalid_request",
+                    "state_changed": false,
+                }),
+            );
+        };
+        let access = crate::runner_http::runner_access_from_auth(auth);
+        let Some(client_view) = self
+            .runner_registry
+            .get_runner_view_for_auth(&client_id, access.as_ref())
+            .await
+        else {
+            return ToolResult::err(format!("unknown Runner '{}'", client_id));
+        };
+        let expected_runner_instance_id = client_view.runner_instance_id.clone();
+        if let Err(error) = self
+            .runner_registry
+            .assert_runner_access(access.as_ref(), &client_id)
+            .await
+        {
+            return ToolResult::err(error);
+        }
+        let mut payload = json!({
+            "project_id": local_project_id,
+            "force": force,
+        });
+        if let Some(incarnation) = resolved.registration_incarnation.as_deref() {
+            payload["expected_registration_incarnation"] = json!(incarnation);
+        }
+        if let Some(fp) = resolved.root_fingerprint.as_deref() {
+            payload["expected_root_fingerprint"] = json!(fp);
+        }
+        let payload_str = match serde_json::to_string(&payload) {
+            Ok(s) => s,
+            Err(error) => {
+                return ToolResult::err(format!("failed to serialize project op payload: {error}"));
+            }
+        };
+        let (request_id, rx) = match self
+            .runner_registry
+            .enqueue_project_op(
+                client_id.clone(),
+                "remove_managed_worktree",
+                payload_str,
+                "tool_runtime".to_string(),
+            )
+            .await
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                let error_kind = if error.starts_with("capability_unavailable:") {
+                    "agent_capability_unavailable"
+                } else {
+                    "agent_unavailable"
+                };
+                return ToolResult::err_with_output(
+                    error,
+                    json!({
+                        "error_kind": error_kind,
+                        "state_changed": false,
+                    }),
+                );
+            }
+        };
+        let response =
+            match tokio::time::timeout(Duration::from_secs(PROJECT_OP_WAIT_SECS), rx).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(_)) | Err(_) => {
+                    if self
+                        .runner_registry
+                        .cancel_request_dispatch_state(&request_id)
+                        .await
+                        == Some(false)
+                    {
+                        return ToolResult::err_with_output(
+                            "project_operation_not_started",
+                            json!({
+                                "error_code": "project_operation_not_started",
+                                "execution_state": "not_started",
+                                "state_changed": false,
+                            }),
+                        );
+                    }
+                    return ToolResult::err_with_output(
+                        "operation_indeterminate",
+                        json!({
+                            "error_code": "operation_indeterminate",
+                            "execution_state": "outcome_unknown",
+                            "state_changed": null,
+                        }),
+                    )
+                    .with_recovery(RecoveryKind::Reobserve);
+                }
+            };
+        if let Some(err) = response.error.as_ref() {
+            return ToolResult::err(err.clone());
+        }
+        let stdout = response.stdout.as_deref().unwrap_or("");
+        if stdout.is_empty() {
+            return ToolResult::err("Runner returned empty project op result");
+        }
+        let result: Value = match serde_json::from_str::<Value>(stdout) {
+            Ok(value) => value,
+            Err(error) => {
+                return ToolResult::err(format!(
+                    "failed to parse Runner project op response: {} (stdout: {})",
+                    error,
+                    truncate_for_error(stdout)
+                ));
+            }
+        };
+        if response.exit_code != Some(0) {
+            let code = result
+                .get("error_code")
+                .and_then(Value::as_str)
+                .unwrap_or("operation_failed")
+                .to_string();
+            return ToolResult::err_with_output(code, result);
+        }
+        if let Err(error) = self
+            .runner_registry
+            .remove_runner_project_for_instance(
+                &client_id,
+                &expected_runner_instance_id,
+                &local_project_id,
+            )
+            .await
+        {
+            return project_projection_reconcile_required(
+                &client_id,
+                &expected_runner_instance_id,
+                &result,
+                if error.contains("stale or replaced") {
+                    "runner_instance_changed_before_projection"
+                } else {
+                    "server_project_projection_failed"
+                },
+            );
+        }
+        ToolResult::ok(result)
     }
 
     /// Shared implementation for both `register_project` and `create_project`.

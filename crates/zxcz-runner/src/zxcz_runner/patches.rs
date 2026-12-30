@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use zxcz_core::runner_operation::RunnerFilePayload;
+use zxcz_core::sensitive_paths::is_protected_write_path;
 
 #[cfg(test)]
 pub(crate) fn is_structured_edit_request_kind(kind: &str) -> bool {
@@ -38,6 +39,7 @@ pub(crate) fn validate_structured_edit_runner_path_with_policy(
         }
     }
     if is_sensitive_edit_path(path)
+        || is_protected_write_path(path)
         || zxcz_runner_config::path_matches_any_sensitive_glob(path, extra_sensitive_globs)
     {
         return Err("refusing to edit sensitive path".to_string());
@@ -50,6 +52,11 @@ fn checked_structured_edit_target(
     resolved: &Path,
     extra_sensitive_globs: &[String],
 ) -> Result<PathBuf, String> {
+    // Check the full spelling even if the project root ends inside a protected
+    // directory, then check the canonical identities below.
+    if is_protected_write_path(&resolved.to_string_lossy()) {
+        return Err("refusing to edit sensitive path".to_string());
+    }
     let root = cwd.ok_or_else(|| "structured edit request missing project root".to_string())?;
     let root = std::fs::canonicalize(root)
         .map_err(|error| format!("project root does not exist: {error}"))?;
@@ -72,6 +79,7 @@ fn checked_structured_edit_target(
             .map_err(|_| "structured edit path escapes project root".to_string())?;
         let rel_str = relative.to_string_lossy();
         if is_sensitive_edit_path(&rel_str)
+            || is_protected_write_path(&candidate.to_string_lossy())
             || zxcz_runner_config::path_matches_any_sensitive_glob(&rel_str, extra_sensitive_globs)
         {
             return Err("refusing to edit sensitive path".to_string());

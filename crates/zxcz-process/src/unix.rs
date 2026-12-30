@@ -62,6 +62,20 @@ impl ManagedChild {
         // namespace isolation is requested.
         command.process_group(0);
         #[cfg(target_os = "linux")]
+        let seccomp = if options.require_linux_seccomp || options.linux_namespace.is_some() {
+            // A namespace child must never exec if Stage 2 failed to install.
+            match options.linux_seccomp {
+                Some(filter) if filter.mode() == crate::SandboxEnforcementMode::HardRequirement => {
+                    Some(filter)
+                }
+                _ => Some(std::sync::Arc::new(crate::PreparedSeccompFilter::prepare(
+                    crate::SandboxEnforcementMode::HardRequirement,
+                )?)),
+            }
+        } else {
+            options.linux_seccomp
+        };
+        #[cfg(target_os = "linux")]
         let cgroup = options
             .linux_cgroup_limits
             .and_then(crate::LinuxCgroupV2::try_create_for_job);
@@ -74,12 +88,11 @@ impl ManagedChild {
         if cgroup.is_some()
             || options.linux_namespace.is_some()
             || options.linux_landlock.is_some()
-            || options.linux_seccomp.is_some()
+            || seccomp.is_some()
         {
             let cgroup_procs_fd = cgroup.as_ref().map(crate::LinuxCgroupV2::clone_procs_fd);
             let ns = options.linux_namespace;
             let landlock = options.linux_landlock;
-            let seccomp = options.linux_seccomp;
             let consumed_in_child = std::sync::Arc::clone(&pre_exec_consumed);
             unsafe {
                 command.pre_exec(move || {

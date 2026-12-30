@@ -831,8 +831,11 @@ fn run_git_bytes_bounded(
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     }
-    let mut child =
-        zxcz_process::ManagedChild::spawn(&mut cmd).map_err(|_| "checkpoint_git_failed")?;
+    let mut child = zxcz_process::ManagedChild::spawn_with_options(
+        &mut cmd,
+        crate::zxcz_runner::host_privacy::stage2_spawn_options(),
+    )
+    .map_err(|_| "checkpoint_git_failed")?;
     let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
 
     let writer_rx = if let Some(input) = stdin_bytes {
@@ -933,8 +936,11 @@ fn stream_git_blob_to_file(
         cmd.env(k, v);
     }
     cmd.args(["cat-file", "blob", oid]);
-    let mut child =
-        zxcz_process::ManagedChild::spawn(&mut cmd).map_err(|_| "checkpoint_git_failed")?;
+    let mut child = zxcz_process::ManagedChild::spawn_with_options(
+        &mut cmd,
+        crate::zxcz_runner::host_privacy::stage2_spawn_options(),
+    )
+    .map_err(|_| "checkpoint_git_failed")?;
     let deadline = Instant::now() + CHECKPOINT_GIT_TIMEOUT;
 
     let stdout = child

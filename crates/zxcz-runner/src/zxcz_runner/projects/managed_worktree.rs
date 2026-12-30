@@ -143,8 +143,11 @@ fn run_git_cmd_pgid_bounded(
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let mut child =
-        zxcz_process::ManagedChild::spawn(&mut cmd).map_err(|_| "worktree_git_failed")?;
+    let mut child = zxcz_process::ManagedChild::spawn_with_options(
+        &mut cmd,
+        crate::zxcz_runner::host_privacy::stage2_spawn_options(),
+    )
+    .map_err(|_| "worktree_git_failed")?;
     let deadline = Instant::now() + timeout;
     let stdout_pipe = child
         .child_mut()

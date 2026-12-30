@@ -579,6 +579,8 @@ struct SockFprog {
 /// - `ptrace`, `process_vm_readv`, `process_vm_writev`, `request_key`
 /// - `io_uring_setup`, `io_uring_enter`, `io_uring_register`
 /// - `socket(AF_VSOCK, ...)`
+/// - Mount and namespace changes, with `ENOSYS` for `clone3` to allow libc
+///   to fall back to the argument-filtered legacy `clone`
 #[derive(Debug, Clone)]
 pub struct PreparedSeccompFilter {
     mode: SandboxEnforcementMode,
@@ -599,7 +601,6 @@ mod seccomp_bpf {
     const BPF_JGT: u16 = 0x20;
     #[cfg(target_arch = "x86_64")]
     const BPF_JGE: u16 = 0x30;
-    #[cfg(target_arch = "x86_64")]
     const BPF_JSET: u16 = 0x40;
     const BPF_K: u16 = 0x00;
     const BPF_RET: u16 = 0x06;
@@ -610,9 +611,8 @@ mod seccomp_bpf {
     // Offsets into `struct seccomp_data`.
     const OFFSET_NR: u32 = 0;
     const OFFSET_ARCH: u32 = 4;
-    // Kernel `SYSCALL_DEFINE3(socket, int, family, ...)` reads only the low
-    // 32-bit `int` of `args[0]`. Select the low-word offset by endianness so
-    // non-zero upper 32 bits cannot bypass the AF_VSOCK check.
+    // Select the low word by endianness. The socket family, unshare flags,
+    // and all namespace bits in legacy clone flags are in this word.
     #[cfg(target_endian = "little")]
     const OFFSET_ARG0_LOW_U32: u32 = 16;
     #[cfg(target_endian = "big")]
@@ -628,32 +628,45 @@ mod seccomp_bpf {
     #[cfg(target_arch = "aarch64")]
     const EXPECTED_AUDIT_ARCH: u32 = 0xc000_00b7; // AUDIT_ARCH_AARCH64
 
-    // Linux syscall numbers for blocked primitives.
-    #[cfg(target_arch = "x86_64")]
+    // Native syscall numbers from libc for both x86_64 and aarch64. The
+    // open_tree_attr number is shared by both ABIs and is absent from the
+    // supported libc bindings.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     const BLOCKED_SYSCALLS: &[u32] = &[
-        101, // ptrace
-        310, // process_vm_readv
-        311, // process_vm_writev
-        249, // request_key
-        425, // io_uring_setup
-        426, // io_uring_enter
-        427, // io_uring_register
+        libc::SYS_ptrace as u32,
+        libc::SYS_process_vm_readv as u32,
+        libc::SYS_process_vm_writev as u32,
+        libc::SYS_request_key as u32,
+        libc::SYS_io_uring_setup as u32,
+        libc::SYS_io_uring_enter as u32,
+        libc::SYS_io_uring_register as u32,
+        libc::SYS_mount as u32,
+        libc::SYS_umount2 as u32,
+        libc::SYS_setns as u32,
+        libc::SYS_pivot_root as u32,
+        libc::SYS_sethostname as u32,
+        libc::SYS_setdomainname as u32,
+        libc::SYS_open_tree as u32,
+        libc::SYS_move_mount as u32,
+        libc::SYS_fsopen as u32,
+        libc::SYS_fsconfig as u32,
+        libc::SYS_fsmount as u32,
+        libc::SYS_fspick as u32,
+        libc::SYS_mount_setattr as u32,
+        467, // open_tree_attr
     ];
-    #[cfg(target_arch = "x86_64")]
-    const SYS_SOCKET_NR: u32 = 41;
 
-    #[cfg(target_arch = "aarch64")]
-    const BLOCKED_SYSCALLS: &[u32] = &[
-        117, // ptrace
-        270, // process_vm_readv
-        271, // process_vm_writev
-        218, // request_key
-        425, // io_uring_setup
-        426, // io_uring_enter
-        427, // io_uring_register
-    ];
-    #[cfg(target_arch = "aarch64")]
-    const SYS_SOCKET_NR: u32 = 198;
+    const NAMESPACE_FLAGS: u32 = (libc::CLONE_NEWUSER
+        | libc::CLONE_NEWNS
+        | libc::CLONE_NEWUTS
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNET
+        | libc::CLONE_NEWCGROUP) as u32;
+    // In legacy clone, these two bits serve CLONE_PARENT_SETTID and the exit
+    // signal, respectively. Test them only for unshare.
+    const UNSHARE_EMPTY_MNTNS: u32 = 0x0010_0000;
+    const CLONE_NEWTIME: u32 = 0x80;
 
     const fn bpf_stmt(code: u16, k: u32) -> SockFilter {
         SockFilter {
@@ -673,7 +686,7 @@ mod seccomp_bpf {
         let deny_eperm = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (libc::EPERM as u32));
         let allow = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
 
-        let mut insns = Vec::with_capacity(32);
+        let mut insns = Vec::new();
 
         // 1. Validate architecture (blocks 32-bit compat ABI bypass).
         insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARCH));
@@ -713,16 +726,50 @@ mod seccomp_bpf {
             insns.push(deny_eperm);
         }
 
-        // 5. Reject socket(AF_VSOCK, ...): if nr == SYS_socket, inspect the low
+        // 5. The flags in clone3 live behind a pointer that classic BPF cannot
+        //    inspect. ENOSYS preserves libc's fallback to legacy clone.
+        insns.push(bpf_jump(
+            BPF_JMP | BPF_JEQ | BPF_K,
+            libc::SYS_clone3 as u32,
+            0,
+            1,
+        ));
+        insns.push(bpf_stmt(
+            BPF_RET | BPF_K,
+            SECCOMP_RET_ERRNO | (libc::ENOSYS as u32),
+        ));
+
+        // Both native ABIs pass legacy clone and unshare flags in arg0. After
+        // checking them, return directly because the accumulator holds arg0.
+        for (nr, mask) in [
+            (libc::SYS_clone, NAMESPACE_FLAGS),
+            (
+                libc::SYS_unshare,
+                NAMESPACE_FLAGS | UNSHARE_EMPTY_MNTNS | CLONE_NEWTIME,
+            ),
+        ] {
+            insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 4));
+            insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARG0_LOW_U32));
+            insns.push(bpf_jump(BPF_JMP | BPF_JSET | BPF_K, mask, 0, 1));
+            insns.push(deny_eperm);
+            insns.push(allow);
+        }
+
+        // 6. Reject socket(AF_VSOCK, ...): if nr == SYS_socket, inspect the low
         //    32-bit `int family` argument (ignoring upper 32 bits just like the kernel).
         //    Sequence if nr == SYS_socket (3 instructions before allow):
         //      LD arg0_low_u32; JEQ AF_VSOCK (jt=0, jf=1); RET EPERM
-        insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_SOCKET_NR, 0, 3));
+        insns.push(bpf_jump(
+            BPF_JMP | BPF_JEQ | BPF_K,
+            libc::SYS_socket as u32,
+            0,
+            3,
+        ));
         insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARG0_LOW_U32));
         insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AF_VSOCK, 0, 1));
         insns.push(deny_eperm);
 
-        // 6. Default allow.
+        // 7. Default allow.
         insns.push(allow);
         insns
     }

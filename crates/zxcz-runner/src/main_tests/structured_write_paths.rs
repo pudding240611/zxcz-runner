@@ -1,6 +1,154 @@
 use super::*;
 
 #[test]
+fn structured_write_tools_refuse_protected_paths_before_any_write() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path();
+    let policy = project_policy(project);
+    for path in [
+        ".git/hooks/pre-commit",
+        ".git/config",
+        "nested/.claude/settings.json",
+        ".BASHRC",
+        ".zshrc",
+        ".profile",
+    ] {
+        let target = project.join(path);
+        for existing in [false, true] {
+            let hash = sha256_hex_bytes(b"original\n");
+            if existing {
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::write(&target, "original\n").unwrap();
+            }
+            let result = handle_file_request(
+                &policy,
+                &json_file_op_request(
+                    project,
+                    "file_write_project_file",
+                    path,
+                    serde_json::json!({"content": "changed\n", "overwrite": existing, "expected_sha256": existing.then_some(&hash)}),
+                ),
+            );
+            assert!(result.error.unwrap().contains("sensitive"), "{path}");
+            let change = if existing {
+                serde_json::json!({"kind": "edit", "path": path, "expected_sha256": hash,
+                    "edits": [{"kind": "replace_exact", "old_text": "original", "new_text": "changed"}]})
+            } else {
+                serde_json::json!({"kind": "create", "path": path, "content": "changed\n"})
+            };
+            let patch = if existing {
+                format!("*** Update File: {path}\n-original\n+changed\n")
+            } else {
+                format!("*** Add File: {path}\n+changed\n")
+            };
+            for (tool, payload) in [
+                (
+                    "file_apply_text_edits",
+                    serde_json::json!({"changes": [
+                        {"kind": "create", "path": "first.txt", "content": "first\n"}, change
+                    ]}),
+                ),
+                (
+                    "file_apply_patch",
+                    serde_json::json!({"patch": format!(
+                    "*** Begin Patch\n*** Add File: first.txt\n+first\n{patch}*** End Patch"
+                ), "matching_mode": "exact_unique"}),
+                ),
+            ] {
+                let result = line_edit_json(handle_file_request(
+                    &policy,
+                    &json_file_op_request(project, tool, "routing-placeholder", payload),
+                ));
+                assert_eq!(result["execution_state"], "not_started", "{tool} {path}");
+                assert!(result["error"].as_str().unwrap().contains("sensitive"));
+                assert!(!project.join("first.txt").exists());
+            }
+            if existing {
+                assert_eq!(std::fs::read(&target).unwrap(), b"original\n");
+            } else {
+                assert!(!target.exists(), "{path}");
+            }
+        }
+    }
+}
+
+#[test]
+fn structured_write_refuses_canonical_settings_alias_under_a_nested_root() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path();
+    let settings = project.join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    std::os::unix::fs::symlink(&settings, project.join("alias")).unwrap();
+    let output = line_edit_json(handle_file_request(
+        &project_policy(project),
+        &json_file_op_request(
+            &project.join("alias"),
+            "file_write_project_file",
+            "settings.json",
+            serde_json::json!({"content": "{}"}),
+        ),
+    ));
+    assert_eq!(output["execution_state"], "not_started");
+    assert!(output["error"].as_str().unwrap().contains("sensitive"));
+    assert!(!settings.join("settings.json").exists());
+}
+
+#[test]
+fn structured_edit_batches_refuse_deleting_or_moving_protected_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path();
+    let protected = ".claude/settings.json";
+    let destination = "nested/.claude/settings.json";
+    std::fs::create_dir(project.join(".claude")).unwrap();
+    std::fs::write(project.join(protected), "original\n").unwrap();
+    std::fs::write(project.join("source.txt"), "original\n").unwrap();
+    let hash = sha256_hex_bytes(b"original\n");
+    let policy = project_policy(project);
+    for (change, patch) in [
+        (
+            serde_json::json!({"kind": "delete", "path": protected, "expected_sha256": hash}),
+            format!("*** Delete File: {protected}\n"),
+        ),
+        (
+            serde_json::json!({"kind": "rename", "path": protected, "to_path": "moved.txt", "expected_sha256": hash}),
+            format!("*** Update File: {protected}\n*** Move to: moved.txt\n"),
+        ),
+        (
+            serde_json::json!({"kind": "rename", "path": "source.txt", "to_path": destination, "expected_sha256": hash}),
+            format!("*** Update File: source.txt\n*** Move to: {destination}\n"),
+        ),
+    ] {
+        for (tool, payload) in [
+            (
+                "file_apply_text_edits",
+                serde_json::json!({"changes": [change]}),
+            ),
+            (
+                "file_apply_patch",
+                serde_json::json!({"patch": format!("*** Begin Patch\n{patch}*** End Patch"), "matching_mode": "exact_unique"}),
+            ),
+        ] {
+            let result = line_edit_json(handle_file_request(
+                &policy,
+                &json_file_op_request(project, tool, "routing-placeholder", payload),
+            ));
+            assert_eq!(result["execution_state"], "not_started", "{tool}: {result}");
+            assert!(result["error"].as_str().unwrap().contains("sensitive"));
+        }
+        assert_eq!(
+            std::fs::read(project.join(protected)).unwrap(),
+            b"original\n"
+        );
+        assert_eq!(
+            std::fs::read(project.join("source.txt")).unwrap(),
+            b"original\n"
+        );
+        assert!(!project.join("moved.txt").exists());
+        assert!(!project.join("nested").exists());
+    }
+}
+
+#[test]
 fn file_structured_edits_reject_canonical_boundary_escapes() {
     for (alias, expected_error) in [("external", "escapes project"), ("protected", "sensitive")] {
         let temp = tempfile::tempdir().unwrap();

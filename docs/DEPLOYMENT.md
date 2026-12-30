@@ -30,7 +30,7 @@ writable data directory, not a separate legacy `uploads` directory.
 For existing published runtime/CLI artifacts, the npm thin installer/wrapper remains available:
 
 ```bash
-npm install -g @yyjeqhc/zxcz
+# Download the platform archive from https://github.com/pudding240611/zxcz-runner/releases/latest
 ```
 
 Supported package platforms are Linux x64, Linux arm64, macOS x64, macOS arm64, Windows x64, and Windows arm64. Windows supports CLI + Runner, explicit foreground Server, and explicit local `zxcz share --tunnel cloudflare|openai|none`. Windows x64 supports managed Cloudflare acquisition; Windows ARM64 can use the same verified x64 asset when the OS reports x64 user-mode support. Other ARM64 systems require a trusted compatible explicit/PATH binary. Native OpenAI Tunnel supports Windows x64/arm64. The legacy `server install` / `runner install` commands do not manage Windows services; the foreground examples below remain available. New `environment` setups default to user scope, which uses signed-in user scheduled tasks on Windows. Explicit `--scope system` selects SCM services with OS authorization and account requirements; existing environments retain their saved scope and owner. User scope does not promise operation before login or after logout. The npm wrapper
@@ -105,7 +105,7 @@ minimum production path:
 
 1. Use a Linux x64 host with systemd, `sudo`, and a public HTTPS domain or
    trusted tunnel.
-2. Install `@yyjeqhc/zxcz`, run `zxcz server init`, and install the
+2. Install the `zxcz` / `zxcz-server` / `zxcz-runner` binaries from `pudding240611/zxcz-runner` Releases, run `zxcz server init`, and install the
    `zxcz-server` service.
 3. Configure the reverse proxy and set `ZXCZ_PUBLIC_URL` to the exact
    public HTTPS origin.
@@ -142,16 +142,16 @@ zxcz server status --env-file /etc/zxcz/zxcz.env
 
 When `--working-directory` is omitted, `server install` uses `ZXCZ_DATA` from the selected env file before falling back to the platform default. Install preflight rejects a missing/non-executable binary, missing working directory, unreadable env file, or unknown explicit User/Group before mutating systemd. `server status` likewise derives its default local HTTP probe from that env file's `ZXCZ_ADDR`; an explicit `--url` still wins.
 
-The managed Linux layout is intentionally split: `zxcz.socket` owns the
-fixed `ZXCZ_ADDR` listener, while `zxcz.service` owns only the Server
+The managed Linux layout is intentionally split: `zxcz-runner-server.socket` owns the
+fixed `ZXCZ_ADDR` listener, while `zxcz-runner-server.service` owns only the Server
 process. For ordinary binary replacement after this socket-activated layout is
 established, stage the replacement and run:
 
 ```bash
-sudo systemctl restart zxcz.service
+sudo systemctl restart zxcz-runner-server.service
 ```
 
-Do **not** restart `zxcz.socket` during the normal Server replacement path.
+Do **not** restart `zxcz-runner-server.socket` during the normal Server replacement path.
 The socket remains bound while the old Server drains and the new process later
 inherits the same listener, eliminating the listener/`ECONNREFUSED` ownership
 gap under normal bounded-backlog conditions. On SIGTERM (managed restart/stop)
@@ -173,7 +173,7 @@ HTTP keep-alive, and streaming connections may still disconnect/reconnect; there
 is no WebSocket continuity or literal zero-interruption guarantee.
 
 Use `--overwrite` on `server install` only when replacing an existing managed
-pair. Migrating an already-active legacy direct-bind `zxcz.service` is a
+pair. Migrating an already-active legacy direct-bind `zxcz-runner-server.service` is a
 one-time migration boundary: the installer fails closed rather than competing
 for the live address. Stop the legacy Server first, then rerun the install with
 `--overwrite`. This boundary does not provide a gap-free first migration.
@@ -244,15 +244,15 @@ ZXCZ_MCP_HOST_PROFILE=direct
 For a Host that provides native Code Mode/orchestration with an approximately 55-second wall-clock budget for the whole composition, select:
 
 ```text
-ZXCZ_MCP_HOST_PROFILE=host_code_mode
-# Optional: host_code_mode already defaults to 55 seconds.
+ZXCZ_MCP_HOST_PROFILE=direct
+# Optional: defaults to 55 seconds.
 ZXCZ_MCP_HOST_BUDGET_SECS=55
 ```
 
 To independently experiment with bounded **Server-owned** waiting ceilings without changing existing defaults, optionally set:
 
 ```text
-# Optional; absence retains current profile-derived timing (5s in host_code_mode).
+# Optional; absence retains current profile-derived timing.
 ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS=8
 ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS=5
 ```
@@ -263,7 +263,7 @@ Example values above are **experimental overrides**, not recommended defaults. R
 
 `ZXCZ_MCP_HOST_BUDGET_SECS` describes the Host-side MCP call/composition budget, not command runtime. Tool `timeout_secs` remains the execution lifetime and may be much larger. zxcz-runner never infers the profile from `clientInfo`, User-Agent, or a Host product name.
 
-`host_code_mode` describes orchestration supplied by the external MCP Host. It is separate from zxcz-runner's experimental internal Code Mode feature and its own nested-execution safeguards. `runtime_status.effective_config.mcp_host` reports the non-secret **deployment default**. Mixed clients can override their request strategy with `X-Zxcz-MCP-Profile` and reduce their waiting budget with `X-Zxcz-MCP-Budget-Secs`; configure these headers on each client connection, not as model arguments. See [request-local client policy](MCP.md#request-local-client-policy). No header means the deployment default; client brand is never auto-detected.
+`direct` is the sole canonical A+ MCP Host profile (`runtime_status.effective_config.mcp_host` reports the non-secret **deployment default**). Clients can pass `X-Zxcz-MCP-Profile: direct` and reduce their waiting budget with `X-Zxcz-MCP-Budget-Secs`; configure these headers on each client connection, not as model arguments. See [request-local client policy](MCP.md#request-local-client-policy). No header means the deployment default; client brand is never auto-detected.
 
 ### Tool invocation tracing
 
@@ -364,7 +364,7 @@ sudo zxcz runner status --scope system --profile workstation
 
 A root Runner is refused unless `--allow-root-runner` is explicit (discouraged).
 Use the same `--scope` for every lifecycle command. Example files live in
-`deploy/` (`zxcz.env.example`, `zxcz.service.example`,
+`deploy/` (`zxcz.env.example`, `zxcz-runner-server.service.example`,
 `zxcz-runner.toml.example`, `zxcz-runner.service.example`,
 `nginx.zxcz.example.conf`).
 
@@ -372,18 +372,17 @@ Use the same `--scope` for every lifecycle command. Example files live in
 
 The repository includes a server-only Dockerfile and Compose deployment that
 runs `zxcz-server` plus the admin CLI; it intentionally excludes the
-Runner, project repositories, and toolchains. Official releases publish one
-multi-architecture image for `linux/amd64` and `linux/arm64` at
-`ghcr.io/pudding240611/zxcz-server`.
+Runner, project repositories, and toolchains. Prebuilt binary archives
+(`linux-arm64`, `linux-x64`, `darwin-arm64`, and `SHA256SUMS`) are published by
+`.github/workflows/fork-runtime.yml` on `pudding240611/zxcz-runner` Releases.
 
-An ordinary Server deployment does not require a repository clone or a Rust
-toolchain. Download the self-contained bootstrap from the latest public Release
-and run it:
+For Docker deployments, clone the repository and run the recoverable bootstrap
+script from `deploy/docker/bootstrap.sh`:
 
 ```bash
-mkdir -p zxcz-server && cd zxcz-server
-curl -fLO https://github.com/pudding240611/zxcz-runner/releases/latest/download/zxcz-server-bootstrap.sh
-sh zxcz-server-bootstrap.sh https://zxcz.example.com
+git clone https://github.com/pudding240611/zxcz-runner.git
+cd zxcz-runner
+./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
 ```
 
 The Release-generated bootstrap embeds a Compose definition pinned to that
@@ -408,11 +407,11 @@ If an install is interrupted or a startup/health check fails, keep `.env` and us
 the same downloaded bootstrap in that directory:
 
 ```bash
-sh zxcz-server-bootstrap.sh status
-sh zxcz-server-bootstrap.sh resume
+./deploy/docker/bootstrap.sh status
+./deploy/docker/bootstrap.sh resume
 # Remove runtime effects while preserving the committed administrator token
 # and named data volume:
-sh zxcz-server-bootstrap.sh rollback
+./deploy/docker/bootstrap.sh rollback
 ```
 
 `resume` reuses a committed administrator token; it never regenerates one merely

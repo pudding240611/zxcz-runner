@@ -117,7 +117,7 @@ scope; root defaults to system scope.
 | Command | Purpose |
 | --- | --- |
 | `zxcz server init` | Initialize/update the Server env file and selected data directory (creates the bootstrap token) |
-| `zxcz server install` | Install the Linux systemd `zxcz.socket` + `zxcz.service` pair; default WorkingDirectory follows selected env `ZXCZ_DATA` |
+| `zxcz server install` | Install the Linux systemd `zxcz-runner-server.socket` + `zxcz-runner-server.service` pair; default WorkingDirectory follows selected env `ZXCZ_DATA` |
 | `zxcz server run [--env-file PATH]` | Run `zxcz-server` in the foreground (direct bind); `--env-file` passes the exact path via `ZXCZ_ENV_FILE` |
 | `zxcz server start` / `stop` | Start or stop socket activation and the Server process coherently |
 | `zxcz server restart` | Restart only the Server process; keep the managed listener socket active |
@@ -168,7 +168,7 @@ Project management:
     zxcz controller project register /path/to/project
     zxcz controller project remove <project-id-or-path>
 
-The `[server]` section supports `mode = "local"` and `mode = "remote"`. Local mode requires `env_file` and the Controller starts/supervises `zxcz-server`. Remote mode requires `url`; the Controller only probes that Server and does not start a local Server. In both modes the Runner uses the local `runner.toml`, whose `server_url` must match the Controller Server target. The Controller refuses duplicate ownership of existing local `zxcz.service`, `zxcz.socket`, or `zxcz-runner.service` instances.
+The `[server]` section supports `mode = "local"` and `mode = "remote"`. Local mode requires `env_file` and the Controller starts/supervises `zxcz-server`. Remote mode requires `url`; the Controller only probes that Server and does not start a local Server. In both modes the Runner uses the local `runner.toml`, whose `server_url` must match the Controller Server target. The Controller refuses duplicate ownership of existing local `zxcz-runner-server.service`, `zxcz-runner-server.socket`, or `zxcz-runner.service` instances.
 
 Legacy `[tunnel]` and `server.mode = "wsl2_nat"` have been retired. Existing v1 `controller.toml` files that keep a disabled `[tunnel]` block (`enabled = false`) are still accepted without re-serializing `[tunnel]`; enabled `[tunnel]`, `mode = "wsl2_nat"`, or leftover `server.interface` / `server.scheme` / `server.port` fields fail validation with explicit migration guidance.
 
@@ -189,7 +189,7 @@ When a Runner has more than 100 projects, remove by the full project ID returned
 `zxcz server install --service-file /path/name.service` derives the sibling
 `/path/name.socket`. Use the same `--service-file` on `start`, `stop`, `restart`,
 `status`, `logs`, and `uninstall` to manage or inspect that custom pair; omitting
-it targets the default `zxcz.service` / `zxcz.socket` pair.
+it targets the default `zxcz-runner-server.service` / `zxcz-runner-server.socket` pair.
 
 For Runner config terminology, `project_registry_dir` is the directory of Project registry TOML files, not a workspace root. `[policy].allowed_roots` bounds which filesystem paths may be registered; a Project record names the actual workspace.
 

@@ -6,11 +6,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::system::discover_named_binary_absolute;
 use crate::ServiceScope;
 
-pub(crate) const SERVER_SERVICE_FILE: &str = "/etc/systemd/system/webcodex.service";
-pub(crate) const SERVER_SERVICE_UNIT: &str = "webcodex.service";
-pub(crate) const SERVER_SOCKET_UNIT: &str = "webcodex.socket";
-pub(crate) const RUNNER_SERVICE_UNIT: &str = "webcodex-runner.service";
+pub(crate) const SERVER_SERVICE_FILE: &str = "/etc/systemd/system/zxcz-runner-server.service";
+pub(crate) const SERVER_SERVICE_UNIT: &str = "zxcz-runner-server.service";
+pub(crate) const SERVER_SOCKET_UNIT: &str = "zxcz-runner-server.socket";
+pub(crate) const RUNNER_SERVICE_UNIT: &str = "zxcz-runner.service";
+pub(crate) const LEGACY_SERVER_SERVICE_FILES: &[&str] = &[
+    "/etc/systemd/system/webcodex-server.service",
+    "/etc/systemd/system/webcodex.service",
+];
 pub(crate) const DEFAULT_LOG_LINES: u32 = 200;
+
+/// Resolve the default server service unit file for lifecycle commands
+/// (`status`, `restart`, `stop`, `uninstall`, etc.), preferring the canonical
+/// `zxcz-runner-server.service` and falling back to existing legacy
+/// `webcodex-server.service` / `webcodex.service` installations.
+pub(crate) fn resolve_existing_server_service_file() -> PathBuf {
+    let canonical = PathBuf::from(SERVER_SERVICE_FILE);
+    if canonical.exists() {
+        return canonical;
+    }
+    for legacy in LEGACY_SERVER_SERVICE_FILES {
+        let path = PathBuf::from(legacy);
+        if path.exists() {
+            return path;
+        }
+    }
+    canonical
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProcessInvocation {
@@ -2450,7 +2472,7 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(error.contains("installation failed for webcodex.service"));
+        assert!(error.contains("installation failed for zxcz-runner-server.service"));
         assert!(!service_file.exists());
         assert_eq!(
             executor.calls[0],

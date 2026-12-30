@@ -177,16 +177,33 @@ fn server_socket_file(service_file: &Path) -> Result<PathBuf, String> {
     Ok(service_file.with_extension("socket"))
 }
 
+pub(crate) fn read_env_file_value_with_legacy(
+    env_file: &Path,
+    primary: &str,
+    legacy: &str,
+) -> Result<Option<String>, String> {
+    if let Some(value) = read_env_file_value(env_file, primary)? {
+        if value.trim().is_empty() {
+            return Err(format!("{} defines an empty {primary}", env_file.display()));
+        }
+        return Ok(Some(value));
+    }
+    if let Some(value) = read_env_file_value(env_file, legacy)? {
+        if value.trim().is_empty() {
+            return Err(format!("{} defines an empty {legacy}", env_file.display()));
+        }
+        return Ok(Some(value));
+    }
+    Ok(None)
+}
+
 fn configured_socket_addr(env_file: &Path) -> Result<String, String> {
     if !env_file.exists() {
         return Err(format!("env file {} does not exist", env_file.display()));
     }
-    let value = read_env_file_value(env_file, "ZXCZ_ADDR")?
+    let value = read_env_file_value_with_legacy(env_file, "ZXCZ_ADDR", "WEBCODEX_ADDR")?
         .ok_or_else(|| format!("{} does not define ZXCZ_ADDR", env_file.display()))?;
     let value = value.trim();
-    if value.is_empty() {
-        return Err(format!("{} defines an empty ZXCZ_ADDR", env_file.display()));
-    }
     let addr = value.parse::<SocketAddr>().map_err(|error| {
         format!(
             "ZXCZ_ADDR {value:?} from {} is not a fixed IP socket address valid for systemd ListenStream: {error}",
@@ -502,17 +519,18 @@ fn resolve_status_token(opts: &ServerStatusOptions) -> Result<Option<String>, St
             if opts.env_file_explicit {
                 return Err(format!("env file {} does not exist", path.display()));
             }
-        } else if let Some(token) = read_env_file_value(path, "ZXCZ_TOKEN")? {
+        } else if let Some(token) =
+            read_env_file_value_with_legacy(path, "ZXCZ_TOKEN", "WEBCODEX_TOKEN")?
+        {
+            return Ok(Some(token.trim().to_string()));
+        }
+    }
+    for key in ["ZXCZ_TOKEN", "WEBCODEX_TOKEN"] {
+        if let Ok(token) = std::env::var(key) {
             let token = token.trim().to_string();
             if !token.is_empty() {
                 return Ok(Some(token));
             }
-        }
-    }
-    if let Ok(token) = std::env::var("ZXCZ_TOKEN") {
-        let token = token.trim().to_string();
-        if !token.is_empty() {
-            return Ok(Some(token));
         }
     }
     Ok(None)

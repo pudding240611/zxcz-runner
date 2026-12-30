@@ -45,6 +45,19 @@ fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
                 .unwrap_err()
                 .contains("ZXCZ_RUNNER_CONFIG"));
         });
+
+    IsolatedEnv::new()
+        .set("ZXCZ_RUNNER_CONFIG", "")
+        .set("WEBCODEX_RUNNER_CONFIG", "   ")
+        .run("explicit_config_ignores_blank_env", || {
+            assert_eq!(
+                super::parse_runner_args(["--check-config", "--config", "/tmp/explicit.toml"])
+                    .unwrap(),
+                super::RunnerCliAction::CheckConfig {
+                    config_path: std::path::PathBuf::from("/tmp/explicit.toml"),
+                }
+            );
+        });
 }
 
 use super::{parse_runner_args, RunnerCliAction};

@@ -5,7 +5,7 @@ zxcz-runner is a self-hosted tool runtime for registered directories, files, and
 ## Supported Versions
 
 Security fixes are expected to target the latest stable release unless stated
-otherwise. Check [GitHub Releases](https://github.com/yyjeqhc/zxcz/releases/latest)
+otherwise. Check [GitHub Releases](https://github.com/pudding240611/zxcz-runner/releases/latest)
 for that version; v0.4.6 is the published stable baseline for the current v0.5
 development transition. `main` documents development behavior and is not itself
 a published release. Installation/data compatibility is a separate contract:

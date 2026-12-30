@@ -1058,12 +1058,12 @@ mod tests {
             assert_eq!(val, "canonical-state");
         }
 
-        // Relative data_dir resolves identically inside an isolated temp subdir.
-        let nested_rel = dir.path().join("sub/../nested-rel");
-        std::fs::create_dir_all(dir.path().join("nested-rel")).unwrap();
+        // True relative data_dir resolves identically (non-absolute PathBuf).
+        let rel_path = PathBuf::from("relative-nonexistent-zxcz-data");
+        assert!(!rel_path.is_absolute());
         assert_eq!(
-            resolve_db_path_in_dir(&nested_rel).unwrap(),
-            nested_rel.join("zxcz.db")
+            resolve_db_path_in_dir(&rel_path).unwrap(),
+            rel_path.join("zxcz.db")
         );
 
         // Permission error on data_dir must surface as Err rather than silently falling back.

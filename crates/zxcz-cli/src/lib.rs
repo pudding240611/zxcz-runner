@@ -40,9 +40,9 @@ use zxcz_cli::{
     current_user_home, default_server_paths, discover_internal_binary, is_effective_root,
     logout_usage, ops_projects_usage, ops_runner_usage, ops_runners_usage,
     ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
-    project_activate_usage, project_register_usage, read_env_file_value, render_token_generate,
-    run_controller_command, run_internal_binary, run_logout, run_ops_command, run_project_activate,
-    run_project_register, run_runner_install_service, run_runner_service, run_runner_status,
+    project_activate_usage, project_register_usage, render_token_generate, run_controller_command,
+    run_internal_binary, run_logout, run_ops_command, run_project_activate, run_project_register,
+    run_runner_install_service, run_runner_service, run_runner_status,
     run_runner_token_create_local, run_server_init, run_server_install_service, run_server_service,
     run_server_status, run_status, run_token_create_local, runner_config_for_scope,
     runner_init_usage, runner_install_service_usage, runner_service_file_for_scope,
@@ -1256,7 +1256,7 @@ fn parse_server_service_action(
     command: &str,
     args: &[String],
 ) -> Result<ServiceActionOptions, String> {
-    let mut service_file = PathBuf::from(SERVER_SERVICE_FILE);
+    let mut service_file = zxcz_cli::service::resolve_existing_server_service_file();
     let mut remaining = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -1660,14 +1660,12 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
     };
     let working_directory = match working_directory {
         Some(path) => path,
-        None if env_file.exists() => match read_env_file_value(&env_file, "ZXCZ_DATA")? {
-            Some(value) if !value.trim().is_empty() => PathBuf::from(value.trim()),
-            Some(_) => {
-                return Err(format!(
-                    "{} defines an empty ZXCZ_DATA; pass --working-directory explicitly",
-                    env_file.display()
-                ))
-            }
+        None if env_file.exists() => match zxcz_cli::server::read_env_file_value_with_legacy(
+            &env_file,
+            "ZXCZ_DATA",
+            "WEBCODEX_DATA",
+        )? {
+            Some(value) => PathBuf::from(value.trim()),
             None => defaults.data_dir,
         },
         None => defaults.data_dir,

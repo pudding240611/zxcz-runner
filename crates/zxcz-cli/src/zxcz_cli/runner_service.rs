@@ -776,7 +776,7 @@ mod tests {
         );
         assert_eq!(
             service_unit_name(
-                Path::new("/etc/systemd/system/webcodex-runner.service"),
+                Path::new("/etc/systemd/system/zxcz-runner.service"),
                 RUNNER_SERVICE_UNIT,
             ),
             RUNNER_SERVICE_UNIT

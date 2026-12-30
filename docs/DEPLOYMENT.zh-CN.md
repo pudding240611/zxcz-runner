@@ -23,7 +23,7 @@ Linux Runtime 软件包结构与升级说明见 [Runtime 安装指南](runtime-i
 已有的 runtime/CLI 发布产物仍可通过 npm 薄安装器/包装器获取：
 
 ```bash
-npm install -g @yyjeqhc/zxcz
+# 从 https://github.com/pudding240611/zxcz-runner/releases/latest 下载对应平台压缩包
 ```
 
 支持 Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64 与 Windows arm64。Windows 支持 CLI + Runner、显式前台 Server，以及显式本机 `zxcz share --tunnel cloudflare|openai|none`。Windows x64 支持 managed Cloudflare 获取；Windows ARM64 在系统确认支持 x64 用户程序时使用相同的已验证 x64 组件。其他 ARM64 系统需要显式指定可信的兼容程序或将其加入 `PATH`。原生 OpenAI Tunnel 支持 Windows x64/arm64。旧 `server install` / `runner install` 命令不托管 Windows 服务，仍可使用下文前台流程。新的 `environment` 配置默认使用 user scope，在 Windows 上由已登录用户的计划任务托管。显式 `--scope system` 才选择 SCM 服务，并要求 OS 授权与账户配置；已有环境保留其已保存范围和所有者。user scope 不保证登录前或注销后运行。npm 包装器要求 Node.js 18 或更新。Linux x64 native artifact 以 glibc 2.17 或更新为兼容基线。
@@ -90,7 +90,7 @@ shared-key 自动化场景优先使用 `--key-file <path>`，不要与 `--key` �
 初次运维者不需要 OAuth、QUIC 或 account credential。最小生产路径：
 
 1. 使用带 systemd、`sudo` 与公网 HTTPS 域名（或受信 tunnel）的 Linux x64 主机。
-2. 安装 `@yyjeqhc/zxcz`，运行 `zxcz server init`，安装
+2. 从 `pudding240611/zxcz-runner` Releases 安装 `zxcz` / `zxcz-server` / `zxcz-runner` 二进制，运行 `zxcz server init`，安装
    `zxcz-server` 服务。
 3. 配置反向代理并把 `ZXCZ_PUBLIC_URL` 设为精确的公网 HTTPS origin。
 4. 在 server 上创建短期 pairing code，并在持有仓库的机器上运行
@@ -124,15 +124,15 @@ zxcz server status --env-file /etc/zxcz/zxcz.env
 
 省略 `--working-directory` 时，`server install` 会优先读取所选 env 文件中的 `ZXCZ_DATA`，再回退到平台默认值。安装前会在任何 systemd mutation 之前拒绝缺失/不可执行 binary、缺失 WorkingDirectory、不可读 env file 或不存在的显式 User/Group。`server status` 也会默认从同一 env 的 `ZXCZ_ADDR` 派生本地 HTTP probe；显式 `--url` 始终优先。
 
-受管 Linux 部署会明确拆分职责：`zxcz.socket` 持有固定的
-`ZXCZ_ADDR` listener，`zxcz.service` 只持有 Server process。该结构建立后，
+受管 Linux 部署会明确拆分职责：`zxcz-runner-server.socket` 持有固定的
+`ZXCZ_ADDR` listener，`zxcz-runner-server.service` 只持有 Server process。该结构建立后，
 普通二进制替换应先放置新 binary，然后执行：
 
 ```bash
-sudo systemctl restart zxcz.service
+sudo systemctl restart zxcz-runner-server.service
 ```
 
-正常替换路径不要 restart `zxcz.socket`。旧 Server drain 到新 Server 继承 listener
+正常替换路径不要 restart `zxcz-runner-server.socket`。旧 Server drain 到新 Server 继承 listener
 期间，socket 仍持续绑定，因此在正常有界 backlog 条件下消除 listener ownership gap /
 `ECONNREFUSED` 窗口。收到 SIGTERM（受管 restart/stop）或 Ctrl-C/SIGINT（前台运行）后，
 zxcz-runner 会先让 process-local drain fence 生效，再要求 Salvo 停止 accept 新 connection
@@ -149,7 +149,7 @@ request 接近最大 deadline，新 TCP connection 可能在 systemd socket back
 WebSocket continuity，也不宣称 literal zero interruption。
 
 只有替换已有受管 pair 时才在 `server install` 上使用 `--overwrite`。如果当前仍是
-正在运行的 legacy direct-bind `zxcz.service`，第一次迁移属于单独的一次 migration
+正在运行的 legacy direct-bind `zxcz-runner-server.service`，第一次迁移属于单独的一次 migration
 boundary：installer 会 fail closed，避免与旧进程争抢地址。先停止 legacy Server，再用
 `--overwrite` 重新安装；这次首次迁移本身不保证无 gap。
 
@@ -210,15 +210,15 @@ ZXCZ_MCP_HOST_PROFILE=direct
 如果外部 Host 自带 native Code Mode/orchestration，并且整个 composition 的 wall-clock budget 约为 55 秒，可配置：
 
 ```text
-ZXCZ_MCP_HOST_PROFILE=host_code_mode
-# 可选：host_code_mode 本身默认就是 55 秒。
+ZXCZ_MCP_HOST_PROFILE=direct
+# 可选：默认就是 55 秒。
 ZXCZ_MCP_HOST_BUDGET_SECS=55
 ```
 
 如果需要独立测试有界的 **Server 端等待上限**，可以显式配置以下两个可选变量；不配置时维持当前默认行为：
 
 ```text
-# 可选；未设置时 host_code_mode 仍采用原有的 5 秒派生值。
+# 可选；未设置时沿用当前 profile 派生值。
 ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS=8
 ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS=5
 ```
@@ -229,7 +229,7 @@ ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS=5
 
 `ZXCZ_MCP_HOST_BUDGET_SECS` 表示 Host 侧单次 MCP call / composition 的预算，不是 command runtime。工具的 `timeout_secs` 仍表示真实 execution lifetime，可以远大于 Host budget。zxcz-runner 不会根据 `clientInfo`、User-Agent 或 Host 产品名自动推断 profile。
 
-`host_code_mode` 表示外部 MCP Host 提供的 orchestration，与 zxcz-runner experimental internal Code Mode 及其自身 nested-execution 防护不是同一个概念。`runtime_status.effective_config.mcp_host` 报告的是非敏感的**部署默认值**。同服混用时，在每个客户端连接上配置 `X-Zxcz-MCP-Profile`，并可用 `X-Zxcz-MCP-Budget-Secs` 缩短等待预算；不是模型工具参数。详见 [MCP 客户端策略](MCP.zh-CN.md#同一-server-的客户端策略)。省略 header 才使用部署默认值，不按品牌自动识别。
+`direct` 是规范 A+ MCP Host profile（`runtime_status.effective_config.mcp_host` 报告非敏感的**部署默认值**）。客户端连接上可配置 `X-Zxcz-MCP-Profile: direct`，并可用 `X-Zxcz-MCP-Budget-Secs` 缩短等待预算；不是模型工具参数。详见 [MCP 客户端策略](MCP.zh-CN.md#同一-server-的客户端策略)。省略 header 才使用部署默认值，不按品牌自动识别。
 
 ### Tool invocation trace
 
@@ -321,7 +321,7 @@ sudo zxcz runner status --scope system --profile workstation
 
 除非显式 `--allow-root-runner`，否则拒绝以 root 运行 Runner（不推荐）。所有
 生命周期命令使用相同 `--scope`。示例文件在 `deploy/`（`zxcz.env.example`、
-`zxcz.service.example`、`zxcz-runner.toml.example`、
+`zxcz-runner-server.service.example`、`zxcz-runner.toml.example`、
 `zxcz-runner.service.example`、`nginx.zxcz.example.conf`）。
 
 ## Docker（仅 Server）
@@ -357,10 +357,10 @@ hash 与阶段，不保存 administrator token。`.env` 通过 0600 临时文件
 bootstrap：
 
 ```bash
-sh zxcz-server-bootstrap.sh status
-sh zxcz-server-bootstrap.sh resume
+./deploy/docker/bootstrap.sh status
+./deploy/docker/bootstrap.sh resume
 # 清除运行时 effect，但保留已经提交的 administrator token 与 named data volume：
-sh zxcz-server-bootstrap.sh rollback
+./deploy/docker/bootstrap.sh rollback
 ```
 
 `resume` 会复用已经提交的 administrator token，不会仅因为 `docker compose up` 或 health
@@ -371,8 +371,8 @@ check 失败就重新生成 token。`rollback` 在 secret 已提交后会回到 
 开发场景，或首个公开 GHCR 镜像尚未完成启用之前，再 clone 源码并显式选择 source build：
 
 ```bash
-git clone https://github.com/yyjeqhc/zxcz.git
-cd zxcz
+git clone https://github.com/pudding240611/zxcz-runner.git
+cd zxcz-runner
 ./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
 # 后续源码重建继续显式带上 override：
 docker compose -f compose.yaml -f compose.build.yaml up -d --build

@@ -99,32 +99,6 @@ where
             _ => {}
         }
     }
-    let runner_config_env = if let Some(raw) = std::env::var_os("ZXCZ_RUNNER_CONFIG") {
-        let value = raw
-            .into_string()
-            .map_err(|_| "ZXCZ_RUNNER_CONFIG is not valid UTF-8".to_string())?;
-        if value.trim().is_empty() {
-            return Err(
-                "ZXCZ_RUNNER_CONFIG is set but empty; unset it or provide a config path"
-                    .to_string(),
-            );
-        }
-        Some(value)
-    } else if let Some(raw) = std::env::var_os("WEBCODEX_RUNNER_CONFIG") {
-        let value = raw
-            .into_string()
-            .map_err(|_| "WEBCODEX_RUNNER_CONFIG is not valid UTF-8".to_string())?;
-        if value.trim().is_empty() {
-            return Err(
-                "WEBCODEX_RUNNER_CONFIG is set but empty; unset it or provide a config path"
-                    .to_string(),
-            );
-        }
-        eprintln!("warning: WEBCODEX_RUNNER_CONFIG is deprecated; migrate to ZXCZ_RUNNER_CONFIG");
-        Some(value)
-    } else {
-        None
-    };
     let mut config_path: Option<PathBuf> = None;
     let mut profile: Option<String> = None;
     let mut server_url = None;
@@ -181,6 +155,34 @@ where
     } else if let Some(profile) = profile {
         client_profile_runner_config(&profile)?
     } else {
+        let runner_config_env = if let Some(raw) = std::env::var_os("ZXCZ_RUNNER_CONFIG") {
+            let value = raw
+                .into_string()
+                .map_err(|_| "ZXCZ_RUNNER_CONFIG is not valid UTF-8".to_string())?;
+            if value.trim().is_empty() {
+                return Err(
+                    "ZXCZ_RUNNER_CONFIG is set but empty; unset it or provide a config path"
+                        .to_string(),
+                );
+            }
+            Some(value)
+        } else if let Some(raw) = std::env::var_os("WEBCODEX_RUNNER_CONFIG") {
+            let value = raw
+                .into_string()
+                .map_err(|_| "WEBCODEX_RUNNER_CONFIG is not valid UTF-8".to_string())?;
+            if value.trim().is_empty() {
+                return Err(
+                    "WEBCODEX_RUNNER_CONFIG is set but empty; unset it or provide a config path"
+                        .to_string(),
+                );
+            }
+            eprintln!(
+                "warning: WEBCODEX_RUNNER_CONFIG is deprecated; migrate to ZXCZ_RUNNER_CONFIG"
+            );
+            Some(value)
+        } else {
+            None
+        };
         runner_config_env
             .map(PathBuf::from)
             .map(Ok)

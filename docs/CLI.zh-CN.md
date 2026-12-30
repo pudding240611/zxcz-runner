@@ -101,7 +101,7 @@ Runner 可执行文件是 `zxcz-runner`，规范 CLI 生命周期命名空间是
 | 命令 | 用途 |
 | --- | --- |
 | `zxcz server init` | 初始化/更新 Server env 文件与所选 data directory（创建 bootstrap token） |
-| `zxcz server install` | 安装 Linux systemd `zxcz.socket` + `zxcz.service` pair；默认 WorkingDirectory 跟随所选 env 的 `ZXCZ_DATA` |
+| `zxcz server install` | 安装 Linux systemd `zxcz-runner-server.socket` + `zxcz-runner-server.service` pair；默认 WorkingDirectory 跟随所选 env 的 `ZXCZ_DATA` |
 | `zxcz server run [--env-file PATH]` | 前台运行 `zxcz-server`（direct bind）；`--env-file` 通过 `ZXCZ_ENV_FILE` 精确传递路径 |
 | `zxcz server start` / `stop` | 一致地启动或停止 socket activation 与 Server process |
 | `zxcz server restart` | 只 restart Server process，保持受管 listener socket active |
@@ -150,7 +150,7 @@ Tab 切换项目/日志焦点，方向键及 PageUp/PageDown 滚动，Space 暂�
     zxcz controller project register /path/to/project
     zxcz controller project remove <project-id-or-path>
 
-Controller 的 `[server]` 支持 `mode = "local"` 与 `mode = "remote"`。local 模式要求 `env_file`，Controller 会启动并监督 `zxcz-server`；remote 模式要求 `url`，Controller 只探测远程 Server，不启动本地 Server。两种模式下 Runner 都使用本机 `runner.toml`，且其中的 `server_url` 必须与 Controller 配置的 Server 一致。Controller 不接管已经由 `zxcz.service` / `zxcz.socket` / `zxcz-runner.service` 管理的同类本地实例。
+Controller 的 `[server]` 支持 `mode = "local"` 与 `mode = "remote"`。local 模式要求 `env_file`，Controller 会启动并监督 `zxcz-server`；remote 模式要求 `url`，Controller 只探测远程 Server，不启动本地 Server。两种模式下 Runner 都使用本机 `runner.toml`，且其中的 `server_url` 必须与 Controller 配置的 Server 一致。Controller 不接管已经由 `zxcz-runner-server.service` / `zxcz-runner-server.socket` / `zxcz-runner.service` 管理的同类本地实例。
 
 旧版 `[tunnel]` 与 `server.mode = "wsl2_nat"` 已退役。既有的 v1 `controller.toml` 中保留禁用状态的 `[tunnel]`（`enabled = false`）仍可被接受且不会重新写出；启用的 `[tunnel]`、`mode = "wsl2_nat"` 或残留的 `server.interface` / `server.scheme` / `server.port` 字段会在校验时返回明确迁移提示。
 
@@ -171,7 +171,7 @@ Runner 超过 100 个项目时，可使用 Server 返回的完整项目 ID（例
 使用 `zxcz server install --service-file /path/name.service` 时，会派生同目录的
 `/path/name.socket`。后续 `start`、`stop`、`restart`、`status`、`logs` 和 `uninstall`
 应传入相同的 `--service-file` 来管理或检查该自定义 pair；省略时仍操作默认的
-`zxcz.service` / `zxcz.socket` pair。
+`zxcz-runner-server.service` / `zxcz-runner-server.socket` pair。
 
 Runner 配置术语中，`project_registry_dir` 是 Project registry TOML 文件目录，不是 workspace root；`[policy].allowed_roots` 只限制哪些文件系统路径可以注册，Project record 才指向实际 workspace。
 

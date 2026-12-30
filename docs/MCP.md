@@ -300,13 +300,12 @@ X-Zxcz-MCP-Profile: direct
 X-Zxcz-MCP-Budget-Secs: 20
 ```
 
-`X-Zxcz-MCP-Profile` accepts `direct` (the sole canonical A+ profile; retired profiles such as `host_code_mode` are rejected). Omission
+`X-Zxcz-MCP-Profile` accepts `direct` (the sole canonical A+ profile; retired profiles are rejected). Omission
 uses `ZXCZ_MCP_HOST_PROFILE` (whose default is `direct`); it does not detect
 client brands or prove that a particular call was programmatically orchestrated.
 Send the header on each request, not just `initialize` or `work_on_project`.
-There is no sticky Window, Session, credential or transport selection. For a
-Server defaulting to `host_code_mode`, ordinary clients must explicitly select
-`direct`; clients unable to set headers can use a configured proxy route.
+There is no sticky Window, Session, credential or transport selection.
+Clients unable to set headers can use a configured proxy route.
 
 The optional positive-integer budget header can only **reduce** the deployment's
 resolved `ZXCZ_MCP_HOST_BUDGET_SECS` budget. Return waits preserve the existing

@@ -591,6 +591,10 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(rollback.returncode, 0, (rollback.stdout, rollback.stderr))
         self.assertIn("phase=SecretCommitted", (root / LEGACY_RECEIPT).read_text(encoding="utf-8"))
 
+        resumed = self._run(root, env, new_script, "resume")
+        self.assertEqual(resumed.returncode, 0, (resumed.stdout, resumed.stderr))
+        self.assertIn("phase=ServerHealthy", (root / LEGACY_RECEIPT).read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

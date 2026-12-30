@@ -73,11 +73,10 @@ X-Zxcz-MCP-Profile: direct
 X-Zxcz-MCP-Budget-Secs: 20
 ```
 
-Profile 只接受 `direct` / `host_code_mode`；省略时使用服务端
+Profile 只接受 `direct`（规范 A+ profile）；省略时使用服务端
 `ZXCZ_MCP_HOST_PROFILE`，其默认是 `direct`。不会按客户端品牌、Window、
 Session 或历史调用猜测，也不证明模型实际使用了程序编排。必须每次请求携带，
-不是在 initialize / work_on_project 设置一次。如果服务端默认 host_code_mode，
-普通客户端需显式发送 direct；无法设置 header 时可使用注入 header 的代理路由。
+不是在 initialize / work_on_project 设置一次；无法设置 header 时可使用注入 header 的代理路由。
 
 可选的正整数 Budget 只能缩短服务端已解析的 Host budget，不能放大服务端上限。
 继续保留 5 秒返回余量与极小预算下已有的 1 秒等待下限。例如服务端 budget=55，

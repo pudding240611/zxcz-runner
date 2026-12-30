@@ -243,7 +243,7 @@ pub(crate) fn server_install_service_usage() -> &'static str {
 Options:\n\
   --env-file PATH             EnvironmentFile= path\n\
   --bin PATH                  zxcz-server path; sibling then absolute PATH by default\n\
-  --service-file PATH         Service unit path; sibling .socket is derived [default: /etc/systemd/system/zxcz.service]\n\
+  --service-file PATH         Service unit path; sibling .socket is derived [default: /etc/systemd/system/zxcz-runner-server.service]\n\
   --user USER                 Optional systemd User=\n\
   --group GROUP               Optional systemd Group=\n\
   --working-directory PATH    WorkingDirectory=\n\
@@ -264,7 +264,7 @@ pub(crate) fn server_status_usage() -> &'static str {
        --no-system-proxy      Ignore proxy environment and connect directly\n\
        --env-file PATH        Read ZXCZ_TOKEN from env file [default: root /etc/zxcz/zxcz.env; user ~/.config/zxcz/zxcz.env]\n\
        --token-file PATH      Read bearer token from file\n\
-       --service-file PATH    Managed service unit path; sibling .socket is derived [default: /etc/systemd/system/zxcz.service]\n\
+       --service-file PATH    Managed service unit path; sibling .socket is derived [default: /etc/systemd/system/zxcz-runner-server.service]\n\
        --json                 Print a machine-readable summary\n\
        -h, --help             Print help and exit\n\n\
      Token priority: --token-file, ZXCZ_TOKEN from --env-file, process\n\

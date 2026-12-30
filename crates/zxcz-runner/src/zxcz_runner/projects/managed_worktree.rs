@@ -1741,8 +1741,6 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
     use std::os::unix::fs::MetadataExt;
 
     let self_pid = std::process::id();
-    let self_sid = unsafe { libc::getsid(0) };
-    let self_pgid = unsafe { libc::getpgrp() };
     let self_uid = match std::fs::metadata("/proc/self") {
         Ok(meta) => meta.uid(),
         Err(_) => return LiveProcessCwdCheck::ScanFailed,
@@ -1830,40 +1828,30 @@ fn check_linux_live_process_cwd(worktree: &Path) -> LiveProcessCwdCheck {
                 }
             }
             Err(err) if matches!(err.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)) => {
-                // Skip ONLY if the process is confirmed exited or a dead/zombie
-                // (`Z`/`X`) entry; a live process whose cwd was unlinked still
-                // yields ENOENT on `/proc/<pid>/cwd` and must fail closed.
+                // Skip exited or dead/zombie (`Z`/`X`) entries; fail closed on
+                // live descendant or same-UID processes whose cwd was unlinked.
                 if !proc_is_exited_or_zombie(&proc_dir) {
-                    return LiveProcessCwdCheck::ScanFailed;
+                    let same_uid = std::fs::metadata(&proc_dir)
+                        .map(|meta| meta.uid() == self_uid)
+                        .unwrap_or(false);
+                    if is_descendant_of_self(pid) || same_uid {
+                        return LiveProcessCwdCheck::ScanFailed;
+                    }
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                 if proc_is_exited_or_zombie(&proc_dir) {
                     continue;
                 }
-                // Fail closed on ANY descendant (any depth), same-session/pgid,
-                // or same-UID live process whose cwd cannot be confirmed outside
-                // the worktree (no starttime exemption).
-                let pid_i32 = pid as libc::pid_t;
-                let same_session_or_pgid = (self_sid > 0
-                    && unsafe { libc::getsid(pid_i32) } == self_sid)
-                    || (self_pgid > 0 && unsafe { libc::getpgid(pid_i32) } == self_pgid);
-                if is_descendant_of_self(pid) || same_session_or_pgid {
+                // Fail closed on any live descendant of this Runner (at any depth)
+                // whose cwd cannot be inspected (e.g. PR_SET_DUMPABLE=0 child).
+                // Non-descendant EACCES entries (foreign-UID ancestors like sudo/sshd,
+                // or non-dumpable system/user daemons like systemd --user, (sd-pam),
+                // gpg-agent, ssh-agent) cannot be read by an unprivileged Runner;
+                // normal same-UID user shells/editors remain readable and are caught
+                // by the `Ok(target)` branch above.
+                if is_descendant_of_self(pid) {
                     return LiveProcessCwdCheck::ScanFailed;
-                }
-                match std::fs::metadata(&proc_dir) {
-                    Ok(meta) if meta.uid() != self_uid => {
-                        // Process owned by another OS user (e.g. root PID 1).
-                    }
-                    Err(meta_err)
-                        if matches!(
-                            meta_err.raw_os_error(),
-                            Some(libc::ENOENT) | Some(libc::ESRCH)
-                        ) && !proc_dir.exists() =>
-                    {
-                        // Confirmed exited.
-                    }
-                    _ => return LiveProcessCwdCheck::ScanFailed,
                 }
             }
             Err(_) => {

@@ -124,7 +124,7 @@ listen/data settings):
 sudo zxcz server init \
   --listen 127.0.0.1:8080 \
   --data-dir /var/lib/zxcz \
-  --env-file /etc/zxcz-runner/zxcz.env \
+  --env-file /etc/zxcz/zxcz.env \
   --public-url https://your-domain.example
 ```
 
@@ -134,10 +134,10 @@ Install and start the managed systemd socket/service pair:
 
 ```bash
 sudo zxcz server install \
-  --env-file /etc/zxcz-runner/zxcz.env \
+  --env-file /etc/zxcz/zxcz.env \
   --working-directory /var/lib/zxcz \
   --bin /usr/local/bin/zxcz-server
-zxcz server status --env-file /etc/zxcz-runner/zxcz.env
+zxcz server status --env-file /etc/zxcz/zxcz.env
 ```
 
 When `--working-directory` is omitted, `server install` uses `ZXCZ_DATA` from the selected env file before falling back to the platform default. Install preflight rejects a missing/non-executable binary, missing working directory, unreadable env file, or unknown explicit User/Group before mutating systemd. `server status` likewise derives its default local HTTP probe from that env file's `ZXCZ_ADDR`; an explicit `--url` still wins.
@@ -318,7 +318,7 @@ The pairing code is created server/admin-side:
 ```bash
 zxcz pairing create \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz-runner/zxcz.env \
+  --env-file /etc/zxcz/zxcz.env \
   --username friendname \
   --display-name "Friend Name" \
   --ttl-secs 600
@@ -422,12 +422,12 @@ returns a post-secret installation to `SecretCommitted` instead of deleting
 token. An unmanaged or pre-transaction `.env` without a matching receipt is
 never overwritten or deleted automatically.
 
-For development or before the first public GHCR image has been activated, clone
+For development or before a published GHCR image is available, clone
 the source and choose the explicit build path:
 
 ```bash
-git clone https://github.com/yyjeqhc/zxcz.git
-cd zxcz
+git clone https://github.com/pudding240611/zxcz-runner.git
+cd zxcz-runner
 ./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
 # Later source rebuilds use the same explicit override:
 docker compose -f compose.yaml -f compose.build.yaml up -d --build

@@ -71,11 +71,25 @@ cat > "$compose_tmp" <<'{HEREDOC_MARKER}'
 {compose.rstrip()}
 {HEREDOC_MARKER}
 if [ -e "$compose_target" ]; then
-    if ! cmp -s "$compose_tmp" "$compose_target"; then
-        echo "$compose_target already exists with different content; refusing to overwrite it" >&2
-        exit 1
-    fi
-    rm -f "$compose_tmp"
+    case "${{1:-}}" in
+        status|resume|rollback)
+            if [ "$#" -eq 1 ]; then
+                rm -f "$compose_tmp"
+            elif ! cmp -s "$compose_tmp" "$compose_target"; then
+                echo "$compose_target already exists with different content; refusing to overwrite it" >&2
+                exit 1
+            else
+                rm -f "$compose_tmp"
+            fi
+            ;;
+        *)
+            if ! cmp -s "$compose_tmp" "$compose_target"; then
+                echo "$compose_target already exists with different content; refusing to overwrite it" >&2
+                exit 1
+            fi
+            rm -f "$compose_tmp"
+            ;;
+    esac
 else
     mv "$compose_tmp" "$compose_target"
 fi

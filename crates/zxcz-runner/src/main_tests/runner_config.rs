@@ -477,31 +477,42 @@ fn runner_version_output_includes_build_metadata() {
 
 #[test]
 fn runner_config_env_prefers_zxcz_with_legacy_webcodex_fallback() {
-    let _guard = test_env_lock();
-    let _env = IsolatedEnv::new();
-    std::env::remove_var("ZXCZ_RUNNER_CONFIG");
-    std::env::set_var("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml");
-    // Legacy WEBCODEX_RUNNER_CONFIG works as a read-only fallback when ZXCZ_RUNNER_CONFIG is unset.
-    let action = parse_runner_args(std::iter::empty::<&str>()).unwrap();
-    match action {
-        RunnerCliAction::Run { config_path, .. } => {
-            assert_eq!(config_path, PathBuf::from("/tmp/legacy-runner.toml"));
-        }
-        other => panic!("expected Run action, got {other:?}"),
-    }
+    IsolatedEnv::new()
+        .remove("ZXCZ_RUNNER_CONFIG")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("legacy_only", || {
+            let action = parse_runner_args(std::iter::empty::<&str>()).unwrap();
+            match action {
+                RunnerCliAction::Run { config_path, .. } => {
+                    assert_eq!(config_path, PathBuf::from("/tmp/legacy-runner.toml"));
+                }
+                other => panic!("expected Run action, got {other:?}"),
+            }
+        });
 
-    std::env::set_var("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml");
-    assert_eq!(
-        parse_runner_args(std::iter::empty::<&str>()).unwrap(),
-        RunnerCliAction::Run {
-            server_url: None,
-            config_path: PathBuf::from("/tmp/zxcz-runner.toml"),
-            once: false,
-            stop_on_stdin_eof: false,
-        }
-    );
-    std::env::remove_var("ZXCZ_RUNNER_CONFIG");
-    std::env::remove_var("WEBCODEX_RUNNER_CONFIG");
+    IsolatedEnv::new()
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("zxcz_precedence", || {
+            assert_eq!(
+                parse_runner_args(std::iter::empty::<&str>()).unwrap(),
+                RunnerCliAction::Run {
+                    server_url: None,
+                    config_path: PathBuf::from("/tmp/zxcz-runner.toml"),
+                    once: false,
+                    stop_on_stdin_eof: false,
+                }
+            );
+        });
+
+    IsolatedEnv::new()
+        .remove("ZXCZ_RUNNER_CONFIG")
+        .set("WEBCODEX_RUNNER_CONFIG", "")
+        .run("blank_legacy_rejected", || {
+            assert!(parse_runner_args(std::iter::empty::<&str>())
+                .unwrap_err()
+                .contains("WEBCODEX_RUNNER_CONFIG"));
+        });
 }
 
 #[test]

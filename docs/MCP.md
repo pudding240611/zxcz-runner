@@ -300,7 +300,7 @@ X-Zxcz-MCP-Profile: direct
 X-Zxcz-MCP-Budget-Secs: 20
 ```
 
-`X-Zxcz-MCP-Profile` accepts exactly `direct` or `host_code_mode`. Omission
+`X-Zxcz-MCP-Profile` accepts `direct` (the sole canonical A+ profile; retired profiles such as `host_code_mode` are rejected). Omission
 uses `ZXCZ_MCP_HOST_PROFILE` (whose default is `direct`); it does not detect
 client brands or prove that a particular call was programmatically orchestrated.
 Send the header on each request, not just `initialize` or `work_on_project`.
@@ -355,8 +355,8 @@ wait or a prerequisite for ordinary MCP.
 For a client connecting directly to a local or hosted Server, add
 `X-Zxcz-MCP-Surface: zxcz-v1` to **every request**, including discovery (omission
 also defaults to `zxcz-v1`; retired `cli` / `adaptive` values and legacy
-`X-Zxcz-MCP-*` headers are rejected). This is independent of the
-`direct` / `host_code_mode` waiting strategy (`X-Zxcz-MCP-Profile` /
+`X-WebCodex-MCP-*` headers are rejected). This is independent of the
+`direct` waiting strategy (`X-Zxcz-MCP-Profile` /
 `X-Zxcz-MCP-Budget-Secs`) and does not enable permissions,
 change authentication, or remember a Project/Session between calls. Reconnect or
 refresh tools after changing connection headers. Empty, unknown or repeated

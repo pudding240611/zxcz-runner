@@ -106,7 +106,7 @@ shared-key 自动化场景优先使用 `--key-file <path>`，不要与 `--key` �
 sudo zxcz server init \
   --listen 127.0.0.1:8080 \
   --data-dir /var/lib/zxcz \
-  --env-file /etc/zxcz-runner/zxcz.env \
+  --env-file /etc/zxcz/zxcz.env \
   --public-url https://your-domain.example
 ```
 
@@ -116,10 +116,10 @@ sudo zxcz server init \
 
 ```bash
 sudo zxcz server install \
-  --env-file /etc/zxcz-runner/zxcz.env \
+  --env-file /etc/zxcz/zxcz.env \
   --working-directory /var/lib/zxcz \
   --bin /usr/local/bin/zxcz-server
-zxcz server status --env-file /etc/zxcz-runner/zxcz.env
+zxcz server status --env-file /etc/zxcz/zxcz.env
 ```
 
 省略 `--working-directory` 时，`server install` 会优先读取所选 env 文件中的 `ZXCZ_DATA`，再回退到平台默认值。安装前会在任何 systemd mutation 之前拒绝缺失/不可执行 binary、缺失 WorkingDirectory、不可读 env file 或不存在的显式 User/Group。`server status` 也会默认从同一 env 的 `ZXCZ_ADDR` 派生本地 HTTP probe；显式 `--url` 始终优先。
@@ -279,7 +279,7 @@ pairing code 由 server/admin 侧创建：
 ```bash
 zxcz pairing create \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz-runner/zxcz.env \
+  --env-file /etc/zxcz/zxcz.env \
   --username friendname \
   --display-name "Friend Name" \
   --ttl-secs 600
@@ -327,17 +327,15 @@ sudo zxcz runner status --scope system --profile workstation
 ## Docker（仅 Server）
 
 仓库提供 server-only Dockerfile 与 Compose 部署，运行 `zxcz-server` 与管理
-CLI；有意不包含 Runner、项目仓库与工具链。正式 Release 会向
-`ghcr.io/yyjeqhc/zxcz-server` 发布同时支持 `linux/amd64` 与 `linux/arm64`
-的多架构镜像。
-
-普通 Server 部署不再需要 clone 仓库，也不需要 Rust toolchain。直接从最新公开 Release
-下载一个 self-contained bootstrap 再运行：
+CLI；有意不包含 Runner、项目仓库与工具链。`fork-runtime.yml` 流水线发布预编译
+二进制压缩包（`linux-arm64`、`linux-x64`、`darwin-arm64` 与 `SHA256SUMS`）；
+Docker 部署请直接使用本仓库 `deploy/docker/bootstrap.sh` 从源码构建，或使用
+`pudding240611/zxcz-runner` Release 资产：
 
 ```bash
-mkdir -p zxcz-server && cd zxcz-server
-curl -fLO https://github.com/yyjeqhc/zxcz/releases/latest/download/zxcz-server-bootstrap.sh
-sh zxcz-server-bootstrap.sh https://zxcz.example.com
+git clone https://github.com/pudding240611/zxcz-runner.git
+cd zxcz-runner
+./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
 ```
 
 Release 生成的 bootstrap 内嵌固定到该 Release 不可变 multi-arch image digest 的 Compose

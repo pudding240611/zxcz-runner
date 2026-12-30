@@ -15,19 +15,35 @@ fn addr_is_loopback(addr: &str) -> bool {
         })
 }
 
-fn env_var_with_legacy(primary: &str, legacy: &str) -> Option<String> {
-    if let Ok(value) = std::env::var(primary) {
-        return Some(value);
+fn env_var_with_legacy(primary: &str, legacy: &str) -> Result<Option<String>, String> {
+    if let Some(raw) = std::env::var_os(primary) {
+        let value = raw
+            .into_string()
+            .map_err(|_| format!("{primary} is not valid UTF-8"))?;
+        if value.trim().is_empty() {
+            return Err(format!(
+                "{primary} is set but empty; unset it or provide a non-empty value"
+            ));
+        }
+        return Ok(Some(value));
     }
-    if let Ok(value) = std::env::var(legacy) {
+    if let Some(raw) = std::env::var_os(legacy) {
+        let value = raw
+            .into_string()
+            .map_err(|_| format!("{legacy} is not valid UTF-8"))?;
+        if value.trim().is_empty() {
+            return Err(format!(
+                "{legacy} is set but empty; unset it or provide a non-empty value"
+            ));
+        }
         tracing::warn!(
             legacy_var = legacy,
             canonical_var = primary,
             "using deprecated environment variable; migrate to canonical ZXCZ_* variable"
         );
-        return Some(value);
+        return Ok(Some(value));
     }
-    None
+    Ok(None)
 }
 
 /// Read the bootstrap credential without letting an undecodable or blank value
@@ -366,6 +382,8 @@ pub(crate) fn tool_request_trace_dir() -> PathBuf {
         }
     }
     env_var_with_legacy("ZXCZ_DATA", "WEBCODEX_DATA")
+        .ok()
+        .flatten()
         .map(PathBuf::from)
         .unwrap_or_else(default_server_data_dir)
         .join("tool-request-traces")
@@ -394,7 +412,7 @@ pub(crate) fn mcp_compact_schemas_override() -> Option<bool> {
 
 pub(crate) fn load_startup_env_files() -> Result<Vec<EnvFileLoad>, String> {
     scrub_retired_tunnel_env();
-    if let Some(path) = env_var_with_legacy("ZXCZ_ENV_FILE", "WEBCODEX_ENV_FILE") {
+    if let Some(path) = env_var_with_legacy("ZXCZ_ENV_FILE", "WEBCODEX_ENV_FILE")? {
         return Ok(vec![load_env_file(Path::new(&path))?]);
     }
     let mut candidates = vec![PathBuf::from("./zxcz.env")];
@@ -419,9 +437,9 @@ impl Config {
     /// expose the Server without authentication.
     pub fn from_env() -> Result<Self, String> {
         let config = Self {
-            addr: env_var_with_legacy("ZXCZ_ADDR", "WEBCODEX_ADDR")
+            addr: env_var_with_legacy("ZXCZ_ADDR", "WEBCODEX_ADDR")?
                 .unwrap_or_else(|| DEFAULT_ADDR.to_string()),
-            data_dir: env_var_with_legacy("ZXCZ_DATA", "WEBCODEX_DATA")
+            data_dir: env_var_with_legacy("ZXCZ_DATA", "WEBCODEX_DATA")?
                 .map(PathBuf::from)
                 .unwrap_or_else(default_server_data_dir),
             token: env_token()?,
@@ -832,6 +850,22 @@ mod tests {
         let default_cfg = Config::from_env().unwrap();
         assert_eq!(default_cfg.addr, "127.0.0.1:8080");
         assert_eq!(default_cfg.data_dir, home.path().join(".zxcz-server"));
+
+        // Blank ZXCZ_* or WEBCODEX_* values are explicitly rejected instead of silently
+        // shadowing legacy vars or falling back to current working directory.
+        env.set("WEBCODEX_DATA", home.path().join("legacy-data"));
+        env.set("ZXCZ_DATA", "");
+        assert!(Config::from_env().unwrap_err().contains("ZXCZ_DATA"));
+        env.set("ZXCZ_DATA", "   ");
+        assert!(Config::from_env().unwrap_err().contains("ZXCZ_DATA"));
+        env.remove("ZXCZ_DATA");
+        env.set("WEBCODEX_DATA", "  ");
+        assert!(Config::from_env().unwrap_err().contains("WEBCODEX_DATA"));
+        env.remove("WEBCODEX_DATA");
+
+        env.set("ZXCZ_ADDR", " ");
+        assert!(Config::from_env().unwrap_err().contains("ZXCZ_ADDR"));
+        env.remove("ZXCZ_ADDR");
     }
 
     #[test]
@@ -1024,11 +1058,12 @@ mod tests {
             assert_eq!(val, "canonical-state");
         }
 
-        // Relative data_dir resolves identically.
-        let rel_dir = PathBuf::from(".");
+        // Relative data_dir resolves identically inside an isolated temp subdir.
+        let nested_rel = dir.path().join("sub/../nested-rel");
+        std::fs::create_dir_all(dir.path().join("nested-rel")).unwrap();
         assert_eq!(
-            resolve_db_path_in_dir(&rel_dir).unwrap(),
-            rel_dir.join("zxcz.db")
+            resolve_db_path_in_dir(&nested_rel).unwrap(),
+            nested_rel.join("zxcz.db")
         );
 
         // Permission error on data_dir must surface as Err rather than silently falling back.

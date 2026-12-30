@@ -107,8 +107,9 @@ workflow，不是阻塞等待，也不是普通 MCP 的前置要求。
 ## Claude Code / Codex 直接连接
 
 CLI 客户端直连本地或 hosted Server 时，在**每次请求**（包括 discovery）发送
-`X-Zxcz-MCP-Surface: cli`。省略或设为 `adaptive` 会保持原有 ChatGPT 投影。
-此设置独立于 `direct` / `host_code_mode` 等待策略，不改变认证和权限，也不在请求间
+`X-Zxcz-MCP-Surface: zxcz-v1`（省略同样默认 `zxcz-v1`；已废弃的 `cli` / `adaptive`
+值及旧 `X-WebCodex-MCP-*` 请求头会被拒绝）。
+此设置独立于 `direct` 等待策略（`X-Zxcz-MCP-Profile: direct` / `X-Zxcz-MCP-Budget-Secs`），不改变认证和权限，也不在请求间
 记忆 Project/Session。修改连接 header 后重新连接或刷新工具。空值、未知值和重复的
 偏好 header 在 dispatch 前拒绝，不回显原文。
 
@@ -433,8 +434,8 @@ CLI 只负责执行，不开放这些工作流入口；既有 CLI 配置字段�
 
 Server 在启动前一次性读取并验证配置。运维修改后需要重启 Server，并在 Host
 刷新工具目录或重新连接。示例只为精确匹配的已认证 OAuth 客户端启用完整工作流，
-所以线上 ChatGPT 无需自定义请求头。`X-Zxcz-MCP-Surface: cli` 仍按请求选择
-CLI surface。客户端未提供的 surface 继承部署默认；提供的 surface 完整替换默认，
+所以线上 ChatGPT 无需自定义请求头。`X-Zxcz-MCP-Surface: zxcz-v1` 按请求选择
+规范 A+ `zxcz-v1` surface。客户端未提供的 surface 继承部署默认；提供的 surface 完整替换默认，
 其中省略的布尔开关为 false。不会根据客户端名称、`clientInfo`、Window、Session
 或之前的请求推断覆盖配置。
 

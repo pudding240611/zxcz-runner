@@ -46,7 +46,7 @@ Web / macOS / iOS clients
 
 完整契约详见 [docs/zxcz-code-fork.md](docs/zxcz-code-fork.md)：
 
-- **专用结构化 MCP 表面**：仅保留 `zxcz-v1`（+ `direct` profile）；请求头仅认 `X-Zxcz-MCP-Surface: zxcz-v1` / `X-Zxcz-MCP-Profile` / `X-Zxcz-MCP-Project` / `X-Zxcz-MCP-Budget-Secs`（旧 `X-zxcz-runner-MCP-*` 请求头已移除）；`initialize` 返回 `capabilities.experimental.zxcz`。
+- **专用结构化 MCP 表面**：仅保留 `zxcz-v1`（+ `direct` profile）；请求头仅认 `X-Zxcz-MCP-Surface: zxcz-v1` / `X-Zxcz-MCP-Profile` / `X-Zxcz-MCP-Project` / `X-Zxcz-MCP-Budget-Secs`（旧 `X-WebCodex-MCP-*` 请求头已移除）；`initialize` 返回 `capabilities.experimental.zxcz`。
 - **纯 `zxcz` 运行时配置**：环境变量统一使用 `ZXCZ_*`，默认目录为 `~/.zxcz-server` 与 `~/.zxcz-runner`（不再保留 `ZXCZ_*` / `~/.zxcz-server` 兼容层）。
 - **无损结构化输出**：`zxcz-v1` 在文本渲染外保留稀疏化前（pre-sparsification）的 `structuredContent = { success, output, error }`，彻底消除客户端文本反解析。
 - **直出工具集与兼容网关**：`tools/list` 直出 **19 个高频核心工具**（未设默认项目时含 `list_projects`），其余 34 个保留工具中的运维/诊断能力继续通过 `call_runtime_tool` 访问。
@@ -62,4 +62,4 @@ Web / macOS / iOS clients
 
 ## 许可与署名 · License & Attribution
 
-本项目基于 [yyjeqhc/zxcz](https://github.com/yyjeqhc/zxcz) 衍生，完整保留上游版权声明与 **[Apache-2.0 许可证](LICENSE)**。感谢 zxcz-runner 原作者与贡献者。
+本项目基于 [yyjeqhc/webcodex](https://github.com/yyjeqhc/webcodex) 衍生，完整保留上游版权声明与 **[Apache-2.0 许可证](LICENSE)**。感谢 WebCodex 原作者与贡献者。

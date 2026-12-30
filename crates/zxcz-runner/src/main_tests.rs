@@ -13,24 +13,38 @@ fn check_config_is_a_separate_non_runtime_action() {
 
 #[test]
 fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
-    let _lock = test_env_lock();
-    let _guard = IsolatedEnv::new();
-    std::env::remove_var("ZXCZ_RUNNER_CONFIG");
-    std::env::set_var("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml");
-    assert_eq!(
-        super::parse_runner_args(["--check-config"]).unwrap(),
-        super::RunnerCliAction::CheckConfig {
-            config_path: std::path::PathBuf::from("/tmp/legacy-runner.toml"),
-        }
-    );
+    IsolatedEnv::new()
+        .remove("ZXCZ_RUNNER_CONFIG")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("legacy_only", || {
+            assert_eq!(
+                super::parse_runner_args(["--check-config"]).unwrap(),
+                super::RunnerCliAction::CheckConfig {
+                    config_path: std::path::PathBuf::from("/tmp/legacy-runner.toml"),
+                }
+            );
+        });
 
-    std::env::set_var("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml");
-    assert_eq!(
-        super::parse_runner_args(["--check-config"]).unwrap(),
-        super::RunnerCliAction::CheckConfig {
-            config_path: std::path::PathBuf::from("/tmp/zxcz-runner.toml"),
-        }
-    );
+    IsolatedEnv::new()
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("zxcz_wins", || {
+            assert_eq!(
+                super::parse_runner_args(["--check-config"]).unwrap(),
+                super::RunnerCliAction::CheckConfig {
+                    config_path: std::path::PathBuf::from("/tmp/zxcz-runner.toml"),
+                }
+            );
+        });
+
+    IsolatedEnv::new()
+        .set("ZXCZ_RUNNER_CONFIG", "   ")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("blank_zxcz_rejected", || {
+            assert!(super::parse_runner_args(["--check-config"])
+                .unwrap_err()
+                .contains("ZXCZ_RUNNER_CONFIG"));
+        });
 }
 
 use super::{parse_runner_args, RunnerCliAction};

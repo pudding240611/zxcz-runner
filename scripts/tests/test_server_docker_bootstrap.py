@@ -567,6 +567,30 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue((root / LEGACY_RECEIPT).exists())
         self.assertIn("phase=SecretCommitted", (root / LEGACY_RECEIPT).read_text(encoding="utf-8"))
 
+    def test_cross_version_recovery_with_different_image_digest_uses_existing_compose(self) -> None:
+        root, env, old_script = self._generated_workspace()
+        install = self._run(root, env, old_script)
+        self.assertEqual(install.returncode, 0, (install.stdout, install.stderr))
+        (root / RECEIPT).rename(root / LEGACY_RECEIPT)
+
+        new_digest = "sha256:" + "d" * 64
+        new_out = root / "new-release"
+        assets.prepare_assets(
+            compose_path=COMPOSE,
+            bootstrap_path=BOOTSTRAP,
+            output_dir=new_out,
+            digest=new_digest,
+        )
+        new_script = new_out / assets.BOOTSTRAP_ASSET
+
+        status = self._run(root, env, new_script, "status")
+        self.assertEqual(status.returncode, 0, (status.stdout, status.stderr))
+        self.assertIn("phase:       ServerHealthy", status.stdout)
+
+        rollback = self._run(root, env, new_script, "rollback")
+        self.assertEqual(rollback.returncode, 0, (rollback.stdout, rollback.stderr))
+        self.assertIn("phase=SecretCommitted", (root / LEGACY_RECEIPT).read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

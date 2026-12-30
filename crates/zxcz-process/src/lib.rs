@@ -103,6 +103,8 @@ pub struct SpawnOptions {
     pub(crate) linux_landlock: Option<std::sync::Arc<PreparedLandlockSandbox>>,
     #[cfg(unix)]
     pub(crate) linux_seccomp: Option<std::sync::Arc<PreparedSeccompFilter>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) require_linux_seccomp: bool,
 }
 
 impl SpawnOptions {
@@ -138,6 +140,13 @@ impl SpawnOptions {
     #[cfg(unix)]
     pub fn with_linux_seccomp(mut self, filter: std::sync::Arc<PreparedSeccompFilter>) -> Self {
         self.linux_seccomp = Some(filter);
+        self
+    }
+
+    /// Require the post-setup seccomp filter even when namespace setup is disabled.
+    #[cfg(target_os = "linux")]
+    pub fn with_required_linux_seccomp(mut self) -> Self {
+        self.require_linux_seccomp = true;
         self
     }
 }

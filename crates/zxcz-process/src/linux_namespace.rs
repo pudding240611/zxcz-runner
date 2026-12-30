@@ -100,6 +100,9 @@ impl LinuxNamespaceProbeError {
             LinuxNamespaceUnavailableReason::UnsupportedPlatform => {
                 "Linux namespace isolation applies only to Linux hosts"
             }
+            LinuxNamespaceUnavailableReason::SeccompBlocked if self.stage == "stage2_seccomp" => {
+                "the Linux Runner needs seccomp filter support on x86_64 or aarch64 before it can start commands"
+            }
             LinuxNamespaceUnavailableReason::SeccompBlocked => {
                 "seccomp blocked a namespace syscall; in restricted containers keep host_privacy.os_isolation = \"auto\" (env_and_redaction tier) or allow unshare/mount in the container seccomp profile"
             }
@@ -111,7 +114,7 @@ impl LinuxNamespaceProbeError {
                     "unshare syscall is disabled by seccomp or kernel lacks CONFIG_USER_NS"
                 }
                 _ => {
-                    "unprivileged user namespaces are restricted (container lacks CAP_SYS_ADMIN, seccomp blocks unshare, or host AppArmor/sysctl restricts unprivileged userns)"
+                    "the host AppArmor/sysctl or container seccomp policy may restrict unprivileged user namespaces; the dedicated Runner seccomp profile supports setup without CAP_SYS_ADMIN when the host permits it"
                 }
             },
             LinuxNamespaceUnavailableReason::IdMapUnavailable => {
@@ -420,6 +423,8 @@ const ERR_MOUNT_DBUS_MACHINE_ID: i32 = 18;
 const ERR_MOUNT_NET: i32 = 15;
 #[cfg(target_os = "linux")]
 const ERR_VERIFY: i32 = 16;
+#[cfg(target_os = "linux")]
+const ERR_STAGE2_SECCOMP: i32 = 19;
 
 #[cfg(target_os = "linux")]
 unsafe fn write_new_readonly_file(path: *const libc::c_char, data: &[u8]) -> Result<(), i32> {
@@ -1102,6 +1107,12 @@ fn classify_child_exit_failure(exit_code: i32, raw_errno: Option<i32>) -> LinuxN
             raw_errno,
             None,
         ),
+        ERR_STAGE2_SECCOMP => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::SeccompBlocked,
+            "stage2_seccomp",
+            raw_errno,
+            None,
+        ),
         _ => LinuxNamespaceProbeError::new(
             LinuxNamespaceUnavailableReason::ProbeFailed,
             "probe_exit",
@@ -1514,11 +1525,49 @@ pub fn probe_linux_namespace_isolation_detailed(
                 None,
             ));
         }
-        run_bounded_probe_child(PROBE_CHILD_TIMEOUT, || {
-            unsafe { apply_linux_namespace_in_child(cfg)? };
-            unsafe { verify_isolation_in_probe_child(cfg) }
+        let filter = prepare_stage2_for_probe()?;
+        run_bounded_probe_child(PROBE_CHILD_TIMEOUT, || unsafe {
+            apply_linux_namespace_in_child(cfg)?;
+            apply_stage2_in_probe(&filter)?;
+            verify_isolation_in_probe_child(cfg)
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_stage2_for_probe() -> Result<PreparedSeccompFilter, LinuxNamespaceProbeError> {
+    PreparedSeccompFilter::prepare(SandboxEnforcementMode::HardRequirement)
+        .map_err(|err| classify_child_exit_failure(ERR_STAGE2_SECCOMP, err.raw_os_error()))
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn apply_stage2_in_probe(
+    filter: &PreparedSeccompFilter,
+) -> Result<(), ChildNamespaceFailure> {
+    filter
+        .apply_in_child()
+        .map_err(|errno| ChildNamespaceFailure {
+            code: ERR_STAGE2_SECCOMP,
+            errno,
+        })
+}
+
+/// Check whether the mandatory Linux child filter can be loaded even without
+/// namespace isolation. The Runner performs this check before accepting work.
+#[cfg(target_os = "linux")]
+pub fn probe_linux_stage2_seccomp() -> Result<(), LinuxNamespaceProbeError> {
+    let filter = prepare_stage2_for_probe()?;
+    run_bounded_probe_child(PROBE_CHILD_TIMEOUT, || unsafe {
+        apply_stage2_in_probe(&filter)
+    })
+    .map_err(|mut error| {
+        if error.signal == Some(libc::SIGSYS) {
+            // This probe only installs Stage 2. An outer policy can kill
+            // the child instead of returning an errno from prctl.
+            error.stage = "stage2_seccomp";
+        }
+        error
+    })
 }
 
 /// Probe whether this host kernel permits read-only `/sys/fs/cgroup` isolation

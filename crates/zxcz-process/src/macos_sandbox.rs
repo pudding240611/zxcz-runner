@@ -42,6 +42,17 @@ pub const DENIED_MACOS_KEYCHAIN_MACH_SERVICES: &[&str] = &[
     "com.apple.security.agent",
 ];
 
+// Paths that can change subsequent shell, Git, or agent behavior. A suffix
+// rule also covers nested repositories and paths absent at profile creation.
+const DANGEROUS_FILES: &[&str] = &[
+    ".git/hooks",
+    ".git/config",
+    ".claude/settings.json",
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+];
+
 /// Configuration for a Tier 2 macOS Seatbelt sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacOsSeatbeltConfig {
@@ -242,6 +253,25 @@ fn expand_seatbelt_path_variants(label: &str, path: &Path) -> Result<Vec<String>
     Ok(variants.into_iter().collect())
 }
 
+// The policy patterns contain fixed ASCII names. Spell out both cases so the
+// same names are covered on case-sensitive and case-insensitive volumes.
+fn dangerous_path_pattern(path: &str) -> String {
+    let mut pattern = String::from("/");
+    for ch in path.chars() {
+        if ch == '.' {
+            pattern.push_str("\\.");
+        } else if ch.is_ascii_lowercase() {
+            pattern.push('[');
+            pattern.push(ch);
+            pattern.push(ch.to_ascii_uppercase());
+            pattern.push(']');
+        } else {
+            pattern.push(ch);
+        }
+    }
+    pattern
+}
+
 /// Generate a default-deny parameterized macOS Seatbelt (SBPL) policy and
 /// `-D` parameter list (inspired by `eugene1g/agent-safehouse` and
 /// `nolabs-ai/nono`, Apache-2.0):
@@ -410,6 +440,43 @@ pub fn build_seatbelt_policy_and_params(
         params.push((key, value));
     }
 
+    // Match complete path components, including on case-insensitive volumes.
+    // The read policy still permits Git to inspect its config and hooks.
+    for path in DANGEROUS_FILES {
+        let pattern = dangerous_path_pattern(path);
+        let end = if *path == ".git/hooks" { "(/|$)" } else { "$" };
+        policy.push_str(&format!("(deny file-write* (regex #\"{pattern}{end}\"))\n"));
+    }
+
+    // Moving the enclosing directory would also move denied files. Match
+    // only the .git and .claude directory entries for this operation, so
+    // writes to the index, objects, refs and unrelated settings still work.
+    for directory in [".git", ".claude"] {
+        let pattern = dangerous_path_pattern(directory);
+        policy.push_str(&format!(
+            "(deny file-write-unlink (regex #\"{pattern}$\"))\n"
+        ));
+    }
+
+    // Existing symlink targets reachable through authorized roots need the
+    // same write restriction, even when the resolved path has a different name.
+    let mut resolved_dangerous = BTreeSet::new();
+    for root in &config.writable_roots {
+        for &path in DANGEROUS_FILES {
+            if let Ok(target) = std::fs::canonicalize(root.join(path)) {
+                resolved_dangerous.insert((target, path == ".git/hooks"));
+            }
+        }
+    }
+    for (idx, (target, subtree)) in resolved_dangerous.into_iter().enumerate() {
+        let key = format!("DENY_WRITE_{idx}");
+        let filter = if subtree { "subpath" } else { "literal" };
+        policy.push_str(&format!(
+            "(deny file-write* ({filter} (param \"{key}\")))\n"
+        ));
+        params.push((key, validate_seatbelt_path("dangerous_file", &target)?));
+    }
+
     // Explicitly block Docker, OrbStack, Colima, and SSH-agent Unix sockets
     // on both filesystem and `network-outbound` unix-socket channels (placed
     // last so deny overrides `/tmp` / `/private/tmp` writable roots).
@@ -471,6 +538,85 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seatbelt_write_denials_cover_dangerous_paths_and_resolved_targets() {
+        let project = tempfile::tempdir().unwrap();
+        let dot_git = project.path().join(".git");
+        std::fs::create_dir(&dot_git).unwrap();
+        let config = project.path().join("config-target");
+        std::fs::write(&config, "[core]\n").unwrap();
+        std::os::unix::fs::symlink(&config, dot_git.join("config")).unwrap();
+        let cfg = MacOsSeatbeltConfig::for_project(project.path().into(), None);
+        let inv = build_seatbelt_policy_and_params(&cfg).unwrap();
+        let last_root_allow = inv.policy.rfind("(allow file-write*").unwrap();
+        let denials = &inv.policy[last_root_allow..];
+        for regex in [
+            r"/\.[gG][iI][tT]/[hH][oO][oO][kK][sS](/|$)",
+            r"/\.[gG][iI][tT]/[cC][oO][nN][fF][iI][gG]$",
+            r"/\.[cC][lL][aA][uU][dD][eE]/[sS][eE][tT][tT][iI][nN][gG][sS]\.[jJ][sS][oO][nN]$",
+            r"/\.[bB][aA][sS][hH][rR][cC]$",
+            r"/\.[zZ][sS][hH][rR][cC]$",
+            r"/\.[pP][rR][oO][fF][iI][lL][eE]$",
+        ] {
+            assert!(denials.contains(&format!("(deny file-write* (regex #\"{regex}\"))")));
+        }
+        let config = config.canonicalize().unwrap();
+        let (key, _) = inv
+            .params
+            .iter()
+            .find(|(key, value)| key.starts_with("DENY_WRITE_") && Path::new(value) == config)
+            .unwrap();
+        assert!(denials.contains(&format!("(deny file-write* (literal (param \"{key}\")))")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_blocks_protected_writes_but_allows_normal_repository_writes() {
+        let project = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("/usr/bin/git")
+            .args(["init", "--quiet"])
+            .current_dir(project.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        std::fs::create_dir_all(project.path().join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(project.path().join(".claude")).unwrap();
+        let git_config = std::fs::read(project.path().join(".git/config")).unwrap();
+        let cfg = MacOsSeatbeltConfig::for_project(project.path().into(), None);
+        let script = r#"
+            set -eu
+            for path in .git/hooks/new-hook .git/config .claude/settings.json .bashrc .zshrc .profile; do
+                if (printf blocked > "$path") 2>/dev/null; then exit 1; fi
+            done
+            if /bin/mv .git moved-git 2>/dev/null; then exit 2; fi
+            if /bin/mv .claude moved-claude 2>/dev/null; then exit 3; fi
+            printf allowed > src.rs
+            /usr/bin/git add src.rs
+            /usr/bin/git -c user.name=Canary -c user.email=canary@example.test \
+                -c commit.gpgsign=false commit -m canary
+            printf changed > src.rs
+            /usr/bin/git checkout -- src.rs
+        "#;
+        let output = build_sandbox_exec_command("/bin/sh", ["-c", script], &cfg)
+            .unwrap()
+            .current_dir(project.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            std::fs::read(project.path().join(".git/config")).unwrap(),
+            git_config
+        );
+        assert_eq!(
+            std::fs::read(project.path().join("src.rs")).unwrap(),
+            b"allowed"
+        );
+    }
 
     #[test]
     fn collect_parent_dirs_deduplicates_and_excludes_root() {

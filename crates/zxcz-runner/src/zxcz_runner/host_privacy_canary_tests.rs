@@ -354,3 +354,122 @@ fn privacy_canary_timezone_and_git_config_override_host_environment() {
         }
     }
 }
+
+#[test]
+fn privacy_canary_docker_seccomp_allows_only_the_runner_unshare_flags() {
+    let profile: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../deploy/docker/seccomp-zxcz-runner.json"
+    ))
+    .expect("valid Docker seccomp JSON");
+    assert_eq!(profile["defaultAction"], "SCMP_ACT_ERRNO");
+    assert_eq!(profile["defaultErrnoRet"], 1);
+    for arch in ["SCMP_ARCH_X86_64", "SCMP_ARCH_AARCH64"] {
+        assert!(profile["archMap"].as_array().unwrap().iter().any(|entry| {
+            entry["architecture"] == arch && entry["subArchitectures"] == serde_json::json!([])
+        }));
+    }
+
+    let rules = profile["syscalls"].as_array().unwrap();
+    let rules_for = |name: &str| {
+        rules
+            .iter()
+            .filter(|rule| rule["names"].as_array().unwrap().iter().any(|n| n == name))
+            .collect::<Vec<_>>()
+    };
+    let unshare = rules_for("unshare");
+    assert_eq!(unshare.len(), 1);
+    assert_eq!(unshare[0]["action"], "SCMP_ACT_ALLOW");
+    assert_eq!(
+        unshare[0]["args"],
+        serde_json::json!([{"index": 0, "value": 335675392, "op": "SCMP_CMP_EQ"}])
+    );
+    for syscall in ["mount", "umount2", "sethostname"] {
+        let allowed = rules_for(syscall);
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0]["action"], "SCMP_ACT_ALLOW");
+        assert!(allowed[0].get("args").is_none());
+    }
+    let clone3 = rules_for("clone3");
+    assert_eq!(clone3.len(), 1);
+    assert_eq!(clone3[0]["action"], "SCMP_ACT_ERRNO");
+    assert_eq!(clone3[0]["errnoRet"], 38);
+    for denied in [
+        "bpf",
+        "ptrace",
+        "setns",
+        "io_uring_setup",
+        "io_uring_enter",
+        "io_uring_register",
+        "keyctl",
+        "kexec_load",
+        "kexec_file_load",
+        "open_tree",
+        "open_tree_attr",
+        "mount_setattr",
+        "fsopen",
+        "fsconfig",
+        "fsmount",
+        "fspick",
+        "move_mount",
+        "pivot_root",
+    ] {
+        assert!(
+            rules_for(denied)
+                .iter()
+                .all(|rule| rule["action"] == "SCMP_ACT_ERRNO"),
+            "{denied} must remain denied in Stage 1"
+        );
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn privacy_canary_runner_fallback_installs_stage2_before_exec() {
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "ZXCZ_TEST_RUNNER_STAGE2_CHILD";
+    const VERIFIED: i32 = 17;
+    let filter_count = || {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("Seccomp_filters:"))
+            .map(|count| count.trim().parse::<u32>().unwrap())
+    };
+    if let Ok(parent_count) = std::env::var(CHILD) {
+        if let Ok(count) = parent_count.parse::<u32>() {
+            assert_eq!(filter_count(), Some(count + 1));
+        }
+        let rc = unsafe { libc::syscall(libc::SYS_clone3, 0usize, 0usize) };
+        assert_eq!(rc, -1);
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOSYS)
+        );
+        let rc = unsafe { libc::unshare(libc::CLONE_NEWUSER) };
+        assert_eq!(rc, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
+        std::process::exit(VERIFIED);
+    }
+
+    let module = module_path!().split_once("::").unwrap().1;
+    let name = format!("{module}::privacy_canary_runner_fallback_installs_stage2_before_exec");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .arg("--exact")
+        .arg(name)
+        .env(
+            CHILD,
+            filter_count().map(|n| n.to_string()).unwrap_or_default(),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child =
+        zxcz_process::ManagedChild::spawn_with_options(&mut command, active_spawn_options())
+            .expect("spawn canary through Runner fallback options");
+    assert_eq!(child.wait().unwrap().code(), Some(VERIFIED));
+}

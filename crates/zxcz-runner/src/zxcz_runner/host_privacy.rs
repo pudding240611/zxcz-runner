@@ -601,6 +601,15 @@ fn env_requires_os_isolation() -> bool {
 
 /// Evaluate and initialize Linux OS-level namespace isolation at Runner startup.
 pub(crate) fn init_os_isolation(privacy: &HostPrivacyConfig) -> Result<HostPrivacyTier, String> {
+    #[cfg(target_os = "linux")]
+    zxcz_process::linux_namespace::probe_linux_stage2_seccomp().map_err(|error| {
+        format!(
+            "{} ({})",
+            error.remediation_hint(),
+            error.diagnostic_summary()
+        )
+    })?;
+
     let mut effective_privacy = privacy.clone();
     if env_requires_os_isolation() {
         effective_privacy.os_isolation = HostPrivacyOsIsolation::Required;
@@ -696,6 +705,15 @@ fn software_host_privacy_tier(privacy: &HostPrivacyConfig) -> HostPrivacyTier {
     }
 }
 
+/// Require Stage 2 even for internal helpers that do not opt into namespace
+/// isolation or a job cgroup.
+pub(crate) fn stage2_spawn_options() -> SpawnOptions {
+    let options = SpawnOptions::new();
+    #[cfg(target_os = "linux")]
+    let options = options.with_required_linux_seccomp();
+    options
+}
+
 /// Return process spawn options reflecting active Linux namespace isolation
 /// and optional rootless cgroups v2 hard caps.
 ///
@@ -706,9 +724,10 @@ fn software_host_privacy_tier(privacy: &HostPrivacyConfig) -> HostPrivacyTier {
 /// cgroups v2 attachment is decoupled from `unshare` and strict Landlock
 /// allowlisting prevents access to `/sys/fs/cgroup`.
 pub(crate) fn active_spawn_options() -> SpawnOptions {
+    let options = stage2_spawn_options();
     match ACTIVE_LINUX_NAMESPACE.get().and_then(Option::as_ref) {
         Some(ns) => {
-            let options = SpawnOptions::new().with_linux_namespace(Arc::clone(ns));
+            let options = options.with_linux_namespace(Arc::clone(ns));
             if ACTIVE_LINUX_CGROUP_RO_ISOLATED
                 .get()
                 .copied()
@@ -722,12 +741,11 @@ pub(crate) fn active_spawn_options() -> SpawnOptions {
         None => {
             #[cfg(target_os = "linux")]
             {
-                SpawnOptions::new()
-                    .with_linux_cgroup_limits(zxcz_process::LinuxCgroupLimits::default())
+                options.with_linux_cgroup_limits(zxcz_process::LinuxCgroupLimits::default())
             }
             #[cfg(not(target_os = "linux"))]
             {
-                SpawnOptions::default()
+                options
             }
         }
     }

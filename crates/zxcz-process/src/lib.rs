@@ -35,6 +35,10 @@ pub mod hardening;
 #[cfg(unix)]
 pub mod linux_namespace;
 #[cfg(unix)]
+pub mod linux_sandbox;
+#[cfg(unix)]
+pub mod macos_sandbox;
+#[cfg(unix)]
 mod unix;
 
 #[cfg(unix)]
@@ -44,6 +48,15 @@ pub use linux_namespace::{
     probe_linux_namespace_isolation, probe_linux_namespace_isolation_detailed,
     LinuxNamespaceConfig, LinuxNamespaceProbeError, LinuxNamespaceUnavailableReason,
     SANDBOX_HOSTNAME,
+};
+#[cfg(unix)]
+pub use linux_sandbox::{
+    PreparedLandlockSandbox, PreparedSeccompFilter, SandboxEnforcementMode, SockFilter,
+};
+#[cfg(unix)]
+pub use macos_sandbox::{
+    build_sandbox_exec_command, build_seatbelt_policy_and_params, collect_parent_dirs,
+    MacOsSeatbeltConfig, MacOsSeatbeltInvocation, DEFAULT_MACOS_DENIED_HOME_SUBDIRS,
 };
 #[cfg(unix)]
 pub use unix::ManagedChild;
@@ -77,6 +90,10 @@ pub enum GracefulTermination {
 pub struct SpawnOptions {
     #[cfg(unix)]
     pub(crate) linux_namespace: Option<std::sync::Arc<LinuxNamespaceConfig>>,
+    #[cfg(unix)]
+    pub(crate) linux_landlock: Option<std::sync::Arc<PreparedLandlockSandbox>>,
+    #[cfg(unix)]
+    pub(crate) linux_seccomp: Option<std::sync::Arc<PreparedSeccompFilter>>,
 }
 
 impl SpawnOptions {
@@ -89,6 +106,20 @@ impl SpawnOptions {
     #[cfg(unix)]
     pub fn with_linux_namespace(mut self, config: std::sync::Arc<LinuxNamespaceConfig>) -> Self {
         self.linux_namespace = Some(config);
+        self
+    }
+
+    /// Attach a pre-opened zero-allocation Linux Landlock filesystem sandbox.
+    #[cfg(unix)]
+    pub fn with_linux_landlock(mut self, sandbox: std::sync::Arc<PreparedLandlockSandbox>) -> Self {
+        self.linux_landlock = Some(sandbox);
+        self
+    }
+
+    /// Attach a pre-compiled zero-allocation x32-hardened Linux seccomp-bpf filter.
+    #[cfg(unix)]
+    pub fn with_linux_seccomp(mut self, filter: std::sync::Arc<PreparedSeccompFilter>) -> Self {
+        self.linux_seccomp = Some(filter);
         self
     }
 }

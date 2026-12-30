@@ -17,6 +17,10 @@
 use std::ffi::CString;
 use std::path::Path;
 
+pub use crate::linux_sandbox::{
+    PreparedLandlockSandbox, PreparedSeccompFilter, SandboxEnforcementMode,
+};
+
 pub const SANDBOX_HOSTNAME: &str = "zxcz-sandbox";
 pub const SANDBOX_MACHINE_ID: &[u8] = b"00000000000000000000000000000000\n";
 
@@ -188,6 +192,7 @@ pub struct LinuxNamespaceConfig {
     pub(crate) mask_dbus_machine_id: bool,
     pub(crate) mask_sys_class_net: bool,
     pub(crate) mask_sys_virtual_net: bool,
+    pub(crate) mask_run_zxcz_runner_config: bool,
     pub(crate) etc_entries: Vec<EtcEntry>,
     pub(crate) host_machine_id_bytes: Option<Vec<u8>>,
 }
@@ -199,6 +204,7 @@ const MASKED_ETC_NAMES: &[&str] = &[
     "hosts",
     "machine-id",
     "machine-info",
+    "zxcz-runner",
 ];
 
 impl LinuxNamespaceConfig {
@@ -226,6 +232,7 @@ impl LinuxNamespaceConfig {
         let mask_dbus_machine_id = Path::new("/var/lib/dbus/machine-id").exists();
         let mask_sys_class_net = Path::new("/sys/class/net").is_dir();
         let mask_sys_virtual_net = Path::new("/sys/devices/virtual/net").is_dir();
+        let mask_run_zxcz_runner_config = Path::new("/run/zxcz-runner/config").is_dir();
         let host_machine_id_bytes = std::fs::read("/etc/machine-id").ok();
 
         let mut etc_entries = Vec::new();
@@ -285,6 +292,7 @@ impl LinuxNamespaceConfig {
             mask_dbus_machine_id,
             mask_sys_class_net,
             mask_sys_virtual_net,
+            mask_run_zxcz_runner_config,
             etc_entries,
             host_machine_id_bytes,
         })
@@ -638,6 +646,30 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(
         ) != 0
         {
             return Err(fail(ERR_MOUNT_NET));
+        }
+    }
+
+    if cfg.mask_run_zxcz_runner_config {
+        let runner_cfg_dir = b"/run/zxcz-runner/config\0".as_ptr().cast::<libc::c_char>();
+        if libc::mount(
+            tmpfs,
+            runner_cfg_dir,
+            tmpfs,
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            empty_tmpfs_opts.cast(),
+        ) != 0
+        {
+            return Err(fail(ERR_MOUNT_ETC));
+        }
+        if libc::mount(
+            std::ptr::null(),
+            runner_cfg_dir,
+            std::ptr::null(),
+            libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(fail(ERR_MOUNT_ETC));
         }
     }
 

@@ -112,10 +112,24 @@ impl JobManager {
             return;
         }
         let start = Instant::now();
-        let mut child = match ManagedChild::spawn_with_options(
-            &mut command,
-            crate::zxcz_runner::host_privacy::active_spawn_options(),
-        ) {
+        let mut writable_roots: Vec<PathBuf> = policy.allowed_roots.clone();
+        if let Some(cwd) = command.get_current_dir() {
+            if cwd.is_absolute() && !writable_roots.iter().any(|p| p == cwd) {
+                writable_roots.push(cwd.to_path_buf());
+            }
+        }
+        let spawn_options =
+            match crate::zxcz_runner::host_privacy::active_job_spawn_options(&writable_roots) {
+                Ok(opts) => opts,
+                Err(e) => {
+                    self.fail_job(
+                        &operation,
+                        format!("failed to prepare job sandbox isolation: {}", e),
+                    );
+                    return;
+                }
+            };
+        let mut child = match ManagedChild::spawn_with_options(&mut command, spawn_options) {
             Ok(child) => child,
             Err(e) => {
                 let error = prepared_profile

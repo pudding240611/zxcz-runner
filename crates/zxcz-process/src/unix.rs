@@ -60,17 +60,44 @@ impl ManagedChild {
         // namespace isolation is requested.
         command.process_group(0);
         #[cfg(target_os = "linux")]
-        if let Some(ns) = options.linux_namespace {
+        if options.linux_namespace.is_some()
+            || options.linux_landlock.is_some()
+            || options.linux_seccomp.is_some()
+        {
+            let ns = options.linux_namespace;
+            let landlock = options.linux_landlock;
+            let seccomp = options.linux_seccomp;
             unsafe {
                 command.pre_exec(move || {
-                    crate::linux_namespace::apply_linux_namespace_in_child(&ns).map_err(|failure| {
-                        let errno = if failure.errno > 0 {
-                            failure.errno
-                        } else {
-                            libc::EPERM
-                        };
-                        io::Error::from_raw_os_error(errno)
-                    })
+                    // 1. User/UTS/mount namespace isolation runs first while
+                    //    mount/unshare privileges are still available.
+                    if let Some(ref ns) = ns {
+                        crate::linux_namespace::apply_linux_namespace_in_child(ns).map_err(
+                            |failure| {
+                                let errno = if failure.errno > 0 {
+                                    failure.errno
+                                } else {
+                                    libc::EPERM
+                                };
+                                io::Error::from_raw_os_error(errno)
+                            },
+                        )?;
+                    }
+                    // 2. Zero-allocation Landlock filesystem restriction.
+                    if let Some(ref landlock) = landlock {
+                        landlock.apply_in_child().map_err(|errno| {
+                            let errno = if errno > 0 { errno } else { libc::EPERM };
+                            io::Error::from_raw_os_error(errno)
+                        })?;
+                    }
+                    // 3. Zero-allocation x32-hardened seccomp-bpf filter.
+                    if let Some(ref seccomp) = seccomp {
+                        seccomp.apply_in_child().map_err(|errno| {
+                            let errno = if errno > 0 { errno } else { libc::EPERM };
+                            io::Error::from_raw_os_error(errno)
+                        })?;
+                    }
+                    Ok(())
                 });
             }
         }
@@ -86,6 +113,27 @@ impl ManagedChild {
             leader_status: None,
             leader_reaped: false,
         })
+    }
+
+    /// Spawn a command wrapped in macOS Tier 2 Seatbelt (`/usr/bin/sandbox-exec`)
+    /// with process-group ownership preserved. Callers may configure stdio,
+    /// environment, and `current_dir` via `configure` before spawn.
+    #[cfg(target_os = "macos")]
+    pub fn spawn_with_macos_seatbelt<S, I, A, F>(
+        program: S,
+        args: I,
+        seatbelt: &crate::MacOsSeatbeltConfig,
+        configure: F,
+    ) -> io::Result<Self>
+    where
+        S: AsRef<std::ffi::OsStr>,
+        I: IntoIterator<Item = A>,
+        A: AsRef<std::ffi::OsStr>,
+        F: FnOnce(&mut Command),
+    {
+        let mut cmd = crate::macos_sandbox::build_sandbox_exec_command(program, args, seatbelt)?;
+        configure(&mut cmd);
+        Self::spawn(&mut cmd)
     }
 
     /// PID of the direct child (which is also the process group id).

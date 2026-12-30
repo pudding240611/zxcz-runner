@@ -45,11 +45,11 @@ fn usage() -> &'static str {
      Environment:\n\
        ZXCZ_RUNNER_CONFIG         default config path override\n\
      Example runner.toml:\n\
-       server_url = \"https://v4.yyjeqhc.cn\"\n\
+       server_url = \"https://zxcz.example.com\"\n\
        token = \"...\"\n\
-       client_id = \"xrh\"\n\
-       display_name = \"XRH\"\n\
-       owner = \"yyjeqhc\"\n\
+       client_id = \"example-runner\"\n\
+       display_name = \"Example Runner\"\n\
+       owner = \"example-user\"\n\
        project_registry_dir = \"/root/.config/zxcz-runner/project-registry\"\n\
        poll_interval_ms = 1000\n\
 \n\
@@ -99,7 +99,11 @@ where
             _ => {}
         }
     }
-    let runner_config_env = std::env::var("ZXCZ_RUNNER_CONFIG").ok();
+    let runner_config_env = std::env::var("ZXCZ_RUNNER_CONFIG").ok().or_else(|| {
+        let legacy = std::env::var("WEBCODEX_RUNNER_CONFIG").ok()?;
+        eprintln!("warning: WEBCODEX_RUNNER_CONFIG is deprecated; migrate to ZXCZ_RUNNER_CONFIG");
+        Some(legacy)
+    });
     let mut config_path: Option<PathBuf> = None;
     let mut profile: Option<String> = None;
     let mut server_url = None;

@@ -153,7 +153,7 @@ to a client or establish that previously started Jobs have stopped.
 
 ## Reporting Vulnerabilities
 
-Please report vulnerabilities through GitHub Issues on `yyjeqhc/zxcz` or by contacting the maintainer privately through GitHub if the report contains sensitive details.
+Please report vulnerabilities through GitHub Issues on `pudding240611/zxcz-runner` or by contacting the maintainer privately through GitHub if the report contains sensitive details.
 
 Do not publish real tokens, env files, complete Runner configs, private repository contents, or exploit details in public issues. Use placeholders and minimal reproduction steps.
 

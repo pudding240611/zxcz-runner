@@ -2,12 +2,12 @@
 
 **面向 [zxcz Code](https://github.com/pudding240611/zxcz-code) A+ 远程工作区的独立 Runner 与 `zxcz-v1` MCP 网关。**
 
-本仓库基于 [yyjeqhc/zxcz](https://github.com/yyjeqhc/zxcz)（Apache-2.0）独立维护与精简演进，专门服务于 [zxcz Code](https://github.com/pudding240611/zxcz-code) 的 [A+ 远程开发架构](https://github.com/pudding240611/zxcz-code/blob/main/docs/REMOTE_WORKSPACES_A_PLUS.md)：
+本仓库基于 [yyjeqhc/webcodex](https://github.com/yyjeqhc/webcodex)（Apache-2.0）独立维护与精简演进，专门服务于 [zxcz Code](https://github.com/pudding240611/zxcz-code) 的 [A+ 远程开发架构](https://github.com/pudding240611/zxcz-code/blob/main/docs/REMOTE_WORKSPACES_A_PLUS.md)：
 
 - **[zxcz Code](https://github.com/pudding240611/zxcz-code)**（工作台 / 控制面）：承载 Web、原生 macOS/iOS 客户端、会话编排、多模型账号与 Provider CLI。
 - **[zxcz-runner](https://github.com/pudding240611/zxcz-runner)**（本仓库，执行面）：运行在**零 AI CLI、零 AI 账号**的远端 Mac / Linux 开发机或隔离容器中，以及工作台主机本地回环 MCP 网关上，负责受控的文件读写、文本搜索、Git 审查与 Shell/Process/Job 作业生命周期管理。
 
-Standalone remote workspace **Runner & `zxcz-v1` MCP Gateway** for **[zxcz Code](https://github.com/pudding240611/zxcz-code)** (independently maintained and slimmed down from [yyjeqhc/zxcz](https://github.com/yyjeqhc/zxcz) under the Apache-2.0 license).
+Standalone remote workspace **Runner & `zxcz-v1` MCP Gateway** for **[zxcz Code](https://github.com/pudding240611/zxcz-code)** (independently maintained and slimmed down from [yyjeqhc/webcodex](https://github.com/yyjeqhc/webcodex) under the Apache-2.0 license).
 
 ---
 

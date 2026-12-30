@@ -69,8 +69,8 @@ zxcz-runner tool result。修改 credential 或 Runner 配置前，先从独立�
 HTTP header，也可由专用反向代理路由注入；不需要新增模型工具参数：
 
 ```http
-X-zxcz-runner-MCP-Profile: direct
-X-zxcz-runner-MCP-Budget-Secs: 20
+X-Zxcz-MCP-Profile: direct
+X-Zxcz-MCP-Budget-Secs: 20
 ```
 
 Profile 只接受 `direct` / `host_code_mode`；省略时使用服务端
@@ -107,7 +107,7 @@ workflow，不是阻塞等待，也不是普通 MCP 的前置要求。
 ## Claude Code / Codex 直接连接
 
 CLI 客户端直连本地或 hosted Server 时，在**每次请求**（包括 discovery）发送
-`X-zxcz-runner-MCP-Surface: cli`。省略或设为 `adaptive` 会保持原有 ChatGPT 投影。
+`X-Zxcz-MCP-Surface: cli`。省略或设为 `adaptive` 会保持原有 ChatGPT 投影。
 此设置独立于 `direct` / `host_code_mode` 等待策略，不改变认证和权限，也不在请求间
 记忆 Project/Session。修改连接 header 后重新连接或刷新工具。空值、未知值和重复的
 偏好 header 在 dispatch 前拒绝，不回显原文。
@@ -216,7 +216,7 @@ Claude 审批继续由客户端设置管理。命令不安装配置，也不授�
 重新连接/刷新 `tools/list` 并停止发送 CLI sidecar。需要 zxcz-runner 管理工作流或协作的
 客户端可显式选择 `adaptive`，工作流行为继续保留。共享的规范编辑和日志契约适用于两种 surface。不迁移或删除已有 Session、消息、凭据或 Job。
 
-可选 `X-zxcz-runner-MCP-Project` 接受 Server 签发的 `project_ref`（例如 `~p17`）或完整
+可选 `X-Zxcz-MCP-Project` 接受 Server 签发的 `project_ref`（例如 `~p17`）或完整
 `agent:<runner>:<project>` ID。reference 保留 principal/root 绑定，过期时拒绝；完整 ID
 与显式工具参数使用相同解析语义，不接受简称。它为要求 Project 的工具（含 gateway）补充
 省略的 `project`。显式 project 优先；注册仍要求自己的显式来源参数。不会填充 `list_jobs.project` 之类可选过滤器。
@@ -234,9 +234,9 @@ Claude Code `.mcp.json` 示例（环境变量 URL 应使用实际报告的 endpo
       "url": "${ZXCZ_MCP_URL}",
       "headers": {
         "Authorization": "Bearer ${ZXCZ_MCP_TOKEN}",
-        "X-zxcz-runner-MCP-Surface": "cli",
-        "X-zxcz-runner-MCP-Profile": "direct",
-        "X-zxcz-runner-MCP-Budget-Secs": "55"
+        "X-Zxcz-MCP-Surface": "zxcz-v1",
+        "X-Zxcz-MCP-Profile": "direct",
+        "X-Zxcz-MCP-Budget-Secs": "55"
       }
     }
   }
@@ -254,7 +254,7 @@ Codex `config.toml` 示例（替换示例 URL）：
 url = "http://127.0.0.1:8080/mcp"
 bearer_token_env_var = "ZXCZ_MCP_TOKEN"
 tool_timeout_sec = 60
-http_headers = { "X-zxcz-runner-MCP-Surface" = "cli", "X-zxcz-runner-MCP-Profile" = "direct", "X-zxcz-runner-MCP-Budget-Secs" = "55" }
+http_headers = { "X-Zxcz-MCP-Surface" = "zxcz-v1", "X-Zxcz-MCP-Profile" = "direct", "X-Zxcz-MCP-Budget-Secs" = "55" }
 ```
 
 [Codex MCP 配置说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)定义了 `http_headers`、
@@ -433,7 +433,7 @@ CLI 只负责执行，不开放这些工作流入口；既有 CLI 配置字段�
 
 Server 在启动前一次性读取并验证配置。运维修改后需要重启 Server，并在 Host
 刷新工具目录或重新连接。示例只为精确匹配的已认证 OAuth 客户端启用完整工作流，
-所以线上 ChatGPT 无需自定义请求头。`X-zxcz-runner-MCP-Surface: cli` 仍按请求选择
+所以线上 ChatGPT 无需自定义请求头。`X-Zxcz-MCP-Surface: cli` 仍按请求选择
 CLI surface。客户端未提供的 surface 继承部署默认；提供的 surface 完整替换默认，
 其中省略的布尔开关为 false。不会根据客户端名称、`clientInfo`、Window、Session
 或之前的请求推断覆盖配置。

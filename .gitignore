@@ -23,12 +23,14 @@ __pycache__/
 # They contain real server URLs, tokens, and host paths. If a token was ever
 # committed or exposed, rotate WEBCODEX_TOKEN immediately.
 /.env
+/.zxcz-bootstrap.receipt
 /.webcodex-bootstrap.receipt
 /runner.toml
 /agent.toml
 /project-registry/
 /projects.d/
 /*.local.toml
+/zxcz.env
 /webcodex.env
 
 # Generated publish-ready npm manifest. Release checksums are created on OE

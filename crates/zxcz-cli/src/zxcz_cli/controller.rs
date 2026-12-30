@@ -1495,7 +1495,7 @@ async fn run_controller(config_path: &Path) -> Result<(), String> {
         return Err(error);
     }
     log_line(&runtime.log, "controller", "ready");
-    println!("WebCodex Controller is ready.");
+    println!("zxcz Controller is ready.");
     println!("Control socket: {}", socket.display());
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

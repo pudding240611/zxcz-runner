@@ -154,6 +154,7 @@ pub(super) fn server_entries(
     let locations = inspect_server_locations(&config, Some(&directory));
     let data_path = configuration::resolved_location_path(&locations.data, Some(&directory));
     if let Some(data) = data_path {
+        let db_path = configuration::resolve_server_db_path(&data);
         add(
             inventory,
             local_path_entry(
@@ -161,7 +162,7 @@ pub(super) fn server_entries(
                 "server",
                 "server_database",
                 "derived",
-                &data.join("webcodex.db"),
+                &db_path,
                 PathKind::File,
                 SafetyCategory::Data,
             ),

@@ -634,7 +634,7 @@ ZXCZ_QUIC_ENABLED=true
 ZXCZ_QUIC_LISTEN=0.0.0.0:8443
 ZXCZ_QUIC_CERT=/etc/letsencrypt/live/<host>/fullchain.pem
 ZXCZ_QUIC_KEY=/etc/letsencrypt/live/<host>/privkey.pem
-ZXCZ_QUIC_ALPN=zxcz-runner/1
+ZXCZ_QUIC_ALPN=webcodex-runner/1
 ```
 
 The certificate SAN must match the `server_name` configured on the Runner.

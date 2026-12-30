@@ -3,6 +3,7 @@ set -eu
 
 ENV_FILE=.env
 RECEIPT_FILE=.zxcz-bootstrap.receipt
+LEGACY_RECEIPT_FILE=.webcodex-bootstrap.receipt
 RECEIPT_VERSION=1
 BUILD_OVERLAY=compose.build.yaml
 HOST_IP=127.0.0.1
@@ -752,6 +753,14 @@ case "$#" in
         ;;
     *) usage ;;
 esac
+
+resolve_receipt_file() {
+    if [ ! -e "$RECEIPT_FILE" ] && [ -e "$LEGACY_RECEIPT_FILE" ]; then
+        RECEIPT_FILE=$LEGACY_RECEIPT_FILE
+    fi
+}
+
+resolve_receipt_file
 
 case "$ACTION" in
     status)

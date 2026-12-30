@@ -159,7 +159,7 @@ recovery and configured model review flow.
 
 `work_on_project` accepts an optional `guidance_profile`. An explicit value always
 wins for guidance only. MCP omission uses the current request's
-`X-zxcz-runner-MCP-Profile`, or the deployment `ZXCZ_MCP_HOST_PROFILE` when absent.
+`X-Zxcz-MCP-Profile`, or the deployment `ZXCZ_MCP_HOST_PROFILE` when absent.
 See [request-local client policy](MCP.md#request-local-client-policy); HTTP headers
 select transport timing independently from this tool argument. Non-MCP/internal
 omission falls back to `direct`.

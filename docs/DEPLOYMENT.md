@@ -263,7 +263,7 @@ Example values above are **experimental overrides**, not recommended defaults. R
 
 `ZXCZ_MCP_HOST_BUDGET_SECS` describes the Host-side MCP call/composition budget, not command runtime. Tool `timeout_secs` remains the execution lifetime and may be much larger. zxcz-runner never infers the profile from `clientInfo`, User-Agent, or a Host product name.
 
-`host_code_mode` describes orchestration supplied by the external MCP Host. It is separate from zxcz-runner's experimental internal Code Mode feature and its own nested-execution safeguards. `runtime_status.effective_config.mcp_host` reports the non-secret **deployment default**. Mixed clients can override their request strategy with `X-zxcz-runner-MCP-Profile` and reduce their waiting budget with `X-zxcz-runner-MCP-Budget-Secs`; configure these headers on each client connection, not as model arguments. See [request-local client policy](MCP.md#request-local-client-policy). No header means the deployment default; client brand is never auto-detected.
+`host_code_mode` describes orchestration supplied by the external MCP Host. It is separate from zxcz-runner's experimental internal Code Mode feature and its own nested-execution safeguards. `runtime_status.effective_config.mcp_host` reports the non-secret **deployment default**. Mixed clients can override their request strategy with `X-Zxcz-MCP-Profile` and reduce their waiting budget with `X-Zxcz-MCP-Budget-Secs`; configure these headers on each client connection, not as model arguments. See [request-local client policy](MCP.md#request-local-client-policy). No header means the deployment default; client brand is never auto-detected.
 
 ### Tool invocation tracing
 
@@ -374,7 +374,7 @@ The repository includes a server-only Dockerfile and Compose deployment that
 runs `zxcz-server` plus the admin CLI; it intentionally excludes the
 Runner, project repositories, and toolchains. Official releases publish one
 multi-architecture image for `linux/amd64` and `linux/arm64` at
-`ghcr.io/yyjeqhc/zxcz-server`.
+`ghcr.io/pudding240611/zxcz-server`.
 
 An ordinary Server deployment does not require a repository clone or a Rust
 toolchain. Download the self-contained bootstrap from the latest public Release
@@ -382,7 +382,7 @@ and run it:
 
 ```bash
 mkdir -p zxcz-server && cd zxcz-server
-curl -fLO https://github.com/yyjeqhc/zxcz/releases/latest/download/zxcz-server-bootstrap.sh
+curl -fLO https://github.com/pudding240611/zxcz-runner/releases/latest/download/zxcz-server-bootstrap.sh
 sh zxcz-server-bootstrap.sh https://zxcz.example.com
 ```
 

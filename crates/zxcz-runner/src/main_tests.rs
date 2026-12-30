@@ -11,6 +11,28 @@ fn check_config_is_a_separate_non_runtime_action() {
     assert!(super::parse_runner_args(["--check-config", "--stop-on-stdin-eof"]).is_err());
 }
 
+#[test]
+fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
+    let _lock = test_env_lock();
+    let _guard = IsolatedEnv::new();
+    std::env::remove_var("ZXCZ_RUNNER_CONFIG");
+    std::env::set_var("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml");
+    assert_eq!(
+        super::parse_runner_args(["--check-config"]).unwrap(),
+        super::RunnerCliAction::CheckConfig {
+            config_path: std::path::PathBuf::from("/tmp/legacy-runner.toml"),
+        }
+    );
+
+    std::env::set_var("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml");
+    assert_eq!(
+        super::parse_runner_args(["--check-config"]).unwrap(),
+        super::RunnerCliAction::CheckConfig {
+            config_path: std::path::PathBuf::from("/tmp/zxcz-runner.toml"),
+        }
+    );
+}
+
 use super::{parse_runner_args, RunnerCliAction};
 use reqwest::blocking::Client;
 #[cfg(test)]

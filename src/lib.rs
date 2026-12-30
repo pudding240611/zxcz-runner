@@ -291,9 +291,10 @@ explicitly allow remote shared-key auth."
         listener_mode
     );
     std::fs::create_dir_all(&config.data_dir)?;
-    let db = Database::open(&config.db_path())?;
+    let db_path = config.db_path()?;
+    let db = Database::open(&db_path)?;
     let _server_instance_guard = ServerInstanceGuard::acquire(&db)?;
-    tracing::info!("Database initialized at {:?}", config.db_path());
+    tracing::info!("Database initialized at {:?}", db_path);
 
     // Set max payload size to 2MB for text messages
     salvo::http::request::set_global_secure_max_size(config.max_text_size);

@@ -1,7 +1,7 @@
 # Agent-side project file.
 #
 # Place one *.toml project registration record per project under the Runner
-# project registry (default ~/.config/zxcz/project-registry, or whatever
+# project registry (default ~/.zxcz-runner/project-registry, or whatever
 # project_registry_dir is set to in runner.toml). The Runner reads these and
 # reports them to the server at
 # registration; the server exposes them as runtime ids

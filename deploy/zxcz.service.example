@@ -28,8 +28,8 @@ Group=zxcz
 StateDirectory=zxcz
 WorkingDirectory=/opt/zxcz
 
-# Load secrets + public URL inside `zxcz-server` via `--env-file` (chmod 0600,
-# owner root) rather than systemd `EnvironmentFile=` so `ld.so` never parses
+# Load secrets + public URL inside `zxcz-server` via `--env-file` (chmod 0640,
+# owner root:zxcz) rather than systemd `EnvironmentFile=` so `ld.so` never parses
 # untrusted `LD_*` variables before `pre_main_hardening()` runs.
 # See deploy/zxcz.env.example for the full set (ZXCZ_* variables only).
 UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH

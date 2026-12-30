@@ -257,7 +257,7 @@ configuration. The value is read and validated once before the Server starts;
 restart the Server and refresh/reconnect the Host's tool catalog after an operator
 changes it. This example enables the full workflow surface only for the exact
 authenticated OAuth client, so online ChatGPT needs no custom request headers.
-`X-zxcz-runner-MCP-Surface: cli` still selects the CLI surface on each request.
+`X-Zxcz-MCP-Surface: zxcz-v1` selects the canonical A+ `zxcz-v1` surface on each request.
 An omitted client surface inherits its deployment surface; a supplied surface is
 a complete replacement, with omitted booleans defaulting to false. Client names,
 `clientInfo`, client windows, Sessions and previous requests never select an override.
@@ -296,11 +296,11 @@ changing tools or restarting between clients. Configure these optional HTTP
 headers on the **client connection**, or inject them on a dedicated proxy route:
 
 ```http
-X-zxcz-runner-MCP-Profile: direct
-X-zxcz-runner-MCP-Budget-Secs: 20
+X-Zxcz-MCP-Profile: direct
+X-Zxcz-MCP-Budget-Secs: 20
 ```
 
-`X-zxcz-runner-MCP-Profile` accepts exactly `direct` or `host_code_mode`. Omission
+`X-Zxcz-MCP-Profile` accepts exactly `direct` or `host_code_mode`. Omission
 uses `ZXCZ_MCP_HOST_PROFILE` (whose default is `direct`); it does not detect
 client brands or prove that a particular call was programmatically orchestrated.
 Send the header on each request, not just `initialize` or `work_on_project`.
@@ -355,7 +355,7 @@ wait or a prerequisite for ordinary MCP.
 For a client connecting directly to a local or hosted Server, add
 `X-Zxcz-MCP-Surface: zxcz-v1` to **every request**, including discovery (omission
 also defaults to `zxcz-v1`; retired `cli` / `adaptive` values and legacy
-`X-zxcz-runner-MCP-*` headers are rejected). This is independent of the
+`X-Zxcz-MCP-*` headers are rejected). This is independent of the
 `direct` / `host_code_mode` waiting strategy (`X-Zxcz-MCP-Profile` /
 `X-Zxcz-MCP-Budget-Secs`) and does not enable permissions,
 change authentication, or remember a Project/Session between calls. Reconnect or

@@ -98,19 +98,6 @@ fn unwrap_adaptive_runtime_gateway_arguments(arguments: Value) -> Result<(String
     Ok((target, target_arguments))
 }
 
-fn adaptive_runtime_gateway_unknown_target(target: &str) -> ToolResult {
-    ToolResult::err_with_output(
-        format!("unknown adaptive runtime tool '{target}'"),
-        json!({
-            "error_kind": "unknown_tool",
-            "execution_state": "not_started",
-            "state_changed": false,
-            "target_tool": target,
-            "recovery_kind": "fix_input"
-        }),
-    )
-}
-
 #[derive(Debug, Deserialize)]
 pub(super) struct McpToolCallParams {
     pub(super) name: String,

@@ -1077,7 +1077,7 @@ async fn http_mcp_protocol_error_matrix_preserves_ids() {
             }),
             4,
             -32602,
-            Some("no_such_tool"),
+            Some("tool not found"),
         ),
         (
             "unknown method",

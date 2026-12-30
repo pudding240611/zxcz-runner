@@ -42,7 +42,9 @@ pub(super) const ZXCZ_V1_INSTRUCTIONS: &str = "Workspace tools execute inside th
 
 pub(super) fn initialize_instructions(default_project: Option<&str>) -> Value {
     json!(match default_project {
-        Some(project) => format!("{ZXCZ_V1_INSTRUCTIONS}\nDefault Project: {project} (used when project is omitted; explicit wins)."),
+        Some(_) => format!(
+            "{ZXCZ_V1_INSTRUCTIONS}\nA default Project is pre-bound (omit project to use it; explicit wins)."
+        ),
         None => format!("{ZXCZ_V1_INSTRUCTIONS}\nNo default Project; call list_projects to pick one."),
     })
 }

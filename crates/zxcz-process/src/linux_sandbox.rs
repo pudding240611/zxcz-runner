@@ -38,6 +38,8 @@ pub struct PreparedLandlockSandbox {
     #[cfg(target_os = "linux")]
     handled_access_fs: u64,
     #[cfg(target_os = "linux")]
+    handled_scoped: u64,
+    #[cfg(target_os = "linux")]
     rules: Vec<PreopenedLandlockRule>,
 }
 
@@ -79,11 +81,63 @@ mod landlock_sys {
     // ABI v5
     pub(super) const ACCESS_FS_IOCTL_DEV: u64 = 1 << 15;
 
+    // ABI v6 IPC scoping flags (Linux >= 6.12)
+    pub(super) const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+    pub(super) const SCOPE_SIGNAL: u64 = 1 << 1;
+
     pub(super) const READ_ONLY_DIR_RIGHTS: u64 =
         ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
 
+    pub(super) const READ_ONLY_FILE_RIGHTS: u64 = ACCESS_FS_READ_FILE | ACCESS_FS_EXECUTE;
+
+    pub(super) const READ_ONLY_NONEXEC_FILE_RIGHTS: u64 = ACCESS_FS_READ_FILE;
+
     pub(super) const READ_WRITE_FILE_RIGHTS: u64 =
         ACCESS_FS_READ_FILE | ACCESS_FS_WRITE_FILE | ACCESS_FS_TRUNCATE;
+
+    /// Explicit minimal system read-only allowlist replacing broad `/` access.
+    /// Deliberately excludes `/etc` as a whole, `/etc/webcodex`,
+    /// `/etc/zxcz-runner`, `/srv`, `/home`, `/root`, `/var`, `/run`, and
+    /// `/sys/fs/cgroup` so even without `unshare` in containers, child
+    /// processes cannot read Runner secrets, configs, or git credentials.
+    pub(super) const SYSTEM_READ_ONLY_DIRS: &[&str] = &[
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/lib32",
+        "/bin",
+        "/sbin",
+        "/etc/ssl",
+        "/etc/ca-certificates",
+        "/etc/pki",
+        "/etc/alternatives",
+        "/etc/ld.so.conf.d",
+        "/etc/terminfo",
+    ];
+
+    pub(super) const SYSTEM_READ_ONLY_FILES: &[&str] = &[
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/nsswitch.conf",
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/hosts",
+        "/etc/resolv.conf",
+        "/etc/services",
+        "/etc/protocols",
+        "/etc/gai.conf",
+        "/etc/localtime",
+        "/etc/timezone",
+        "/proc/cpuinfo",
+        "/proc/meminfo",
+        "/proc/stat",
+        "/proc/version",
+        "/proc/filesystems",
+        "/dev/zero",
+        "/dev/urandom",
+        "/dev/random",
+        "/dev/full",
+    ];
 
     pub(super) fn handled_fs_rights_for_abi(abi: u32) -> u64 {
         let mut mask = ACCESS_FS_EXECUTE
@@ -111,9 +165,19 @@ mod landlock_sys {
         mask
     }
 
+    pub(super) fn handled_scoped_for_abi(abi: u32) -> u64 {
+        if abi >= 6 {
+            SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
+        } else {
+            0
+        }
+    }
+
     #[repr(C)]
     pub(super) struct LandlockRulesetAttr {
         pub(super) handled_access_fs: u64,
+        pub(super) handled_access_net: u64,
+        pub(super) scoped: u64,
     }
 
     #[repr(C, packed)]
@@ -144,6 +208,30 @@ fn raw_errno() -> i32 {
     unsafe { *libc::__errno_location() }
 }
 
+/// Relocate a raw file descriptor above stdio (`0, 1, 2`) via
+/// `fcntl(F_DUPFD_CLOEXEC, 3)` so Landlock FDs never occupy stdin/stdout/stderr
+/// even when a caller has closed standard descriptors (inspired by
+/// `nolabs-ai/nono`, Apache-2.0). Async-signal-safe with zero heap allocation.
+#[cfg(target_os = "linux")]
+unsafe fn move_fd_above_stdio_raw(fd: libc::c_int) -> Result<libc::c_int, i32> {
+    if fd > 2 {
+        return Ok(fd);
+    }
+    let moved = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3);
+    let err = if moved < 0 { raw_errno() } else { 0 };
+    libc::close(fd);
+    if moved < 0 {
+        Err(err)
+    } else {
+        Ok(moved)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn move_fd_above_stdio(fd: libc::c_int) -> io::Result<libc::c_int> {
+    unsafe { move_fd_above_stdio_raw(fd) }.map_err(io::Error::from_raw_os_error)
+}
+
 #[cfg(target_os = "linux")]
 fn open_o_path(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
     use std::ffi::CString;
@@ -156,20 +244,41 @@ fn open_o_path(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+    let safe_fd = move_fd_above_stdio(fd)?;
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(safe_fd) })
 }
 
 impl PreparedLandlockSandbox {
     /// Prepare a Landlock sandbox in the parent process:
-    /// - `/` is granted read-only + execute access;
-    /// - each path in `writable_roots` (typically the project root and `/tmp`)
-    ///   is granted full read/write/create/remove access;
+    /// - Grants read-only access ONLY to an explicit minimal system allowlist
+    ///   (`/usr`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/etc/ssl`,
+    ///   `/etc/ca-certificates`, `/etc/alternatives`, `/etc/ld.so.cache`,
+    ///   `/etc/ld.so.conf`, `/etc/ld.so.conf.d`, `/etc/nsswitch.conf`,
+    ///   `/etc/passwd`, minimal runtime `/etc`/`/proc`/`/dev` entries) — never
+    ///   broad `/` — so `/etc/webcodex`, `/etc/zxcz-runner`,
+    ///   `/srv/zxcz-runner/secrets`, `runner.toml`, and `git-credentials` are
+    ///   strictly unreadable even in containers without `unshare`;
+    /// - Each path in `writable_roots` (typically the authorized project root
+    ///   and `/tmp`) is granted full read/write/create/remove access;
     /// - `/dev/null` is granted read/write access when present so redirected
-    ///   stdio continues to work.
+    ///   stdio continues to work;
+    /// - On kernels supporting Landlock ABI >= 6, also scopes
+    ///   `LANDLOCK_SCOPE_SIGNAL` and `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`.
     pub fn prepare(writable_roots: &[&Path], mode: SandboxEnforcementMode) -> io::Result<Self> {
+        Self::prepare_with_read_only_roots(writable_roots, &[], mode)
+    }
+
+    /// Like [`PreparedLandlockSandbox::prepare`], additionally granting
+    /// read-only + execute access to explicit `extra_read_only_roots` (each
+    /// must be absolute).
+    pub fn prepare_with_read_only_roots(
+        writable_roots: &[&Path],
+        extra_read_only_roots: &[&Path],
+        mode: SandboxEnforcementMode,
+    ) -> io::Result<Self> {
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = writable_roots;
+            let _ = (writable_roots, extra_read_only_roots);
             match mode {
                 SandboxEnforcementMode::BestEffort => Ok(Self { mode }),
                 SandboxEnforcementMode::HardRequirement => Err(io::Error::new(
@@ -180,6 +289,9 @@ impl PreparedLandlockSandbox {
         }
         #[cfg(target_os = "linux")]
         {
+            use std::collections::HashSet;
+            use std::os::linux::fs::MetadataExt;
+
             let abi_version = match landlock_sys::probe_abi_version() {
                 Ok(v) if v >= 3 => v,
                 Ok(v) if v >= 1 && mode == SandboxEnforcementMode::BestEffort => v,
@@ -189,6 +301,7 @@ impl PreparedLandlockSandbox {
                             mode,
                             abi_version: 0,
                             handled_access_fs: 0,
+                            handled_scoped: 0,
                             rules: Vec::new(),
                         }),
                         SandboxEnforcementMode::HardRequirement => {
@@ -206,6 +319,7 @@ impl PreparedLandlockSandbox {
                         mode,
                         abi_version: 0,
                         handled_access_fs: 0,
+                        handled_scoped: 0,
                         rules: Vec::new(),
                     });
                 }
@@ -213,24 +327,99 @@ impl PreparedLandlockSandbox {
             };
 
             let handled_access_fs = landlock_sys::handled_fs_rights_for_abi(abi_version);
-            let mut rules = Vec::with_capacity(writable_roots.len() + 3);
+            let handled_scoped = landlock_sys::handled_scoped_for_abi(abi_version);
+            let mut rules = Vec::with_capacity(
+                writable_roots.len()
+                    + extra_read_only_roots.len()
+                    + landlock_sys::SYSTEM_READ_ONLY_DIRS.len()
+                    + landlock_sys::SYSTEM_READ_ONLY_FILES.len()
+                    + 2,
+            );
+            let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
 
-            // System root `/` read-only + execute.
-            let root_fd = open_o_path(Path::new("/"))?;
-            rules.push(PreopenedLandlockRule {
-                fd: root_fd,
-                allowed_access: landlock_sys::READ_ONLY_DIR_RIGHTS & handled_access_fs,
-            });
+            // 1. Explicit minimal system read-only directories (NEVER `/`).
+            for raw_dir in landlock_sys::SYSTEM_READ_ONLY_DIRS {
+                let path = Path::new(raw_dir);
+                let Ok(meta) = std::fs::metadata(path) else {
+                    continue;
+                };
+                if !meta.is_dir() {
+                    continue;
+                }
+                if !seen_inodes.insert((meta.st_dev(), meta.st_ino())) {
+                    continue;
+                }
+                if let Ok(fd) = open_o_path(path) {
+                    rules.push(PreopenedLandlockRule {
+                        fd,
+                        allowed_access: landlock_sys::READ_ONLY_DIR_RIGHTS & handled_access_fs,
+                    });
+                }
+            }
 
-            // `/dev/null` read-write if present (character device, file rights only).
-            if let Ok(dev_null_fd) = open_o_path(Path::new("/dev/null")) {
+            // 2. Explicit minimal system read-only files/devices.
+            for raw_file in landlock_sys::SYSTEM_READ_ONLY_FILES {
+                let path = Path::new(raw_file);
+                let Ok(meta) = std::fs::metadata(path) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    continue;
+                }
+                if !seen_inodes.insert((meta.st_dev(), meta.st_ino())) {
+                    continue;
+                }
+                if let Ok(fd) = open_o_path(path) {
+                    let rights = if raw_file.starts_with("/dev/") {
+                        landlock_sys::READ_ONLY_NONEXEC_FILE_RIGHTS
+                            | landlock_sys::ACCESS_FS_IOCTL_DEV
+                    } else {
+                        landlock_sys::READ_ONLY_FILE_RIGHTS
+                    };
+                    rules.push(PreopenedLandlockRule {
+                        fd,
+                        allowed_access: rights & handled_access_fs,
+                    });
+                }
+            }
+
+            // 2b. Optional caller-authorized extra read-only roots (read+exec only).
+            for ro_root in extra_read_only_roots {
+                if !ro_root.is_absolute() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Landlock read-only root must be absolute",
+                    ));
+                }
+                let Ok(meta) = std::fs::metadata(ro_root) else {
+                    continue;
+                };
+                if !seen_inodes.insert((meta.st_dev(), meta.st_ino())) {
+                    continue;
+                }
+                let fd = open_o_path(ro_root)?;
+                let rights = if meta.is_dir() {
+                    landlock_sys::READ_ONLY_DIR_RIGHTS
+                } else {
+                    landlock_sys::READ_ONLY_FILE_RIGHTS
+                };
                 rules.push(PreopenedLandlockRule {
-                    fd: dev_null_fd,
-                    allowed_access: landlock_sys::READ_WRITE_FILE_RIGHTS & handled_access_fs,
+                    fd,
+                    allowed_access: rights & handled_access_fs,
                 });
             }
 
-            // Authorized writable roots (project root, /tmp, etc.).
+            // 3. `/dev/null` read-write if present (character device, file rights only).
+            if let Ok(dev_null_fd) = open_o_path(Path::new("/dev/null")) {
+                rules.push(PreopenedLandlockRule {
+                    fd: dev_null_fd,
+                    allowed_access: (landlock_sys::READ_WRITE_FILE_RIGHTS
+                        | landlock_sys::ACCESS_FS_IOCTL_DEV)
+                        & handled_access_fs,
+                });
+            }
+
+            // 4. Authorized writable roots (project root, /tmp, etc.).
             for root in writable_roots {
                 if !root.is_absolute() {
                     return Err(io::Error::new(
@@ -252,9 +441,22 @@ impl PreparedLandlockSandbox {
                 mode,
                 abi_version,
                 handled_access_fs,
+                handled_scoped,
                 rules,
             })
         }
+    }
+
+    /// Kernel Landlock ABI version detected during preparation (0 if inactive).
+    #[cfg(target_os = "linux")]
+    pub fn abi_version(&self) -> u32 {
+        self.abi_version
+    }
+
+    /// Landlock ABI v6 scope flags enabled on this ruleset (`0` on ABI < 6).
+    #[cfg(target_os = "linux")]
+    pub fn handled_scoped(&self) -> u64 {
+        self.handled_scoped
     }
 
     /// Returns true if the kernel supports Landlock and this sandbox will
@@ -301,17 +503,24 @@ impl PreparedLandlockSandbox {
 
         let attr = landlock_sys::LandlockRulesetAttr {
             handled_access_fs: self.handled_access_fs,
+            handled_access_net: 0,
+            scoped: self.handled_scoped,
+        };
+        let attr_size = if self.handled_scoped != 0 {
+            std::mem::size_of::<landlock_sys::LandlockRulesetAttr>()
+        } else {
+            std::mem::size_of::<u64>()
         };
         let ruleset_fd = libc::syscall(
             landlock_sys::SYS_LANDLOCK_CREATE_RULESET,
             (&attr as *const landlock_sys::LandlockRulesetAttr).cast::<libc::c_void>(),
-            std::mem::size_of::<landlock_sys::LandlockRulesetAttr>(),
+            attr_size,
             0u32,
         );
         if ruleset_fd < 0 {
             return Err(raw_errno());
         }
-        let ruleset_fd = ruleset_fd as libc::c_int;
+        let ruleset_fd = move_fd_above_stdio_raw(ruleset_fd as libc::c_int)?;
 
         for rule in &self.rules {
             let path_beneath = landlock_sys::LandlockPathBeneathAttr {
@@ -689,6 +898,109 @@ mod tests {
             !forbidden_file.exists(),
             "forbidden file must not be created under Landlock"
         );
+    }
+
+    #[test]
+    fn landlock_blocks_reading_unlisted_sensitive_files_like_etc_webcodex_runner_toml() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let secrets_root = tempfile::tempdir().unwrap();
+        let simulated_webcodex = secrets_root.path().join("etc/webcodex");
+        let simulated_runner = secrets_root.path().join("etc/zxcz-runner");
+        let simulated_srv = secrets_root.path().join("srv/zxcz-runner/secrets");
+        std::fs::create_dir_all(&simulated_webcodex).unwrap();
+        std::fs::create_dir_all(&simulated_runner).unwrap();
+        std::fs::create_dir_all(&simulated_srv).unwrap();
+
+        let webcodex_toml = simulated_webcodex.join("runner.toml");
+        let runner_toml = simulated_runner.join("runner.toml");
+        let git_creds = simulated_srv.join("git-credentials");
+        std::fs::write(&webcodex_toml, "token = \"super-secret-webcodex\"\n").unwrap();
+        std::fs::write(&runner_toml, "token = \"super-secret-runner\"\n").unwrap();
+        std::fs::write(&git_creds, "https://user:pass@git.internal\n").unwrap();
+
+        // Only authorize `allowed_dir` (NOT `/tmp` or `secrets_root`).
+        let sandbox = PreparedLandlockSandbox::prepare(
+            &[allowed_dir.path()],
+            SandboxEnforcementMode::BestEffort,
+        )
+        .expect("BestEffort Landlock prepare must succeed");
+        if !sandbox.is_active() {
+            return;
+        }
+        if sandbox.abi_version() >= 6 {
+            assert_eq!(
+                sandbox.handled_scoped(),
+                landlock_sys::SCOPE_ABSTRACT_UNIX_SOCKET | landlock_sys::SCOPE_SIGNAL
+            );
+        } else {
+            assert_eq!(sandbox.handled_scoped(), 0);
+        }
+        let sandbox = Arc::new(sandbox);
+
+        // Attempting to read any of the simulated secret files MUST fail with EACCES.
+        for secret_path in [&webcodex_toml, &runner_toml, &git_creds] {
+            let mut read_cmd = Command::new("/bin/sh");
+            read_cmd
+                .arg("-c")
+                .arg("cat \"$1\"")
+                .arg("--")
+                .arg(secret_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = ManagedChild::spawn_with_options(
+                &mut read_cmd,
+                SpawnOptions::new().with_linux_landlock(Arc::clone(&sandbox)),
+            )
+            .expect("spawn child attempting secret read");
+            let status = child.wait().unwrap();
+            let mut stdout_buf = String::new();
+            if let Some(mut out) = child.child_mut().stdout.take() {
+                use std::io::Read;
+                let _ = out.read_to_string(&mut stdout_buf);
+            }
+            assert!(
+                !status.success(),
+                "Landlock must deny reading {} outside allowlist",
+                secret_path.display()
+            );
+            assert!(
+                stdout_buf.is_empty(),
+                "Landlock must not leak any bytes from {}: {stdout_buf:?}",
+                secret_path.display()
+            );
+        }
+
+        // Verify ABI v6 Signal scope blocks signaling parent PID outside Landlock domain.
+        if sandbox.abi_version() >= 6 {
+            let parent_pid = unsafe { libc::getpid() };
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "fork failed");
+            if pid == 0 {
+                if unsafe { sandbox.apply_in_child() }.is_err() {
+                    unsafe { libc::_exit(2) };
+                }
+                let rc = unsafe { libc::kill(parent_pid, 0) };
+                if rc == 0 || raw_errno() != libc::EPERM {
+                    unsafe { libc::_exit(3) };
+                }
+                unsafe { libc::_exit(0) };
+            }
+            let mut wstatus: libc::c_int = 0;
+            let waited = unsafe { libc::waitpid(pid, &mut wstatus, 0) };
+            assert_eq!(waited, pid);
+            assert!(
+                libc::WIFEXITED(wstatus) && libc::WEXITSTATUS(wstatus) == 0,
+                "Landlock ABI v6 Scope::Signal check failed with status={wstatus}"
+            );
+        }
+    }
+
+    #[test]
+    fn move_fd_above_stdio_keeps_descriptor_above_stderr() {
+        use std::os::fd::AsRawFd;
+        let fd = open_o_path(Path::new("/dev/null")).expect("open /dev/null");
+        assert!(fd.as_raw_fd() > 2, "O_PATH fd must be > 2");
     }
 
     #[test]

@@ -28,6 +28,18 @@ pub const DEFAULT_MACOS_DENIED_HOME_SUBDIRS: &[&str] = &[
     ".kube",
     ".config/gcloud",
     ".docker",
+    ".orbstack",
+];
+
+/// Keychain / security Mach services explicitly blocked in Tier 2 macOS
+/// Seatbelt profiles so sandboxed build jobs cannot query macOS Keychain
+/// credentials or trigger authorization prompts.
+pub const DENIED_MACOS_KEYCHAIN_MACH_SERVICES: &[&str] = &[
+    "com.apple.SecurityServer",
+    "com.apple.securityd",
+    "com.apple.security.keychaind",
+    "com.apple.secd",
+    "com.apple.security.agent",
 ];
 
 /// Configuration for a Tier 2 macOS Seatbelt sandbox.
@@ -230,7 +242,17 @@ fn expand_seatbelt_path_variants(label: &str, path: &Path) -> Result<Vec<String>
     Ok(variants.into_iter().collect())
 }
 
-/// Generate a parameterized macOS Seatbelt (SBPL) policy and `-D` parameter list.
+/// Generate a default-deny parameterized macOS Seatbelt (SBPL) policy and
+/// `-D` parameter list (inspired by `eugene1g/agent-safehouse` and
+/// `nolabs-ai/nono`, Apache-2.0):
+/// - Tightens broad `(allow process*)`, `(allow sysctl-read)`,
+///   `(allow mach-lookup)`, `(allow file-read*)`, and `(allow network*)` into
+///   explicit minimal allowlists;
+/// - Explicitly blocks cross-process `process-info-pidinfo` (`argv`/`env`
+///   snooping), the 5 Keychain Mach services, and Docker/OrbStack/SSH-agent
+///   Unix sockets;
+/// - Preserves `-D` parameter bindings so workspace paths are never interpolated
+///   into SBPL source.
 pub fn build_seatbelt_policy_and_params(
     config: &MacOsSeatbeltConfig,
 ) -> Result<MacOsSeatbeltInvocation, String> {
@@ -243,18 +265,105 @@ pub fn build_seatbelt_policy_and_params(
         "(version 1)\n\
          (deny default)\n\
          (import \"bsd.sb\")\n\
-         (allow process*)\n\
-         (allow signal (target self))\n\
-         (allow sysctl-read)\n\
-         (allow mach-lookup)\n\
-         (allow file-read*)\n\
-         (allow file-write* (literal \"/dev/null\"))\n\
-         (allow file-write* (literal \"/dev/zero\"))\n\
-         (allow file-write* (literal \"/dev/tty\"))\n",
+         ;; Process & signal: allow fork/exec and same-sandbox inspection only.\n\
+         (allow process-fork)\n\
+         (allow process-exec)\n\
+         (allow process-info* (target same-sandbox))\n\
+         (allow signal (target same-sandbox))\n\
+         (deny process-info-pidinfo)\n\
+         (allow process-info-pidinfo (target same-sandbox))\n\
+         (deny process-info-setcontrol)\n\
+         (allow process-info-setcontrol (target self))\n\
+         ;; Minimal safe sysctl-read allowlist (blocks kern.proc / kern.procargs2).\n\
+         (allow sysctl-read\n\
+           (sysctl-name-prefix \"hw.\")\n\
+           (sysctl-name \"kern.ostype\")\n\
+           (sysctl-name \"kern.osrelease\")\n\
+           (sysctl-name \"kern.osversion\")\n\
+           (sysctl-name \"kern.osproductversion\")\n\
+           (sysctl-name \"kern.version\")\n\
+           (sysctl-name \"kern.maxproc\")\n\
+           (sysctl-name \"kern.maxfiles\")\n\
+           (sysctl-name \"kern.argmax\")\n\
+           (sysctl-name \"kern.ngroups\")\n\
+           (sysctl-name \"kern.boottime\")\n\
+           (sysctl-name \"kern.clockrate\")\n\
+           (sysctl-name \"kern.usrstack\")\n\
+           (sysctl-name \"kern.safeboot\")\n\
+           (sysctl-name-prefix \"machdep.cpu.\")\n\
+           (sysctl-name \"vm.pagesize\")\n\
+           (sysctl-name \"vm.loadavg\")\n\
+           (sysctl-name-prefix \"security.mac.sandbox.\"))\n\
+         ;; Minimal system Mach services; explicitly deny all 5 Keychain services.\n\
+         (allow mach-lookup\n\
+           (global-name \"com.apple.system.logger\")\n\
+           (global-name \"com.apple.system.notification_center\")\n\
+           (global-name \"com.apple.system.opendirectoryd.libinfo\")\n\
+           (global-name \"com.apple.system.opendirectoryd.membership\")\n\
+           (global-name \"com.apple.CoreServices.coreservicesd\")\n\
+           (global-name \"com.apple.distributed_notifications@Uv3\")\n\
+           (global-name \"com.apple.trustd.agent\")\n\
+           (global-name \"com.apple.ocspd\")\n\
+           (global-name \"com.apple.cfprefsd.daemon\")\n\
+           (global-name \"com.apple.cfprefsd.agent\")\n\
+           (global-name \"com.apple.diagnosticd\")\n\
+           (global-name \"com.apple.logd\"))\n\
+         (deny mach-lookup\n\
+           (global-name \"com.apple.SecurityServer\")\n\
+           (global-name \"com.apple.securityd\")\n\
+           (global-name \"com.apple.security.keychaind\")\n\
+           (global-name \"com.apple.secd\")\n\
+           (global-name \"com.apple.security.agent\"))\n\
+         ;; Explicit system read-only allowlist (never broad file-read*).\n\
+         (allow file-read*\n\
+           (subpath \"/System\")\n\
+           (subpath \"/usr\")\n\
+           (subpath \"/bin\")\n\
+           (subpath \"/sbin\")\n\
+           (subpath \"/Library/Developer\")\n\
+           (subpath \"/Library/Frameworks\")\n\
+           (subpath \"/Library/Apple\")\n\
+           (subpath \"/Applications/Xcode.app\")\n\
+           (subpath \"/opt/homebrew\")\n\
+           (subpath \"/private/etc/ssl\")\n\
+           (subpath \"/private/etc/paths.d\")\n\
+           (literal \"/private/etc/paths\")\n\
+           (literal \"/private/etc/resolv.conf\")\n\
+           (literal \"/private/etc/hosts\")\n\
+           (literal \"/private/etc/protocols\")\n\
+           (literal \"/private/etc/services\")\n\
+           (literal \"/private/etc/passwd\")\n\
+           (literal \"/private/etc/group\")\n\
+           (literal \"/private/etc/localtime\")\n\
+           (literal \"/dev/null\")\n\
+           (literal \"/dev/zero\")\n\
+           (literal \"/dev/random\")\n\
+           (literal \"/dev/urandom\")\n\
+           (literal \"/dev/tty\")\n\
+           (literal \"/dev/dtracehelper\"))\n\
+         (allow file-read-metadata\n\
+           (literal \"/\")\n\
+           (literal \"/private\")\n\
+           (literal \"/private/etc\")\n\
+           (literal \"/private/var\")\n\
+           (literal \"/private/tmp\")\n\
+           (literal \"/etc\")\n\
+           (literal \"/var\")\n\
+           (literal \"/tmp\")\n\
+           (literal \"/dev\"))\n\
+         (allow file-write*\n\
+           (literal \"/dev/null\")\n\
+           (literal \"/dev/zero\")\n\
+           (literal \"/dev/tty\"))\n",
     );
 
     if config.allow_network {
-        policy.push_str("(allow network*)\n");
+        policy.push_str(
+            "(allow network-outbound (remote ip))\n\
+             (allow network-inbound (local ip))\n\
+             (allow network-bind (local ip))\n\
+             (allow system-socket)\n",
+        );
     }
 
     // Grant ancestor metadata traversal for all writable roots.
@@ -268,7 +377,7 @@ pub fn build_seatbelt_policy_and_params(
         params.push((key, value));
     }
 
-    // Grant write access ONLY within authorized writable roots (including resolved aliases).
+    // Grant read & write access ONLY within authorized writable roots (including resolved aliases).
     let mut writable_variants = BTreeSet::new();
     for root in &config.writable_roots {
         for variant in expand_seatbelt_path_variants("writable_root", root)? {
@@ -278,13 +387,14 @@ pub fn build_seatbelt_policy_and_params(
     for (idx, value) in writable_variants.into_iter().enumerate() {
         let key = format!("WRITABLE_ROOT_{idx}");
         policy.push_str(&format!(
-            "(allow file-write* (subpath (param \"{key}\")))\n"
+            "(allow file-read* (subpath (param \"{key}\")))\n\
+             (allow file-write* (subpath (param \"{key}\")))\n"
         ));
         params.push((key, value));
     }
 
-    // Explicitly deny reads of sensitive credential paths (both logical and
-    // resolved/canonical targets so symlinked credential dirs cannot bypass deny).
+    // Explicitly deny reads/writes of sensitive credential paths (both logical
+    // and resolved/canonical targets so symlinked credential dirs cannot bypass deny).
     let mut denied_variants = BTreeSet::new();
     for denied in &config.denied_read_paths {
         for variant in expand_seatbelt_path_variants("denied_read_path", denied)? {
@@ -293,9 +403,40 @@ pub fn build_seatbelt_policy_and_params(
     }
     for (idx, value) in denied_variants.into_iter().enumerate() {
         let key = format!("DENY_READ_{idx}");
-        policy.push_str(&format!("(deny file-read* (subpath (param \"{key}\")))\n"));
+        policy.push_str(&format!(
+            "(deny file-read* (subpath (param \"{key}\")))\n\
+             (deny file-write* (subpath (param \"{key}\")))\n"
+        ));
         params.push((key, value));
     }
+
+    // Explicitly block Docker, OrbStack, Colima, and SSH-agent Unix sockets
+    // on both filesystem and `network-outbound` unix-socket channels (placed
+    // last so deny overrides `/tmp` / `/private/tmp` writable roots).
+    policy.push_str(
+        "(deny file-read* file-write*\n\
+           (literal \"/var/run/docker.sock\")\n\
+           (literal \"/private/var/run/docker.sock\")\n\
+           (regex #\"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\")\n\
+           (regex #\"^/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\")\n\
+           (regex #\"^/private/var/folders/[^/]+/[^/]+/T/ssh-[^/]+/agent\\.[0-9]+$\")\n\
+           (regex #\"^/tmp/ssh-[^/]+/agent\\.[0-9]+$\")\n\
+           (regex #\"/\\.docker/run/docker\\.sock$\")\n\
+           (regex #\"/\\.orbstack/run/docker\\.sock$\")\n\
+           (regex #\"/\\.colima/[^/]+/docker\\.sock$\")\n\
+           (regex #\"/Library/Containers/com\\.docker\\.docker/Data/docker\\.raw\\.sock$\"))\n\
+         (deny network-outbound\n\
+           (remote unix-socket (path-literal \"/var/run/docker.sock\"))\n\
+           (remote unix-socket (path-literal \"/private/var/run/docker.sock\"))\n\
+           (remote unix-socket (path-regex #\"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\"))\n\
+           (remote unix-socket (path-regex #\"^/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\"))\n\
+           (remote unix-socket (path-regex #\"^/private/var/folders/[^/]+/[^/]+/T/ssh-[^/]+/agent\\.[0-9]+$\"))\n\
+           (remote unix-socket (path-regex #\"^/tmp/ssh-[^/]+/agent\\.[0-9]+$\"))\n\
+           (remote unix-socket (path-regex #\"/\\.docker/run/docker\\.sock$\"))\n\
+           (remote unix-socket (path-regex #\"/\\.orbstack/run/docker\\.sock$\"))\n\
+           (remote unix-socket (path-regex #\"/\\.colima/[^/]+/docker\\.sock$\"))\n\
+           (remote unix-socket (path-regex #\"/Library/Containers/com\\.docker\\.docker/Data/docker\\.raw\\.sock$\")))\n",
+    );
 
     Ok(MacOsSeatbeltInvocation { policy, params })
 }
@@ -456,5 +597,84 @@ mod tests {
             Path::new("/private/tmp/zxcz-job-1"),
             Some(&project),
         ));
+    }
+
+    #[test]
+    fn seatbelt_policy_enforces_default_deny_and_blocks_pidinfo_keychain_and_agent_sockets() {
+        let cfg = MacOsSeatbeltConfig::for_project(
+            PathBuf::from("/Users/alice/work/repo"),
+            Some(Path::new("/Users/alice")),
+        );
+        let inv = build_seatbelt_policy_and_params(&cfg).expect("build seatbelt policy");
+        let p = &inv.policy;
+
+        // No overly broad blanket allow rules remain.
+        assert!(
+            !p.contains("(allow process*)"),
+            "broad process* must be removed"
+        );
+        assert!(
+            !p.contains("(allow sysctl-read)\n"),
+            "broad sysctl-read must be removed"
+        );
+        assert!(
+            !p.contains("(allow mach-lookup)\n"),
+            "broad mach-lookup must be removed"
+        );
+        assert!(
+            !p.contains("(allow file-read*)\n"),
+            "broad file-read* must be removed"
+        );
+        assert!(
+            !p.contains("(allow network*)"),
+            "broad network* must be removed"
+        );
+
+        // Cross-process argv/env snooping explicitly denied; only same-sandbox permitted.
+        assert!(p.contains("(deny process-info-pidinfo)\n"));
+        assert!(p.contains("(allow process-info-pidinfo (target same-sandbox))\n"));
+        assert!(p.contains("(allow process-info* (target same-sandbox))"));
+
+        // All 5 Keychain Mach services explicitly denied.
+        for svc in DENIED_MACOS_KEYCHAIN_MACH_SERVICES {
+            assert!(
+                p.contains(&format!("(global-name \"{svc}\")")),
+                "Keychain Mach service '{svc}' must be explicitly denied"
+            );
+        }
+        assert!(p.contains("(deny mach-lookup\n"));
+
+        // Docker, OrbStack, and SSH-agent sockets explicitly blocked on both
+        // filesystem and `network-outbound` unix-socket channels.
+        assert!(p.contains("(deny file-read* file-write*\n"));
+        assert!(p.contains("(deny network-outbound\n"));
+        assert!(p.contains("(remote unix-socket (path-literal \"/var/run/docker.sock\"))"));
+        for pattern in [
+            "/var/run/docker.sock",
+            "/private/var/run/docker.sock",
+            "\\.docker/run/docker\\.sock",
+            "\\.orbstack/run/docker\\.sock",
+            "com\\.apple\\.launchd\\.",
+            "agent\\.[0-9]+",
+        ] {
+            assert!(
+                p.contains(pattern),
+                "socket deny rule missing pattern '{pattern}'"
+            );
+        }
+
+        // Parameterized writable roots get both read and write, never raw interpolation.
+        assert!(p.contains("(allow file-read* (subpath (param \"WRITABLE_ROOT_0\")))"));
+        assert!(p.contains("(allow file-write* (subpath (param \"WRITABLE_ROOT_0\")))"));
+
+        // allow_network = false omits IP network allow rules.
+        let no_net = MacOsSeatbeltConfig {
+            allow_network: false,
+            ..cfg
+        };
+        let no_net_inv = build_seatbelt_policy_and_params(&no_net).expect("build no-net policy");
+        assert!(!no_net_inv
+            .policy
+            .contains("(allow network-outbound (remote ip))"));
     }
 }

@@ -674,7 +674,8 @@ fn parse_native_git_log_records(
         }
         return Ok((Vec::new(), false));
     }
-    // Each commit emits 8 NUL-terminated fields (`%H\0%h\0%P\0%D\0%an\0%ae\0%aI\0%s\0`).
+    // Each commit emits 8 NUL-terminated fields (`%H\0%h\0%P\0%D\0%an\0%ae\0%ad\0%s\0`
+    // under neutral timezone normalization, or `%aI` when `neutralize_timezone = false`).
     // If stdout was truncated by the hard cap, process all complete 8-field records
     // before the truncation boundary and mark the page truncated instead of failing
     // whenever at least one complete record fits.

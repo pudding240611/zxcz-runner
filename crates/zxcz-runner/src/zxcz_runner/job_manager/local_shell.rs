@@ -35,8 +35,15 @@ impl JobManager {
         if !policy.allow_raw_shell {
             self.fail_job(
                 &operation,
-                "raw shell is disabled by local Runner policy".to_string(),
+                "raw shell is disabled by sandbox policy".to_string(),
             );
+            return;
+        }
+        if let Err(error) = crate::zxcz_runner::host_privacy::check_shell_command_network_probe(
+            &shell.host_privacy,
+            &raw_command,
+        ) {
+            self.fail_job(&operation, error);
             return;
         }
         if context.ssh_resource.is_some() {

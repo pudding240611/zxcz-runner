@@ -8,7 +8,7 @@ use super::files::{handle_basic_file_request, resolve_requested_path};
 use super::output::{line_edit_stdout, CommandResult};
 use super::patches::{
     handle_apply_patch_file_request, handle_apply_text_edits_file_request,
-    handle_write_project_file_request, validate_structured_edit_runner_path,
+    handle_write_project_file_request,
 };
 #[cfg(test)]
 use super::{
@@ -185,7 +185,7 @@ pub(crate) fn handle_file_operation_with_locks(
             None => Path::new(request.cwd.as_deref().unwrap_or("")).join(path),
         };
         let (file, canonical_target) =
-            match super::files::open_file_read_target_in_project(request, &target) {
+            match super::files::open_file_read_target_in_project(policy, request, &target) {
                 Ok(opened) => opened,
                 Err(reason) => {
                     return CommandResult {
@@ -214,7 +214,10 @@ pub(crate) fn handle_file_operation_with_locks(
             | RunnerFileOperation::ApplyTextEdits(_)
             | RunnerFileOperation::ApplyPatch(_)
     ) {
-        if let Err(e) = validate_structured_edit_runner_path(path) {
+        if let Err(e) = super::patches::validate_structured_edit_runner_path_with_policy(
+            path,
+            &policy.extra_sensitive_path_globs,
+        ) {
             return CommandResult {
                 exit_code: None,
                 stdout: None,
@@ -238,7 +241,7 @@ pub(crate) fn handle_file_operation_with_locks(
     };
     match operation {
         RunnerFileOperation::WriteProjectFile(_) => {
-            handle_write_project_file_request(request, &resolved, start)
+            handle_write_project_file_request(policy, request, &resolved, start)
         }
         RunnerFileOperation::ApplyTextEdits(_) => {
             handle_apply_text_edits_file_request(policy, request, start)

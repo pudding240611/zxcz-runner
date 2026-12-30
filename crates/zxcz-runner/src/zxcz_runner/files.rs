@@ -10,6 +10,16 @@ use zxcz_runner_config::DEFAULT_MAX_OUTPUT_BYTES;
 use zxcz_workspace::file_read_range::{self, ReadFileReason};
 use zxcz_workspace::project_overview::build_project_overview;
 
+fn is_secret_or_extra_sensitive_path(path: &str, extra_globs: &[String]) -> bool {
+    zxcz_core::sensitive_paths::is_secret_path(path)
+        || zxcz_runner_config::path_matches_any_sensitive_glob(path, extra_globs)
+}
+
+fn is_sensitive_edit_or_extra_path(path: &str, extra_globs: &[String]) -> bool {
+    zxcz_core::apply_edits_shared::is_sensitive_edit_path(path)
+        || zxcz_runner_config::path_matches_any_sensitive_glob(path, extra_globs)
+}
+
 pub(crate) fn sha256_hex_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -88,7 +98,7 @@ pub(crate) fn handle_basic_file_request(
         RunnerFileOperation::ListPage(_) => directory_page::handle(request, resolved, start),
         RunnerFileOperation::ProjectOverview(_) => handle_project_overview_request(request, start),
         RunnerFileOperation::DeleteProjectFiles(_) => {
-            handle_delete_project_files_request(request, resolved, start)
+            handle_delete_project_files_request(policy, request, resolved, start)
         }
         _ => CommandResult {
             exit_code: None,
@@ -108,12 +118,12 @@ struct DeleteProjectFilesPayload {
     paths: Vec<String>,
 }
 
-fn validate_delete_project_file_path(path: &str) -> bool {
+fn validate_delete_project_file_path(path: &str, extra_globs: &[String]) -> bool {
     if path.is_empty() || path == "." || path.contains('\0') {
         return false;
     }
     let raw = Path::new(path);
-    if raw.is_absolute() || zxcz_core::apply_edits_shared::is_sensitive_edit_path(path) {
+    if raw.is_absolute() || is_sensitive_edit_or_extra_path(path, extra_globs) {
         return false;
     }
     raw.components()
@@ -145,6 +155,7 @@ fn delete_project_files_error(start: Instant, message: &'static str) -> CommandR
 }
 
 fn handle_delete_project_files_request(
+    policy: &RunnerPolicy,
     request: &RunnerFilePayload,
     resolved_project_root: &Path,
     start: Instant,
@@ -158,10 +169,9 @@ fn handle_delete_project_files_request(
     };
     if payload.paths.is_empty()
         || payload.paths.len() > MAX_DELETE_PROJECT_FILES_PATHS
-        || payload
-            .paths
-            .iter()
-            .any(|path| !validate_delete_project_file_path(path))
+        || payload.paths.iter().any(|path| {
+            !validate_delete_project_file_path(path, &policy.extra_sensitive_path_globs)
+        })
     {
         return delete_project_files_error(
             start,
@@ -219,7 +229,10 @@ fn handle_delete_project_files_request(
                             .collect::<Vec<_>>()
                             .join("/");
                         if !rel_str.is_empty()
-                            && zxcz_core::apply_edits_shared::is_sensitive_edit_path(&rel_str)
+                            && is_sensitive_edit_or_extra_path(
+                                &rel_str,
+                                &policy.extra_sensitive_path_globs,
+                            )
                         {
                             return delete_project_files_error(
                                 start,
@@ -465,6 +478,7 @@ fn resolve_confined_path(
     canonical_boundary: &Path,
     raw_boundary: &Path,
     candidate: &Path,
+    extra_globs: &[String],
 ) -> Result<PathBuf, ReadFileReason> {
     let mut pending: std::collections::VecDeque<PendingPathStep> =
         std::collections::VecDeque::new();
@@ -565,7 +579,10 @@ fn resolve_confined_path(
                             return Err(ReadFileReason::OutsideProject);
                         }
                         if let Ok(rel) = normalized.strip_prefix(canonical_boundary) {
-                            if zxcz_core::sensitive_paths::is_secret_path(&rel.to_string_lossy()) {
+                            if is_secret_or_extra_sensitive_path(
+                                &rel.to_string_lossy(),
+                                extra_globs,
+                            ) {
                                 return Err(ReadFileReason::SensitivePath);
                             }
                         }
@@ -628,6 +645,7 @@ fn classify_unopened_tail(
     canonical_boundary: &Path,
     next: &Path,
     pending: &std::collections::VecDeque<PendingPathStep>,
+    extra_globs: &[String],
     io_err: Option<&std::io::Error>,
 ) -> ReadFileReason {
     let mut final_path = next.to_path_buf();
@@ -645,7 +663,7 @@ fn classify_unopened_tail(
         return ReadFileReason::OutsideProject;
     }
     if let Ok(rel) = normalized.strip_prefix(canonical_boundary) {
-        if zxcz_core::sensitive_paths::is_secret_path(&rel.to_string_lossy()) {
+        if is_secret_or_extra_sensitive_path(&rel.to_string_lossy(), extra_globs) {
             return ReadFileReason::SensitivePath;
         }
     }
@@ -668,6 +686,7 @@ fn open_confined_regular_file_unix(
     request_path: &str,
     enclosing_project_root: Option<&Path>,
     is_sub_repo: bool,
+    extra_globs: &[String],
     before_leaf: impl FnOnce(),
 ) -> Result<(std::fs::File, PathBuf), ReadFileReason> {
     use std::ffi::CString;
@@ -723,6 +742,7 @@ fn open_confined_regular_file_unix(
                         canonical_boundary,
                         &next,
                         &pending,
+                        extra_globs,
                         Some(&err),
                     ));
                 }
@@ -759,6 +779,7 @@ fn open_confined_regular_file_unix(
                             canonical_boundary,
                             &next,
                             &pending,
+                            extra_globs,
                             None,
                         ));
                     }
@@ -778,6 +799,7 @@ fn open_confined_regular_file_unix(
                             canonical_boundary,
                             &next,
                             &pending,
+                            extra_globs,
                             Some(&err),
                         ));
                     }
@@ -802,8 +824,11 @@ fn open_confined_regular_file_unix(
                 let boundary_rel = next
                     .strip_prefix(canonical_boundary)
                     .map_err(|_| ReadFileReason::InvalidPath)?;
-                if zxcz_core::sensitive_paths::is_secret_path(request_path)
-                    || zxcz_core::sensitive_paths::is_secret_path(&boundary_rel.to_string_lossy())
+                if is_secret_or_extra_sensitive_path(request_path, extra_globs)
+                    || is_secret_or_extra_sensitive_path(
+                        &boundary_rel.to_string_lossy(),
+                        extra_globs,
+                    )
                 {
                     return Err(ReadFileReason::SensitivePath);
                 }
@@ -811,7 +836,10 @@ fn open_confined_regular_file_unix(
                     let project_rel = next
                         .strip_prefix(project_root)
                         .map_err(|_| ReadFileReason::InvalidPath)?;
-                    if zxcz_core::sensitive_paths::is_secret_path(&project_rel.to_string_lossy()) {
+                    if is_secret_or_extra_sensitive_path(
+                        &project_rel.to_string_lossy(),
+                        extra_globs,
+                    ) {
                         return Err(ReadFileReason::SensitivePath);
                     }
                 }
@@ -874,7 +902,17 @@ fn open_confined_regular_file_unix(
     Err(ReadFileReason::NotFile)
 }
 
+#[cfg(test)]
 pub(crate) fn open_file_read_target_in_project_with_hook(
+    request: &RunnerFilePayload,
+    resolved: &Path,
+    before_leaf: impl FnOnce(),
+) -> Result<(std::fs::File, PathBuf), ReadFileReason> {
+    open_file_read_target_in_project_with_policy_and_hook(&[], request, resolved, before_leaf)
+}
+
+pub(crate) fn open_file_read_target_in_project_with_policy_and_hook(
+    extra_globs: &[String],
     request: &RunnerFilePayload,
     resolved: &Path,
     before_leaf: impl FnOnce(),
@@ -889,8 +927,8 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
         let norm_sub_repo = zxcz_core::git_snapshot::validate_sub_repo_relative_path(raw_sub_repo)
             .map_err(|_| ReadFileReason::InvalidPath)?;
         let sub_as_dir = format!("{norm_sub_repo}/x");
-        if zxcz_core::sensitive_paths::is_secret_path(&norm_sub_repo)
-            || zxcz_core::sensitive_paths::is_secret_path(&sub_as_dir)
+        if is_secret_or_extra_sensitive_path(&norm_sub_repo, extra_globs)
+            || is_secret_or_extra_sensitive_path(&sub_as_dir, extra_globs)
             || zxcz_workspace::path_policy::project_overview_protected_path(&norm_sub_repo)
             || zxcz_workspace::path_policy::project_overview_protected_path(&sub_as_dir)
         {
@@ -982,6 +1020,7 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
                 &request.path,
                 Some(&project_root),
                 true,
+                extra_globs,
                 before_leaf,
             )?;
             if !super::file_access::unix_dir_still_current(&sub_repo_path, sub_fd.as_raw_fd())
@@ -993,7 +1032,12 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
         }
         #[cfg(not(unix))]
         {
-            let target = resolve_confined_path(&canonical_sub_repo, &sub_repo_path, &candidate)?;
+            let target = resolve_confined_path(
+                &canonical_sub_repo,
+                &sub_repo_path,
+                &candidate,
+                extra_globs,
+            )?;
             if !zxcz_runner_config::paths::path_is_within(&target, &canonical_sub_repo)
                 || !zxcz_runner_config::paths::path_is_within(&target, &project_root)
             {
@@ -1008,9 +1052,12 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
             let project_relative = target
                 .strip_prefix(&project_root)
                 .map_err(|_| ReadFileReason::InvalidPath)?;
-            if zxcz_core::sensitive_paths::is_secret_path(&request.path)
-                || zxcz_core::sensitive_paths::is_secret_path(&sub_relative.to_string_lossy())
-                || zxcz_core::sensitive_paths::is_secret_path(&project_relative.to_string_lossy())
+            if is_secret_or_extra_sensitive_path(&request.path, extra_globs)
+                || is_secret_or_extra_sensitive_path(&sub_relative.to_string_lossy(), extra_globs)
+                || is_secret_or_extra_sensitive_path(
+                    &project_relative.to_string_lossy(),
+                    extra_globs,
+                )
             {
                 return Err(ReadFileReason::SensitivePath);
             }
@@ -1042,6 +1089,7 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
             &request.path,
             None,
             false,
+            extra_globs,
             before_leaf,
         )?;
         if !super::file_access::unix_dir_still_current(&project_root, root_fd.as_raw_fd()) {
@@ -1051,7 +1099,8 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
     }
     #[cfg(not(unix))]
     {
-        let target = resolve_confined_path(&project_root, raw_project_root_path, resolved)?;
+        let target =
+            resolve_confined_path(&project_root, raw_project_root_path, resolved, extra_globs)?;
         if zxcz_core::sensitive_paths::is_host_identity_path(&target.to_string_lossy()) {
             return Err(ReadFileReason::SensitivePath);
         }
@@ -1061,8 +1110,8 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
         let relative = target
             .strip_prefix(&project_root)
             .map_err(|_| ReadFileReason::InvalidPath)?;
-        if zxcz_core::sensitive_paths::is_secret_path(&request.path)
-            || zxcz_core::sensitive_paths::is_secret_path(&relative.to_string_lossy())
+        if is_secret_or_extra_sensitive_path(&request.path, extra_globs)
+            || is_secret_or_extra_sensitive_path(&relative.to_string_lossy(), extra_globs)
         {
             return Err(ReadFileReason::SensitivePath);
         }
@@ -1077,10 +1126,16 @@ pub(crate) fn open_file_read_target_in_project_with_hook(
 }
 
 pub(super) fn open_file_read_target_in_project(
+    policy: &RunnerPolicy,
     request: &RunnerFilePayload,
     resolved: &Path,
 ) -> Result<(std::fs::File, PathBuf), ReadFileReason> {
-    open_file_read_target_in_project_with_hook(request, resolved, || {})
+    open_file_read_target_in_project_with_policy_and_hook(
+        &policy.extra_sensitive_path_globs,
+        request,
+        resolved,
+        || {},
+    )
 }
 
 fn handle_file_read_request(
@@ -1089,7 +1144,7 @@ fn handle_file_read_request(
     resolved: &Path,
     start: Instant,
 ) -> CommandResult {
-    let (file, _) = match open_file_read_target_in_project(request, resolved) {
+    let (file, _) = match open_file_read_target_in_project(policy, request, resolved) {
         Ok(opened) => opened,
         Err(reason) => {
             return CommandResult {
@@ -1256,6 +1311,47 @@ fn handle_file_write_request(
     resolved: &Path,
     start: Instant,
 ) -> CommandResult {
+    if !policy.extra_sensitive_path_globs.is_empty() {
+        let normalized_resolved = lexical_normalize_path(resolved);
+        let mut candidates: Vec<String> = vec![request.path.clone()];
+        if let Some(cwd) = request.cwd.as_deref() {
+            let raw_cwd = lexical_normalize_path(Path::new(cwd));
+            if let Ok(rel) = normalized_resolved.strip_prefix(&raw_cwd) {
+                candidates.push(rel.to_string_lossy().into_owned());
+            }
+            if let Ok(canon_cwd) = Path::new(cwd).canonicalize() {
+                if let Ok(rel) = normalized_resolved.strip_prefix(&canon_cwd) {
+                    candidates.push(rel.to_string_lossy().into_owned());
+                }
+                if let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) {
+                    if let Some(canon_parent) = canonical_existing_ancestor(parent) {
+                        let tail = parent
+                            .strip_prefix(&canon_parent)
+                            .ok()
+                            .map(|t| canon_parent.join(t).join(name))
+                            .unwrap_or_else(|| canon_parent.join(name));
+                        if let Ok(rel) = tail.strip_prefix(&canon_cwd) {
+                            candidates.push(rel.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+        }
+        if candidates.iter().any(|candidate| {
+            zxcz_runner_config::path_matches_any_sensitive_glob(
+                candidate,
+                &policy.extra_sensitive_path_globs,
+            )
+        }) {
+            return CommandResult {
+                exit_code: None,
+                stdout: None,
+                stderr: None,
+                duration_ms: Some(start.elapsed().as_millis() as u64),
+                error: Some("refusing to write sensitive path".to_string()),
+            };
+        }
+    }
     let content = request.content.clone().unwrap_or_default();
     if content.len() > policy.max_output_bytes {
         return CommandResult {
@@ -1402,8 +1498,8 @@ fn untracked_preview_skip(
     )
 }
 
-fn path_is_protected(path: &str) -> bool {
-    zxcz_core::sensitive_paths::is_secret_path(path)
+fn path_is_protected(policy: &RunnerPolicy, path: &str) -> bool {
+    is_secret_or_extra_sensitive_path(path, &policy.extra_sensitive_path_globs)
         || zxcz_workspace::path_policy::project_overview_protected_path(path)
 }
 
@@ -1444,7 +1540,9 @@ pub(crate) fn handle_untracked_preview_request_with_hook(
                     else {
                         return untracked_preview_skip("sensitive_or_excluded_path", None, start);
                     };
-                    if path_is_protected(&norm) || path_is_protected(&format!("{norm}/x")) {
+                    if path_is_protected(policy, &norm)
+                        || path_is_protected(policy, &format!("{norm}/x"))
+                    {
                         return untracked_preview_skip("sensitive_or_excluded_path", None, start);
                     }
                     Some(norm)
@@ -1457,7 +1555,7 @@ pub(crate) fn handle_untracked_preview_request_with_hook(
     let combined = sub_repo
         .as_deref()
         .map_or_else(|| rel.to_string(), |s| format!("{s}/{rel}"));
-    if path_is_protected(rel) || path_is_protected(&combined) {
+    if path_is_protected(policy, rel) || path_is_protected(policy, &combined) {
         return untracked_preview_skip("sensitive_or_excluded_path", None, start);
     }
     let Some(cwd) = request.cwd.as_deref().filter(|c| !c.trim().is_empty()) else {

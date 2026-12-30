@@ -304,9 +304,7 @@ impl ShellExecutionContext<'_> {
                 stdout: None,
                 stderr: None,
                 duration_ms: Some(0),
-                error: Some(
-                    "structured script execution is disabled by local Runner policy".into(),
-                ),
+                error: Some("structured script execution is disabled by sandbox policy".into()),
             });
         }
         let cwd_path = cwd

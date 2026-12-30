@@ -180,7 +180,7 @@ CLI 命令与文件行为：
   manifest 默认列编码工具；精确或带过滤条件查询仍可发现其他已准入执行工具。
 - `read_files`/`search_project_texts` 默认使用 45,000 字节的规范结果预算，保留带 revision 的分页。
   CLI 描述声明 Claude `anthropic/alwaysLoad`、`anthropic/maxResultSizeChars=70000`；
-  这些是客户端呈现提示，不扩大 Server 输出预算。初始化只提示读取远端 AGENTS.md /
+  这些是客户端呈现提示，不扩大 Server 输出预算。初始化只提示读取项目 AGENTS.md /
   CLAUDE.md，不注入文件内容或管理任务规划。实际客户端行为通过验收脚本确认。
 
 图片已有 gateway 路径：先发现 `read_project_artifact_chunk`，再传项目内普通图片的

@@ -13,7 +13,7 @@ pub(super) fn compact_tool(tool: &mut Value) {
     if let Some(description) = tool["description"].as_str() {
         let selection = match name.as_str() {
             "call_runtime_tool" => "Call one admitted runtime tool with exact arguments; read_tool_manifest supplies its contract and allowed route. Individually reviewed tools cannot use this gateway, even if unloaded or refused by the Host. Ordinary fallback retains target validation and authority checks.",
-            "edit_project_files" => "Edit Project-relative or in-root absolute paths; one change per file. Default edit/replace_exact. Unique exact replace/delete can omit revision; write/delete/rename and positional/bulk edits need expected_read_revision from read_files. Supplied revisions reject stale content. Batch preflight; Runner rechecks source. Ambiguity fails closed. Stale: read_files recovery. Unknown effects: inspect before writing.",
+            "edit_project_files" => "Edit Project-relative or in-root absolute paths; one change per file. Default edit/replace_exact. Unique exact replace/delete can omit revision; write/delete/rename and positional/bulk edits need expected_read_revision from read_files. Supplied revisions reject stale content. Batch preflight; sandbox rechecks source. Ambiguity fails closed. Stale: read_files recovery. Unknown effects: inspect before writing.",
             _ => description,
         };
         tool["description"] =

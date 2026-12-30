@@ -44,8 +44,21 @@ pub const TRANSPORT_QUIC: &str = "quic";
 /// configured, then WebSocket, then polling.
 pub const TRANSPORT_AUTO: &str = "auto";
 
+/// Default neutral IANA timezone applied when `host_privacy.neutralize_timezone = true`.
+pub const DEFAULT_HOST_PRIVACY_TIMEZONE: &str = "UTC";
+/// Maximum byte length of a configured IANA timezone identifier.
+pub const MAX_HOST_PRIVACY_TIMEZONE_BYTES: usize = 64;
+/// Maximum number of configured extra sensitive path globs.
+pub const MAX_EXTRA_SENSITIVE_PATH_GLOBS: usize = 128;
+/// Maximum byte length of a single configured extra sensitive path glob.
+pub const MAX_EXTRA_SENSITIVE_PATH_GLOB_BYTES: usize = 256;
+
 fn default_host_privacy_true() -> bool {
     true
+}
+
+fn default_host_privacy_timezone() -> String {
+    DEFAULT_HOST_PRIVACY_TIMEZONE.to_string()
 }
 
 /// OS-level Linux namespace isolation policy under `[host_privacy]`.
@@ -74,10 +87,16 @@ pub enum HostPrivacyOsIsolation {
 /// the hardened baseline without requiring manual edits.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct HostPrivacyConfig {
-    /// Force UTC timezone (`TZ=UTC`) and neutral UTF-8 locale (`LC_ALL=C.UTF-8`,
-    /// `LANG=C.UTF-8`) for child processes, overriding host timezone settings.
+    /// Force neutral timezone (`TZ=<timezone>`) and neutral UTF-8 locale
+    /// (`LC_ALL=C.UTF-8`, `LANG=C.UTF-8`) for child processes, overriding host
+    /// timezone settings.
     #[serde(default = "default_host_privacy_true")]
     pub neutralize_timezone: bool,
+    /// Configured neutral IANA timezone identifier (default `"UTC"`, e.g.
+    /// `"America/Phoenix"`, `"America/Los_Angeles"`). Strictly validated at
+    /// config load/check time (fail-closed on malformed values).
+    #[serde(default = "default_host_privacy_timezone")]
+    pub timezone: String,
     /// Strip host-identifying environment variables (`HOSTNAME`, `USER`,
     /// `SSH_CLIENT`, `DISPLAY`, `XDG_SESSION_*`, etc.) from child processes
     /// while preserving build-toolchain variables.
@@ -88,6 +107,21 @@ pub struct HostPrivacyConfig {
     /// tool outputs, job logs, and error messages.
     #[serde(default = "default_host_privacy_true")]
     pub redact_host_fingerprints: bool,
+    /// Additional operator-configured strings (e.g. private domain suffixes or
+    /// internal mirror hostnames) dynamically replaced with `[redacted]`
+    /// (case-insensitive; empty or `< 4`-char entries are ignored).
+    #[serde(default)]
+    pub redact_extra_patterns: Vec<String>,
+    /// When enabled, block obvious external-IP and local NIC/DNS probe commands
+    /// before execution in `run_shell` and `run_process` (default `false` for
+    /// backward compatibility).
+    #[serde(default)]
+    pub block_network_probe_commands: bool,
+    /// Additional project-relative sensitive path globs (e.g. `**/*.sql`,
+    /// `**/*.csv`, `**/*.xlsx`, `**/.env*`) denied fail-closed across file
+    /// reads, searches, and edits/patches.
+    #[serde(default)]
+    pub extra_sensitive_path_globs: Vec<String>,
     /// Optional Linux OS-level namespace isolation (`"auto"` | `"required"` | `"off"`).
     #[serde(default)]
     pub os_isolation: HostPrivacyOsIsolation,
@@ -97,11 +131,339 @@ impl Default for HostPrivacyConfig {
     fn default() -> Self {
         Self {
             neutralize_timezone: true,
+            timezone: default_host_privacy_timezone(),
             strip_host_env: true,
             redact_host_fingerprints: true,
+            redact_extra_patterns: Vec::new(),
+            block_network_probe_commands: false,
+            extra_sensitive_path_globs: Vec::new(),
             os_isolation: HostPrivacyOsIsolation::Auto,
         }
     }
+}
+
+impl HostPrivacyConfig {
+    /// Validate `[host_privacy]` configuration fields fail-closed.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_host_privacy_timezone(&self.timezone)?;
+        if self.extra_sensitive_path_globs.len() > MAX_EXTRA_SENSITIVE_PATH_GLOBS {
+            return Err(format!(
+                "host_privacy.extra_sensitive_path_globs may contain at most {MAX_EXTRA_SENSITIVE_PATH_GLOBS} entries"
+            ));
+        }
+        for glob in &self.extra_sensitive_path_globs {
+            validate_sensitive_path_glob(glob)?;
+        }
+        if self
+            .redact_extra_patterns
+            .iter()
+            .any(|pattern| pattern.contains('\0'))
+        {
+            return Err("host_privacy.redact_extra_patterns cannot contain NUL bytes".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Strictly validate an IANA timezone identifier (e.g. `"UTC"`,
+/// `"America/Phoenix"`, `"America/Los_Angeles"`, `"Etc/GMT+7"`).
+///
+/// Rejects empty strings, leading/trailing/double slashes, `..` or `.`
+/// components, whitespace, control characters, non-IANA punctuation, and
+/// oversized values.
+pub fn validate_host_privacy_timezone(tz: &str) -> Result<String, String> {
+    if tz.is_empty() || tz.len() > MAX_HOST_PRIVACY_TIMEZONE_BYTES {
+        return Err(format!(
+            "host_privacy.timezone must be a non-empty IANA timezone identifier of at most {MAX_HOST_PRIVACY_TIMEZONE_BYTES} bytes"
+        ));
+    }
+    if tz.starts_with('/')
+        || tz.ends_with('/')
+        || tz.contains("..")
+        || tz.contains("//")
+        || tz.contains('\\')
+        || tz
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(
+            "host_privacy.timezone must be a valid IANA timezone identifier without leading slash, '..', or whitespace"
+                .to_string(),
+        );
+    }
+    let segments: Vec<&str> = tz.split('/').collect();
+    if segments.is_empty() || segments.len() > 3 {
+        return Err(
+            "host_privacy.timezone must contain 1 to 3 '/'-separated IANA path segments"
+                .to_string(),
+        );
+    }
+    for segment in segments {
+        if segment.is_empty() || segment.len() > 32 || segment == "." || segment == ".." {
+            return Err("host_privacy.timezone contains an invalid path segment".to_string());
+        }
+        let bytes = segment.as_bytes();
+        if !bytes[0].is_ascii_alphabetic() {
+            return Err(
+                "host_privacy.timezone segments must start with an ASCII letter".to_string(),
+            );
+        }
+        if !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
+        {
+            return Err(
+                "host_privacy.timezone may only contain ASCII letters, digits, '/', '_', '-', and '+'"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(tz.to_string())
+}
+
+/// Return `tz` when it is a valid IANA timezone identifier, otherwise fall back
+/// safely to [`DEFAULT_HOST_PRIVACY_TIMEZONE`] (`"UTC"`).
+pub fn effective_host_privacy_timezone(tz: &str) -> &str {
+    if validate_host_privacy_timezone(tz).is_ok() {
+        tz
+    } else {
+        DEFAULT_HOST_PRIVACY_TIMEZONE
+    }
+}
+
+/// Validate one `host_privacy.extra_sensitive_path_globs` entry fail-closed.
+pub fn validate_sensitive_path_glob(glob: &str) -> Result<(), String> {
+    let trimmed = glob.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_EXTRA_SENSITIVE_PATH_GLOB_BYTES {
+        return Err(format!(
+            "host_privacy.extra_sensitive_path_globs entries must be non-empty globs of at most {MAX_EXTRA_SENSITIVE_PATH_GLOB_BYTES} bytes"
+        ));
+    }
+    if glob.chars().any(char::is_control) {
+        return Err(
+            "host_privacy.extra_sensitive_path_globs entries cannot contain control characters"
+                .to_string(),
+        );
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(
+            "host_privacy.extra_sensitive_path_globs entries must be project-relative globs"
+                .to_string(),
+        );
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.split('/').any(|seg| seg == "..") {
+        return Err(
+            "host_privacy.extra_sensitive_path_globs entries cannot contain '..' traversal"
+                .to_string(),
+        );
+    }
+    validate_glob_brackets(&normalized)?;
+    Ok(())
+}
+
+fn validate_glob_brackets(pattern: &str) -> Result<(), String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            let mut j = i + 1;
+            if j < chars.len() && matches!(chars[j], '!' | '^') {
+                j += 1;
+            }
+            let body_start = j;
+            while j < chars.len() && chars[j] != ']' {
+                if chars[j] == '/' {
+                    return Err(
+                        "host_privacy.extra_sensitive_path_globs character class cannot cross '/'"
+                            .to_string(),
+                    );
+                }
+                j += 1;
+            }
+            if j >= chars.len() || j == body_start {
+                return Err(
+                    "host_privacy.extra_sensitive_path_globs contains an invalid character class"
+                        .to_string(),
+                );
+            }
+            i = j + 1;
+        } else if chars[i] == ']' {
+            return Err(
+                "host_privacy.extra_sensitive_path_globs contains an unmatched ']'".to_string(),
+            );
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+fn normalize_glob_segments(raw: &str) -> Vec<String> {
+    raw.replace('\\', "/")
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Case-insensitive glob matcher supporting `**`, `*`, `?`, and `[...]`
+/// character classes in O(P * S) time with zero backtracking.
+pub fn path_matches_sensitive_glob(path: &str, glob: &str) -> bool {
+    let trimmed_glob = glob.trim();
+    if trimmed_glob.is_empty() {
+        return false;
+    }
+    let path_segs = normalize_glob_segments(path);
+    if path_segs.is_empty() {
+        return false;
+    }
+    let normalized_glob = trimmed_glob.replace('\\', "/");
+    let has_slash = normalized_glob.contains('/');
+    let mut pat_segs = normalize_glob_segments(&normalized_glob);
+    if pat_segs.is_empty() {
+        return false;
+    }
+    if !has_slash && pat_segs.len() == 1 && pat_segs[0] != "**" {
+        pat_segs.insert(0, "**".to_string());
+    }
+    segments_match_glob(&pat_segs, &path_segs)
+}
+
+/// True when `path` matches any configured extra sensitive path glob.
+pub fn path_matches_any_sensitive_glob(path: &str, globs: &[String]) -> bool {
+    globs
+        .iter()
+        .any(|glob| path_matches_sensitive_glob(path, glob))
+}
+
+fn segments_match_glob(pat_segs: &[String], path_segs: &[String]) -> bool {
+    let p_len = pat_segs.len();
+    let s_len = path_segs.len();
+    let mut dp = vec![false; s_len + 1];
+    dp[s_len] = true;
+    for pi in (0..p_len).rev() {
+        let mut next = vec![false; s_len + 1];
+        if pat_segs[pi] == "**" {
+            // `**` matches zero or more path segments.
+            next[s_len] = dp[s_len];
+            for si in (0..s_len).rev() {
+                next[si] = dp[si] || next[si + 1];
+            }
+        } else {
+            for si in (0..s_len).rev() {
+                if dp[si + 1] && segment_matches_glob(&pat_segs[pi], &path_segs[si]) {
+                    next[si] = true;
+                }
+            }
+        }
+        dp = next;
+    }
+    dp[0]
+}
+
+#[derive(Clone)]
+enum GlobAtom {
+    AnyMany,
+    AnyOne,
+    Literal(char),
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+}
+
+fn parse_segment_atoms(pattern: &str) -> Option<Vec<GlobAtom>> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut atoms = Vec::with_capacity(chars.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                if !matches!(atoms.last(), Some(GlobAtom::AnyMany)) {
+                    atoms.push(GlobAtom::AnyMany);
+                }
+                i += 1;
+            }
+            '?' => {
+                atoms.push(GlobAtom::AnyOne);
+                i += 1;
+            }
+            '[' => {
+                let mut j = i + 1;
+                let negated = j < chars.len() && matches!(chars[j], '!' | '^');
+                if negated {
+                    j += 1;
+                }
+                let mut ranges = Vec::new();
+                while j < chars.len() && chars[j] != ']' {
+                    if j + 2 < chars.len() && chars[j + 1] == '-' && chars[j + 2] != ']' {
+                        let (lo, hi) = if chars[j] <= chars[j + 2] {
+                            (chars[j], chars[j + 2])
+                        } else {
+                            (chars[j + 2], chars[j])
+                        };
+                        ranges.push((lo, hi));
+                        j += 3;
+                    } else {
+                        ranges.push((chars[j], chars[j]));
+                        j += 1;
+                    }
+                }
+                if j >= chars.len() || ranges.is_empty() {
+                    return None;
+                }
+                atoms.push(GlobAtom::Class { negated, ranges });
+                i = j + 1;
+            }
+            ch => {
+                atoms.push(GlobAtom::Literal(ch));
+                i += 1;
+            }
+        }
+    }
+    Some(atoms)
+}
+
+fn segment_matches_glob(pattern: &str, text: &str) -> bool {
+    let Some(atoms) = parse_segment_atoms(pattern) else {
+        return false;
+    };
+    let text_chars: Vec<char> = text.chars().collect();
+    let t_len = text_chars.len();
+    let mut dp = vec![false; t_len + 1];
+    dp[t_len] = true;
+    for atom in atoms.iter().rev() {
+        let mut next = vec![false; t_len + 1];
+        match atom {
+            GlobAtom::AnyMany => {
+                next[t_len] = dp[t_len];
+                for ti in (0..t_len).rev() {
+                    next[ti] = dp[ti] || next[ti + 1];
+                }
+            }
+            GlobAtom::AnyOne => {
+                for ti in (0..t_len).rev() {
+                    next[ti] = dp[ti + 1];
+                }
+            }
+            GlobAtom::Literal(expected) => {
+                for ti in (0..t_len).rev() {
+                    next[ti] = dp[ti + 1] && text_chars[ti] == *expected;
+                }
+            }
+            GlobAtom::Class { negated, ranges } => {
+                for ti in (0..t_len).rev() {
+                    let ch = text_chars[ti];
+                    let in_set = ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
+                    let matched = if *negated { !in_set } else { in_set };
+                    next[ti] = dp[ti + 1] && matched;
+                }
+            }
+        }
+        dp = next;
+    }
+    dp[0]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -705,16 +1067,152 @@ mod tests {
         let parsed: HostPrivacyConfig = toml::from_str("").unwrap();
         assert_eq!(parsed, HostPrivacyConfig::default());
         assert!(parsed.neutralize_timezone);
+        assert_eq!(parsed.timezone, "UTC");
         assert!(parsed.strip_host_env);
         assert!(parsed.redact_host_fingerprints);
+        assert!(parsed.redact_extra_patterns.is_empty());
+        assert!(!parsed.block_network_probe_commands);
+        assert!(parsed.extra_sensitive_path_globs.is_empty());
         assert_eq!(parsed.os_isolation, HostPrivacyOsIsolation::Auto);
+        parsed.validate().unwrap();
 
-        let partial: HostPrivacyConfig =
-            toml::from_str("strip_host_env = false\nos_isolation = \"required\"\n").unwrap();
+        let partial: HostPrivacyConfig = toml::from_str(
+            "strip_host_env = false\n\
+             timezone = \"America/Phoenix\"\n\
+             redact_extra_patterns = [\"internal.example.test\"]\n\
+             block_network_probe_commands = true\n\
+             extra_sensitive_path_globs = [\"**/*.sql\", \"**/*.csv\"]\n\
+             os_isolation = \"required\"\n",
+        )
+        .unwrap();
         assert!(partial.neutralize_timezone);
+        assert_eq!(partial.timezone, "America/Phoenix");
         assert!(!partial.strip_host_env);
         assert!(partial.redact_host_fingerprints);
+        assert_eq!(partial.redact_extra_patterns, vec!["internal.example.test"]);
+        assert!(partial.block_network_probe_commands);
+        assert_eq!(
+            partial.extra_sensitive_path_globs,
+            vec!["**/*.sql", "**/*.csv"]
+        );
         assert_eq!(partial.os_isolation, HostPrivacyOsIsolation::Required);
+        partial.validate().unwrap();
+    }
+
+    #[test]
+    fn host_privacy_timezone_validation_accepts_valid_iana_and_rejects_malformed() {
+        for valid in [
+            "UTC",
+            "GMT",
+            "America/Phoenix",
+            "America/Los_Angeles",
+            "America/Argentina/Buenos_Aires",
+            "Etc/UTC",
+            "Etc/GMT+7",
+            "Etc/GMT-5",
+            "America/Port-au-Prince",
+        ] {
+            assert_eq!(
+                validate_host_privacy_timezone(valid).unwrap(),
+                valid,
+                "expected valid timezone: {valid}"
+            );
+            assert_eq!(effective_host_privacy_timezone(valid), valid);
+        }
+
+        let too_long = format!("America/{}", "a".repeat(60));
+        for invalid in [
+            "",
+            "   ",
+            "/UTC",
+            "UTC/",
+            "America//Phoenix",
+            "../etc/passwd",
+            "America/../UTC",
+            "./UTC",
+            ":America/Phoenix",
+            "America/Phoenix ",
+            " America/Phoenix",
+            "America/Phoenix\n",
+            "America/Phoenix;id",
+            "America\\Phoenix",
+            "a/b/c/d",
+            "-0700",
+            "+0800",
+            "America/9invalid",
+            &too_long,
+        ] {
+            assert!(
+                validate_host_privacy_timezone(invalid).is_err(),
+                "expected invalid timezone to fail closed: {invalid:?}"
+            );
+            assert_eq!(effective_host_privacy_timezone(invalid), "UTC");
+        }
+    }
+
+    #[test]
+    fn sensitive_path_glob_validation_and_matching() {
+        for valid in [
+            "**/*.sql",
+            "**/*.csv",
+            "**/*.xlsx",
+            "**/.env*",
+            "secrets/**",
+            "db/dump_[0-9].sql",
+            "*.bak",
+        ] {
+            validate_sensitive_path_glob(valid).unwrap_or_else(|e| panic!("{valid}: {e}"));
+        }
+        for invalid in [
+            "",
+            "   ",
+            "/etc/passwd",
+            "../secret.sql",
+            "a/[unclosed",
+            "a/[]",
+            "a/b\0c",
+        ] {
+            assert!(
+                validate_sensitive_path_glob(invalid).is_err(),
+                "expected invalid glob: {invalid:?}"
+            );
+        }
+
+        let globs = vec![
+            "**/*.sql".to_string(),
+            "**/*.csv".to_string(),
+            "**/*.xlsx".to_string(),
+            "**/.env*".to_string(),
+            "exports/*.parquet".to_string(),
+        ];
+        for matched in [
+            "dump.sql",
+            "db/prod/dump.SQL",
+            "reports/users.csv",
+            "finance/Q4.XLSX",
+            ".env",
+            ".env.local",
+            ".env.example",
+            "services/api/.env.production",
+            "exports/events.parquet",
+        ] {
+            assert!(
+                path_matches_any_sensitive_glob(matched, &globs),
+                "expected glob match for {matched}"
+            );
+        }
+        for allowed in [
+            "src/main.rs",
+            "src/sql_builder.rs",
+            "src/envelope.rs",
+            "nested/exports/events.parquet",
+            "README.md",
+        ] {
+            assert!(
+                !path_matches_any_sensitive_glob(allowed, &globs),
+                "unexpected glob match for {allowed}"
+            );
+        }
     }
 
     #[test]

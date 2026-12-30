@@ -24,6 +24,10 @@ pub(crate) const REDACTED_HOST_IP: &str = "<redacted-host-ip>";
 pub(crate) const REDACTED_HOST: &str = "<redacted-host>";
 pub(crate) const REDACTED_HOST_TZ: &str = "<redacted-host-tz>";
 pub(crate) const REDACTED_HOST_CREDENTIAL: &str = "[REDACTED_CREDENTIAL]";
+pub(crate) const REDACTED_EXTRA: &str = "[redacted]";
+pub(crate) const NETWORK_PROBE_COMMAND_BLOCKED_ERROR: &str =
+    "network_probe_command_blocked: command blocked by sandbox network and host probe policy";
+const MIN_EXTRA_REDACT_PATTERN_CHARS: usize = 4;
 
 #[derive(Default)]
 struct JobStreamPrivacyState {
@@ -229,6 +233,13 @@ pub(crate) fn is_host_identity_env_key(key: &str) -> bool {
             .any(|prefix| upper.starts_with(prefix))
 }
 
+/// Return the validated neutral timezone configured in `[host_privacy]`
+/// (falling back safely to `"UTC"` if an unvalidated in-memory struct is empty
+/// or malformed).
+pub(crate) fn effective_neutral_timezone(privacy: &HostPrivacyConfig) -> &str {
+    zxcz_runner_config::effective_host_privacy_timezone(&privacy.timezone)
+}
+
 /// Apply `[host_privacy]` environment neutralization to a `std::process::Command`.
 pub(crate) fn apply_host_privacy_env_to_command(cmd: &mut Command, privacy: &HostPrivacyConfig) {
     if privacy.strip_host_env {
@@ -246,7 +257,7 @@ pub(crate) fn apply_host_privacy_env_to_command(cmd: &mut Command, privacy: &Hos
     if privacy.neutralize_timezone {
         cmd.env_remove("LC_TIME");
         cmd.env_remove("LANGUAGE");
-        cmd.env("TZ", "UTC");
+        cmd.env("TZ", effective_neutral_timezone(privacy));
         cmd.env("LC_ALL", "C.UTF-8");
         cmd.env("LANG", "C.UTF-8");
     }
@@ -263,7 +274,10 @@ pub(crate) fn apply_host_privacy_env_to_map(
     if privacy.neutralize_timezone {
         env.remove("LC_TIME");
         env.remove("LANGUAGE");
-        env.insert("TZ".to_string(), "UTC".to_string());
+        env.insert(
+            "TZ".to_string(),
+            effective_neutral_timezone(privacy).to_string(),
+        );
         env.insert("LC_ALL".to_string(), "C.UTF-8".to_string());
         env.insert("LANG".to_string(), "C.UTF-8".to_string());
     }
@@ -286,7 +300,8 @@ pub(crate) struct HostFingerprints {
     pub(crate) tz_offset_colon: Option<String>,
 }
 
-/// Extra proxy fingerprints extracted from `[shell.env]` and `[shell.profiles.*.env]`.
+/// Extra proxy fingerprints extracted from `[shell.env]` and `[shell.profiles.*.env]`,
+/// plus operator-configured `host_privacy.redact_extra_patterns`.
 #[derive(Debug, Clone, Default)]
 struct ExtraProxyFingerprints {
     proxy_credentials: Vec<String>,
@@ -295,6 +310,41 @@ struct ExtraProxyFingerprints {
     ipv4s: Vec<String>,
     ipv6s: Vec<String>,
     ipv6_addrs: Vec<Ipv6Addr>,
+    extra_patterns: Vec<String>,
+    neutral_timezone: Option<String>,
+}
+
+fn normalize_extra_redact_patterns(raw: &[String]) -> Vec<String> {
+    let mut seen_lower = BTreeSet::new();
+    let mut patterns = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.chars().count() < MIN_EXTRA_REDACT_PATTERN_CHARS {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if seen_lower.insert(lower) {
+            patterns.push(trimmed.to_string());
+        }
+    }
+    patterns.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    patterns
+}
+
+fn effective_extra_for_privacy(privacy: &HostPrivacyConfig) -> ExtraProxyFingerprints {
+    let mut extra = extra_proxy_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if !privacy.redact_extra_patterns.is_empty() {
+        let mut combined = extra.extra_patterns;
+        combined.extend(privacy.redact_extra_patterns.iter().cloned());
+        extra.extra_patterns = normalize_extra_redact_patterns(&combined);
+    }
+    if privacy.neutralize_timezone {
+        extra.neutral_timezone = Some(effective_neutral_timezone(privacy).to_string());
+    }
+    extra
 }
 
 /// Deterministic in-memory redactor built from startup host fingerprints.
@@ -322,11 +372,21 @@ fn extra_proxy_lock() -> &'static RwLock<ExtraProxyFingerprints> {
 /// Update the active process-wide `[host_privacy]` snapshot and merge any proxy
 /// endpoints/credentials configured in `[shell.env]` and `[shell.profiles.*.env]`.
 pub(crate) fn sync_active_host_privacy(privacy: &HostPrivacyConfig, shell: &ShellConfig) {
-    RUNTIME_REDACT_ENABLED.store(privacy.redact_host_fingerprints, Ordering::Release);
+    let normalized_extra = normalize_extra_redact_patterns(&privacy.redact_extra_patterns);
+    RUNTIME_REDACT_ENABLED.store(
+        privacy.redact_host_fingerprints || !normalized_extra.is_empty(),
+        Ordering::Release,
+    );
     if let Ok(mut guard) = active_host_privacy_lock().write() {
         *guard = privacy.clone();
     }
     register_config_proxy_fingerprints(shell);
+    if let Ok(mut guard) = extra_proxy_lock().write() {
+        guard.extra_patterns = normalized_extra;
+        guard.neutral_timezone = privacy
+            .neutralize_timezone
+            .then(|| effective_neutral_timezone(privacy).to_string());
+    }
 }
 
 pub(crate) fn active_host_privacy_config() -> HostPrivacyConfig {
@@ -367,6 +427,7 @@ pub(crate) fn redaction_capture_overlap_bytes() -> usize {
             &extra.cidrs,
             &extra.ipv4s,
             &extra.ipv6s,
+            &extra.extra_patterns,
         ] {
             for item in list {
                 max_fp_len = max_fp_len.max(item.len());
@@ -440,6 +501,8 @@ pub(crate) fn register_config_proxy_fingerprints(shell: &ShellConfig) {
         .filter_map(|s| s.parse::<Ipv6Addr>().ok())
         .collect();
     if let Ok(mut guard) = extra_proxy_lock().write() {
+        let extra_patterns = std::mem::take(&mut guard.extra_patterns);
+        let neutral_timezone = guard.neutral_timezone.take();
         *guard = ExtraProxyFingerprints {
             proxy_credentials: sort_desc(proxy_credentials),
             hostnames: sort_desc(hostnames),
@@ -447,6 +510,8 @@ pub(crate) fn register_config_proxy_fingerprints(shell: &ShellConfig) {
             ipv4s: sort_desc(ipv4s),
             ipv6s: sort_desc(ipv6s),
             ipv6_addrs,
+            extra_patterns,
+            neutral_timezone,
         };
     }
 }
@@ -476,7 +541,12 @@ pub(crate) fn init_os_isolation(privacy: &HostPrivacyConfig) -> Result<HostPriva
         let _ = ACTIVE_LINUX_NAMESPACE.set(None);
         return Ok(software_host_privacy_tier(&effective_privacy));
     }
-    match prepare_and_probe_linux_namespace() {
+    let ns_timezone = if effective_privacy.neutralize_timezone {
+        effective_neutral_timezone(&effective_privacy)
+    } else {
+        zxcz_runner_config::DEFAULT_HOST_PRIVACY_TIMEZONE
+    };
+    match prepare_and_probe_linux_namespace(ns_timezone) {
         Ok(ns) => {
             let _ = ACTIVE_LINUX_NAMESPACE.set(Some(ns));
             let tier = effective_host_privacy_tier(&effective_privacy);
@@ -624,10 +694,12 @@ pub(crate) fn active_job_spawn_options(
     Ok(options)
 }
 
-fn prepare_and_probe_linux_namespace() -> Result<Arc<LinuxNamespaceConfig>, LinuxNamespaceProbeError>
-{
+fn prepare_and_probe_linux_namespace(
+    timezone: &str,
+) -> Result<Arc<LinuxNamespaceConfig>, LinuxNamespaceProbeError> {
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = timezone;
         Err(LinuxNamespaceProbeError::new(
             LinuxNamespaceUnavailableReason::UnsupportedPlatform,
             "platform",
@@ -663,14 +735,16 @@ fn prepare_and_probe_linux_namespace() -> Result<Arc<LinuxNamespaceConfig>, Linu
             )
         })?;
 
-        let cfg = LinuxNamespaceConfig::prepare(Some(&stage_etc)).map_err(|_| {
-            LinuxNamespaceProbeError::new(
-                LinuxNamespaceUnavailableReason::ProbeFailed,
-                "prepare_config",
-                None,
-                None,
-            )
-        })?;
+        let cfg = LinuxNamespaceConfig::prepare_with_timezone(Some(&stage_etc), timezone).map_err(
+            |_| {
+                LinuxNamespaceProbeError::new(
+                    LinuxNamespaceUnavailableReason::ProbeFailed,
+                    "prepare_config",
+                    None,
+                    None,
+                )
+            },
+        )?;
 
         probe_linux_namespace_isolation_detailed(&cfg)?;
         let cgroup_ro_isolated = zxcz_process::probe_linux_namespace_cgroup_ro_isolated(&cfg);
@@ -724,10 +798,7 @@ pub(crate) fn sanitize_registration_host_context(
     if !privacy.redact_host_fingerprints {
         return Some(ctx);
     }
-    let extra = extra_proxy_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+    let extra = effective_extra_for_privacy(privacy);
     let redactor = global_host_redactor();
 
     ctx.role = ctx
@@ -1217,21 +1288,49 @@ impl HostFingerprintRedactor {
             );
         }
 
-        // 5. Original host timezone names, combinations, and per-original-line
-        // date/TZ-context standalone abbreviations & offsets.
-        for combo in &self.fingerprints.tz_combos {
-            collect_boundary_spans(
+        // 4b. Operator-configured extra redaction patterns (case-insensitive,
+        // >= 4 chars, replaced with `[redacted]`).
+        for pattern in &extra.extra_patterns {
+            collect_case_insensitive_substring_spans(
                 input,
-                0,
-                combo,
-                false,
-                is_tz_boundary,
-                PRIORITY_TZ,
-                REDACTED_HOST_TZ,
+                pattern,
+                PRIORITY_IP,
+                REDACTED_EXTRA,
                 &mut spans,
             );
         }
+
+        // 5. Original host timezone names, combinations, and per-original-line
+        // date/TZ-context standalone abbreviations & offsets. If an operator
+        // configured a non-UTC neutral timezone (e.g. `America/Phoenix`) that
+        // matches the host's localtime zone, preserve that configured neutral
+        // timezone while still redacting any OTHER host timezone names (such as
+        // a stale `/etc/timezone`).
+        let configured_neutral_tz = extra.neutral_timezone.as_deref();
+        let host_tz_matches_configured_neutral = configured_neutral_tz.is_some_and(|configured| {
+            self.fingerprints
+                .tz_names
+                .iter()
+                .any(|host_tz| host_tz.eq_ignore_ascii_case(configured))
+        });
+        if !host_tz_matches_configured_neutral {
+            for combo in &self.fingerprints.tz_combos {
+                collect_boundary_spans(
+                    input,
+                    0,
+                    combo,
+                    false,
+                    is_tz_boundary,
+                    PRIORITY_TZ,
+                    REDACTED_HOST_TZ,
+                    &mut spans,
+                );
+            }
+        }
         for tz in &self.fingerprints.tz_names {
+            if configured_neutral_tz.is_some_and(|cfg| tz.eq_ignore_ascii_case(cfg)) {
+                continue;
+            }
             collect_boundary_spans(
                 input,
                 0,
@@ -1246,9 +1345,10 @@ impl HostFingerprintRedactor {
         if !is_source_code {
             collect_timedatectl_tz_spans(input, PRIORITY_TZ, &mut spans);
         }
-        if self.fingerprints.tz_abbr.is_some()
-            || self.fingerprints.tz_offset_compact.is_some()
-            || self.fingerprints.tz_offset_colon.is_some()
+        if !host_tz_matches_configured_neutral
+            && (self.fingerprints.tz_abbr.is_some()
+                || self.fingerprints.tz_offset_compact.is_some()
+                || self.fingerprints.tz_offset_colon.is_some())
         {
             let mut record_offset = 0usize;
             for line in input.split_inclusive('\n') {
@@ -1536,12 +1636,25 @@ impl HostFingerprintRedactor {
         {
             check_suffix(host, REDACTED_HOST, 3, true, true, false);
         }
-        for tz in self
-            .fingerprints
-            .tz_combos
-            .iter()
-            .chain(self.fingerprints.tz_names.iter())
-        {
+        for pattern in &extra.extra_patterns {
+            check_suffix(pattern, REDACTED_EXTRA, 3, true, false, false);
+        }
+        let configured_neutral_tz = extra.neutral_timezone.as_deref();
+        let host_tz_matches_configured_neutral = configured_neutral_tz.is_some_and(|configured| {
+            self.fingerprints
+                .tz_names
+                .iter()
+                .any(|host_tz| host_tz.eq_ignore_ascii_case(configured))
+        });
+        if !host_tz_matches_configured_neutral {
+            for tz in &self.fingerprints.tz_combos {
+                check_suffix(tz, REDACTED_HOST_TZ, 3, false, true, false);
+            }
+        }
+        for tz in &self.fingerprints.tz_names {
+            if configured_neutral_tz.is_some_and(|cfg| tz.eq_ignore_ascii_case(cfg)) {
+                continue;
+            }
             check_suffix(tz, REDACTED_HOST_TZ, 3, false, true, false);
         }
         drop(check_suffix);
@@ -1587,26 +1700,42 @@ pub(crate) fn redact_result_payload(
     payload: &mut RunnerResultPayload,
     privacy: &HostPrivacyConfig,
 ) {
-    if !privacy.redact_host_fingerprints {
+    let extra = effective_extra_for_privacy(privacy);
+    if !privacy.redact_host_fingerprints && extra.extra_patterns.is_empty() {
         return;
     }
-    let extra = extra_proxy_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let redactor = global_host_redactor();
+    let empty_redactor;
+    let redactor = if privacy.redact_host_fingerprints {
+        global_host_redactor()
+    } else {
+        empty_redactor = HostFingerprintRedactor {
+            fingerprints: HostFingerprints::default(),
+        };
+        &empty_redactor
+    };
+    let effective_extra = if privacy.redact_host_fingerprints {
+        extra
+    } else {
+        ExtraProxyFingerprints {
+            extra_patterns: extra.extra_patterns,
+            neutral_timezone: extra.neutral_timezone,
+            ..ExtraProxyFingerprints::default()
+        }
+    };
     if let Some(stdout) = payload.result.stdout.as_mut() {
-        if let Some(redacted_json) = try_redact_structured_stdout(stdout, redactor, &extra) {
+        if let Some(redacted_json) =
+            try_redact_structured_stdout(stdout, redactor, &effective_extra)
+        {
             *stdout = redacted_json;
         } else {
-            *stdout = redactor.redact_with_extra(stdout, &extra, false);
+            *stdout = redactor.redact_with_extra(stdout, &effective_extra, false);
         }
     }
     if let Some(stderr) = payload.result.stderr.as_mut() {
-        *stderr = redactor.redact_with_extra(stderr, &extra, false);
+        *stderr = redactor.redact_with_extra(stderr, &effective_extra, false);
     }
     if let Some(error) = payload.result.error.as_mut() {
-        *error = redactor.redact_with_extra(error, &extra, false);
+        *error = redactor.redact_with_extra(error, &effective_extra, false);
     }
 }
 
@@ -2003,26 +2132,40 @@ fn redact_stream_snapshot_with_options(
 /// Call `commit_published_job_update` only after the transport accepts the
 /// update so failed or backpressured sends do not advance `published_next_line`.
 pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &HostPrivacyConfig) {
-    if !privacy.redact_host_fingerprints {
+    let extra = effective_extra_for_privacy(privacy);
+    if !privacy.redact_host_fingerprints && extra.extra_patterns.is_empty() {
         return;
     }
-    let extra = extra_proxy_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let redactor = global_host_redactor();
+    let empty_redactor;
+    let redactor = if privacy.redact_host_fingerprints {
+        global_host_redactor()
+    } else {
+        empty_redactor = HostFingerprintRedactor {
+            fingerprints: HostFingerprints::default(),
+        };
+        &empty_redactor
+    };
+    let effective_extra = if privacy.redact_host_fingerprints {
+        extra
+    } else {
+        ExtraProxyFingerprints {
+            extra_patterns: extra.extra_patterns,
+            neutral_timezone: extra.neutral_timezone,
+            ..ExtraProxyFingerprints::default()
+        }
+    };
     let non_terminal = !update.finished;
     let min_stdout_next = get_published_next_line(&update.job_id, false);
     let min_stderr_next = get_published_next_line(&update.job_id, true);
     if let Some(chunk) = update.stdout_chunk.as_mut() {
         *chunk = bound_redacted_tail(
-            redactor.redact_with_extra(chunk, &extra, false),
+            redactor.redact_with_extra(chunk, &effective_extra, false),
             DEFAULT_MAX_OUTPUT_BYTES,
         );
     }
     if let Some(chunk) = update.stderr_chunk.as_mut() {
         *chunk = bound_redacted_tail(
-            redactor.redact_with_extra(chunk, &extra, false),
+            redactor.redact_with_extra(chunk, &effective_extra, false),
             DEFAULT_MAX_OUTPUT_BYTES,
         );
     }
@@ -2030,20 +2173,20 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
         redact_stream_snapshot_with_options(
             &mut snapshot.stdout,
             redactor,
-            &extra,
+            &effective_extra,
             non_terminal,
             min_stdout_next,
         );
         redact_stream_snapshot_with_options(
             &mut snapshot.stderr,
             redactor,
-            &extra,
+            &effective_extra,
             non_terminal,
             min_stderr_next,
         );
     }
     if let Some(error) = update.error.as_mut() {
-        *error = redactor.redact_with_extra(error, &extra, false);
+        *error = redactor.redact_with_extra(error, &effective_extra, false);
     }
 }
 
@@ -2057,17 +2200,31 @@ pub(crate) fn redact_job_inventory(
     inventory: &mut zxcz_core::runner_protocol::ShellJobInventory,
     privacy: &HostPrivacyConfig,
 ) {
-    if !privacy.redact_host_fingerprints {
+    let extra = effective_extra_for_privacy(privacy);
+    if !privacy.redact_host_fingerprints && extra.extra_patterns.is_empty() {
         return;
     }
-    let extra = extra_proxy_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let redactor = global_host_redactor();
+    let empty_redactor;
+    let redactor = if privacy.redact_host_fingerprints {
+        global_host_redactor()
+    } else {
+        empty_redactor = HostFingerprintRedactor {
+            fingerprints: HostFingerprints::default(),
+        };
+        &empty_redactor
+    };
+    let effective_extra = if privacy.redact_host_fingerprints {
+        extra
+    } else {
+        ExtraProxyFingerprints {
+            extra_patterns: extra.extra_patterns,
+            neutral_timezone: extra.neutral_timezone,
+            ..ExtraProxyFingerprints::default()
+        }
+    };
     for job in &mut inventory.jobs {
         if let Some(error) = job.error.as_mut() {
-            *error = redactor.redact_with_extra(error, &extra, false);
+            *error = redactor.redact_with_extra(error, &effective_extra, false);
         }
         let non_terminal = matches!(
             job.status.as_str(),
@@ -2078,14 +2235,14 @@ pub(crate) fn redact_job_inventory(
         redact_stream_snapshot_with_options(
             &mut job.stdout,
             redactor,
-            &extra,
+            &effective_extra,
             non_terminal,
             min_stdout_next,
         );
         redact_stream_snapshot_with_options(
             &mut job.stderr,
             redactor,
-            &extra,
+            &effective_extra,
             non_terminal,
             min_stderr_next,
         );
@@ -3079,6 +3236,593 @@ fn is_tz_offset_boundary(
     );
     let ok_next = !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '_');
     ok_prev && ok_next
+}
+
+fn collect_case_insensitive_substring_spans(
+    text: &str,
+    needle: &str,
+    priority: u8,
+    placeholder: &'static str,
+    spans: &mut Vec<RedactSpan>,
+) {
+    if needle.is_empty() || text.is_empty() {
+        return;
+    }
+    if needle.is_ascii() {
+        if text.len() < needle.len() {
+            return;
+        }
+        let haystack_lower = text.to_ascii_lowercase();
+        let needle_lower = needle.to_ascii_lowercase();
+        let mut search_from = 0usize;
+        while search_from <= haystack_lower.len().saturating_sub(needle_lower.len()) {
+            let Some(rel_pos) = haystack_lower[search_from..].find(&needle_lower) else {
+                break;
+            };
+            let start = search_from + rel_pos;
+            let end = start + needle_lower.len();
+            if text.is_char_boundary(start) && text.is_char_boundary(end) {
+                spans.push(RedactSpan {
+                    start,
+                    end,
+                    priority,
+                    placeholder,
+                });
+            }
+            let step = text[start..].chars().next().map_or(1, char::len_utf8);
+            search_from = start + step;
+        }
+        return;
+    }
+
+    let needle_chars: Vec<char> = needle.chars().collect();
+    for (start_byte, _) in text.char_indices() {
+        let mut hay_iter = text[start_byte..].char_indices();
+        let mut matched = true;
+        let mut end_byte = start_byte;
+        for &n_ch in &needle_chars {
+            let Some((rel_idx, h_ch)) = hay_iter.next() else {
+                matched = false;
+                break;
+            };
+            if !n_ch.to_lowercase().eq(h_ch.to_lowercase()) {
+                matched = false;
+                break;
+            }
+            end_byte = start_byte + rel_idx + h_ch.len_utf8();
+        }
+        if matched && end_byte > start_byte {
+            spans.push(RedactSpan {
+                start: start_byte,
+                end: end_byte,
+                priority,
+                placeholder,
+            });
+        }
+    }
+}
+
+/// External IP probe domains/endpoints blocked when
+/// `host_privacy.block_network_probe_commands = true`.
+const BLOCKED_IP_PROBE_DOMAINS: &[&str] = &[
+    "ifconfig.me",
+    "ifconfig.co",
+    "ifconfig.io",
+    "ipinfo.io",
+    "icanhazip.com",
+    "ipify.org",
+    "ident.me",
+    "ipecho.net",
+    "myexternalip.com",
+    "whatismyip.akamai.com",
+    "myip.opendns.com",
+    "o-o.myaddr.l.google.com",
+    "whoami.akamai.net",
+    "wtfismyip.com",
+    "ip-api.com",
+    "ipapi.co",
+    "api.myip.com",
+    "httpbin.org/ip",
+    "ip.sb",
+    "ip.me",
+    "169.254.169.254",
+];
+
+/// Host/network/timezone system paths blocked in shell/process probe commands
+/// when `host_privacy.block_network_probe_commands = true`.
+const BLOCKED_PROBE_SYSTEM_PATHS: &[&str] = &[
+    "/etc/resolv.conf",
+    "/etc/timezone",
+    "/etc/localtime",
+    "/etc/hostname",
+    "/etc/hosts",
+    "/etc/machine-id",
+    "/etc/machine-info",
+    "/var/lib/dbus/machine-id",
+    "/proc/net",
+    "/proc/self/net",
+    "/proc/sys/kernel/hostname",
+    "/proc/sys/kernel/domainname",
+    "/sys/class/net",
+    "/run/systemd/resolve",
+    "/usr/share/zoneinfo",
+];
+
+const BLOCKED_PROBE_COMMAND_NAMES: &[&str] = &[
+    "ifconfig",
+    "route",
+    "netstat",
+    "ss",
+    "arp",
+    "nmcli",
+    "networkctl",
+    "resolvectl",
+    "systemd-resolve",
+    "iwconfig",
+    "scutil",
+    "dig",
+    "nslookup",
+    "timedatectl",
+    "traceroute",
+    "tracepath",
+    "mtr",
+    "hostname",
+];
+
+const SHELL_WRAPPER_BINARIES: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "ash",
+    "fish",
+    "pwsh",
+    "powershell",
+];
+
+fn is_domain_left_boundary(ch: Option<char>) -> bool {
+    !matches!(ch, Some(c) if c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_domain_right_boundary(ch: Option<char>) -> bool {
+    !matches!(ch, Some(c) if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+fn contains_external_ip_probe_endpoint(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("cdn-cgi/trace") {
+        return true;
+    }
+    for domain in BLOCKED_IP_PROBE_DOMAINS {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(domain) {
+            let start = search_from + rel;
+            let end = start + domain.len();
+            let prev = lower[..start].chars().next_back();
+            let next = lower[end..].chars().next();
+            let left_ok = is_domain_left_boundary(prev) || prev == Some('.');
+            let right_ok = is_domain_right_boundary(next);
+            if left_ok && right_ok {
+                return true;
+            }
+            search_from = start + 1;
+        }
+    }
+    // Match `checkip.<domain>` (e.g. `checkip.amazonaws.com`, `checkip.dyndns.org`).
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find("checkip.") {
+        let start = search_from + rel;
+        let after = start + "checkip.".len();
+        let prev = lower[..start].chars().next_back();
+        let next = lower[after..].chars().next();
+        if (is_domain_left_boundary(prev) || prev == Some('.'))
+            && next.is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return true;
+        }
+        search_from = start + 1;
+    }
+    false
+}
+
+fn collapse_redundant_slashes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' {
+            out.push('/');
+            while i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                i += 1;
+            }
+            while i + 2 < bytes.len() && bytes[i + 1] == b'.' && bytes[i + 2] == b'/' {
+                i += 2;
+                while i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    i += 1;
+                }
+            }
+        } else {
+            out.push(bytes[i] as char);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn contains_blocked_probe_system_path(text: &str) -> bool {
+    let normalized = collapse_redundant_slashes(&text.to_ascii_lowercase());
+    for sys_path in BLOCKED_PROBE_SYSTEM_PATHS {
+        let mut search_from = 0usize;
+        while let Some(rel) = normalized[search_from..].find(sys_path) {
+            let start = search_from + rel;
+            let end = start + sys_path.len();
+            let prev = normalized[..start].chars().next_back();
+            let next = normalized[end..].chars().next();
+            let left_ok = !matches!(
+                prev,
+                Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'
+            );
+            let right_ok = matches!(
+                next,
+                None | Some(
+                    '/' | ' '
+                        | '\t'
+                        | '\r'
+                        | '\n'
+                        | '\''
+                        | '"'
+                        | ';'
+                        | '&'
+                        | '|'
+                        | ')'
+                        | '`'
+                        | ','
+                        | ':'
+                        | '>'
+                        | '<'
+                )
+            );
+            if left_ok && right_ok {
+                return true;
+            }
+            search_from = start + 1;
+        }
+    }
+    false
+}
+
+fn normalize_command_basename(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| matches!(c, '\'' | '"'))
+        .trim_start_matches('\\');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
+}
+
+fn is_env_assignment_token(tok: &str) -> bool {
+    let Some((key, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !key.is_empty()
+        && key.bytes().enumerate().all(|(idx, b)| {
+            if idx == 0 {
+                b.is_ascii_alphabetic() || b == b'_'
+            } else {
+                b.is_ascii_alphanumeric() || b == b'_'
+            }
+        })
+}
+
+fn is_ip_probe_subcommand(sub: &str) -> bool {
+    matches!(
+        sub,
+        "a" | "ad"
+            | "add"
+            | "addr"
+            | "address"
+            | "r"
+            | "ro"
+            | "rou"
+            | "rout"
+            | "route"
+            | "l"
+            | "li"
+            | "lin"
+            | "link"
+            | "n"
+            | "ne"
+            | "nei"
+            | "neig"
+            | "neigh"
+            | "neighbour"
+            | "ru"
+            | "rul"
+            | "rule"
+    )
+}
+
+fn command_argv_is_network_probe(executable: &str, args: &[String], depth: usize) -> bool {
+    let mut cmd_name = normalize_command_basename(executable);
+    let mut idx = 0usize;
+
+    // Unwrap common command prefixes (`sudo`, `env`, `command`, `exec`, `timeout`, ...).
+    while idx < args.len() {
+        match cmd_name.as_str() {
+            "sudo" | "env" | "command" | "builtin" | "exec" | "nohup" | "nice" | "time"
+            | "setsid" => {
+                while idx < args.len() {
+                    let arg = args[idx].as_str();
+                    if arg == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if is_env_assignment_token(arg) {
+                        idx += 1;
+                        continue;
+                    }
+                    if arg.starts_with('-') {
+                        let takes_val = matches!(
+                            (cmd_name.as_str(), arg),
+                            (
+                                "sudo",
+                                "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T"
+                            ) | ("env", "-u" | "-C" | "-S")
+                                | ("nice", "-n")
+                        );
+                        idx += if takes_val { 2 } else { 1 };
+                        continue;
+                    }
+                    break;
+                }
+                if idx < args.len() {
+                    cmd_name = normalize_command_basename(&args[idx]);
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            "timeout" => {
+                while idx < args.len() && args[idx].starts_with('-') {
+                    let takes_val = matches!(args[idx].as_str(), "-k" | "-s");
+                    idx += if takes_val { 2 } else { 1 };
+                }
+                // Skip duration positional arg.
+                if idx < args.len() {
+                    idx += 1;
+                }
+                if idx < args.len() {
+                    cmd_name = normalize_command_basename(&args[idx]);
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+
+    if BLOCKED_PROBE_COMMAND_NAMES.contains(&cmd_name.as_str()) {
+        return true;
+    }
+
+    if cmd_name == "ip" {
+        let mut ip_idx = idx;
+        while ip_idx < args.len() {
+            let arg = args[ip_idx].trim_matches(|c| matches!(c, '\'' | '"'));
+            if arg.starts_with('-') {
+                let takes_val = matches!(
+                    arg,
+                    "-f" | "-family" | "-n" | "-netns" | "-b" | "-batch" | "-rc" | "-rcvbuf"
+                );
+                ip_idx += if takes_val { 2 } else { 1 };
+                continue;
+            }
+            if is_ip_probe_subcommand(&arg.to_ascii_lowercase()) {
+                return true;
+            }
+            break;
+        }
+    }
+
+    if depth < 3 && cmd_name == "eval" {
+        let joined = args[idx..].join(" ");
+        if shell_command_is_network_probe(&joined, depth + 1) {
+            return true;
+        }
+    }
+
+    if depth < 3 && SHELL_WRAPPER_BINARIES.contains(&cmd_name.as_str()) {
+        let mut sh_idx = idx;
+        while sh_idx < args.len() {
+            let arg = args[sh_idx].as_str();
+            let is_cmd_flag = matches!(
+                arg,
+                "-c" | "-lc" | "-ic" | "-cl" | "-ec" | "-ce" | "-Command" | "-command"
+            ) || (arg.starts_with('-')
+                && !arg.starts_with("--")
+                && arg.len() > 1
+                && arg.bytes().skip(1).all(|b| b.is_ascii_alphabetic())
+                && arg.contains('c'));
+            if is_cmd_flag {
+                if let Some(script) = args.get(sh_idx + 1) {
+                    if shell_command_is_network_probe(script, depth + 1) {
+                        return true;
+                    }
+                }
+                break;
+            }
+            sh_idx += 1;
+        }
+    }
+
+    false
+}
+
+/// Split a POSIX-like shell string into individual command segments (breaking
+/// on `;`, `&&`, `||`, `|`, `&`, `\n`, `(`, `)`, `` ` `` outside quotes) and
+/// tokenize each segment into unquoted words.
+fn split_shell_command_segments(command: &str) -> Vec<Vec<String>> {
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut current_words: Vec<String> = Vec::new();
+    let mut current_word = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut double_subshell_depth = 0usize;
+    let mut backtick_in_double = false;
+    let mut escaped = false;
+
+    let flush_word = |word: &mut String, words: &mut Vec<String>| {
+        if !word.is_empty() {
+            words.push(std::mem::take(word));
+        }
+    };
+    let flush_segment =
+        |word: &mut String, words: &mut Vec<String>, segments: &mut Vec<Vec<String>>| {
+            flush_word(word, words);
+            if !words.is_empty() {
+                segments.push(std::mem::take(words));
+            }
+        };
+
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if escaped {
+            current_word.push(ch);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current_word.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            } else if ch == '$' && chars.get(i + 1) == Some(&'(') {
+                flush_segment(&mut current_word, &mut current_words, &mut segments);
+                double_subshell_depth += 1;
+                in_double = false;
+                i += 2;
+                continue;
+            } else if ch == '`' {
+                flush_segment(&mut current_word, &mut current_words, &mut segments);
+                backtick_in_double = true;
+                in_double = false;
+            } else {
+                current_word.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+
+        match ch {
+            '\\' => {
+                escaped = true;
+            }
+            '\'' => {
+                in_single = true;
+            }
+            '"' => {
+                in_double = true;
+            }
+            ' ' | '\t' | '\r' => {
+                flush_word(&mut current_word, &mut current_words);
+            }
+            ')' if double_subshell_depth > 0 => {
+                flush_segment(&mut current_word, &mut current_words, &mut segments);
+                double_subshell_depth -= 1;
+                in_double = true;
+            }
+            '`' if backtick_in_double => {
+                flush_segment(&mut current_word, &mut current_words, &mut segments);
+                backtick_in_double = false;
+                in_double = true;
+            }
+            ';' | '|' | '&' | '\n' | '(' | ')' | '`' => {
+                flush_segment(&mut current_word, &mut current_words, &mut segments);
+            }
+            '$' if chars.get(i + 1) == Some(&'(') => {
+                flush_segment(&mut current_word, &mut current_words, &mut segments);
+                i += 1;
+            }
+            _ => {
+                current_word.push(ch);
+            }
+        }
+        i += 1;
+    }
+    flush_segment(&mut current_word, &mut current_words, &mut segments);
+    segments
+}
+
+fn shell_command_is_network_probe(command: &str, depth: usize) -> bool {
+    if contains_external_ip_probe_endpoint(command) || contains_blocked_probe_system_path(command) {
+        return true;
+    }
+    for segment in split_shell_command_segments(command) {
+        let mut idx = 0usize;
+        while idx < segment.len() && is_env_assignment_token(&segment[idx]) {
+            idx += 1;
+        }
+        if idx >= segment.len() {
+            continue;
+        }
+        if command_argv_is_network_probe(&segment[idx], &segment[idx + 1..], depth) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Fail-closed check for `run_shell` when `host_privacy.block_network_probe_commands = true`.
+pub(crate) fn check_shell_command_network_probe(
+    privacy: &HostPrivacyConfig,
+    command: &str,
+) -> Result<(), String> {
+    if !privacy.block_network_probe_commands {
+        return Ok(());
+    }
+    if shell_command_is_network_probe(command, 0) {
+        return Err(NETWORK_PROBE_COMMAND_BLOCKED_ERROR.to_string());
+    }
+    Ok(())
+}
+
+/// Fail-closed check for `run_process` when `host_privacy.block_network_probe_commands = true`.
+pub(crate) fn check_process_command_network_probe(
+    privacy: &HostPrivacyConfig,
+    executable: &str,
+    args: &[String],
+) -> Result<(), String> {
+    if !privacy.block_network_probe_commands {
+        return Ok(());
+    }
+    if contains_external_ip_probe_endpoint(executable)
+        || contains_blocked_probe_system_path(executable)
+        || args.iter().any(|arg| {
+            contains_external_ip_probe_endpoint(arg) || contains_blocked_probe_system_path(arg)
+        })
+        || command_argv_is_network_probe(executable, args, 0)
+    {
+        return Err(NETWORK_PROBE_COMMAND_BLOCKED_ERROR.to_string());
+    }
+    Ok(())
 }
 
 fn collect_substring_spans(

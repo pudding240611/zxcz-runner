@@ -97,7 +97,7 @@ fn git_log_invocation(head: &str, limit: usize, skip: usize, first_parent: bool)
     let limit_plus_one = limit.saturating_add(1);
     let first_parent_flag = if first_parent { " --first-parent" } else { "" };
     format!(
-        "git log --no-show-signature{first_parent_flag} -z --decorate=short --date=iso-strict --pretty=tformat:'%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%aI%x00%s' -n {limit_plus_one} --skip {skip} {head}",
+        "git log --no-show-signature{first_parent_flag} -z --decorate=short --date=iso-strict-local --pretty=tformat:'%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ad%x00%s' -n {limit_plus_one} --skip {skip} {head}",
     )
 }
 

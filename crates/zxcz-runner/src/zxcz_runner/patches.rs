@@ -17,7 +17,10 @@ pub(crate) fn is_structured_edit_request_kind(kind: &str) -> bool {
     )
 }
 
-pub(crate) fn validate_structured_edit_runner_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_structured_edit_runner_path_with_policy(
+    path: &str,
+    extra_sensitive_globs: &[String],
+) -> Result<(), String> {
     if path.trim().is_empty() {
         return Err("path cannot be empty".to_string());
     }
@@ -34,13 +37,19 @@ pub(crate) fn validate_structured_edit_runner_path(path: &str) -> Result<(), Str
             _ => return Err("structured edit path must not escape the project".to_string()),
         }
     }
-    if is_sensitive_edit_path(path) {
+    if is_sensitive_edit_path(path)
+        || zxcz_runner_config::path_matches_any_sensitive_glob(path, extra_sensitive_globs)
+    {
         return Err("refusing to edit sensitive path".to_string());
     }
     Ok(())
 }
 
-fn checked_structured_edit_target(cwd: Option<&str>, resolved: &Path) -> Result<PathBuf, String> {
+fn checked_structured_edit_target(
+    cwd: Option<&str>,
+    resolved: &Path,
+    extra_sensitive_globs: &[String],
+) -> Result<PathBuf, String> {
     let root = cwd.ok_or_else(|| "structured edit request missing project root".to_string())?;
     let root = std::fs::canonicalize(root)
         .map_err(|error| format!("project root does not exist: {error}"))?;
@@ -61,7 +70,10 @@ fn checked_structured_edit_target(cwd: Option<&str>, resolved: &Path) -> Result<
         let relative = candidate
             .strip_prefix(&root)
             .map_err(|_| "structured edit path escapes project root".to_string())?;
-        if is_sensitive_edit_path(&relative.to_string_lossy()) {
+        let rel_str = relative.to_string_lossy();
+        if is_sensitive_edit_path(&rel_str)
+            || zxcz_runner_config::path_matches_any_sensitive_glob(&rel_str, extra_sensitive_globs)
+        {
             return Err("refusing to edit sensitive path".to_string());
         }
     }
@@ -205,6 +217,7 @@ fn write_project_file_apply_error(
 }
 
 pub(crate) fn handle_write_project_file_request(
+    policy: &RunnerPolicy,
     request: &RunnerFilePayload,
     resolved: &Path,
     start: Instant,
@@ -267,7 +280,11 @@ pub(crate) fn handle_write_project_file_request(
             )
         }
     };
-    let target = match checked_structured_edit_target(request.cwd.as_deref(), resolved) {
+    let target = match checked_structured_edit_target(
+        request.cwd.as_deref(),
+        resolved,
+        &policy.extra_sensitive_path_globs,
+    ) {
         Ok(target) => target,
         Err(error) => {
             return line_edit_stdout(
@@ -1484,7 +1501,9 @@ fn resolve_unique_patch_path(
     path: &str,
     start: Instant,
 ) -> Result<PathBuf, CommandResult> {
-    if let Err(error) = validate_structured_edit_runner_path(path) {
+    if let Err(error) =
+        validate_structured_edit_runner_path_with_policy(path, &policy.extra_sensitive_path_globs)
+    {
         return Err(batch_error(
             Some(index),
             Some(kind),
@@ -1495,7 +1514,13 @@ fn resolve_unique_patch_path(
         ));
     }
     let resolved = resolve_requested_path(policy, request.cwd.as_deref(), path)
-        .and_then(|resolved| checked_structured_edit_target(request.cwd.as_deref(), &resolved))
+        .and_then(|resolved| {
+            checked_structured_edit_target(
+                request.cwd.as_deref(),
+                &resolved,
+                &policy.extra_sensitive_path_globs,
+            )
+        })
         .map_err(|error| {
             batch_error(
                 Some(index),
@@ -1936,7 +1961,10 @@ pub(crate) fn handle_apply_text_edits_file_request(
     let mut touched = HashSet::new();
     let mut plans = Vec::with_capacity(payload.changes.len());
     for (index, change) in payload.changes.iter().enumerate() {
-        if let Err(error) = validate_structured_edit_runner_path(&change.path) {
+        if let Err(error) = validate_structured_edit_runner_path_with_policy(
+            &change.path,
+            &policy.extra_sensitive_path_globs,
+        ) {
             return batch_error(
                 Some(index),
                 Some(change.kind.as_str()),
@@ -1947,8 +1975,13 @@ pub(crate) fn handle_apply_text_edits_file_request(
             );
         }
         let resolved = match resolve_requested_path(policy, request.cwd.as_deref(), &change.path)
-            .and_then(|resolved| checked_structured_edit_target(request.cwd.as_deref(), &resolved))
-        {
+            .and_then(|resolved| {
+                checked_structured_edit_target(
+                    request.cwd.as_deref(),
+                    &resolved,
+                    &policy.extra_sensitive_path_globs,
+                )
+            }) {
             Ok(path) => path,
             Err(error) => {
                 return batch_error(
@@ -1985,7 +2018,10 @@ pub(crate) fn handle_apply_text_edits_file_request(
             );
         }
         let resolved_to = if let Some(to_path) = change.to_path.as_deref() {
-            if let Err(error) = validate_structured_edit_runner_path(to_path) {
+            if let Err(error) = validate_structured_edit_runner_path_with_policy(
+                to_path,
+                &policy.extra_sensitive_path_globs,
+            ) {
                 return batch_error(
                     Some(index),
                     Some(change.kind.as_str()),
@@ -1996,7 +2032,13 @@ pub(crate) fn handle_apply_text_edits_file_request(
                 );
             }
             match resolve_requested_path(policy, request.cwd.as_deref(), to_path).and_then(
-                |resolved| checked_structured_edit_target(request.cwd.as_deref(), &resolved),
+                |resolved| {
+                    checked_structured_edit_target(
+                        request.cwd.as_deref(),
+                        &resolved,
+                        &policy.extra_sensitive_path_globs,
+                    )
+                },
             ) {
                 Ok(path) => {
                     let identity = match canonical_batch_identity(&path) {

@@ -188,6 +188,11 @@ pub(crate) struct RunnerPolicy {
     /// Independent from transport envelope sizes and model-facing result caps.
     #[serde(default = "default_max_output_bytes")]
     pub(crate) max_output_bytes: usize,
+    /// Additional sensitive path globs mirrored from `[host_privacy]` so file
+    /// read/search/edit/patch/git-blob handlers enforce them fail-closed without
+    /// depending on process-global mutable state.
+    #[serde(skip)]
+    pub(crate) extra_sensitive_path_globs: Vec<String>,
 }
 
 impl Default for RunnerPolicy {
@@ -199,6 +204,7 @@ impl Default for RunnerPolicy {
             managed_worktree_root: None,
             max_timeout_secs: DEFAULT_MAX_TIMEOUT_SECS,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            extra_sensitive_path_globs: Vec::new(),
         }
     }
 }
@@ -326,13 +332,15 @@ pub(crate) struct HotRunnerConfig {
 
 impl HotRunnerConfig {
     fn new(generation: u64, cfg: &RunnerConfig, status: RunnerConfigReloadStatus) -> Self {
+        let mut policy = cfg.policy.clone();
+        policy.extra_sensitive_path_globs = cfg.host_privacy.extra_sensitive_path_globs.clone();
         let mut shell = cfg.shell.clone();
         shell.host_privacy = cfg.host_privacy.clone();
         crate::zxcz_runner::host_privacy::sync_active_host_privacy(&cfg.host_privacy, &shell);
         Self {
             generation,
             max_concurrent_jobs: max_concurrent_jobs(cfg),
-            policy: cfg.policy.clone(),
+            policy,
             shell,
             host_privacy: cfg.host_privacy.clone(),
             instructions: cfg.instructions.clone(),
@@ -717,6 +725,9 @@ pub(crate) fn restart_required_fields(
     );
     if startup.host_privacy.os_isolation != candidate.host_privacy.os_isolation {
         fields.push("host_privacy.os_isolation".to_string());
+    }
+    if startup.host_privacy.timezone != candidate.host_privacy.timezone {
+        fields.push("host_privacy.timezone".to_string());
     }
     fields
 }
@@ -1129,6 +1140,8 @@ pub(crate) fn load_config_with_server_url(
     if cfg.project_registry_dir.is_none() {
         cfg.project_registry_dir = Some(default_project_registry_dir()?);
     }
+    cfg.host_privacy.validate()?;
+    cfg.policy.extra_sensitive_path_globs = cfg.host_privacy.extra_sensitive_path_globs.clone();
     cfg.shell.host_privacy = cfg.host_privacy.clone();
     validate_shell_config(&cfg.shell)?;
     if let Some(quic) = &cfg.quic {

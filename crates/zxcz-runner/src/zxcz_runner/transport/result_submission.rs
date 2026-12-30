@@ -8,8 +8,8 @@ use super::http_client::{RunnerHttpError, RunnerHttpErrorKind};
 use crate::zxcz_runner::config::{HotRunnerConfig, ReloadableRunnerConfig};
 use crate::zxcz_runner::dispatch::runner_tool_trace_enabled;
 use crate::zxcz_runner::host_privacy::{
-    commit_published_job_update, redact_job_update, redact_result_payload,
-    runtime_redaction_enabled,
+    active_host_privacy_config, commit_published_job_update, redact_job_update,
+    redact_result_payload,
 };
 use crate::zxcz_runner::output::CommandResult;
 use crate::zxcz_runner::ShellCommandResult;
@@ -545,13 +545,7 @@ impl RunnerSink {
         body: &RunnerJobUpdateRequest,
     ) -> JobUpdateSendOutcome {
         let mut sanitized = body.clone();
-        redact_job_update(
-            &mut sanitized,
-            &zxcz_runner_config::HostPrivacyConfig {
-                redact_host_fingerprints: runtime_redaction_enabled(),
-                ..zxcz_runner_config::HostPrivacyConfig::default()
-            },
-        );
+        redact_job_update(&mut sanitized, &active_host_privacy_config());
         let body = &sanitized;
         match self {
             RunnerSink::Http(h) => match post_json_raw::<_, RunnerJobUpdateResponse>(
@@ -665,13 +659,7 @@ impl RunnerSink {
     /// and the terminal state is still resolved by the final result path.
     pub(crate) fn send_job_update(&self, body: &RunnerJobUpdateRequest) -> Result<(), String> {
         let mut sanitized = body.clone();
-        redact_job_update(
-            &mut sanitized,
-            &zxcz_runner_config::HostPrivacyConfig {
-                redact_host_fingerprints: runtime_redaction_enabled(),
-                ..zxcz_runner_config::HostPrivacyConfig::default()
-            },
-        );
+        redact_job_update(&mut sanitized, &active_host_privacy_config());
         let body = &sanitized;
         match self {
             RunnerSink::Http(h) => {

@@ -38,7 +38,7 @@ pub(super) const ZXCZ_V1_EXTRA_DIRECT_TOOLS: &[&str] = &[
 
 pub(super) const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 600;
 
-pub(super) const ZXCZ_V1_INSTRUCTIONS: &str = "Tools run on the Project's Runner, not locally. Read remote AGENTS.md/CLAUDE.md before editing. Prefer dedicated batch tools (read_files, search_project_texts, edit_project_files) with project-relative paths; do not bypass them via shell. run_shell/run_process wait up to 50s (sync_wait_secs shortens) before returning a running Job; timeout_secs (run_shell default 600s) kills the process tree. Pending/uncertain work keeps one Job: observe_jobs, list_jobs, stop_job, fence_execution_requests. Never replay uncertain effects. Edits use expected_read_revision or a unique exact match; whole-file writes need a revision. Git inspection: review_changes, read_workspace_changes, read_git_log, read_git_blob. Client owns planning; no Workflow Session.";
+pub(super) const ZXCZ_V1_INSTRUCTIONS: &str = "Workspace tools execute inside the project's isolated sandbox. Read project AGENTS.md/CLAUDE.md before editing. Prefer dedicated batch tools (read_files, search_project_texts, edit_project_files) with project-relative paths; do not bypass them via shell. run_shell/run_process wait up to 50s (sync_wait_secs shortens) before returning a running Job; timeout_secs (run_shell default 600s) kills the process tree. Pending/uncertain work keeps one Job: observe_jobs, list_jobs, stop_job, fence_execution_requests. Never replay uncertain effects. Edits use expected_read_revision or a unique exact match; whole-file writes need a revision. Git inspection: review_changes, read_workspace_changes, read_git_log, read_git_blob. Client owns planning; no Workflow Session.";
 
 pub(super) fn initialize_instructions(default_project: Option<&str>) -> Value {
     json!(match default_project {
@@ -188,8 +188,8 @@ pub(super) fn tools_list_with_exposure(
 /// (`read_tool_manifest`) keeps the fuller `manifest_description` contract.
 fn direct_list_description(name: &str) -> Option<&'static str> {
     match name {
-        "run_shell" => Some("Run shell on Runner (prefer dedicated file/search/edit tools). Wait 50s (sync_wait_secs shortens); 600s timeout kills tree. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
-        "run_process" => Some("Run literal executable+args on Runner without shell. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
+        "run_shell" => Some("Run sandbox shell (prefer dedicated file/search/edit tools). Wait 50s (sync_wait_secs shortens); 600s timeout kills tree. Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
+        "run_process" => Some("Run literal executable+args in sandbox (no shell). Pending/uncertain: observe_jobs/stop_job; never replay uncertain effects."),
         "stop_job" => Some("Cancel owned Job by job_id; confirm completion with observe_jobs."),
         "observe_jobs" => Some("Read/wait for owned Jobs (never rerun). wake_on default terminal; reuse after_observation_token; page=true reads forward."),
         "list_jobs" => Some("Inventory visible Jobs for recovery (use observe_jobs for known job_id). No logs."),
@@ -217,7 +217,7 @@ fn direct_list_description(name: &str) -> Option<&'static str> {
 /// Full `zxcz-v1` descriptions retained for exact discovery (`read_tool_manifest`).
 fn manifest_description(name: &str) -> Option<&'static str> {
     match name {
-        "run_shell" => Some("Run a shell command on the Project Runner. Default wait 50s; sync_wait_secs shortens it. timeout_secs (default 600s, Runner-capped) kills the process tree on expiry; effects may be incomplete. Pending/uncertain: observe_jobs reads the same Job, stop_job cancels. Never replay uncertain effects. Permissions and Host approval apply."),
+        "run_shell" => Some("Run a shell command in the project sandbox. Default wait 50s; sync_wait_secs shortens it. timeout_secs (default 600s, policy-capped) kills the process tree on expiry; effects may be incomplete. Pending/uncertain: observe_jobs reads the same Job, stop_job cancels. Never replay uncertain effects. Permissions and Host approval apply."),
         "stop_job" => Some("Request cancellation of an owned Job; Host approval and Project authority apply. Acceptance is not completion: observe_jobs checks the same Job. No logs."),
         "observe_jobs" => Some("Read/wait for owned Jobs; never rerun commands to observe. wait_secs waits for wake_on (default terminal); change/meaningful_change need a token. Reuse opaque tokens unchanged for latest incremental logs; page=true recovers forward. Follow continuations on the same Job. Terminal is not success or permission to replay uncertain effects."),
         "read_files" => Some("Read bounded UTF-8 ranges within the Project, with read_revision for edits. Follow returned revision-fenced pages for omitted content; stale revisions require a fresh read. Partial failures remain per file."),
@@ -260,7 +260,7 @@ fn project_zxcz_schema(name: &str, schema: &mut Value) {
     if name == "run_shell" {
         schema["properties"]["timeout_secs"]["default"] = json!(DEFAULT_COMMAND_TIMEOUT_SECS);
         schema["properties"]["timeout_secs"]["description"] = json!(
-            "Process lifetime in seconds; default 600, Runner-capped, then kills the process tree."
+            "Process lifetime in seconds; default 600, policy-capped, then kills the process tree."
         );
         schema["properties"]["sync_wait_secs"]["description"] =
             json!("Shorten the initial wait (default 50s); execution continues as the same Job.");

@@ -399,7 +399,8 @@ zxcz connect https://zxcz.example --key-file /private/path/shared-key
 
 `connect` 会启动/复用本地 Runner，并在连接验证完成后输出 MCP URL 与 credential source。
 这与刚完成 Docker bootstrap 的自托管 Server enrollment 不同：bootstrap administrator token
-保留在 Server 机器上，由 Server 创建短期 pairing code，再在仓库机器上执行 `zxcz login`。
+保留在 Server 机器上，由 Server 通过 `zxcz tokens create` / `zxcz runner-tokens create` 签发凭据，
+再在仓库机器上执行 `zxcz runner init`。
 自托管见[部署指南](DEPLOYMENT.zh-CN.md)。
 
 Bearer/shared-key 是最简单的路径。客户端要求 OAuth 时，使用 `share --auth oauth` 或

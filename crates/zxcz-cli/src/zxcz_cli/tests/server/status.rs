@@ -387,3 +387,63 @@ fn token_not_printed_in_json_error() {
     assert!(msg.contains("bad request"));
     assert!(!msg.contains("fake-secret"));
 }
+
+#[test]
+fn server_status_env_file_falls_back_to_zxcz_then_webcodex_env_file() {
+    let opts = parse_server_status_with_env(&[], |key| match key {
+        "ZXCZ_ENV_FILE" => Some(std::ffi::OsString::from("/etc/zxcz/custom.env")),
+        "WEBCODEX_ENV_FILE" => Some(std::ffi::OsString::from("/etc/webcodex/legacy.env")),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(
+        opts.env_file,
+        Some(std::path::PathBuf::from("/etc/zxcz/custom.env"))
+    );
+    assert!(opts.env_file_explicit);
+
+    let legacy_opts = parse_server_status_with_env(&[], |key| match key {
+        "WEBCODEX_ENV_FILE" => Some(std::ffi::OsString::from("/etc/webcodex/legacy.env")),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(
+        legacy_opts.env_file,
+        Some(std::path::PathBuf::from("/etc/webcodex/legacy.env"))
+    );
+    assert!(legacy_opts.env_file_explicit);
+}
+
+#[test]
+fn server_status_env_file_rejects_blank_env_var_unless_cli_flag_given() {
+    let err = parse_server_status_with_env(&[], |key| match key {
+        "ZXCZ_ENV_FILE" => Some(std::ffi::OsString::from("   ")),
+        _ => None,
+    })
+    .unwrap_err();
+    assert!(err.contains("ZXCZ_ENV_FILE is set but empty"), "{err}");
+
+    let legacy_err = parse_server_status_with_env(&[], |key| match key {
+        "WEBCODEX_ENV_FILE" => Some(std::ffi::OsString::from("")),
+        _ => None,
+    })
+    .unwrap_err();
+    assert!(
+        legacy_err.contains("WEBCODEX_ENV_FILE is set but empty"),
+        "{legacy_err}"
+    );
+
+    let explicit = parse_server_status_with_env(
+        &args(&["--env-file", "/tmp/explicit.env"]),
+        |key| match key {
+            "ZXCZ_ENV_FILE" => Some(std::ffi::OsString::from("   ")),
+            _ => None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        explicit.env_file,
+        Some(std::path::PathBuf::from("/tmp/explicit.env"))
+    );
+    assert!(explicit.env_file_explicit);
+}

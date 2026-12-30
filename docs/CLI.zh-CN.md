@@ -3,7 +3,7 @@
 `zxcz` 是面向 Unix（Linux 与 macOS）的统一操作与开发命令行。它覆盖项目设置、
 Server 与 Runner 生命周期、设备接入、令牌管理和只读运维检查。
 
-远程操作（用户、令牌、pairing、运维检查）走 Server HTTP API，CLI 是它们的便捷
+远程操作（用户、令牌、运维检查）走 Server HTTP API，CLI 是它们的便捷
 客户端；本地操作（项目设置与服务管理）直接运行在主机上，无法通过 Server API 完成。
 
 从源码构建会产生三个二进制：
@@ -68,15 +68,15 @@ pairing。Linux 退出登录后的持续运行取决于 linger；macOS LaunchAge
 
 | 命令 | 用途 | 说明 |
 | --- | --- | --- |
-| `zxcz login <server-url> --code <wc_pair_...> [--project PATH]` | 用一次性登录码把本机接入 Server | 普通 managed 接入入口；`--project` 选择实际项目，`--allowed-root` 指定以后允许添加项目的父目录；`--print-mcp-config` 可打印 MCP 连接信息。 |
-| `zxcz project register --config PATH <PROJECT>` | 给现有 Runner 再添加一个项目 | 写入该 Runner 的项目配置；不要求 Server 在线即可持久化，运行中的 Runner 是否需 reload 以命令输出为准。 |
-| `zxcz pairing create` | Server/admin 侧：创建短期 pairing code | 需要 server bootstrap/admin 认证。 |
+| `zxcz tokens create` | Server/admin 侧：签发个人 API 令牌（PAT） | 需要 server bootstrap/admin 认证。 |
+| `zxcz runner-tokens create` | Server/admin 侧：签发 Runner 传输令牌 | 需要 server bootstrap/admin 认证。 |
+| `zxcz runner init` | 用 Server URL 与 Runner 令牌生成 `runner.toml` | 规范的 Runner 接入入口（`--server-url`、`--token-file` / `--token`、`--allowed-root`）。 |
+| `zxcz project register --config PATH <PROJECT>` | 给现有 Runner 添加项目 | 写入该 Runner 的项目配置；不要求 Server 在线即可持久化，运行中的 Runner 是否需 reload 以命令输出为准。 |
 | `zxcz logout <server-url> [--user USER|--all]` | 移除本机对某 Server 的凭据 | 只有一个 saved user 时自动选择；多个 saved user 时须指定 `--user USER` 或 `--all`。 |
 
-本地 `login --project` 与 `project register` 显式选择现有项目时，会自动持久化 exact
-canonical root 授权，不扩大到父目录。需要新授权的 symlink 路径须显式选择 canonical
-目标。root login 会提示项目命令拥有 root 权限；Linux system service 安装命令明确
-包含 `--allow-root-runner`。
+`zxcz pairing` 与 `zxcz login --code` 已随 `/api/pairing/*` 一并移除。本地
+`project register` 显式选择现有项目时，会自动持久化 exact canonical root 授权，
+不扩大到父目录。需要新授权的 symlink 路径须显式选择 canonical 目标。
 
 ### Runner 生命周期
 
@@ -214,7 +214,6 @@ credential；admin token management 也使用相同的 plural namespace。
 
 | 命令 | 用途 | 说明 |
 | --- | --- | --- |
-| `zxcz pairing create` | Server/admin 侧：创建短期 pairing code | 需要 server bootstrap/admin 认证。 |
 | `zxcz tokens generate` | 离线生成令牌素材 | 若需要服务端注册 hash，把输出配 `tokens register-hash` 使用。 |
 | `zxcz tokens register-hash` | Admin：注册外部计算的 PAT hash | 使用 `--server-url`。 |
 | `zxcz runner-tokens register-hash` | Admin：注册外部计算的 Runner 令牌 hash | 使用 `--server-url`。 |
@@ -226,37 +225,37 @@ zxcz-runner 把 bootstrap 管理、账号接入、runtime API 访问与 Runner �
 
 | 凭据 | 前缀 | 由谁创建 | 用途 | 不要用于 |
 | --- | --- | --- | --- | --- |
-| Server bootstrap token | （env `ZXCZ_TOKEN`） | `zxcz server init` | server/admin 设置、建用户、pairing | MCP、Runner、日常使用 |
+| Server bootstrap token | （env `ZXCZ_TOKEN`） | `zxcz server init` | server/admin 设置、建用户与签发令牌 | MCP、Runner、日常使用 |
 | Account credential | `wc_acct_...` | `zxcz users create --issue-credential` | 本地创建令牌 | MCP、Runner |
-| 个人 API 令牌（PAT） | `wc_pat_...` | `zxcz tokens create-local` | MCP、REST API | Runner 连接 |
-| Runner 令牌 | `wc_agent_...` | `zxcz runner-tokens create-local` | 仅 `zxcz-runner` 传输 | MCP、REST |
+| 个人 API 令牌（PAT） | `wc_pat_...` | `zxcz tokens create` / `create-local` | MCP、REST API | Runner 连接 |
+| Runner 令牌 | `wc_agent_...` | `zxcz runner-tokens create` / `create-local` | 仅 `zxcz-runner` 传输 | MCP、REST |
 
 ### 实际使用规则
 
-- 普通 managed setup：`zxcz login` 会创建本地 user/API 与 Runner 凭据；直接使用它报告的路径和 MCP 连接值。
+- 普通 managed setup：在 Server 侧用 `zxcz tokens create` / `zxcz runner-tokens create` 签发凭据，再在项目机器上用 `zxcz runner init` 配置 Runner。
 - `ZXCZ_TOKEN` 只留在 Server；它不是 MCP 或 Runner 凭据。
 - `wc_agent_*` 只用于 Runner transport；`wc_pat_*` 才是普通 managed user API token。
 - 优先使用 `--token-file`，不要把完整配置文件粘贴进聊天。
 
 ## 常用示例
 
-日常完整使用：先启动普通 Server（参见 [部署指南](DEPLOYMENT.zh-CN.md)），再在项目机器上完成一次性登录并启动 Runner：
+日常完整使用：先启动普通 Server（参见 [部署指南](DEPLOYMENT.zh-CN.md)），在 Server 侧签发令牌后，在项目机器上初始化并启动 Runner：
 
 ```bash
-zxcz login https://your-server.example --code <wc_pair_...> \
-  --allowed-root "$HOME/git" \
-  --project "$HOME/git/my-repo" \
-  --print-mcp-config
-zxcz runner run --config <login-reported-runner-config>
+zxcz runner init --server-url https://your-server.example \
+  --token-file /private/path/runner-token \
+  --allowed-root "$HOME/git"
+zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
+zxcz runner run --config ~/.config/zxcz-runner/runner.toml
 ```
 
 Linux 上把已经验证过的 Runner 改为 user service：
 
 ```bash
-zxcz runner install --scope user --config <login-reported-runner-config>
-zxcz runner status --scope user --config <login-reported-runner-config>
+zxcz runner install --scope user --config ~/.config/zxcz-runner/runner.toml
+zxcz runner status --scope user --config ~/.config/zxcz-runner/runner.toml
 zxcz ops status --server-url https://your-server.example \
-  --token-file <login-reported-zxcz-user-token> --strict
+  --token-file /private/path/zxcz-user-token --strict
 ```
 
 ## 代理与网络

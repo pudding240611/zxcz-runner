@@ -139,56 +139,15 @@ falls back to the normal readiness path.
 ## 3. Operator checklist pointer
 
 Before tagging or publishing, follow sections in
-[`RELEASE_CHECKLIST.md`](../RELEASE_CHECKLIST.md). For normal releases, cut `release/v<VERSION>` from the reviewed `main` commit chosen for the release before release prep, then target version/release-metadata work at that branch. For a hotfix, the release branch may instead start at the previous immutable release tag and carry only the required fix plus release prep. Once the branch is cut, unrelated PRs may keep merging into `main`; only the selected release source branch must remain stable through readiness and tag creation. Product fixes unique to the release branch are forward-ported to `main` separately, while release-only version metadata need not be merged back.
+[`RELEASE_CHECKLIST.md`](../RELEASE_CHECKLIST.md).
 
-The final executable pre-tag gate is
-`.github/workflows/release-readiness.yml`, observed through
-`scripts/release_operator.py readiness-start` / `readiness-status` for one exact source branch/SHA pair. The source ref is either `main` or exactly `release/v<VERSION>`. Ordinary source-branch CI remains the common correctness authority and records complete Linux Rust/tooling coverage plus path-aware Windows x64, macOS Apple-Silicon, Desktop, and amd64 Server-image checks; scarce Linux ARM64, macOS Intel, and Windows ARM64 runners remain absent from ordinary CI.
+In `zxcz-runner`, binary release packaging and publication are owned exclusively by
+`.github/workflows/fork-runtime.yml`:
 
-For `release/v*`, pushing the exact source also starts `release-readiness.yml` in **source-evidence mode**. That run precomputes the same expensive release-specific evidence that used to sit serially behind operator dispatch: `extended-native.yml` supplies Linux ARM64 production coverage plus macOS Intel and Windows ARM64 runtime/Desktop build/install smoke; WebSocket/polling E2E and coding-loop compare eval run in parallel; then native `linux/amd64` and `linux/arm64` disposable Server-image jobs verify build/runtime/health/non-root behavior and digest-pinned bootstrap generation. The source-evidence run has read-only repository/Actions authority, uploads no artifacts, logs in to no registry, publishes nothing, and creates no formal release candidate.
-
-After exact-source CI and source-evidence both succeed, `readiness-start` binds their exact run ids and attempts in durable local state. Its small operator-dispatched run re-fetches both immutable attempts with read-only Actions authority and fails closed unless workflow path, `push` event, source ref/SHA, repository, attempt, and terminal success all match. The expensive jobs are skipped in that dispatch instead of rebuilt. A release sourced directly from `main` has no precomputed source-evidence run; its dispatch retains the previous slow fallback and executes those expensive jobs itself, so ordinary main pushes do not consume scarce runners.
-
-After immutable tagging, authoritative `release-build.yml` now starts with a cheap exact-tag preflight that runs the deterministic release/tooling contract before any scarce native matrix. Only that preflight can unlock the six-platform runtime/Desktop jobs. This is intentionally redundant with ordinary PR CI: it fences the exact tagged workflow source so YAML/shell/static packaging drift is rejected in minutes instead of after platform builds have consumed tens of minutes.
-
-The core Release and distro/unified installers are separate concerns. By default `release-build.yml` produces the six native runtime archives plus the version-appropriate primary Desktop distributions and same-run release metadata. `include_unified_installers=true` is an explicit opt-in extension that additionally builds the Linux DEB/RPM, macOS PKG, Windows unified EXE, source manifests, and installer manifest. A unified-installer failure must not block the ordinary core Release when that option was not requested. The public download-page workflow likewise treats the installer manifest as optional: a core-only Release completes without a download-page artifact, while a present installer manifest is still validated fail-closed.
-
-Starting with `v0.4.3`, the primary build owns macOS Apple-Silicon plus Windows x64/ARM64 Desktop candidates, while macOS Intel Desktop remains a post-publication supplemental workflow so its slow DMG build does not delay the core Release. The `darwin-x64` runtime archive itself remains part of the primary six-platform bundle. Post-publication consumers prefer machine-readable `--build-info-json` over formatting assumptions about `--version`; historical short commit identities may be accepted only when they still identify the exact immutable release source.
-
-For normal human operation, prefer `release_operator.py doctor` before the release window and one durable high-level `release-init` / `release-resume` plan during the release. The plan composes the same low-level readiness/build/collect/stage/verify primitives without weakening their exact-source correlation. It automatically advances only recoverable phases and returns explicit `needs_authorization` states before immutable tag creation, draft creation, and public GitHub/npm publication; it returns `needs_reconciliation` instead of deleting/repeating local outputs whose completion is uncertain. `release-status` is read-only, and every low-level operator command remains available for diagnosis or bounded recovery.
-
-The lower-level topology deliberately separates roles. The release control host first runs `release_operator.py preflight` against the exact source ref/SHA, then GitHub Actions validates that pre-tag source in the durable readiness workflow. After explicit authorization creates the immutable tag, the tag becomes the release source authority: `release_operator.py build-start` / `build-status` bind one durable `rb_*` request to `release-build.yml` dispatched from that exact tag. `main` and the release branch may advance after tagging without invalidating the build or publication plan. The workflow always builds the six native runtime archives from the exact tag. For `v0.4.3+`, its core same-run bundle contains the macOS Apple-Silicon and Windows x64/ARM64 Desktop distributions; the historical `v0.4.2`-and-earlier contract retains macOS Intel in that bundle. Ordinary CI/readiness stays ad-hoc and credential-free, while formal public macOS Desktop, bundled Runner, and optional unified payloads default to one persistent `self-signed` identity. The certificate/private key and independently pinned SHA-1 must remain stable across releases; Desktop `dev.zxcz.desktop` and Runner `dev.zxcz.runner` use certificate-anchored, non-cdhash designated requirements. Developer ID/notarization remains an optional future migration and is not a release prerequisite.
-
-New high-level release plans use schema 3 and persist
-`require_unified_installers=true` and dispatch
-`include_unified_installers=true`, opting into the workflow's unified extension.
-Low-level `build-start --include-unified-installers` makes the same selection;
-its default remains the ordinary core-only build. False omits the new dispatch
-input for compatibility with older immutable workflows; true sends it explicitly.
-Build state schema 2 records
-that exact selection. Schema 1 build state migrates conservatively to false;
-a strict plan rejects a reused false/unknown selection, including a previously
-recorded successful phase, instead of treating core-only success as unified
-success or redispatching an uncertain request. It is a caller-owned delivery requirement,
-not an inference from whichever assets happen to remain in a bundle. Collection,
-existing-bundle reconciliation, npm staging and draft verification all enforce the
-eight installer targets, six source manifests and checksummed public `manifest.json`.
-The native workflow uses an explicit Cargo target directory before Desktop
-compilation. Metadata and upload verification require the complete unified
-bundle only when the explicit workflow input is true; core-only bundles retain
-normal validation. Public
-verification remains a separate final gate and must use
-`python3 scripts/verify_public_release.py <VERSION> --require-unified-installers`
-for these plans. Existing schema 1/2 plans migrate with the legacy requirement
-set to false; low-level historical verification retains its default compatibility.
-Current low-level `collect`, `stage-npm`, `verify-draft` and metadata commands
-must pass `--require-unified-installers` when used outside a new plan for a
-supported unified delivery. Do not infer this requirement from a version threshold
-or modify already published legacy releases.
-
-The release control host collects the exact primary bundle with `release_operator.py collect` (locked run id, source SHA, and tag; GitHub artifact REST download, no `gh run download`) and stages npm from the retained runtime bytes without Cargo. Draft verification compares GitHub-provided asset digests and sizes against those retained bytes. Creating the immutable tag, making the GitHub Release public, and `npm publish` remain explicit human-authorized steps.
-
-In the `zxcz-runner` fork, `.github/workflows/fork-runtime.yml` builds and publishes the platform binary archives (`linux-arm64`, `linux-x64`, `darwin-arm64`) and `SHA256SUMS` to GitHub Releases. It does not publish GHCR container images, digest-pinned bootstrap assets, or macOS Intel Desktop DMGs; Docker deployments build from source via `deploy/docker/bootstrap.sh --build-from-source` in the repository checkout.
+- **Triggers**: `push` to the `build/runtime` branch (reading platform selection from `.github/fork-runtime-platform`, which must include `linux-x64`) or `workflow_dispatch` with inputs `platform` (`linux-x64`, `linux-arm64`, `linux`, `darwin-arm64`, `all`), `version` (SemVer or blank for `<Cargo.toml version>-stage.<run_number>`), `publish` (`true`/`false`), and `run_tests` (`true`/`false`). Tag pushes do **not** trigger this workflow.
+- **Matrix & artifacts**: native builds for `linux-x64` (`ubuntu-22.04`), `linux-arm64` (`ubuntu-24.04-arm`), and `darwin-arm64` (`macos-15`). Each target packages `zxcz`, `zxcz-server`, and `zxcz-runner` into `zxcz-<VERSION>-<PLATFORM>.tar.gz` and verifies `--version` provenance (`VERSION`, `ZXCZ_GIT_COMMIT`, `ZXCZ_GIT_DIRTY=false`, `ZXCZ_BUILT_AT`) before uploading.
+- **Publication**: when triggered from `build/runtime` push or `workflow_dispatch` with `publish=true`, the `publish` job verifies all per-platform `SHA256SUMS`, creates or reconciles the `v<VERSION>` tag and draft GitHub Release, uploads the archives plus consolidated `SHA256SUMS`, verifies every GitHub asset `sha256:` digest, and publishes the Release (prerelease for versions containing `-`, latest release for stable SemVer).
+- **Non-published surfaces**: this workflow does not publish npm packages, Desktop DMGs/installers, GHCR container images, or standalone Release bootstrap scripts; Docker deployments build from source via `deploy/docker/bootstrap.sh --build-from-source` in the repository checkout.
 
 ---
 

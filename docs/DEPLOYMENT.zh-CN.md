@@ -50,17 +50,18 @@ zxcz server init --listen 127.0.0.1:8080 --data-dir $dataDir --env-file $envFile
 zxcz server run --env-file $envFile
 ```
 
-启动前台 Server 时继续显式传入同一个 `--env-file`，不要依赖受管 service 的默认行为。如果先做同一台机器上的本地接入，再打开一个 PowerShell 窗口创建短期 pairing code：
+启动前台 Server 时继续显式传入同一个 `--env-file`，不要依赖受管 service 的默认行为。如果先做同一台机器上的本地接入，再打开一个 PowerShell 窗口签发 Runner 传输令牌（需要用户 PAT 时同时运行 `zxcz tokens create`）：
 
 ```powershell
-zxcz pairing create --server-url http://127.0.0.1:8080 --env-file $envFile --username workstation --display-name "Windows Workstation" --ttl-secs 600
+zxcz runner-tokens create --server-url http://127.0.0.1:8080 --env-file $envFile --name workstation
 ```
 
-然后在持有仓库的 Windows 机器上只兑换该短期 code，并以前台方式运行登录流程生成的 Runner 配置：
+然后在持有仓库的 Windows 机器上用该 Runner 令牌初始化 `runner.toml`、注册项目并以前台方式运行 Runner：
 
 ```powershell
-zxcz login http://127.0.0.1:8080 --code <wc_pair_...> --allowed-root C:\src --project C:\src\my-repo
-zxcz runner run --config <login-reported-runner-config>
+zxcz runner init --server-url http://127.0.0.1:8080 --token-file $runnerTokenFile --allowed-root C:\src
+zxcz project register --config $runnerConfig C:\src\my-repo
+zxcz runner run --config $runnerConfig
 ```
 
 如果 Server 与 Runner 位于不同机器，把 loopback URL 替换为 Server 可访问的 HTTPS URL，并按下文配置 Server listener/public URL 与受信任的反向代理或 tunnel。不要把 Server bootstrap token 或 env 文件复制到 Runner 机器。Windows 仍不支持 `zxcz server install/start/stop/restart/logs/uninstall` 与 `zxcz runner install`；Ctrl-C 或 Ctrl-Break 会结束前台 runtime。
@@ -82,7 +83,8 @@ Server 同时看到 Runner 与项目。把输出的 `/mcp` URL 与 credential �
 机器重启后，重新运行同一条 `connect` 或使用 `zxcz runner start --profile <profile>`。
 
 这不是刚完成 bootstrap 的自托管 Server 的首次 enrollment。那种情况应把 bootstrap
-administrator token 留在 Server，并按下文 pairing / `zxcz login` 流程接入仓库机器。
+administrator token 留在 Server，并按下文 `zxcz tokens create` /
+`zxcz runner-tokens create` + `zxcz runner init` 流程接入仓库机器。
 shared-key 自动化场景优先使用 `--key-file <path>`，不要与 `--key` 同时传入。
 
 ## 首次生产部署
@@ -93,8 +95,7 @@ shared-key 自动化场景优先使用 `--key-file <path>`，不要与 `--key` �
 2. 从 `pudding240611/zxcz-runner` Releases 安装 `zxcz` / `zxcz-server` / `zxcz-runner` 二进制，运行 `zxcz server init`，安装
    `zxcz-server` 服务。
 3. 配置反向代理并把 `ZXCZ_PUBLIC_URL` 设为精确的公网 HTTPS origin。
-4. 在 server 上创建短期 pairing code，并在持有仓库的机器上运行
-   `zxcz login <server-url> --code <code>`。
+4. 在 server 上签发凭据（`zxcz tokens create` / `zxcz runner-tokens create`），并在持有仓库的机器上运行 `zxcz runner init`。
 5. 在该仓库机器上安装 `zxcz-runner` 服务。
 6. 运行 `zxcz ops status --strict`；之后再添加 MCP connector。
 
@@ -261,35 +262,40 @@ named Cloudflare Tunnel 也是有效入口。同一 hostname 必须承载普通 
 
 ### 接入仓库机器
 
+先在 Server/admin 侧签发用户 PAT 与 Runner 传输令牌：
+
+```bash
+zxcz tokens create \
+  --server-url https://your-domain.example \
+  --env-file /etc/zxcz/zxcz.env \
+  --name workstation-pat
+zxcz runner-tokens create \
+  --server-url https://your-domain.example \
+  --env-file /etc/zxcz/zxcz.env \
+  --name workstation-runner
+```
+
 在持有仓库的机器上，以将运行项目命令的普通用户身份执行（不要用 `sudo`）：
 
 ```bash
-zxcz login https://your-domain.example --code <wc_pair_...> \
-  --allowed-root "$HOME/git" \
-  --project "$HOME/git/my-repo"
-zxcz runner install --scope user \
-  --config <login-reported-runner-config>
-zxcz runner status --scope user \
-  --config <login-reported-runner-config>
-zxcz ops status --server-url https://your-domain.example \
-  --token-file <login-reported-zxcz-user-token> --strict
-```
-
-`zxcz login` 是 canonical 客户端入口：它自动派生唯一设备名、兑换 pairing code，并写入客户端侧 `zxcz-user-token` 与 `runner.toml`。`--allowed-root` 只授予 Project 注册 authority，`--project` 才表示要注册的实际 existing workspace；生成的 `project_registry_dir` 是 registry 而不是 workspace root。如果 login 时没有传 `--project`，应在 project-bound 工作前执行 `zxcz project register --config <login-reported-runner-config> /path/to/repo`。需要显式设备 identity 或不同的本地 base directory 时，使用 `login` 已文档化的 `--device` 与 `--dir`；不再有单独的 compatibility enrollment 命令。
-
-pairing code 由 server/admin 侧创建：
-
-```bash
-zxcz pairing create \
+zxcz runner init \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz/zxcz.env \
-  --username friendname \
-  --display-name "Friend Name" \
-  --ttl-secs 600
+  --token-file /private/path/runner-token \
+  --allowed-root "$HOME/git"
+zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
+zxcz runner install --scope user \
+  --config ~/.config/zxcz-runner/runner.toml
+zxcz runner status --scope user \
+  --config ~/.config/zxcz-runner/runner.toml
+zxcz ops status --server-url https://your-domain.example \
+  --token-file /private/path/zxcz-user-token --strict
 ```
 
-只把短期 `wc_pair_*` code 传给客户端。不要跨机器复制 `ZXCZ_TOKEN`、user API
-token、Runner token、env 文件或完整 `runner.toml`。每个用户使用唯一 `username`。
+`zxcz runner init` 会写入包含 Server URL、Runner 令牌与 `allowed_roots` 的
+`runner.toml`。`--allowed-root` 只授予 Project 注册 authority，
+`zxcz project register` 才表示要注册的实际 existing workspace。不要把
+`ZXCZ_TOKEN` 或 Server env 文件复制到 Runner 机器。（`zxcz pairing` 与
+`zxcz login --code` 已随 `/api/pairing/*` 一并移除。）
 
 ## Runner 服务 scope
 

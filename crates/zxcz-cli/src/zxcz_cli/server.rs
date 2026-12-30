@@ -761,7 +761,7 @@ pub(crate) async fn run_server_status(opts: ServerStatusOptions) -> Result<Strin
         }
     } else if runners_online_count == Some(0) {
         out.push_str(
-            "  Create a one-time login code in another terminal with `zxcz pairing create`.\n",
+            "  Issue a runner token with `zxcz runner-tokens create` and configure a Runner with `zxcz runner init`.\n",
         );
     } else if runners_online_count.is_some_and(|count| count > 0) {
         out.push_str(
@@ -769,7 +769,7 @@ pub(crate) async fn run_server_status(opts: ServerStatusOptions) -> Result<Strin
         );
     } else {
         out.push_str(
-            "  Continue first-run setup with `zxcz pairing create`, or check an existing Runner.\n",
+            "  Issue credentials with `zxcz tokens create` / `zxcz runner-tokens create` and configure a Runner with `zxcz runner init`, or check an existing Runner.\n",
         );
     }
     out.push_str("\nDetails:\n");

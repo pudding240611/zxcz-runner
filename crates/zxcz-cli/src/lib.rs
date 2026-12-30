@@ -1706,14 +1706,44 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
     })
 }
 
+fn resolve_env_file_from_env<F>(mut env_lookup: F) -> Result<Option<PathBuf>, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    for key in ["ZXCZ_ENV_FILE", "WEBCODEX_ENV_FILE"] {
+        if let Some(raw) = env_lookup(key) {
+            let value = raw
+                .into_string()
+                .map_err(|_| format!("{key} is not valid UTF-8"))?;
+            if value.trim().is_empty() {
+                return Err(format!(
+                    "{key} is set but empty; unset it or provide a non-empty value"
+                ));
+            }
+            return Ok(Some(PathBuf::from(value)));
+        }
+    }
+    Ok(None)
+}
+
 fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
+    parse_server_status_with_env(args, |key| std::env::var_os(key))
+}
+
+fn parse_server_status_with_env<F>(
+    args: &[String],
+    env_lookup: F,
+) -> Result<ServerStatusOptions, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
     let (service_file, scope) =
         zxcz_cli::service::resolve_existing_server_service_file_with_scope();
     let mut opts = ServerStatusOptions {
         url: "http://127.0.0.1:8080".to_string(),
         url_explicit: false,
         server_http: ServerHttpOptions::default(),
-        env_file: Some(default_server_paths()?.env_file),
+        env_file: None,
         env_file_explicit: false,
         token_file: None,
         service_file,
@@ -1740,6 +1770,14 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
             }
             "--json" => opts.json = true,
             _ => return Err(format!("unknown server status flag: {}", arg)),
+        }
+    }
+    if !opts.env_file_explicit {
+        if let Some(env_file) = resolve_env_file_from_env(env_lookup)? {
+            opts.env_file = Some(env_file);
+            opts.env_file_explicit = true;
+        } else {
+            opts.env_file = Some(default_server_paths()?.env_file);
         }
     }
     opts.server_http.validate()?;

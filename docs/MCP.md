@@ -217,8 +217,9 @@ zxcz connect https://zxcz.example --key-file /private/path/shared-key
 `connect` starts/reuses the local Runner and prints the MCP URL and credential
 source after the connection is verified. This is separate from fresh self-hosted
 Docker enrollment: keep the Docker Server bootstrap administrator token on the
-Server, create a short-lived pairing code there, and use `zxcz login` on the
-repository machine. Self-hosting is documented in [Deployment](DEPLOYMENT.md).
+Server, issue credentials there with `zxcz tokens create` /
+`zxcz runner-tokens create`, and configure the repository machine with
+`zxcz runner init`. Self-hosting is documented in [Deployment](DEPLOYMENT.md).
 
 Bearer/shared-key authentication is the simplest path. When a client requires
 OAuth, use `share --auth oauth` or `connect --auth oauth` with that client's exact

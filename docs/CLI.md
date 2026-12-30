@@ -4,7 +4,7 @@ The `zxcz` command is the unified operator and developer interface for Unix
 (Linux and macOS). It covers project setup, Server and Runner lifecycle, device
 enrollment, token management, and read-only operator checks.
 
-Remote operations (users, tokens, pairing, operator checks) go through the
+Remote operations (users, tokens, operator checks) go through the
 Server HTTP API, and the CLI is a convenient client for them. Local operations
 (project setup and service management) run directly on the host machine and are
 not available through the Server API.
@@ -80,17 +80,17 @@ normal system sudo authorization.
 
 | Command | Purpose | Notes |
 | --- | --- | --- |
-| `zxcz login <server-url> --code <wc_pair_...> [--project PATH]` | Log this device into a Server with a one-time code | Normal managed enrollment entry. `--project` selects the actual project, `--allowed-root` names a parent from which more projects may be added later, and `--print-mcp-config` prints MCP connection values. |
-| `zxcz project register --config PATH <PROJECT>` | Add another project to an existing Runner | Persists that Runner's project configuration without requiring the Server to be online; follow the command output if an already-running Runner needs a reload. |
-| `zxcz pairing create` | Server/admin side: create a short-lived pairing code | Needs server bootstrap/admin auth. |
+| `zxcz tokens create` | Server/admin side: issue a personal API token (PAT) | Needs server bootstrap/admin auth. |
+| `zxcz runner-tokens create` | Server/admin side: issue a Runner transport token | Needs server bootstrap/admin auth. |
+| `zxcz runner init` | Configure `runner.toml` with the Server URL and Runner token | Canonical Runner onboarding entry (`--server-url`, `--token-file` / `--token`, `--allowed-root`). |
+| `zxcz project register --config PATH <PROJECT>` | Add a project to an existing Runner | Persists that Runner's project configuration without requiring the Server to be online; follow the command output if an already-running Runner needs a reload. |
 | `zxcz logout <server-url> [--user USER|--all]` | Remove this device's credentials for a Server | With one saved user, the user is selected automatically; with multiple users, specify `--user USER` or `--all`. |
 
-Local `login --project` and `project register` grant the exact canonical
-directory of an existing project to the saved Runner `allowed_roots` when
-needed; they do not grant its parent directory. Symlinks that require new
-authority must be selected by their canonical target path. Root login warns that
-project commands run as root; on Linux its system-service installation command
-includes `--allow-root-runner`.
+`zxcz pairing` and `zxcz login --code` were removed along with `/api/pairing/*`.
+Local `project register` grants the exact canonical directory of an existing
+project to the saved Runner `allowed_roots` when needed; it does not grant its
+parent directory. Symlinks that require new authority must be selected by their
+canonical target path.
 
 ### Runner lifecycle
 
@@ -234,7 +234,6 @@ account credential; admin token management uses the same plural namespaces.
 
 | Command | Purpose | Notes |
 | --- | --- | --- |
-| `zxcz pairing create` | Server/admin side: create a short-lived pairing code | Needs server bootstrap/admin auth. |
 | `zxcz tokens generate` | Offline token material generation | Pair with `tokens register-hash` when registering externally. |
 | `zxcz tokens register-hash` | Admin: register an externally computed PAT hash | Uses `--server-url`. |
 | `zxcz runner-tokens register-hash` | Admin: register an externally computed Runner token hash | Uses `--server-url`. |
@@ -247,39 +246,37 @@ The full model is in [AUTH_MODEL.md](AUTH_MODEL.md).
 
 | Credential | Prefix | Created by | Used for | Do not use for |
 | --- | --- | --- | --- | --- |
-| Server bootstrap token | (env `ZXCZ_TOKEN`) | `zxcz server init` | server/admin setup, user creation, pairing | MCP, Runner, daily use |
+| Server bootstrap token | (env `ZXCZ_TOKEN`) | `zxcz server init` | server/admin setup, user/token creation | MCP, Runner, daily use |
 | Account credential | `wc_acct_...` | `zxcz users create --issue-credential` | local token creation | MCP, Runner |
-| Personal API token (PAT) | `wc_pat_...` | `zxcz tokens create-local` | MCP, REST API | Runner connectivity |
-| Runner token | `wc_agent_...` | `zxcz runner-tokens create-local` | `zxcz-runner` transport only | MCP, REST |
+| Personal API token (PAT) | `wc_pat_...` | `zxcz tokens create` / `create-local` | MCP, REST API | Runner connectivity |
+| Runner token | `wc_agent_...` | `zxcz runner-tokens create` / `create-local` | `zxcz-runner` transport only | MCP, REST |
 
 ### Practical credential rules
 
-- Normal managed setup: `zxcz login` creates the local user/API and Runner credentials; use the paths and MCP values it reports.
+- Normal managed setup: issue user/API and Runner credentials with `zxcz tokens create` and `zxcz runner-tokens create`, then configure the Runner with `zxcz runner init`.
 - Keep `ZXCZ_TOKEN` on the Server. It is not an MCP or Runner credential.
 - `wc_agent_*` is a Runner transport token only; `wc_pat_*` is the normal managed user API token.
 - Prefer `--token-file` and never paste whole configuration files into chat.
 
 ## Common examples
 
-Full everyday use: first start a regular Server (see [Deployment](DEPLOYMENT.md)), then enroll the project machine and start its Runner:
+Full everyday use: first start a regular Server (see [Deployment](DEPLOYMENT.md)), issue credentials on the Server, then configure and start the Runner on the project machine:
 
 ```bash
-zxcz login https://your-server.example --code <wc_pair_...> \
-  --allowed-root "$HOME/git" \
-  --project "$HOME/git/my-repo" \
-  --print-mcp-config
-zxcz runner run --config <login-reported-runner-config>
+zxcz runner init --server-url https://your-server.example \
+  --token-file /private/path/runner-token \
+  --allowed-root "$HOME/git"
+zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
+zxcz runner run --config ~/.config/zxcz-runner/runner.toml
 ```
 
-Managed enrollment:
+Managed service installation:
 
 ```bash
-zxcz login https://your-server.example --code <wc_pair_...> \
-  --allowed-root "$HOME/git"
-zxcz runner install --scope user --config <login-reported-runner-config>
-zxcz runner status --scope user --config <login-reported-runner-config>
+zxcz runner install --scope user --config ~/.config/zxcz-runner/runner.toml
+zxcz runner status --scope user --config ~/.config/zxcz-runner/runner.toml
 zxcz ops status --server-url https://your-server.example \
-  --token-file <login-reported-zxcz-user-token> --strict
+  --token-file /private/path/zxcz-user-token --strict
 ```
 
 ## Proxy and network

@@ -59,17 +59,18 @@ zxcz server init --listen 127.0.0.1:8080 --data-dir $dataDir --env-file $envFile
 zxcz server run --env-file $envFile
 ```
 
-Pass the same `--env-file` explicitly when starting the foreground Server; do not rely on a managed-service default. For a local same-machine enrollment, open another PowerShell window and create a short-lived pairing code:
+Pass the same `--env-file` explicitly when starting the foreground Server; do not rely on a managed-service default. For a local same-machine enrollment, open another PowerShell window and issue a Runner transport token (and a user PAT with `zxcz tokens create` when needed):
 
 ```powershell
-zxcz pairing create --server-url http://127.0.0.1:8080 --env-file $envFile --username workstation --display-name "Windows Workstation" --ttl-secs 600
+zxcz runner-tokens create --server-url http://127.0.0.1:8080 --env-file $envFile --name workstation
 ```
 
-Then, on the Windows machine that owns the repositories, redeem only that short-lived code and run the generated Runner config in the foreground:
+Then, on the Windows machine that owns the repositories, initialize `runner.toml` with that Runner token, register a project, and run the Runner in the foreground:
 
 ```powershell
-zxcz login http://127.0.0.1:8080 --code <wc_pair_...> --allowed-root C:\src --project C:\src\my-repo
-zxcz runner run --config <login-reported-runner-config>
+zxcz runner init --server-url http://127.0.0.1:8080 --token-file $runnerTokenFile --allowed-root C:\src
+zxcz project register --config $runnerConfig C:\src\my-repo
+zxcz runner run --config $runnerConfig
 ```
 
 When Server and Runner are on different machines, replace the loopback URL with the Server's reachable HTTPS URL and configure the Server listener/public URL plus a trusted reverse proxy or network route as described below. An OpenAI Secure MCP Tunnel carries ChatGPT-to-MCP traffic and is not a Runner enrollment URL. Do not copy the Server bootstrap token or env file to the Runner machine. The legacy `zxcz server install/start/stop/restart/logs/uninstall` and `zxcz runner install` commands remain unsupported on Windows; Ctrl-C or Ctrl-Break ends the foreground runtime.
@@ -94,8 +95,9 @@ client. After a machine reboot, rerun the same `connect` or use
 `zxcz runner start --profile <profile>`.
 
 This is not first enrollment for a freshly self-hosted Server. For that case,
-keep the bootstrap administrator token on the Server and follow the pairing /
-`zxcz login` flow below. For automation of a shared-key deployment, prefer
+keep the bootstrap administrator token on the Server and follow the
+`zxcz tokens create` / `zxcz runner-tokens create` + `zxcz runner init` flow
+below. For automation of a shared-key deployment, prefer
 `--key-file <path>` over `--key`. Do not pass both.
 
 ## First production deployment
@@ -109,9 +111,9 @@ minimum production path:
    `zxcz-server` service.
 3. Configure the reverse proxy and set `ZXCZ_PUBLIC_URL` to the exact
    public HTTPS origin.
-4. Create a short-lived pairing code on the server and run
-   `zxcz login <server-url> --code <code>` on the machine that owns the
-   repositories.
+4. Issue credentials on the server (`zxcz tokens create` /
+   `zxcz runner-tokens create`) and run `zxcz runner init` on the machine that
+   owns the repositories.
 5. Install the `zxcz-runner` service on that repository machine.
 6. Run `zxcz ops status --strict`; only then add the MCP connector.
 
@@ -300,38 +302,41 @@ zxcz does not automate reverse proxy or tunnel setup.
 
 ### Enroll a repository machine
 
+First, issue a user PAT and a Runner transport token on the Server/admin side:
+
+```bash
+zxcz tokens create \
+  --server-url https://your-domain.example \
+  --env-file /etc/zxcz/zxcz.env \
+  --name workstation-pat
+zxcz runner-tokens create \
+  --server-url https://your-domain.example \
+  --env-file /etc/zxcz/zxcz.env \
+  --name workstation-runner
+```
+
 On the machine that owns the repositories, as the ordinary user who will run
 project commands (do not use `sudo`):
 
 ```bash
-zxcz login https://your-domain.example --code <wc_pair_...> \
-  --allowed-root "$HOME/git" \
-  --project "$HOME/git/my-repo"
-zxcz runner install --scope user \
-  --config <login-reported-runner-config>
-zxcz runner status --scope user \
-  --config <login-reported-runner-config>
-zxcz ops status --server-url https://your-domain.example \
-  --token-file <login-reported-zxcz-user-token> --strict
-```
-
-`zxcz login` is the canonical client entry: it derives a unique device name, redeems the pairing code, and writes the client-side `zxcz-user-token` and a `runner.toml`. `--allowed-root` grants registration authority only; `--project` names the actual existing workspace to register. The generated `project_registry_dir` is a registry directory, not the workspace root. If login is performed without `--project`, use `zxcz project register --config <login-reported-runner-config> /path/to/repo` before project-bound work. Use the documented `login --device` and `--dir` options when an explicit device identity or alternate local base directory is required; there is no separate compatibility enrollment command.
-
-The pairing code is created server/admin-side:
-
-```bash
-zxcz pairing create \
+zxcz runner init \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz/zxcz.env \
-  --username friendname \
-  --display-name "Friend Name" \
-  --ttl-secs 600
+  --token-file /private/path/runner-token \
+  --allowed-root "$HOME/git"
+zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
+zxcz runner install --scope user \
+  --config ~/.config/zxcz-runner/runner.toml
+zxcz runner status --scope user \
+  --config ~/.config/zxcz-runner/runner.toml
+zxcz ops status --server-url https://your-domain.example \
+  --token-file /private/path/zxcz-user-token --strict
 ```
 
-Copy only the short-lived `wc_pair_*` code to the client. Do not copy
-`ZXCZ_TOKEN`, user API tokens, Runner tokens, env files, or complete
-`runner.toml` files between machines. Each friend should use a unique
-`username`.
+`zxcz runner init` writes `runner.toml` with the Server URL, Runner token, and
+`allowed_roots`. `--allowed-root` grants registration authority only;
+`zxcz project register` names the actual existing workspace to register. Do not
+copy `ZXCZ_TOKEN` or the Server env file to Runner machines. (`zxcz pairing` and
+`zxcz login --code` were removed along with `/api/pairing/*`.)
 
 ## Runner service scopes
 

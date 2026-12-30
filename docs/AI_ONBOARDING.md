@@ -14,7 +14,7 @@ Before the first successful setup, keep the user-facing vocabulary to: **zxcz-ru
 
 1. The user wants normal/daily/long-lived zxcz-runner use, or did not explicitly ask for a temporary trial: use a regular Server + Runner (see [Deployment](DEPLOYMENT.md) and [CLI](CLI.md)).
 2. The user explicitly wants a few-minute, zero-commitment trial of one repository: use **`zxcz share`**. It is temporary and single-project, but still exposes the ordinary Adaptive Runtime under project-scoped authentication.
-3. The user already has a zxcz-server URL: use the enrollment method that Server actually provides. Fresh managed self-hosting uses pairing + `zxcz login`; use `zxcz connect <server>` only when an operator explicitly supplied a shared-key credential.
+3. The user already has a zxcz-server URL: use the enrollment method that Server actually provides. Fresh managed self-hosting issues credentials with `zxcz tokens create` / `zxcz runner-tokens create` and configures the Runner with `zxcz runner init`; use `zxcz connect <server>` only when an operator explicitly supplied a shared-key credential.
 4. Move to [Deployment](DEPLOYMENT.md) only for production hosting, multiple users, OAuth, systemd/Docker, private CAs, and similar operator concerns.
 
 Windows can run a foreground Server and Runner directly. Do not redirect Windows users to a remote Linux host by default, and do not switch them to `share` merely because they need a Tunnel. **A Tunnel solves reachability; it does not choose the zxcz-runner coding permission model.**
@@ -26,8 +26,8 @@ Use [Deployment](DEPLOYMENT.md) and [CLI](CLI.md) as the user-facing source of t
 - install zxcz-runner;
 - start a regular Server;
 - choose one reachability path to that Server (public HTTPS, Cloudflare, OpenAI Tunnel, etc.);
-- create a one-time login code;
-- run `zxcz login ... --project <repo>`;
+- issue a Runner token with `zxcz runner-tokens create` and a user PAT with `zxcz tokens create`;
+- run `zxcz runner init ...` and `zxcz project register ... <repo>`;
 - start the Runner;
 - use `--print-mcp-config` or the selected Tunnel guide to add zxcz-runner to ChatGPT;
 - verify one read and one small edit using the full coding experience.
@@ -75,17 +75,18 @@ It unregisters only the exact canonical repository; do not delete the checkout,
 
 ## Self-hosted enrollment and optional OAuth
 
-For a freshly bootstrapped self-hosted Server, managed pairing is the normal
+For a freshly bootstrapped self-hosted Server, issuing dedicated credentials on
+the Server and configuring the Runner with `zxcz runner init` is the normal
 repository-machine enrollment path, not an optional reuse of the Server admin
-token. Create a short-lived pairing code on the Server, then redeem it as the
-ordinary user that will run project commands:
+token:
 
 ```bash
-zxcz login https://zxcz.example --code <wc_pair_...> \
-  --allowed-root "$HOME/git" \
-  --project "$HOME/git/my-repo"
+zxcz runner init --server-url https://zxcz.example \
+  --token-file /private/path/runner-token \
+  --allowed-root "$HOME/git"
+zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
 zxcz runner install --scope user \
-  --config <login-reported-runner-config>
+  --config ~/.config/zxcz-runner/runner.toml
 ```
 
 For ordinary users, explain only that `--project` is the actual project and `--allowed-root` is a parent directory from which more projects may be added later. Do not require manual edits to `runner.toml` or `project-registry`; reserve registry/authority internals for troubleshooting and reference material. If login intentionally omitted `--project`, add it later with `zxcz project register --config <login-reported-runner-config> /path/to/repo`.

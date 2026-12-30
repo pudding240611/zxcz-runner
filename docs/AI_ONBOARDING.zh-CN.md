@@ -13,7 +13,7 @@
 
 1. 用户想正常/长期/日常使用 zxcz-runner，或没有明确要求“只临时试一下”：建立普通 Server + Runner（参见 [部署指南](DEPLOYMENT.zh-CN.md) 与 [CLI 指南](CLI.zh-CN.md)）。
 2. 用户明确只想几分钟体验一个仓库、不想配置长期 runtime：使用 **`zxcz share`**。这是临时、单项目的普通 Adaptive Runtime，并由 project-scoped authentication 限制可见范围。
-3. 用户已经有 zxcz-server URL：优先使用该 Server 已提供的正常 enrollment 方式；自托管 managed Server 用 pairing + `zxcz login`，只有 operator 明确提供 shared-key credential 时才使用 `zxcz connect <server>`。
+3. 用户已经有 zxcz-server URL：优先使用该 Server 已提供的正常 enrollment 方式；自托管 managed Server 通过 `zxcz tokens create` / `zxcz runner-tokens create` 签发凭据并用 `zxcz runner init` 配置 Runner，只有 operator 明确提供 shared-key credential 时才使用 `zxcz connect <server>`。
 4. 用户需要生产托管、多用户、OAuth、systemd/Docker、私有 CA 等运维能力：再进入[部署指南](DEPLOYMENT.zh-CN.md)。
 
 Windows 可以直接运行前台 Server 和 Runner；不要因为平台是 Windows 就把用户推到远程 Linux，也不要因为需要 Tunnel 就切换成 `share`。**Tunnel 解决网络可达性，不决定 zxcz-runner 的 coding 权限模式。**
@@ -25,8 +25,8 @@ Windows 可以直接运行前台 Server 和 Runner；不要因为平台是 Windo
 - 安装 zxcz-runner；
 - 启动普通 Server；
 - 选择公网 HTTPS / Cloudflare / OpenAI Tunnel 等一种到 Server 的连接方式；
-- 创建一次性登录码；
-- `zxcz login ... --project <repo>`；
+- 用 `zxcz runner-tokens create` 与 `zxcz tokens create` 签发凭据；
+- 运行 `zxcz runner init ...` 与 `zxcz project register ... <repo>`；
 - 启动 Runner；
 - 按 `--print-mcp-config` 或 Tunnel 指南把连接加入 ChatGPT；
 - 用一次读取和一次小修改验证完整 coding 体验。
@@ -72,16 +72,16 @@ zxcz disconnect
 
 ## 自托管 enrollment 与可选 OAuth
 
-对于刚完成 bootstrap 的自托管 Server，managed pairing 是仓库机器的正常 enrollment 路径，
-不是把 Server admin token 复用到 client。先在 Server 创建短期 pairing code，再以实际执行项目
-命令的普通用户兑换并显式安装 Runner：
+对于刚完成 bootstrap 的自托管 Server，在 Server 侧签发独立凭据并在仓库机器上用
+`zxcz runner init` 配置 Runner 是正常的 enrollment 路径，不是把 Server admin token 复用到 client：
 
 ```bash
-zxcz login https://zxcz.example --code <wc_pair_...> \
-  --allowed-root "$HOME/git" \
-  --project "$HOME/git/my-repo"
+zxcz runner init --server-url https://zxcz.example \
+  --token-file /private/path/runner-token \
+  --allowed-root "$HOME/git"
+zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
 zxcz runner install --scope user \
-  --config <login-reported-runner-config>
+  --config ~/.config/zxcz-runner/runner.toml
 ```
 
 面向普通用户只解释：`--project` 是实际项目，`--allowed-root` 是以后允许继续添加项目的父目录。不要要求用户手工编辑 `runner.toml` 或 `project-registry`；只有排障或 reference 场景才解释 registry/authority 的内部表示。如果 login 时没有传 `--project`，再用 `zxcz project register --config <login-reported-runner-config> /path/to/repo` 添加项目。

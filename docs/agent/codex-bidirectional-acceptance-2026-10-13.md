@@ -164,10 +164,10 @@ expired. The morning continuation was a user message, not a consumed Wake.
 
 Read-only inspection of sf's live database and correlated request records found
 a successful continuation binding, but no Goal attention event and no Wake.
-In Shanghai time, the last meaningful correlated activity was 00:24:55.975,
-the last Goal sync was 00:27:06.663, and the five-minute inactivity threshold
-would first be reached at 00:29:55.975. The endpoint's final lease expiry was
-00:29:56.406. No sync reached that threshold.
+In UTC, the last meaningful correlated activity was 16:24:55.975,
+the last Goal sync was 16:27:06.663, and the five-minute inactivity threshold
+would first be reached at 16:29:55.975. The endpoint's final lease expiry was
+16:29:56.406. No sync reached that threshold.
 
 The examined implementation evaluates Goal stall state on valid observation
 syncs; it has no independent timer scanner. Why the Host stopped its syncs is

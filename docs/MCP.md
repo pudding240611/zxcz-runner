@@ -458,7 +458,7 @@ CLI command and file behavior:
   revision-fenced paging. CLI descriptors request Claude `anthropic/alwaysLoad`
   and `anthropic/maxResultSizeChars=70000`; these are client presentation hints,
   not larger Server output budgets. The initialization hint asks clients to read
-  remote AGENTS.md / CLAUDE.md; WebCodex does not inject their contents or plan
+  project AGENTS.md / CLAUDE.md; WebCodex does not inject their contents or plan
   the task. Client behavior should be checked with the acceptance harness.
 
 Images already have a gateway route: discover `read_project_artifact_chunk`, then

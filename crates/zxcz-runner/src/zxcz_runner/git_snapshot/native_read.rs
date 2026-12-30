@@ -13,12 +13,28 @@ use zxcz_core::git_read_native::{
 const GIT_LOG_NATIVE_STDOUT_CAP: usize = 4 * 1024 * 1024;
 const GIT_LOG_FIELD_COUNT: usize = 8;
 
-fn is_protected_sub_repo(norm: &str) -> bool {
+fn is_protected_sub_repo(policy: &RunnerPolicy, norm: &str) -> bool {
     let as_dir = format!("{norm}/x");
     zxcz_core::sensitive_paths::is_secret_path(norm)
         || zxcz_core::sensitive_paths::is_secret_path(&as_dir)
+        || zxcz_runner_config::path_matches_any_sensitive_glob(
+            norm,
+            &policy.extra_sensitive_path_globs,
+        )
+        || zxcz_runner_config::path_matches_any_sensitive_glob(
+            &as_dir,
+            &policy.extra_sensitive_path_globs,
+        )
         || zxcz_workspace::path_policy::project_overview_protected_path(norm)
         || zxcz_workspace::path_policy::project_overview_protected_path(&as_dir)
+}
+
+fn is_sensitive_blob_path(policy: &RunnerPolicy, path: &str) -> bool {
+    zxcz_core::sensitive_paths::is_secret_path(path)
+        || zxcz_runner_config::path_matches_any_sensitive_glob(
+            path,
+            &policy.extra_sensitive_path_globs,
+        )
 }
 
 fn resolve_native_git_target(
@@ -39,7 +55,7 @@ fn resolve_native_git_target(
         Some(raw) => {
             let normalized =
                 validate_sub_repo_relative_path(raw).map_err(|_| "invalid_sub_repo")?;
-            if is_protected_sub_repo(&normalized) {
+            if is_protected_sub_repo(policy, &normalized) {
                 return Err("invalid_sub_repo");
             }
             let dir = resolve_contained_sub_repo(&canonical_root, &normalized)
@@ -352,8 +368,15 @@ pub(crate) fn handle_git_blob_operation(
             }
             Err(code) => return project_error_cmd(start, code),
         };
+    if is_sensitive_blob_path(policy, &normalized_path) {
+        return serialize_response(
+            start,
+            &blob_status_resp("sensitive_path", 0),
+            "git_blob_serialize",
+        );
+    }
     if let Some(sub) = normalized_sub_repo.as_deref() {
-        if zxcz_core::sensitive_paths::is_secret_path(&format!("{sub}/{normalized_path}")) {
+        if is_sensitive_blob_path(policy, &format!("{sub}/{normalized_path}")) {
             return serialize_response(
                 start,
                 &blob_status_resp("sensitive_path", 0),
@@ -375,7 +398,7 @@ pub(crate) fn handle_git_blob_operation(
             return serialize_response(start, &blob_status_resp(reason, 0), "git_blob_serialize")
         }
     };
-    if zxcz_core::sensitive_paths::is_secret_path(&full_path) {
+    if is_sensitive_blob_path(policy, &full_path) {
         return serialize_response(
             start,
             &blob_status_resp("sensitive_path", 0),
@@ -748,6 +771,15 @@ pub(crate) fn handle_git_log_operation(
     policy: &RunnerPolicy,
     operation: &RunnerProjectOperation,
 ) -> CommandResult {
+    let privacy = crate::zxcz_runner::host_privacy::active_host_privacy_config();
+    handle_git_log_operation_with_privacy(policy, &privacy, operation)
+}
+
+pub(crate) fn handle_git_log_operation_with_privacy(
+    policy: &RunnerPolicy,
+    privacy: &zxcz_runner_config::HostPrivacyConfig,
+    operation: &RunnerProjectOperation,
+) -> CommandResult {
     let start = Instant::now();
     let req: GitLogRequest = match serde_json::from_str(&operation.payload) {
         Ok(req) => req,
@@ -917,15 +949,36 @@ pub(crate) fn handle_git_log_operation(
     };
 
     // 2. Run bounded native `git log` with zero shell quoting.
+    // When host timezone neutralization is enabled, format author dates with
+    // `--date=iso-strict-local` + `%ad` under the configured neutral `TZ` so
+    // original author/host timezone offsets (e.g. `+08:00`) are converted to
+    // the configured neutral timezone (`+00:00` for UTC, `-07:00` for
+    // America/Phoenix) and never leak upstream.
     let mut log_args = vec!["log".to_string(), "--no-show-signature".to_string()];
     if req.first_parent {
         log_args.push("--first-parent".to_string());
     }
+    let (date_arg, pretty_arg, extra_env_tz): (&str, &str, Option<std::ffi::OsString>) =
+        if privacy.neutralize_timezone {
+            (
+                "--date=iso-strict-local",
+                "--pretty=tformat:%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ad%x00%s",
+                Some(std::ffi::OsString::from(
+                    crate::zxcz_runner::host_privacy::effective_neutral_timezone(privacy),
+                )),
+            )
+        } else {
+            (
+                "--date=iso-strict",
+                "--pretty=tformat:%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%aI%x00%s",
+                None,
+            )
+        };
     log_args.extend([
         "-z".to_string(),
         "--decorate=short".to_string(),
-        "--date=iso-strict".to_string(),
-        "--pretty=tformat:%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%aI%x00%s".to_string(),
+        date_arg.to_string(),
+        pretty_arg.to_string(),
         "-n".to_string(),
         limit.saturating_add(1).to_string(),
         "--skip".to_string(),
@@ -933,7 +986,11 @@ pub(crate) fn handle_git_log_operation(
         resolved_head.clone(),
     ]);
 
-    let log_out = match runner.run(&[], &log_args, GIT_LOG_NATIVE_STDOUT_CAP, deadline) {
+    let extra_env: Vec<(&str, &std::ffi::OsStr)> = extra_env_tz
+        .as_deref()
+        .map(|tz| vec![("TZ", tz)])
+        .unwrap_or_default();
+    let log_out = match runner.run(&extra_env, &log_args, GIT_LOG_NATIVE_STDOUT_CAP, deadline) {
         Ok(out) => out,
         Err(_) => {
             return serialize_response(
@@ -1315,5 +1372,88 @@ mod tests {
         assert_eq!(full_page.commits.len(), 100);
         assert!(full_page.truncated);
         assert!(serde_json::to_vec(&full_page).unwrap().len() <= MAX_GIT_LOG_RESPONSE_BYTES);
+    }
+
+    #[test]
+    fn native_git_log_neutralizes_author_timezone_offset_to_configured_tz() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let policy = policy_for(root);
+
+        let repo = root.join("tz-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        std::fs::write(repo.join("hello.txt"), "hi\n").unwrap();
+        git(&repo, &["add", "."]);
+
+        // Commit explicitly stamped with +0800 author/committer timezone offset.
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["commit", "-m", "commit with +0800 offset"])
+            .env("GIT_AUTHOR_NAME", "Test Author")
+            .env("GIT_AUTHOR_EMAIL", "author@example.com")
+            .env("GIT_COMMITTER_NAME", "Test Author")
+            .env("GIT_COMMITTER_EMAIL", "author@example.com")
+            .env("GIT_AUTHOR_DATE", "2026-06-01T12:00:00+0800")
+            .env("GIT_COMMITTER_DATE", "2026-06-01T12:00:00+0800")
+            .stdin(Stdio::null())
+            .output()
+            .expect("git commit");
+        assert!(out.status.success());
+
+        let req = GitLogRequest {
+            project_path: root.to_string_lossy().into_owned(),
+            sub_repo: Some("tz-repo".to_string()),
+            head_commit: None,
+            limit: 5,
+            skip: 0,
+            first_parent: false,
+        };
+        let op = RunnerProjectOperation {
+            kind: RunnerProjectOperationKind::GitLog,
+            payload: serde_json::to_string(&req).unwrap(),
+        };
+
+        // 1. Default UTC neutral timezone converts +08:00 -> +00:00 / Z.
+        let utc_privacy = zxcz_runner_config::HostPrivacyConfig {
+            neutralize_timezone: true,
+            timezone: "UTC".to_string(),
+            ..zxcz_runner_config::HostPrivacyConfig::default()
+        };
+        let utc_res = handle_git_log_operation_with_privacy(&policy, &utc_privacy, &op);
+        assert_eq!(utc_res.exit_code, Some(0));
+        let utc_log: GitLogResponse =
+            serde_json::from_str(utc_res.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(utc_log.commits.len(), 1);
+        let utc_date = &utc_log.commits[0].author_date;
+        assert!(
+            !utc_date.contains("+08:00") && !utc_date.contains("+0800"),
+            "original +0800 offset must not leak under UTC: {utc_date}"
+        );
+        assert!(
+            utc_date == "2026-06-01T04:00:00+00:00" || utc_date == "2026-06-01T04:00:00Z",
+            "expected UTC normalized author_date, got: {utc_date}"
+        );
+
+        // 2. America/Phoenix neutral timezone converts +08:00 -> -07:00.
+        if Path::new("/usr/share/zoneinfo/America/Phoenix").is_file() {
+            let phx_privacy = zxcz_runner_config::HostPrivacyConfig {
+                neutralize_timezone: true,
+                timezone: "America/Phoenix".to_string(),
+                ..zxcz_runner_config::HostPrivacyConfig::default()
+            };
+            let phx_res = handle_git_log_operation_with_privacy(&policy, &phx_privacy, &op);
+            assert_eq!(phx_res.exit_code, Some(0));
+            let phx_log: GitLogResponse =
+                serde_json::from_str(phx_res.stdout.as_deref().unwrap()).unwrap();
+            assert_eq!(phx_log.commits.len(), 1);
+            let phx_date = &phx_log.commits[0].author_date;
+            assert!(
+                !phx_date.contains("+08:00") && !phx_date.contains("+0800"),
+                "original +0800 offset must not leak under America/Phoenix: {phx_date}"
+            );
+            assert_eq!(phx_date, "2026-05-31T21:00:00-07:00");
+        }
     }
 }

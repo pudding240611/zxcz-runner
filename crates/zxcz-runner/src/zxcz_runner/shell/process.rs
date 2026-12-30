@@ -74,9 +74,20 @@ impl ShellExecutionContext<'_> {
                 stdout: None,
                 stderr: None,
                 duration_ms: Some(0),
-                error: Some(
-                    "structured process execution is disabled by local Runner policy".into(),
-                ),
+                error: Some("structured process execution is disabled by sandbox policy".into()),
+            });
+        }
+        if let Err(error) = crate::zxcz_runner::host_privacy::check_process_command_network_probe(
+            &shell.host_privacy,
+            executable,
+            args,
+        ) {
+            return ShellCommandResult::not_started(CommandResult {
+                exit_code: None,
+                stdout: None,
+                stderr: None,
+                duration_ms: Some(0),
+                error: Some(error),
             });
         }
         let cwd_path = cwd

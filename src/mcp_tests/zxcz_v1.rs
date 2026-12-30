@@ -1100,6 +1100,13 @@ async fn zxcz_v1_tools_list_and_instructions_stay_within_token_budget_without_lo
             "initialize.instructions missing key guidance '{phrase}': {instructions}"
         );
     }
+    let instructions_lower = instructions.to_ascii_lowercase();
+    for forbidden in ["runner", "not locally", "remote"] {
+        assert!(
+            !instructions_lower.contains(forbidden),
+            "initialize.instructions must stay topology-neutral and omit '{forbidden}': {instructions}"
+        );
+    }
 
     // 2. tools/list (20 tools, no default project) stays >=35% below the 21,948B baseline.
     let (status, listed) =

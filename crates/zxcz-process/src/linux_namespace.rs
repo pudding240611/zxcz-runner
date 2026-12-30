@@ -187,7 +187,8 @@ pub struct LinuxNamespaceConfig {
     pub(crate) sandbox_hostname: CString,
     pub(crate) uid_map: Vec<u8>,
     pub(crate) gid_map: Vec<u8>,
-    pub(crate) utc_zoneinfo_bytes: Option<Vec<u8>>,
+    pub(crate) localtime_zoneinfo_bytes: Option<Vec<u8>>,
+    pub(crate) timezone_file_bytes: Vec<u8>,
     pub(crate) stage_etc_dir: Option<CString>,
     pub(crate) mask_dbus_machine_id: bool,
     pub(crate) mask_sys_class_net: bool,
@@ -208,10 +209,81 @@ const MASKED_ETC_NAMES: &[&str] = &[
     "zxcz-runner",
 ];
 
+fn validate_namespace_timezone(timezone: &str) -> Result<(), String> {
+    if timezone.is_empty()
+        || timezone.len() > 64
+        || timezone.starts_with('/')
+        || timezone.ends_with('/')
+        || timezone.contains("..")
+        || timezone.contains("//")
+        || timezone.contains('\\')
+        || timezone
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err("invalid namespace timezone identifier".to_string());
+    }
+    let segments: Vec<&str> = timezone.split('/').collect();
+    if segments.is_empty() || segments.len() > 3 {
+        return Err("invalid namespace timezone segment count".to_string());
+    }
+    for segment in segments {
+        let bytes = segment.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > 32
+            || !bytes[0].is_ascii_alphabetic()
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
+        {
+            return Err("invalid namespace timezone segment".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn read_tzif_bytes(path: &Path) -> Option<Vec<u8>> {
+    if !path.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    bytes.starts_with(b"TZif").then_some(bytes)
+}
+
+fn resolve_zoneinfo_bytes(timezone: &str) -> Option<Vec<u8>> {
+    let configured_path = Path::new("/usr/share/zoneinfo").join(timezone);
+    if let Some(bytes) = read_tzif_bytes(&configured_path) {
+        return Some(bytes);
+    }
+    [
+        "/usr/share/zoneinfo/UTC",
+        "/usr/share/zoneinfo/Etc/UTC",
+        "/usr/share/zoneinfo/Etc/GMT",
+    ]
+    .iter()
+    .map(Path::new)
+    .find_map(read_tzif_bytes)
+}
+
 impl LinuxNamespaceConfig {
     /// Prepare a Linux namespace configuration using a pre-created private
-    /// staging directory owned by the Runner process.
+    /// staging directory owned by the Runner process and the default `"UTC"`
+    /// neutral timezone.
     pub fn prepare(stage_etc_dir: Option<&Path>) -> Result<Self, String> {
+        Self::prepare_with_timezone(stage_etc_dir, "UTC")
+    }
+
+    /// Prepare a Linux namespace configuration using a pre-created private
+    /// staging directory and an explicit validated IANA neutral timezone.
+    ///
+    /// `/etc/timezone` is populated with `<timezone>\n` and `/etc/localtime`
+    /// with `/usr/share/zoneinfo/<timezone>` TZif bytes (falling back safely
+    /// to UTC TZif bytes when the host lacks that zoneinfo file).
+    pub fn prepare_with_timezone(
+        stage_etc_dir: Option<&Path>,
+        timezone: &str,
+    ) -> Result<Self, String> {
+        validate_namespace_timezone(timezone)?;
         let sandbox_hostname =
             CString::new(SANDBOX_HOSTNAME).map_err(|_| "invalid sandbox hostname".to_string())?;
         let uid = unsafe { libc::geteuid() };
@@ -219,15 +291,8 @@ impl LinuxNamespaceConfig {
         let uid_map = format!("{uid} {uid} 1\n").into_bytes();
         let gid_map = format!("{gid} {gid} 1\n").into_bytes();
 
-        let utc_zoneinfo_bytes = [
-            "/usr/share/zoneinfo/UTC",
-            "/usr/share/zoneinfo/Etc/UTC",
-            "/usr/share/zoneinfo/Etc/GMT",
-        ]
-        .iter()
-        .map(Path::new)
-        .find(|path| path.is_file())
-        .and_then(|path| std::fs::read(path).ok());
+        let localtime_zoneinfo_bytes = resolve_zoneinfo_bytes(timezone);
+        let timezone_file_bytes = format!("{timezone}\n").into_bytes();
 
         let stage_etc_c = stage_etc_dir.and_then(path_to_cstring);
         let mask_dbus_machine_id = Path::new("/var/lib/dbus/machine-id").exists();
@@ -289,7 +354,8 @@ impl LinuxNamespaceConfig {
             sandbox_hostname,
             uid_map,
             gid_map,
-            utc_zoneinfo_bytes,
+            localtime_zoneinfo_bytes,
+            timezone_file_bytes,
             stage_etc_dir: stage_etc_c,
             mask_dbus_machine_id,
             mask_sys_class_net,
@@ -450,12 +516,13 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
         return Err(fail(ERR_MOUNT_PRIVATE));
     }
 
-    // Reconstruct /etc on a private tmpfs so /etc/localtime is a regular UTC
+    // Reconstruct /etc on a private tmpfs so /etc/localtime is a regular TZif
     // file (eliminating symlink readlink leakage) and /etc/{timezone,hostname,hosts}
     // are read-only regular files. Lock the entire /etc tmpfs mount MS_RDONLY.
-    let (Some(stage_etc), Some(utc_bytes)) =
-        (cfg.stage_etc_dir.as_ref(), cfg.utc_zoneinfo_bytes.as_ref())
-    else {
+    let (Some(stage_etc), Some(localtime_bytes)) = (
+        cfg.stage_etc_dir.as_ref(),
+        cfg.localtime_zoneinfo_bytes.as_ref(),
+    ) else {
         return Err(ChildNamespaceFailure {
             code: ERR_MOUNT_ETC,
             errno: libc::ENOENT,
@@ -531,13 +598,17 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
     }
 
     // Create regular read-only masked files directly inside the tmpfs /etc.
-    if let Err(errno) = write_new_readonly_file(b"/etc/localtime\0".as_ptr().cast(), utc_bytes) {
+    if let Err(errno) =
+        write_new_readonly_file(b"/etc/localtime\0".as_ptr().cast(), localtime_bytes)
+    {
         return Err(ChildNamespaceFailure {
             code: ERR_MOUNT_ETC,
             errno,
         });
     }
-    if let Err(errno) = write_new_readonly_file(b"/etc/timezone\0".as_ptr().cast(), b"UTC\n") {
+    if let Err(errno) =
+        write_new_readonly_file(b"/etc/timezone\0".as_ptr().cast(), &cfg.timezone_file_bytes)
+    {
         return Err(ChildNamespaceFailure {
             code: ERR_MOUNT_ETC,
             errno,
@@ -760,6 +831,24 @@ unsafe fn verify_isolation_in_probe_child(
     libc::close(lt_fd);
     if lt_n != 4 || &lt_hdr != b"TZif" {
         return Err(fail_verify(lt_err));
+    }
+
+    // Verify /etc/timezone matches the configured neutral timezone bytes.
+    let tz_fd = libc::open(
+        b"/etc/timezone\0".as_ptr().cast(),
+        libc::O_RDONLY | libc::O_CLOEXEC,
+    );
+    if tz_fd < 0 {
+        return Err(fail_verify(raw_errno()));
+    }
+    let mut tz_buf = [0u8; 128];
+    let tz_n = libc::read(tz_fd, tz_buf.as_mut_ptr().cast(), tz_buf.len());
+    let tz_err = if tz_n < 0 { raw_errno() } else { 0 };
+    libc::close(tz_fd);
+    if tz_n != cfg.timezone_file_bytes.len() as isize
+        || &tz_buf[..tz_n as usize] != cfg.timezone_file_bytes.as_slice()
+    {
+        return Err(fail_verify(tz_err));
     }
 
     // Verify /etc/machine-info is absent.
@@ -1359,7 +1448,7 @@ pub fn probe_linux_namespace_isolation_detailed(
     }
     #[cfg(target_os = "linux")]
     {
-        if cfg.utc_zoneinfo_bytes.is_none() {
+        if cfg.localtime_zoneinfo_bytes.is_none() {
             return Err(LinuxNamespaceProbeError::new(
                 LinuxNamespaceUnavailableReason::UtcZoneinfoUnavailable,
                 "zoneinfo",
@@ -1385,7 +1474,7 @@ pub fn probe_linux_namespace_cgroup_ro_isolated(cfg: &LinuxNamespaceConfig) -> b
     }
     #[cfg(target_os = "linux")]
     {
-        if cfg.utc_zoneinfo_bytes.is_none() || !cfg.mask_sys_fs_cgroup {
+        if cfg.localtime_zoneinfo_bytes.is_none() || !cfg.mask_sys_fs_cgroup {
             return false;
         }
         run_bounded_probe_child(PROBE_CHILD_TIMEOUT, || {
@@ -1450,6 +1539,76 @@ mod tests {
                 // must return a clear bounded reason without panicking.
                 assert!(!reason.as_str().is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn prepare_with_timezone_sets_configured_tz_and_falls_back_safely() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_etc = tmp.path().join("etc-stage");
+        std::fs::create_dir(&stage_etc).unwrap();
+
+        // Reject malformed timezone identifiers fail-closed.
+        for bad in ["", "/UTC", "../etc/passwd", "America/../UTC", "UTC;id"] {
+            assert!(
+                LinuxNamespaceConfig::prepare_with_timezone(Some(&stage_etc), bad).is_err(),
+                "expected prepare_with_timezone to reject {bad:?}"
+            );
+        }
+
+        // Valid timezone America/Phoenix sets /etc/timezone and loads TZif bytes.
+        let phoenix_cfg =
+            LinuxNamespaceConfig::prepare_with_timezone(Some(&stage_etc), "America/Phoenix")
+                .unwrap();
+        assert_eq!(phoenix_cfg.timezone_file_bytes, b"America/Phoenix\n");
+        if Path::new("/usr/share/zoneinfo/America/Phoenix").is_file() {
+            let expected_tzif = std::fs::read("/usr/share/zoneinfo/America/Phoenix").unwrap();
+            assert_eq!(
+                phoenix_cfg.localtime_zoneinfo_bytes.as_deref(),
+                Some(expected_tzif.as_slice())
+            );
+        }
+        if probe_linux_namespace_isolation(&phoenix_cfg).is_ok() {
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c")
+                .arg("unset TZ; printf '%s|%s' \"$(cat /etc/timezone)\" \"$(date +%z)\"")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let options =
+                SpawnOptions::new().with_linux_namespace(std::sync::Arc::new(phoenix_cfg));
+            let mut child = ManagedChild::spawn_with_options(&mut cmd, options).unwrap();
+            let mut stdout = String::new();
+            use std::io::Read;
+            child
+                .child_mut()
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut stdout)
+                .unwrap();
+            let status = child.wait().unwrap();
+            assert!(status.success());
+            if Path::new("/usr/share/zoneinfo/America/Phoenix").is_file() {
+                assert_eq!(stdout, "America/Phoenix|-0700");
+            } else {
+                assert_eq!(stdout, "America/Phoenix|+0000");
+            }
+        }
+
+        // Syntactically valid timezone without a zoneinfo file safely falls back to UTC TZif.
+        let missing_zone_cfg =
+            LinuxNamespaceConfig::prepare_with_timezone(Some(&stage_etc), "Etc/NoSuchZoneFallback")
+                .unwrap();
+        assert_eq!(
+            missing_zone_cfg.timezone_file_bytes,
+            b"Etc/NoSuchZoneFallback\n"
+        );
+        if let Some(utc_bytes) = resolve_zoneinfo_bytes("UTC") {
+            assert_eq!(
+                missing_zone_cfg.localtime_zoneinfo_bytes.as_deref(),
+                Some(utc_bytes.as_slice())
+            );
         }
     }
 

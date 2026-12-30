@@ -1256,12 +1256,16 @@ fn parse_server_service_action(
     command: &str,
     args: &[String],
 ) -> Result<ServiceActionOptions, String> {
-    let mut service_file = zxcz_cli::service::resolve_existing_server_service_file();
+    let (mut service_file, mut scope) =
+        zxcz_cli::service::resolve_existing_server_service_file_with_scope();
     let mut remaining = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--service-file" => service_file = PathBuf::from(next_value(&mut iter, arg)?),
+            "--service-file" => {
+                service_file = PathBuf::from(next_value(&mut iter, arg)?);
+                scope = zxcz_cli::service::infer_service_scope_for_path(&service_file);
+            }
             _ => remaining.push(arg.clone()),
         }
     }
@@ -1270,7 +1274,7 @@ fn parse_server_service_action(
     }
     let unit = service_unit_name(&service_file, SERVER_SERVICE_UNIT);
     Ok(ServiceActionOptions {
-        scope: ServiceScope::System,
+        scope,
         service_file,
         unit,
         kind: parse_service_kind(command, &remaining)?,
@@ -1304,10 +1308,11 @@ fn parse_runner_service_action(
         .as_deref()
         .map(validate_client_profile)
         .transpose()?;
-    let service_file = service_file
-        .map(Ok)
-        .unwrap_or_else(|| runner_service_file_for_scope(scope, profile.as_deref()))?;
+    let service_file = service_file.map(Ok).unwrap_or_else(|| {
+        zxcz_cli::profiles::runner_install_service_file_for_scope(scope, profile.as_deref())
+    })?;
     validate_service_file_scope(scope, &service_file)?;
+    zxcz_cli::profiles::validate_runner_service_file_not_server_unit(&service_file)?;
     let unit = service_file
         .file_name()
         .and_then(|name| name.to_str())
@@ -1427,10 +1432,11 @@ fn parse_runner_install_service_with_identity(
     let config = config
         .map(Ok)
         .unwrap_or_else(|| runner_config_for_scope(scope, profile.as_deref()))?;
-    let service_file = service_file
-        .map(Ok)
-        .unwrap_or_else(|| runner_service_file_for_scope(scope, profile.as_deref()))?;
+    let service_file = service_file.map(Ok).unwrap_or_else(|| {
+        zxcz_cli::profiles::runner_install_service_file_for_scope(scope, profile.as_deref())
+    })?;
     validate_service_file_scope(scope, &service_file)?;
+    zxcz_cli::profiles::validate_runner_service_file_not_server_unit(&service_file)?;
     let bin = match bin.or_else(|| discover_internal_binary("zxcz-runner")) {
         Some(path) => path,
         None => {
@@ -1701,6 +1707,8 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
 }
 
 fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
+    let (service_file, scope) =
+        zxcz_cli::service::resolve_existing_server_service_file_with_scope();
     let mut opts = ServerStatusOptions {
         url: "http://127.0.0.1:8080".to_string(),
         url_explicit: false,
@@ -1708,7 +1716,8 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
         env_file: Some(default_server_paths()?.env_file),
         env_file_explicit: false,
         token_file: None,
-        service_file: zxcz_cli::service::resolve_existing_server_service_file(),
+        service_file,
+        scope,
         json: false,
     };
     let mut iter = args.iter();
@@ -1725,7 +1734,10 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
                 opts.env_file_explicit = true;
             }
             "--token-file" => opts.token_file = Some(PathBuf::from(next_value(&mut iter, arg)?)),
-            "--service-file" => opts.service_file = PathBuf::from(next_value(&mut iter, arg)?),
+            "--service-file" => {
+                opts.service_file = PathBuf::from(next_value(&mut iter, arg)?);
+                opts.scope = zxcz_cli::service::infer_service_scope_for_path(&opts.service_file);
+            }
             "--json" => opts.json = true,
             _ => return Err(format!("unknown server status flag: {}", arg)),
         }

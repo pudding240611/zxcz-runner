@@ -26,7 +26,7 @@ capability detection. Unknown and user-confirmed never claim confirmation-free
 continuation. Unattended must be selected only after separate deployment-level
 verification; it neither bypasses Host confirmation nor guarantees scheduling.
 Invalid settings fail startup with allowed values, without echoing supplied data.
-These settings are independent from direct/host_code_mode orchestration timing.
+These settings are independent from `direct` orchestration timing (`host_code_mode` is deprecated/removed).
 
 No live configuration API, polling, automatic Host detection, or hot reload is
 introduced. Change settings and restart the named Server through the ordinary

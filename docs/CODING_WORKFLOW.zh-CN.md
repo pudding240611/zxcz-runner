@@ -112,7 +112,8 @@ Fresh work 仍须明确 `project` 或 `client_id + path`。`mode="worktree"` 始
 
 - `direct`：简单 observation 直接调用最合适的 primitive；预先确定且独立的
   observations 可以批量执行，模型根据结果顺序决定 adaptive follow-up。
-- `host_code_mode`：Host 确实提供 native orchestration 时使用。预先确定的同类输入
+- `host_code_mode`（已废弃/已移除）：运行时仅支持 `direct`；通过环境变量传入会强制回退到
+  `direct`，通过请求头传入会直接报错。预先确定的同类输入
   首先使用工具自己的 canonical batch，不要拆成同类 micro-call 并发；预先确定、互相
   独立的 cross-tool read-only observation 才适合 Host 并行。native batch 之后若仍需
   cross-tool fan-out，partial evidence 仍有价值时优先 `Promise.allSettled`，只有真正的

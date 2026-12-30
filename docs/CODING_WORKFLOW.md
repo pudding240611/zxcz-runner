@@ -175,8 +175,9 @@ context refreshes use the same effective-profile rule.
 
 - `direct`: use the simplest sufficient primitive; batch predetermined independent
   observations and let the model inspect results before adaptive follow-up calls.
-- `host_code_mode`: use Host-native orchestration when the Host provides it. Prefer a
-  tool's native batch for predetermined same-kind inputs before Host concurrency.
+- `host_code_mode` (deprecated/removed): no longer supported; passing it via
+  `ZXCZ_MCP_HOST_PROFILE` falls back to `direct` and passing it via request
+  headers is rejected. Prefer a tool's native batch for predetermined same-kind inputs before Host concurrency.
   Predetermined independent cross-tool read-only observations may run in parallel;
   after native batches, prefer `Promise.allSettled` when partial evidence remains useful
   and `Promise.all` only for true all-or-nothing fan-out. Result-dependent

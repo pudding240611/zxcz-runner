@@ -1,8 +1,8 @@
 # systemd unit for the zxcz server.
 #
-# Copy to /etc/systemd/system/zxcz-server.service, then:
+# Copy to /etc/systemd/system/zxcz-runner-server.service, then:
 #   sudo systemctl daemon-reload
-#   sudo systemctl enable --now zxcz-server
+#   sudo systemctl enable --now zxcz-runner-server
 #
 # The server is a zero-project-config relay: it does NOT read a projects.toml
 # for runtime project discovery. Projects are registered by agents as

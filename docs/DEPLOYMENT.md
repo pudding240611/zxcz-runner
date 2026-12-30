@@ -176,7 +176,11 @@ Use `--overwrite` on `server install` only when replacing an existing managed
 pair. Migrating an already-active legacy direct-bind `zxcz-runner-server.service` is a
 one-time migration boundary: the installer fails closed rather than competing
 for the live address. Stop the legacy Server first, then rerun the install with
-`--overwrite`. This boundary does not provide a gap-free first migration.
+`--overwrite`. When upgrading from legacy `webcodex.service`, `webcodex.socket`,
+`webcodex-server.service`, or `webcodex-server.socket` units in the same scope,
+stop and disable them first (`sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket`
+for any that exist) so they cannot compete for the same listen address after a
+host reboot. This boundary does not provide a gap-free first migration.
 
 ### Optional project validation requirements
 
@@ -372,12 +376,13 @@ Use the same `--scope` for every lifecycle command. Example files live in
 
 The repository includes a server-only Dockerfile and Compose deployment that
 runs `zxcz-server` plus the admin CLI; it intentionally excludes the
-Runner, project repositories, and toolchains. Prebuilt binary archives
-(`linux-arm64`, `linux-x64`, `darwin-arm64`, and `SHA256SUMS`) are published by
-`.github/workflows/fork-runtime.yml` on `pudding240611/zxcz-runner` Releases.
+Runner, project repositories, and toolchains. `.github/workflows/fork-runtime.yml`
+publishes prebuilt binary archives (`linux-arm64`, `linux-x64`, `darwin-arm64`,
+and `SHA256SUMS`) on `pudding240611/zxcz-runner` Releases; it does not publish
+pre-built GHCR images or standalone Release bootstrap scripts.
 
-For Docker deployments, clone the repository and run the recoverable bootstrap
-script from `deploy/docker/bootstrap.sh`:
+For Docker deployments, clone the repository and build from source with
+`deploy/docker/bootstrap.sh`:
 
 ```bash
 git clone https://github.com/pudding240611/zxcz-runner.git
@@ -385,26 +390,18 @@ cd zxcz-runner
 ./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
 ```
 
-The Release-generated bootstrap embeds a Compose definition pinned to that
-Release's immutable multi-arch image digest and materializes it locally as
-`zxcz-server-compose.yaml`. Thus even the `latest/download` convenience URL
-produces a fixed deployment after download, without a race between multiple
-Release assets. To select a specific release instead, replace
-`releases/latest/download` with `releases/download/v<VERSION>`. The bootstrap
-records the materialized `COMPOSE_FILE` and exact image reference in its private
-`.env`; later plain `docker compose` commands in that directory therefore reuse
-the same pinned deployment.
-
 Bootstrap is recoverable rather than all-or-nothing. It validates the strict
-HTTPS origin, Compose/source assets, host port, Docker/Compose availability, and
-published image before creating an administrator secret. It then advances the
-private `.zxcz-bootstrap.receipt` through `AssetsPrepared`,
-`SecretCommitted`, `ContainerStarted`, `ServerHealthy`, and `PairingReady`. The
-receipt contains hashes and state, not the administrator token. `.env` is written
-through a 0600 temporary file, synced, and atomically renamed. Success is printed only after the Compose healthcheck and `/healthz` readiness verification succeed; a short-lived pairing code is created only after that readiness barrier.
+HTTPS origin, Compose/source assets, host port, and Docker/Compose availability
+before creating an administrator secret. It then advances the private
+`.zxcz-bootstrap.receipt` through `AssetsPrepared`, `SecretCommitted`,
+`ContainerStarted`, `ServerHealthy`, and `PairingReady`. The receipt contains
+hashes and state, not the administrator token. `.env` is written through a 0600
+temporary file, synced, and atomically renamed. Success is printed only after
+the Compose healthcheck and `/healthz` readiness verification succeed; a
+short-lived pairing code is created only after that readiness barrier.
 
 If an install is interrupted or a startup/health check fails, keep `.env` and use
-the same downloaded bootstrap in that directory:
+`./deploy/docker/bootstrap.sh` in that same directory:
 
 ```bash
 ./deploy/docker/bootstrap.sh status
@@ -421,24 +418,17 @@ returns a post-secret installation to `SecretCommitted` instead of deleting
 token. An unmanaged or pre-transaction `.env` without a matching receipt is
 never overwritten or deleted automatically.
 
-For development or before a published GHCR image is available, clone
-the source and choose the explicit build path:
+For later source rebuilds in the repository checkout, use the explicit build
+override:
 
 ```bash
-git clone https://github.com/pudding240611/zxcz-runner.git
-cd zxcz-runner
-./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
-# Later source rebuilds use the same explicit override:
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 The default binding is `127.0.0.1:8080`. Put an HTTPS reverse proxy in front;
 the bootstrap has already verified the local Server and created the first
 short-lived pairing code. Use that code to enroll the machines that hold your
-repositories. The first ever GHCR publication creates a private package by
-GitHub default; a maintainer must make that package public once before the
-workflow's anonymous-pull gate can succeed. End users do not need registry
-credentials after that one-time activation.
+repositories.
 
 ### Host-gateway isolation (Docker isolated bridge)
 

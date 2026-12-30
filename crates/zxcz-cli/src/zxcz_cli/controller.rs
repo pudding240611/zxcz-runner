@@ -648,18 +648,24 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
 fn existing_service_conflicts(config: &ControllerConfig) -> Vec<String> {
     let mut conflicts = Vec::new();
     if config.server.is_local() {
-        for unit in [
-            super::SERVER_SERVICE_UNIT,
-            "webcodex-server.service",
-            "webcodex.service",
-        ] {
-            if super::query_systemd_service_status(unit).active == "active" {
-                conflicts.push(unit.to_string());
+        for scope in [crate::ServiceScope::User, crate::ServiceScope::System] {
+            for unit in [
+                super::SERVER_SERVICE_UNIT,
+                "webcodex-server.service",
+                "webcodex.service",
+            ] {
+                if super::query_systemd_service_status_for_scope(scope, unit).active == "active" {
+                    conflicts.push(format!("{unit} ({})", scope.as_str()));
+                }
             }
-        }
-        for unit in [super::SERVER_SOCKET_UNIT, "webcodex.socket"] {
-            if super::query_systemd_socket_status(unit).active == "active" {
-                conflicts.push(unit.to_string());
+            for unit in [
+                super::SERVER_SOCKET_UNIT,
+                "webcodex-server.socket",
+                "webcodex.socket",
+            ] {
+                if super::query_systemd_socket_status_for_scope(scope, unit).active == "active" {
+                    conflicts.push(format!("{unit} ({})", scope.as_str()));
+                }
             }
         }
     }

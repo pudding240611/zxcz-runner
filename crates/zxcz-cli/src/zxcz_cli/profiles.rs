@@ -66,16 +66,20 @@ pub(crate) fn runner_service_file_for_scope(
     scope: ServiceScope,
     profile: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let directory = match scope {
+        ServiceScope::User => user_systemd_unit_dir()?,
+        ServiceScope::System => PathBuf::from("/etc/systemd/system"),
+    };
     if profile == Some("server") {
+        let legacy = directory.join("webcodex-runner-server.service");
+        if legacy.exists() {
+            return Ok(legacy);
+        }
         return Err(
             "runner profile 'server' is reserved because it would collide with zxcz-runner-server.service"
                 .to_string(),
         );
     }
-    let directory = match scope {
-        ServiceScope::User => user_systemd_unit_dir()?,
-        ServiceScope::System => PathBuf::from("/etc/systemd/system"),
-    };
     let canonical_name = match profile {
         Some(profile) => format!("zxcz-runner-{profile}.service"),
         None => "zxcz-runner.service".to_string(),
@@ -93,6 +97,36 @@ pub(crate) fn runner_service_file_for_scope(
         return Ok(legacy);
     }
     Ok(canonical)
+}
+
+pub(crate) fn runner_install_service_file_for_scope(
+    scope: ServiceScope,
+    profile: Option<&str>,
+) -> Result<PathBuf, String> {
+    if profile == Some("server") {
+        return Err(
+            "runner profile 'server' is reserved because it would collide with zxcz-runner-server.service"
+                .to_string(),
+        );
+    }
+    runner_service_file_for_scope(scope, profile)
+}
+
+pub(crate) fn validate_runner_service_file_not_server_unit(
+    service_file: &Path,
+) -> Result<(), String> {
+    let Some(file_name) = service_file.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    if matches!(
+        file_name,
+        "zxcz-runner-server.service" | "webcodex-server.service" | "webcodex.service"
+    ) {
+        return Err(format!(
+            "runner --service-file cannot use reserved Server unit name '{file_name}'"
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_service_file_scope(
@@ -176,4 +210,31 @@ pub(crate) fn client_profile_user_token_file(profile: &str) -> Result<PathBuf, S
 
 pub(crate) fn client_profile_runner_token_file(profile: &str) -> Result<PathBuf, String> {
     Ok(client_profile_dir(profile)?.join("webcodex-runner-token"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_install_rejects_server_profile_and_server_unit_names() {
+        let err = runner_install_service_file_for_scope(ServiceScope::System, Some("server"))
+            .unwrap_err();
+        assert!(err.contains("reserved"), "{err}");
+
+        for unit in [
+            "/etc/systemd/system/zxcz-runner-server.service",
+            "/etc/systemd/system/webcodex-server.service",
+            "/etc/systemd/system/webcodex.service",
+            "/home/alice/.config/systemd/user/zxcz-runner-server.service",
+        ] {
+            let err = validate_runner_service_file_not_server_unit(Path::new(unit)).unwrap_err();
+            assert!(err.contains("reserved Server unit name"), "{err}");
+        }
+
+        validate_runner_service_file_not_server_unit(Path::new(
+            "/etc/systemd/system/zxcz-runner-workstation.service",
+        ))
+        .unwrap();
+    }
 }

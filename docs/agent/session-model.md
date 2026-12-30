@@ -598,9 +598,8 @@ when omitted on MCP, the current request's `McpHostRuntimePolicy.profile` suppli
 the default (`X-Zxcz-MCP-Profile`, otherwise deployment `ZXCZ_MCP_HOST_PROFILE`).
 The MCP adapter creates an immutable runtime view; it never stores this preference
 in the Session or changes shared execution ownership. Non-MCP/internal omission
-falls back to `direct`. Available explicit values are `direct`, `host_code_mode` for
-Host-supplied native orchestration in every build, or `code_mode` for zxcz-runner nested
-orchestration only in Experimental Code Mode builds. Host-native guidance favors canonical batches and `search_file_context`,
+falls back to `direct`. Only `direct` is currently supported; historical
+`host_code_mode` and `code_mode` values are deprecated/rejected. Host-native guidance favors canonical batches and `search_file_context`,
 allows independent cross-tool observations and dependent branching within one
 Host cell, keeps raw ToolResults in that cell, and warns against Job polling and
 stale validation after covered source changes. It does not assert that zxcz-runner

@@ -16,19 +16,36 @@ pub(crate) const LEGACY_SERVER_SERVICE_FILES: &[&str] = &[
 ];
 pub(crate) const DEFAULT_LOG_LINES: u32 = 200;
 
-/// Resolve the default server service unit file for lifecycle commands
-/// (`status`, `restart`, `stop`, `uninstall`, etc.), preferring the canonical
-/// `zxcz-runner-server.service` and falling back to existing legacy
-/// `webcodex-server.service` / `webcodex.service` installations.
-pub(crate) fn resolve_existing_server_service_file() -> PathBuf {
+/// Infer whether a systemd unit path belongs to the user or system scope.
+pub(crate) fn infer_service_scope_for_path(path: &Path) -> ServiceScope {
+    let components = path
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect::<Vec<_>>();
+    if components
+        .windows(2)
+        .any(|pair| pair == ["systemd", "user"])
+    {
+        ServiceScope::User
+    } else {
+        ServiceScope::System
+    }
+}
+
+/// Resolve the default server service unit file and its systemd scope for
+/// lifecycle commands (`status`, `restart`, `stop`, `uninstall`, etc.),
+/// preferring the canonical `zxcz-runner-server.service` and falling back to
+/// existing legacy `webcodex-server.service` / `webcodex.service` installations
+/// across system and user scopes.
+pub(crate) fn resolve_existing_server_service_file_with_scope() -> (PathBuf, ServiceScope) {
     let canonical = PathBuf::from(SERVER_SERVICE_FILE);
     if canonical.exists() {
-        return canonical;
+        return (canonical, ServiceScope::System);
     }
     for legacy in LEGACY_SERVER_SERVICE_FILES {
         let path = PathBuf::from(legacy);
         if path.exists() {
-            return path;
+            return (path, ServiceScope::System);
         }
     }
     if let Ok(user_dir) = super::profiles::user_systemd_unit_dir() {
@@ -39,11 +56,11 @@ pub(crate) fn resolve_existing_server_service_file() -> PathBuf {
         ] {
             let candidate = user_dir.join(name);
             if candidate.exists() {
-                return candidate;
+                return (candidate, ServiceScope::User);
             }
         }
     }
-    canonical
+    (canonical, ServiceScope::System)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1300,6 +1317,40 @@ pub(crate) fn install_server_unit_pair_with_executor<E: ProcessExecutor>(
     })
 }
 
+pub(crate) const LEGACY_SERVER_CONFLICT_UNITS: &[&str] = &[
+    "webcodex.service",
+    "webcodex.socket",
+    "webcodex-server.service",
+    "webcodex-server.socket",
+];
+
+pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecutor>(
+    executor: &mut E,
+    systemctl: &Path,
+    service_unit: &str,
+    socket_unit: &str,
+) -> Result<(), String> {
+    let mut conflicts = Vec::new();
+    for unit in LEGACY_SERVER_CONFLICT_UNITS {
+        if *unit == service_unit || *unit == socket_unit {
+            continue;
+        }
+        let active = query_status_output(executor, systemctl, unit, "is-active");
+        let enabled = query_status_output(executor, systemctl, unit, "is-enabled");
+        if active == "active" || enabled == "enabled" {
+            conflicts.push(*unit);
+        }
+    }
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    let disable_cmd = format!("sudo systemctl disable --now {}", conflicts.join(" "));
+    Err(format!(
+        "refusing to install {service_unit}/{socket_unit} while legacy server units are still active or enabled: {}. Disable and stop them first (`{disable_cmd}`), then rerun `zxcz server install`.",
+        conflicts.join(", ")
+    ))
+}
+
 pub(crate) fn install_server_unit_pair(
     service_file: &Path,
     service_unit: &str,
@@ -1314,6 +1365,12 @@ pub(crate) fn install_server_unit_pair(
     preflight_unit_path(socket_file, overwrite)?;
     let systemctl = systemctl_path()?;
     let mut executor = RealProcessExecutor;
+    check_legacy_server_unit_conflicts_with_executor(
+        &mut executor,
+        &systemctl,
+        service_unit,
+        socket_unit,
+    )?;
     install_server_unit_pair_with_executor(
         &mut executor,
         &systemctl,
@@ -1398,13 +1455,18 @@ pub(crate) fn control_server_unit_pair_with_executor<E: ProcessExecutor>(
     execute_plan(executor, &plan)
 }
 
-pub(crate) fn control_server_unit_pair(
+pub(crate) fn control_server_unit_pair_for_scope(
+    scope: ServiceScope,
     service_unit: &str,
     socket_unit: &str,
     control: ServiceControl,
 ) -> Result<(), String> {
     let systemctl = systemctl_path()?;
     let mut executor = RealProcessExecutor;
+    let mut executor = ScopedProcessExecutor {
+        inner: &mut executor,
+        scope,
+    };
     control_server_unit_pair_with_executor(
         &mut executor,
         &systemctl,
@@ -1534,7 +1596,8 @@ pub(crate) fn uninstall_server_unit_pair_with_executor<E: ProcessExecutor>(
     })
 }
 
-pub(crate) fn uninstall_server_unit_pair(
+pub(crate) fn uninstall_server_unit_pair_for_scope(
+    scope: ServiceScope,
     service_file: &Path,
     service_unit: &str,
     socket_file: &Path,
@@ -1542,6 +1605,10 @@ pub(crate) fn uninstall_server_unit_pair(
 ) -> Result<UninstallUnitResult, String> {
     let systemctl = systemctl_path()?;
     let mut executor = RealProcessExecutor;
+    let mut executor = ScopedProcessExecutor {
+        inner: &mut executor,
+        scope,
+    };
     uninstall_server_unit_pair_with_executor(
         &mut executor,
         &systemctl,
@@ -1721,17 +1788,6 @@ pub(crate) fn uninstall_unit_for_scope(
     uninstall_unit_with_executor_for_scope(scope, &mut executor, &systemctl, service_file, unit)
 }
 
-pub(crate) fn run_logs(
-    unit: &str,
-    lines: u32,
-    since: Option<&str>,
-    follow: bool,
-) -> Result<String, String> {
-    let journalctl = journalctl_path()?;
-    let mut executor = RealProcessExecutor;
-    run_logs_with_executor(&mut executor, &journalctl, unit, lines, since, follow)
-}
-
 pub(crate) fn run_logs_for_scope(
     scope: ServiceScope,
     unit: &str,
@@ -1808,22 +1864,6 @@ fn query_load_state_output<E: ProcessExecutor>(
     }
 }
 
-pub(crate) fn query_systemd_service_status(service_name: &str) -> SystemdStatus {
-    let Ok(systemctl) = systemctl_path() else {
-        return SystemdStatus {
-            loaded: "unknown".to_string(),
-            active: "unknown".to_string(),
-            enabled: "unknown".to_string(),
-        };
-    };
-    let mut executor = RealProcessExecutor;
-    SystemdStatus {
-        loaded: query_load_state_output(&mut executor, &systemctl, service_name),
-        active: query_status_output(&mut executor, &systemctl, service_name, "is-active"),
-        enabled: query_status_output(&mut executor, &systemctl, service_name, "is-enabled"),
-    }
-}
-
 pub(crate) fn query_systemd_service_status_for_scope(
     scope: ServiceScope,
     service_name: &str,
@@ -1847,8 +1887,11 @@ pub(crate) fn query_systemd_service_status_for_scope(
     }
 }
 
-pub(crate) fn query_systemd_socket_status(socket_unit: &str) -> SystemdStatus {
-    query_systemd_service_status(socket_unit)
+pub(crate) fn query_systemd_socket_status_for_scope(
+    scope: ServiceScope,
+    socket_unit: &str,
+) -> SystemdStatus {
+    query_systemd_service_status_for_scope(scope, socket_unit)
 }
 
 #[cfg(test)]
@@ -2969,5 +3012,66 @@ mod tests {
             ),
             "webcodex-runner-special.service"
         );
+    }
+
+    #[test]
+    fn infer_service_scope_distinguishes_user_and_system_paths() {
+        assert_eq!(
+            infer_service_scope_for_path(Path::new(
+                "/home/alice/.config/systemd/user/zxcz-runner-server.service"
+            )),
+            ServiceScope::User
+        );
+        assert_eq!(
+            infer_service_scope_for_path(Path::new(
+                "/etc/systemd/system/zxcz-runner-server.service"
+            )),
+            ServiceScope::System
+        );
+    }
+
+    #[test]
+    fn legacy_server_unit_conflict_check_fails_closed_when_legacy_unit_enabled_or_active() {
+        let mut executor = FakeExecutor::with_outputs(vec![
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("enabled"),
+            status("active"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+        ]);
+        let error = check_legacy_server_unit_conflicts_with_executor(
+            &mut executor,
+            Path::new("/usr/bin/systemctl"),
+            SERVER_SERVICE_UNIT,
+            SERVER_SOCKET_UNIT,
+        )
+        .unwrap_err();
+        assert!(error.contains("webcodex.socket"), "{error}");
+        assert!(error.contains("webcodex-server.service"), "{error}");
+        assert!(error.contains("systemctl disable --now"), "{error}");
+    }
+
+    #[test]
+    fn legacy_server_unit_conflict_check_passes_when_all_legacy_units_inactive_and_disabled() {
+        let mut executor = FakeExecutor::with_outputs(vec![
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+        ]);
+        check_legacy_server_unit_conflicts_with_executor(
+            &mut executor,
+            Path::new("/usr/bin/systemctl"),
+            SERVER_SERVICE_UNIT,
+            SERVER_SOCKET_UNIT,
+        )
+        .unwrap();
     }
 }

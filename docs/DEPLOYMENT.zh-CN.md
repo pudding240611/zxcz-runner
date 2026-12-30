@@ -151,7 +151,10 @@ WebSocket continuity，也不宣称 literal zero interruption。
 只有替换已有受管 pair 时才在 `server install` 上使用 `--overwrite`。如果当前仍是
 正在运行的 legacy direct-bind `zxcz-runner-server.service`，第一次迁移属于单独的一次 migration
 boundary：installer 会 fail closed，避免与旧进程争抢地址。先停止 legacy Server，再用
-`--overwrite` 重新安装；这次首次迁移本身不保证无 gap。
+`--overwrite` 重新安装。若同 scope 下仍存在旧版 `webcodex.service`、`webcodex.socket`、
+`webcodex-server.service` 或 `webcodex-server.socket`，请先执行
+`sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket`
+（按实际存在的单元停用并禁用），防止重启宿主机后新旧单元争抢同一监听端口；这次首次迁移本身不保证无 gap。
 
 ### 可选项目验证要求
 
@@ -327,10 +330,11 @@ sudo zxcz runner status --scope system --profile workstation
 ## Docker（仅 Server）
 
 仓库提供 server-only Dockerfile 与 Compose 部署，运行 `zxcz-server` 与管理
-CLI；有意不包含 Runner、项目仓库与工具链。`fork-runtime.yml` 流水线发布预编译
-二进制压缩包（`linux-arm64`、`linux-x64`、`darwin-arm64` 与 `SHA256SUMS`）；
-Docker 部署请直接使用本仓库 `deploy/docker/bootstrap.sh` 从源码构建，或使用
-`pudding240611/zxcz-runner` Release 资产：
+CLI；有意不包含 Runner、项目仓库与工具链。`.github/workflows/fork-runtime.yml`
+流水线仅发布预编译二进制压缩包（`linux-arm64`、`linux-x64`、`darwin-arm64` 与
+`SHA256SUMS`），不发布 GHCR 预构建镜像或独立 Release bootstrap 脚本。
+
+Docker 部署请克隆仓库并使用 `deploy/docker/bootstrap.sh` 从源码构建启动：
 
 ```bash
 git clone https://github.com/pudding240611/zxcz-runner.git
@@ -338,23 +342,15 @@ cd zxcz-runner
 ./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
 ```
 
-Release 生成的 bootstrap 内嵌固定到该 Release 不可变 multi-arch image digest 的 Compose
-定义，并在本地 materialize 为 `zxcz-server-compose.yaml`。因此即使使用
-`latest/download` 这个便捷入口，脚本下载完成后部署目标也已经固定，同时不存在两个 Release
-资产分别下载时发生版本切换的竞态。需要明确选择某个版本时，只需把 URL 中的
-`releases/latest/download` 替换为 `releases/download/v<VERSION>`。bootstrap 会把实际
-`COMPOSE_FILE` 与精确 image reference 写入私有 `.env`，之后在该目录执行普通
-`docker compose` 命令仍会复用同一份固定部署。
-
-bootstrap 现在是可恢复事务，而不是一次性脚本。它会在创建 administrator secret 之前完成
-严格 HTTPS origin、Compose/source asset、主机端口、Docker/Compose 与公开镜像 preflight；
+bootstrap 是可恢复事务，而不是一次性脚本。它会在创建 administrator secret 之前完成
+严格 HTTPS origin、Compose/source asset、主机端口与 Docker/Compose 可用性 preflight；
 随后通过私有 `.zxcz-bootstrap.receipt` 依次记录 `AssetsPrepared`、
 `SecretCommitted`、`ContainerStarted`、`ServerHealthy`、`PairingReady`。receipt 只保存
 hash 与阶段，不保存 administrator token。`.env` 通过 0600 临时文件写入、sync 后原子 rename。
 只有 Compose healthcheck 与 `/healthz` readiness 都验证通过后才打印成功，并在这个 readiness barrier 之后创建第一枚短期 pairing code。
 
-安装被中断，或 startup/health check 失败时，不要删除 `.env`；在同一目录继续使用同一份
-bootstrap：
+安装被中断，或 startup/health check 失败时，不要删除 `.env`；在同一目录继续使用
+`./deploy/docker/bootstrap.sh`：
 
 ```bash
 ./deploy/docker/bootstrap.sh status
@@ -368,21 +364,14 @@ check 失败就重新生成 token。`rollback` 在 secret 已提交后会回到 
 删除 `.env`，因为 Server 可能已经用该 token 初始化过 durable data。没有对应 receipt 的旧版或
 非受管 `.env` 不会被自动覆盖或删除。
 
-开发场景，或首个公开 GHCR 镜像尚未完成启用之前，再 clone 源码并显式选择 source build：
+后续源码重建继续显式带上 build override：
 
 ```bash
-git clone https://github.com/pudding240611/zxcz-runner.git
-cd zxcz-runner
-./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
-# 后续源码重建继续显式带上 override：
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 默认绑定 `127.0.0.1:8080`。在前面配置 HTTPS 反向代理；bootstrap 已经验证本地 Server
-并创建第一枚短期 pairing code，使用该 code 接入持有仓库的机器。GitHub 首次创建 GHCR
-package 时默认将其设为 private；维护者
-需要一次性把 package visibility 改成 Public，之后 workflow 的匿名拉取 gate 才会
-通过，普通用户无需配置 registry 凭据。
+并创建第一枚短期 pairing code，使用该 code 接入持有仓库的机器。
 
 ### 宿主机网关隔离（Docker Isolated Bridge）
 

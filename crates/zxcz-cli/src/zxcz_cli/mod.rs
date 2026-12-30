@@ -86,14 +86,14 @@ pub(crate) use server::{
     ServerStatusOptions,
 };
 pub(crate) use service::{
-    control_server_unit_pair, control_service_for_scope, encode_exec_argument,
+    control_server_unit_pair_for_scope, control_service_for_scope, encode_exec_argument,
     encode_exec_path_argument, encode_exec_program, encode_unit_path_value,
     ensure_service_file_parent, install_server_unit_pair, install_unit_for_scope,
-    query_systemd_service_status, query_systemd_service_status_for_scope,
-    query_systemd_socket_status, run_internal_binary, run_logs, run_logs_for_scope,
-    service_unit_name, uninstall_server_unit_pair, uninstall_unit_for_scope,
-    validate_systemd_identity, ServiceControl, DEFAULT_LOG_LINES, RUNNER_SERVICE_UNIT,
-    SERVER_SERVICE_FILE, SERVER_SERVICE_UNIT, SERVER_SOCKET_UNIT,
+    query_systemd_service_status_for_scope, query_systemd_socket_status_for_scope,
+    run_internal_binary, run_logs_for_scope, service_unit_name,
+    uninstall_server_unit_pair_for_scope, uninstall_unit_for_scope, validate_systemd_identity,
+    ServiceControl, DEFAULT_LOG_LINES, RUNNER_SERVICE_UNIT, SERVER_SERVICE_FILE,
+    SERVER_SERVICE_UNIT, SERVER_SOCKET_UNIT,
 };
 pub(crate) use system::{
     discover_internal_binary, read_optional_token, read_optional_user_api_token,

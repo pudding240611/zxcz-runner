@@ -107,6 +107,9 @@ pub(super) fn terminate_child_process_tree_until(
             }
         }
     }
+    if let Err(error) = child.cleanup_cgroup_until(deadline) {
+        errors.push(format!("failed to cleanup command cgroup: {error}"));
+    }
     if errors.is_empty() {
         Ok(())
     } else {

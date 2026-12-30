@@ -192,6 +192,7 @@ pub struct LinuxNamespaceConfig {
     pub(crate) mask_dbus_machine_id: bool,
     pub(crate) mask_sys_class_net: bool,
     pub(crate) mask_sys_virtual_net: bool,
+    pub(crate) mask_sys_fs_cgroup: bool,
     pub(crate) mask_run_zxcz_runner_config: bool,
     pub(crate) etc_entries: Vec<EtcEntry>,
     pub(crate) host_machine_id_bytes: Option<Vec<u8>>,
@@ -232,6 +233,7 @@ impl LinuxNamespaceConfig {
         let mask_dbus_machine_id = Path::new("/var/lib/dbus/machine-id").exists();
         let mask_sys_class_net = Path::new("/sys/class/net").is_dir();
         let mask_sys_virtual_net = Path::new("/sys/devices/virtual/net").is_dir();
+        let mask_sys_fs_cgroup = Path::new("/sys/fs/cgroup").is_dir();
         let mask_run_zxcz_runner_config = Path::new("/run/zxcz-runner/config").is_dir();
         let host_machine_id_bytes = std::fs::read("/etc/machine-id").ok();
 
@@ -292,6 +294,7 @@ impl LinuxNamespaceConfig {
             mask_dbus_machine_id,
             mask_sys_class_net,
             mask_sys_virtual_net,
+            mask_sys_fs_cgroup,
             mask_run_zxcz_runner_config,
             etc_entries,
             host_machine_id_bytes,
@@ -388,6 +391,14 @@ unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> Result<
 #[cfg(target_os = "linux")]
 pub(crate) unsafe fn apply_linux_namespace_in_child(
     cfg: &LinuxNamespaceConfig,
+) -> Result<(), ChildNamespaceFailure> {
+    apply_linux_namespace_in_child_with_cgroup_policy(cfg, false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
+    cfg: &LinuxNamespaceConfig,
+    require_cgroup_ro: bool,
 ) -> Result<(), ChildNamespaceFailure> {
     let fail = |code: i32| ChildNamespaceFailure {
         code,
@@ -647,6 +658,36 @@ pub(crate) unsafe fn apply_linux_namespace_in_child(
         {
             return Err(fail(ERR_MOUNT_NET));
         }
+    }
+    // Isolate /sys/fs/cgroup with a read-only empty tmpfs inside the child
+    // mount namespace so a same-UID job cannot tamper with delegated cgroup
+    // resource limits (memory.max / pids.max / cgroup.procs).
+    if cfg.mask_sys_fs_cgroup {
+        let sys_cg = b"/sys/fs/cgroup\0".as_ptr().cast::<libc::c_char>();
+        if libc::mount(
+            tmpfs,
+            sys_cg,
+            tmpfs,
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            empty_tmpfs_opts.cast(),
+        ) != 0
+        {
+            if require_cgroup_ro {
+                return Err(fail(ERR_MOUNT_NET));
+            }
+        } else if libc::mount(
+            std::ptr::null(),
+            sys_cg,
+            std::ptr::null(),
+            libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            std::ptr::null(),
+        ) != 0
+            && require_cgroup_ro
+        {
+            return Err(fail(ERR_MOUNT_NET));
+        }
+    } else if require_cgroup_ro {
+        return Err(fail(ERR_MOUNT_NET));
     }
 
     if cfg.mask_run_zxcz_runner_config {
@@ -1330,6 +1371,28 @@ pub fn probe_linux_namespace_isolation_detailed(
             unsafe { apply_linux_namespace_in_child(cfg)? };
             unsafe { verify_isolation_in_probe_child(cfg) }
         })
+    }
+}
+
+/// Probe whether this host kernel permits read-only `/sys/fs/cgroup` isolation
+/// inside the child mount namespace (required before enabling per-job cgroups v2
+/// hard limits so a same-UID job cannot tamper with its own limits).
+pub fn probe_linux_namespace_cgroup_ro_isolated(cfg: &LinuxNamespaceConfig) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cfg;
+        false
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if cfg.utc_zoneinfo_bytes.is_none() || !cfg.mask_sys_fs_cgroup {
+            return false;
+        }
+        run_bounded_probe_child(PROBE_CHILD_TIMEOUT, || {
+            unsafe { apply_linux_namespace_in_child_with_cgroup_policy(cfg, true)? };
+            unsafe { verify_isolation_in_probe_child(cfg) }
+        })
+        .is_ok()
     }
 }
 

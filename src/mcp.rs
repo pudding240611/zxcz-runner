@@ -197,12 +197,20 @@ pub async fn mcp_info(req: &mut Request, depot: &mut Depot, res: &mut Response) 
     if let Err((status, _, message)) = crate::auth::require_mcp_request_authority(req, &config) {
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
         res.status_code(status);
+        if status == StatusCode::FORBIDDEN {
+            crate::auth::middleware::mark_policy_refused(res);
+        }
         res.render(json_error(status, message));
+        return;
+    }
+    if let Err(message) = request_policy::validate_singleton_mcp_headers(req.headers()) {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.render(json_error(StatusCode::BAD_REQUEST, message));
         return;
     }
     let auth_required = config.is_auth_enabled();
     res.render(Json(json!({
-        "name": "webcodex",
+        "name": "zxcz-runner",
         "version": env!("CARGO_PKG_VERSION"),
         "protocol": "mcp",
         "surface": SURFACE_LABEL_ZXCZ_V1,
@@ -390,6 +398,9 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
             "http_validation_error",
         );
         res.status_code(status);
+        if status == StatusCode::FORBIDDEN {
+            crate::auth::middleware::mark_policy_refused(res);
+        }
         res.render(json_error(status, message));
         guard.handler_returned(
             status.as_u16(),
@@ -411,7 +422,39 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         guard.handler_returned(500, None, Some(false), None, "error_runtime_missing");
         return;
     };
-    let request: JsonRpcRequest = match req.parse_json().await {
+    let raw_payload = match req.payload().await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            guard.set_jsonrpc_id("none");
+            guard.parsed("parse_error");
+            let body = rpc_error(None, -32700, format!("Parse error: {}", e));
+            let estimated = estimate_json_bytes(&body);
+            guard.response_serialized(400, estimated, Some(false), None, "parse_error");
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(body));
+            guard.handler_returned(400, estimated, Some(false), None, "parse_error");
+            return;
+        }
+    };
+    let payload_utf8 = match std::str::from_utf8(raw_payload) {
+        Ok(text) => text,
+        Err(_) => {
+            guard.set_jsonrpc_id("none");
+            guard.parsed("parse_error");
+            let body = rpc_error(
+                None,
+                -32700,
+                "Parse error: request body must be valid UTF-8",
+            );
+            let estimated = estimate_json_bytes(&body);
+            guard.response_serialized(400, estimated, Some(false), None, "parse_error");
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.render(Json(body));
+            guard.handler_returned(400, estimated, Some(false), None, "parse_error");
+            return;
+        }
+    };
+    let request: JsonRpcRequest = match serde_json::from_str(payload_utf8) {
         Ok(request) => request,
         Err(e) => {
             guard.set_jsonrpc_id("none");
@@ -444,11 +487,13 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         return;
     }
     let (policy_selection, _surface, default_project) =
-        match request_policy::resolve(req.headers(), runtime.mcp_host_policy).and_then(|policy| {
-            let surface = request_policy::resolve_surface(req.headers())?;
-            let project = request_policy::resolve_default_project(req.headers())?;
-            Ok((policy, surface, project))
-        }) {
+        match request_policy::validate_singleton_mcp_headers(req.headers())
+            .and_then(|()| request_policy::resolve(req.headers(), runtime.mcp_host_policy))
+            .and_then(|policy| {
+                let surface = request_policy::resolve_surface(req.headers())?;
+                let project = request_policy::resolve_default_project(req.headers())?;
+                Ok((policy, surface, project))
+            }) {
             Ok(selection) => selection,
             Err(message) => {
                 guard.parsed("request_policy_error");
@@ -797,6 +842,7 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
             let estimated = estimate_json_bytes(&body);
             guard.response_serialized(403, estimated, Some(false), None, "forbidden");
             res.status_code(StatusCode::FORBIDDEN);
+            crate::auth::middleware::mark_policy_refused(res);
             res.render(Json(body));
             let timing = guard.handler_returned(403, estimated, Some(false), None, "forbidden");
             finalize_mcp_tool_observability(

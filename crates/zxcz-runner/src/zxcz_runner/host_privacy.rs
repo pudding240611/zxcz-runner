@@ -32,6 +32,7 @@ struct JobStreamPrivacyState {
 }
 
 static JOB_STREAM_PRIVACY_STATE: OnceLock<RwLock<JobStreamPrivacyState>> = OnceLock::new();
+static ACTIVE_LINUX_CGROUP_RO_ISOLATED: OnceLock<bool> = OnceLock::new();
 
 fn job_stream_privacy_state() -> &'static RwLock<JobStreamPrivacyState> {
     JOB_STREAM_PRIVACY_STATE.get_or_init(|| RwLock::new(JobStreamPrivacyState::default()))
@@ -558,9 +559,23 @@ fn software_host_privacy_tier(privacy: &HostPrivacyConfig) -> HostPrivacyTier {
 }
 
 /// Return process spawn options reflecting active Linux namespace isolation.
+/// Only attaches optional rootless cgroups v2 hard caps when the startup probe
+/// confirmed that read-only `/sys/fs/cgroup` isolation works inside the child
+/// mount namespace (preventing "probe succeeded, every job spawn fails").
 pub(crate) fn active_spawn_options() -> SpawnOptions {
     match ACTIVE_LINUX_NAMESPACE.get().and_then(Option::as_ref) {
-        Some(ns) => SpawnOptions::new().with_linux_namespace(Arc::clone(ns)),
+        Some(ns) => {
+            let options = SpawnOptions::new().with_linux_namespace(Arc::clone(ns));
+            if ACTIVE_LINUX_CGROUP_RO_ISOLATED
+                .get()
+                .copied()
+                .unwrap_or(false)
+            {
+                options.with_linux_cgroup_limits(zxcz_process::LinuxCgroupLimits::default())
+            } else {
+                options
+            }
+        }
         None => SpawnOptions::default(),
     }
 }
@@ -658,6 +673,8 @@ fn prepare_and_probe_linux_namespace() -> Result<Arc<LinuxNamespaceConfig>, Linu
         })?;
 
         probe_linux_namespace_isolation_detailed(&cfg)?;
+        let cgroup_ro_isolated = zxcz_process::probe_linux_namespace_cgroup_ro_isolated(&cfg);
+        let _ = ACTIVE_LINUX_CGROUP_RO_ISOLATED.set(cgroup_ro_isolated);
         let _ = ACTIVE_SANDBOX_DIR.set(tempdir);
         Ok(Arc::new(cfg))
     }

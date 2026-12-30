@@ -33,6 +33,8 @@ pub use program::{
 #[cfg(unix)]
 pub mod hardening;
 #[cfg(unix)]
+pub mod linux_cgroup;
+#[cfg(unix)]
 pub mod linux_namespace;
 #[cfg(unix)]
 pub mod linux_sandbox;
@@ -44,10 +46,15 @@ mod unix;
 #[cfg(unix)]
 pub use hardening::{is_dangerous_loader_env_key, pre_main_hardening};
 #[cfg(unix)]
+pub use linux_cgroup::{
+    parse_proc_cgroup_v2_path, LinuxCgroupLimits, LinuxCgroupV2, DEFAULT_CGROUP_MEMORY_MAX_BYTES,
+    DEFAULT_CGROUP_PIDS_MAX,
+};
+#[cfg(unix)]
 pub use linux_namespace::{
-    probe_linux_namespace_isolation, probe_linux_namespace_isolation_detailed,
-    LinuxNamespaceConfig, LinuxNamespaceProbeError, LinuxNamespaceUnavailableReason,
-    SANDBOX_HOSTNAME,
+    probe_linux_namespace_cgroup_ro_isolated, probe_linux_namespace_isolation,
+    probe_linux_namespace_isolation_detailed, LinuxNamespaceConfig, LinuxNamespaceProbeError,
+    LinuxNamespaceUnavailableReason, SANDBOX_HOSTNAME,
 };
 #[cfg(unix)]
 pub use linux_sandbox::{
@@ -91,6 +98,8 @@ pub struct SpawnOptions {
     #[cfg(unix)]
     pub(crate) linux_namespace: Option<std::sync::Arc<LinuxNamespaceConfig>>,
     #[cfg(unix)]
+    pub(crate) linux_cgroup_limits: Option<LinuxCgroupLimits>,
+    #[cfg(unix)]
     pub(crate) linux_landlock: Option<std::sync::Arc<PreparedLandlockSandbox>>,
     #[cfg(unix)]
     pub(crate) linux_seccomp: Option<std::sync::Arc<PreparedSeccompFilter>>,
@@ -106,6 +115,15 @@ impl SpawnOptions {
     #[cfg(unix)]
     pub fn with_linux_namespace(mut self, config: std::sync::Arc<LinuxNamespaceConfig>) -> Self {
         self.linux_namespace = Some(config);
+        self
+    }
+
+    /// Attach optional Linux rootless cgroups v2 resource hard caps
+    /// (`memory.max` + `memory.oom.group=1` and `pids.max`). Seamlessly falls
+    /// back to standard process-group management when delegation is unavailable.
+    #[cfg(unix)]
+    pub fn with_linux_cgroup_limits(mut self, limits: LinuxCgroupLimits) -> Self {
+        self.linux_cgroup_limits = Some(limits);
         self
     }
 

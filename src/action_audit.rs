@@ -7,9 +7,30 @@ use salvo::prelude::*;
 use serde_json::{json, Value};
 use std::time::Instant;
 
+pub(crate) fn validate_uuidv7(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let parsed = uuid::Uuid::parse_str(trimmed).ok()?;
+    if parsed.get_version_num() == 7 && parsed.get_variant() == uuid::Variant::RFC4122 {
+        Some(parsed.hyphenated().to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_singleton_uuidv7_header(req: &Request, name: &str) -> Option<String> {
+    let mut values = req.headers().get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok().and_then(validate_uuidv7)
+}
+
 pub struct ActionAudit {
     db: Option<std::sync::Arc<crate::Database>>,
     explicit_session_id: Option<String>,
+    action_id: Option<String>,
+    parent_action_id: Option<String>,
     principal_kind: Option<String>,
     principal_user_id: Option<String>,
     oauth_client_id: Option<String>,
@@ -50,6 +71,8 @@ impl ActionAudit {
         Self {
             db: get_db(depot),
             explicit_session_id: request_action_session_id(req),
+            action_id: extract_singleton_uuidv7_header(req, "x-zxcz-action-id"),
+            parent_action_id: extract_singleton_uuidv7_header(req, "x-zxcz-parent-action-id"),
             principal_kind,
             principal_user_id,
             oauth_client_id,
@@ -135,6 +158,20 @@ impl ActionAudit {
             );
             return false;
         };
+        let mut ids = event.ids;
+        if self.action_id.is_some() || self.parent_action_id.is_some() {
+            if !ids.is_object() {
+                ids = json!({});
+            }
+            if let Some(map) = ids.as_object_mut() {
+                if let Some(ref action_id) = self.action_id {
+                    map.insert("action_id".to_string(), json!(action_id));
+                }
+                if let Some(ref parent_action_id) = self.parent_action_id {
+                    map.insert("parent_action_id".to_string(), json!(parent_action_id));
+                }
+            }
+        }
         let recorded = zxcz_store::with_connection_trace(
             self.server_trace_id.as_deref(),
             crate::tool_request_trace::record_slow_store_connection,
@@ -159,7 +196,7 @@ impl ActionAudit {
                         error_summary: event.error_summary,
                         warning_summary: event.warning_summary,
                         changed_files: event.changed_files,
-                        ids: event.ids,
+                        ids,
                         summary: event.summary,
                         request_bytes: None,
                         response_bytes: None,
@@ -294,6 +331,8 @@ mod tests {
         let audit = ActionAudit {
             db: None,
             explicit_session_id: None,
+            action_id: None,
+            parent_action_id: None,
             principal_kind: None,
             principal_user_id: None,
             oauth_client_id: None,
@@ -332,6 +371,39 @@ mod tests {
         assert_eq!(principal_kind.as_deref(), Some("agent_token"));
         assert_eq!(principal_user_id.as_deref(), Some("user-1"));
         assert_eq!(oauth_client_id, None);
+    }
+
+    #[test]
+    fn validate_uuidv7_accepts_only_rfc4122_v7() {
+        let v7 = "0195a3f2-7c40-7000-8000-000000000001";
+        let v4 = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(validate_uuidv7(v7).as_deref(), Some(v7));
+        assert_eq!(validate_uuidv7(v4), None);
+        assert_eq!(validate_uuidv7("not-a-uuid"), None);
+    }
+
+    #[test]
+    fn action_audit_persists_uuidv7_action_and_parent_ids_in_sqlite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(crate::Database::open(&tmp.path().join("audit.db")).unwrap());
+        let mut req = salvo::http::Request::new();
+        let action_id = "0195a3f2-7c40-7000-8000-000000000001";
+        let parent_id = "0195a3f2-7c40-7000-8000-000000000002";
+        req.headers_mut()
+            .insert("x-zxcz-action-id", action_id.parse().unwrap());
+        req.headers_mut()
+            .insert("x-zxcz-parent-action-id", parent_id.parse().unwrap());
+        let mut depot = Depot::new();
+        depot.inject(db.clone());
+        let audit = ActionAudit::start(&req, &depot, "/mcp", "toolsCall");
+        audit.record(ActionAuditRecord::new("read_files", true, StatusCode::OK));
+
+        let sessions = db.list_action_sessions(None, 10).unwrap();
+        let rows = db.list_action_events(&sessions[0].session_id, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        let ids: Value = serde_json::from_str(&rows[0].ids_json).unwrap();
+        assert_eq!(ids["action_id"], action_id);
+        assert_eq!(ids["parent_action_id"], parent_id);
     }
 }
 

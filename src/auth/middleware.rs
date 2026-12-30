@@ -88,6 +88,12 @@ pub(crate) fn scope_forbidden_body(
     })
 }
 
+pub(crate) const POLICY_REFUSED_HEADER: &str = "x-zxcz-policy-refused";
+
+pub(crate) fn mark_policy_refused(res: &mut Response) {
+    let _ = res.add_header(POLICY_REFUSED_HEADER, "1", true);
+}
+
 pub(crate) fn render_scope_forbidden(
     res: &mut Response,
     auth: Option<&AuthContext>,
@@ -95,6 +101,7 @@ pub(crate) fn render_scope_forbidden(
     description: impl Into<String>,
 ) {
     res.status_code(StatusCode::FORBIDDEN);
+    mark_policy_refused(res);
     res.render(Json(scope_forbidden_body(
         auth,
         required_scope,
@@ -190,8 +197,39 @@ fn enforce_request_surface(
 
 fn reject(res: &mut Response, ctrl: &mut FlowCtrl, status: StatusCode, message: &str) {
     res.status_code(status);
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        mark_policy_refused(res);
+    }
     res.render(Json(serde_json::json!({"error": message})));
     ctrl.skip_rest();
+}
+
+/// Reject protocol-smuggling request traits before authentication or JSON
+/// parsing:
+/// - Strip any inbound `X-Zxcz-Policy-Refused` header (server-authored only).
+/// - Reject `Upgrade` headers on non-WebSocket HTTP/MCP endpoints.
+/// - Reject compressed request bodies (`Content-Encoding` other than `identity`).
+fn sanitize_and_validate_http_transport_invariants(
+    req: &mut Request,
+) -> Result<(), (StatusCode, &'static str)> {
+    req.headers_mut().remove(POLICY_REFUSED_HEADER);
+    if !is_runner_transport_path(req.uri().path()) && req.headers().contains_key("upgrade") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Upgrade header is not allowed on HTTP/MCP endpoints",
+        ));
+    }
+    if req.headers().get_all("content-encoding").iter().any(|val| {
+        val.to_str()
+            .map(|s| !s.trim().eq_ignore_ascii_case("identity"))
+            .unwrap_or(true)
+    }) {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "compressed request bodies are not supported",
+        ));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +253,11 @@ impl Handler for AuthMiddleware {
             ctrl.skip_rest();
             return;
         };
+
+        if let Err((status, message)) = sanitize_and_validate_http_transport_invariants(req) {
+            reject(res, ctrl, status, message);
+            return;
+        }
 
         let db = get_db(depot);
         let project_auth = project_auth_state(depot);
@@ -258,6 +301,7 @@ impl Handler for AuthMiddleware {
                     return;
                 }
                 res.status_code(StatusCode::UNAUTHORIZED);
+                mark_policy_refused(res);
                 res.render(Json(serde_json::json!({"error": "Unauthorized"})));
                 ctrl.skip_rest();
                 return;
@@ -364,6 +408,7 @@ impl Handler for AuthMiddleware {
                 }
                 // Unknown or managed-prefix-invalid token: reject.
                 res.status_code(StatusCode::UNAUTHORIZED);
+                mark_policy_refused(res);
                 res.render(Json(serde_json::json!({"error": "Unauthorized"})));
                 ctrl.skip_rest();
             }
@@ -375,6 +420,7 @@ impl Handler for AuthMiddleware {
                     AuthError::InvalidToken => StatusCode::UNAUTHORIZED,
                 };
                 res.status_code(status);
+                mark_policy_refused(res);
                 res.render(Json(serde_json::json!({"error": "Unauthorized"})));
                 ctrl.skip_rest();
             }
@@ -556,10 +602,211 @@ fn origin_matches_request_authority(origin: &HttpOrigin, authority: &HttpAuthori
     }
 }
 
+/// Split HTTP media-type parameters on unquoted `;` delimiters so quoted
+/// parameter values containing `;` (e.g., `param="a;charset=bad"`) are never
+/// mis-parsed as separate parameters.
+/// Split a `Content-Type` header on `;` outside RFC 9110 quoted strings,
+/// returning `None` if a quoted string or escape sequence is unclosed.
+fn split_media_type_params(raw: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => {
+                parts.push(&raw[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_quotes || escaped {
+        return None;
+    }
+    parts.push(&raw[start..]);
+    Some(parts)
+}
+
+fn is_rfc9110_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn unquote_rfc9110_param_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"') {
+        let inner = inner.strip_suffix('"')?;
+        let mut out = String::with_capacity(inner.len());
+        let mut escaped = false;
+        for ch in inner.chars() {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                return None;
+            } else {
+                out.push(ch);
+            }
+        }
+        if escaped {
+            return None;
+        }
+        Some(out)
+    } else if is_rfc9110_token(trimmed) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Shared canonical RFC 9110 quote-aware `Content-Type` / `charset` validator
+/// for both `GET /mcp` (`require_json = false`) and `POST /mcp`
+/// (`require_json = true`). Does not rely on Salvo's `req.content_type()`
+/// because `mime` rejects valid RFC 9110 quoted-pair escapes (`\"`).
+fn validate_content_type_and_charset(
+    req: &Request,
+    require_json: bool,
+) -> Result<(), (u16, &'static str, &'static str)> {
+    let ct_count = req.headers().get_all("content-type").iter().count();
+    if ct_count > 1 {
+        return Err((
+            400,
+            "ambiguous_content_type",
+            "Content-Type header must not be repeated",
+        ));
+    }
+    let Some(raw_header) = req.headers().get("content-type") else {
+        return if require_json {
+            Err((
+                415,
+                "unsupported_media_type",
+                "Content-Type must be application/json",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    let raw_ct = raw_header.to_str().map_err(|_| {
+        (
+            400,
+            "invalid_content_type",
+            "Content-Type header must contain ASCII text",
+        )
+    })?;
+    let Some(parts) = split_media_type_params(raw_ct) else {
+        return Err((
+            415,
+            "unsupported_media_type",
+            "Content-Type must be a valid media type",
+        ));
+    };
+    let essence = parts.first().copied().unwrap_or("").trim();
+    let Some((media_type, media_subtype)) = essence.split_once('/') else {
+        return Err((
+            415,
+            "unsupported_media_type",
+            "Content-Type must be a valid media type",
+        ));
+    };
+    if !is_rfc9110_token(media_type) || !is_rfc9110_token(media_subtype) {
+        return Err((
+            415,
+            "unsupported_media_type",
+            "Content-Type must be a valid media type",
+        ));
+    }
+    if require_json
+        && !(media_type.eq_ignore_ascii_case("application")
+            && media_subtype.eq_ignore_ascii_case("json"))
+    {
+        return Err((
+            415,
+            "unsupported_media_type",
+            "Content-Type must be application/json",
+        ));
+    }
+    let mut charset_count = 0usize;
+    for param in parts.into_iter().skip(1) {
+        let param = param.trim();
+        if param.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = param.split_once('=') else {
+            return Err((
+                415,
+                "unsupported_media_type",
+                "Content-Type must be a valid media type",
+            ));
+        };
+        let key = k.trim();
+        if !is_rfc9110_token(key) {
+            return Err((
+                415,
+                "unsupported_media_type",
+                "Content-Type must be a valid media type",
+            ));
+        }
+        let Some(val) = unquote_rfc9110_param_value(v) else {
+            return Err((
+                415,
+                "unsupported_media_type",
+                "Content-Type must be a valid media type",
+            ));
+        };
+        if key.eq_ignore_ascii_case("charset") {
+            charset_count += 1;
+            if !val.eq_ignore_ascii_case("utf-8") {
+                return Err((
+                    415,
+                    "unsupported_charset",
+                    "Content-Type charset must be utf-8",
+                ));
+            }
+        }
+    }
+    if charset_count > 1 {
+        return Err((
+            415,
+            "ambiguous_charset",
+            "Content-Type must not specify multiple charset parameters",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn require_mcp_request_authority(
     req: &Request,
     config: &Config,
 ) -> Result<(), (u16, &'static str, &'static str)> {
+    validate_content_type_and_charset(req, false)?;
     if req.headers().get_all("host").iter().count() > 1
         || req.headers().get_all("origin").iter().count() > 1
     {
@@ -620,16 +867,71 @@ pub(crate) fn require_mcp_json_request(
     req: &Request,
     config: &Config,
 ) -> Result<(), (u16, &'static str, &'static str)> {
-    require_mcp_request_authority(req, config)?;
-    if req
-        .content_type()
-        .is_none_or(|content_type| content_type.essence_str() != "application/json")
-    {
+    if req.headers().contains_key("upgrade") {
         return Err((
-            415,
-            "unsupported_media_type",
-            "Content-Type must be application/json",
+            400,
+            "upgrade_not_allowed",
+            "Upgrade header is not allowed on MCP endpoints",
         ));
     }
+    if req.headers().get_all("content-encoding").iter().any(|val| {
+        val.to_str()
+            .map(|s| !s.trim().eq_ignore_ascii_case("identity"))
+            .unwrap_or(true)
+    }) {
+        return Err((
+            415,
+            "compressed_body_not_supported",
+            "compressed request bodies are not supported",
+        ));
+    }
+    require_mcp_request_authority(req, config)?;
+    validate_content_type_and_charset(req, true)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod content_type_tests {
+    use super::*;
+    use salvo::http::HeaderValue;
+
+    #[test]
+    fn rfc9110_quoted_pair_content_type_is_accepted_and_invalid_charset_rejected() {
+        let mut ok_req = Request::new();
+        ok_req.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_static(
+                r#"application/json; note="a; \"quoted\" b"; charset="utf-8""#,
+            ),
+        );
+        assert!(validate_content_type_and_charset(&ok_req, true).is_ok());
+
+        let mut bad_charset_req = Request::new();
+        bad_charset_req.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_static(r#"application/json; charset="latin1""#),
+        );
+        assert_eq!(
+            validate_content_type_and_charset(&bad_charset_req, true),
+            Err((
+                415,
+                "unsupported_charset",
+                "Content-Type charset must be utf-8"
+            ))
+        );
+
+        let mut dup_charset_req = Request::new();
+        dup_charset_req.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_static("application/json; charset=utf-8; charset=utf-8"),
+        );
+        assert_eq!(
+            validate_content_type_and_charset(&dup_charset_req, true),
+            Err((
+                415,
+                "ambiguous_charset",
+                "Content-Type must not specify multiple charset parameters"
+            ))
+        );
+    }
 }

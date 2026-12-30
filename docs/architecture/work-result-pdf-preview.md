@@ -19,7 +19,7 @@ filter. Deleted/non-PDF/oversize files return a closed `unavailable_reason`.
 PDF files must begin with `%PDF-` and be at most 20 MiB. Pages contain at most
 128 KiB of raw bytes, fitting the Runner's bounded text capture after Base64.
 Runtime `content_base64` is moved by the MCP resource adapter to
-`_meta["webcodex/pdfChunk"].content_base64` before structured/text framing. Only
+`_meta["zxcz/pdfChunk"].content_base64` before structured/text framing. Only
 identity, size and continuation metadata enter those public result channels.
 The read tool remains model-hidden and receives no renderer/resource binding.
 
@@ -63,7 +63,7 @@ Run these maintained checks from the repository root:
 
 ```sh
 node --test frontend/test/work-result-pdf.test.mjs src/mcp_tests/work_result_app.test.mjs
-cargo test --locked -p webcodex --lib work_result_pdf
-cargo test --locked -p webcodex --lib work_result_content_pages
-cargo test --locked -p webcodex --lib mcp::tests::work_result_app
+cargo test --locked -p zxcz --lib work_result_pdf
+cargo test --locked -p zxcz --lib work_result_content_pages
+cargo test --locked -p zxcz --lib mcp::tests::work_result_app
 ```

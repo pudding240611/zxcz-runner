@@ -10,8 +10,8 @@ For the current decision about the unused handoff hint, see the
 
 | Value / source | Effective defaults and bounds | Runtime consumer | Apply / observation | Classification |
 | --- | --- | --- | --- | --- |
-| `WEBCODEX_MCP_HOST_PROFILE`, `src/mcp_host.rs` | `direct` by default; `host_code_mode` opt-in | Chooses Host timing derivation and omitted model guidance | Server deployment/environment; selected effective profile in `get_runtime_status.effective_config.mcp_host` | Existing operator setting |
-| `WEBCODEX_MCP_HOST_BUDGET_SECS` | direct 60s / host_code_mode 55s; positive integer; effective safe wait `max(1, budget - 5s)` | Request-local Host budget, return guard and readiness ceiling; **not** Job execution timeout | Deployment, request-local bounded selection; effective Server status and request-policy trace | Advanced candidate; current invalid env falls back to default |
+| `ZXCZ_MCP_HOST_PROFILE`, `src/mcp_host.rs` | `direct` by default; `host_code_mode` opt-in | Chooses Host timing derivation and omitted model guidance | Server deployment/environment; selected effective profile in `get_runtime_status.effective_config.mcp_host` | Existing operator setting |
+| `ZXCZ_MCP_HOST_BUDGET_SECS` | direct 60s / host_code_mode 55s; positive integer; effective safe wait `max(1, budget - 5s)` | Request-local Host budget, return guard and readiness ceiling; **not** Job execution timeout | Deployment, request-local bounded selection; effective Server status and request-policy trace | Advanced candidate; current invalid env falls back to default |
 | `initial_job_handoff_secs` | direct `min(10, safe_wait)`; Host Code Mode `min(5, safe_wait)` | **No independent runtime consumer** found in current source; only policy struct, status/schema, frontend and tests | Read-only legacy wire-compatible diagnostic field, not an operator control | Legacy projection; deprecated, leave key intact to avoid breaking strict clients |
 | `max_sync_wait_secs` | direct `min(60, safe_wait)`; Host Code Mode `min(5, safe_wait)` | `mcp_timing::return_timing_policy` → `return_timing::normalize_structured_handoff` → durable Job handoff, intersected with internal orchestration caps | Derived per MCP request; status reports deployment value, which need not equal a request-local narrowed value | Advanced tuning *candidate*, not currently separately configurable |
 | `continuation_wait_secs` | direct `min(100, safe_wait)`; Host Code Mode `min(5, safe_wait)` | `mcp_timing::normalize_observation_call_timing` for `observe_jobs`/`job_tail`; `normalize_result_timing` for generated `observe_jobs` continuation | Derived per MCP request; same deployment/request-local distinction | Advanced tuning *candidate*, not currently separately configurable |
@@ -28,7 +28,7 @@ The following records identify representative knobs across the required runtime 
 
 | Control | Owner / actual source | Default / bounds found | Apply / visibility | Classification / Phase 1 decision |
 | --- | --- | --- | --- | --- |
-| Runner Job capacity | Runner `runner.toml`, `webcodex_runner/config.rs` | default 4; 1–64 | Runner registration/capacity, Desktop Runner Job capacity panel; explicit save/apply | Existing **normal** operator tuning; do not duplicate |
+| Runner Job capacity | Runner `runner.toml`, `zxcz_runner/config.rs` | default 4; 1–64 | Runner registration/capacity, Desktop Runner Job capacity panel; explicit save/apply | Existing **normal** operator tuning; do not duplicate |
 | Runner polling interval | Runner `poll_interval_ms`, runner-config | default 1000ms; positive, at most 30000ms when polling may be used | Runner config, reload semantics owned by Runner | Existing transport tuning; do not couple to MCP Host budget |
 | Runner WebSocket connect timeout | Runner `websocket_connect_timeout_secs` | default 5s; must be positive | Runner config; connection attempts | Existing transport tuning |
 | Runner QUIC connect timeout | Runner `quic_connect_timeout_secs` | default 10s | Runner transport config | Existing transport tuning |
@@ -56,8 +56,8 @@ The following records identify representative knobs across the required runtime 
 - `src/mcp_host.rs`, `src/mcp/request_policy.rs`: config/defaults and request-local policy
 - `src/tool_runtime/mcp_timing.rs`, `src/tool_runtime/return_timing.rs`, `src/tool_runtime/structured_execution.rs`: actual consumers
 - `src/tool_runtime/code_mode.rs`: separate inner orchestration caps
-- `src/tool_runtime/runtime_info.rs`, `crates/webcodex-tool-contracts/src/registry/output_schemas/discovery.rs`: deployment diagnostics wire contract
-- `crates/webcodex-runner/src/webcodex_runner/config.rs`, `crates/webcodex-runner-config/src/lib.rs`: Runner policy and defaults
+- `src/tool_runtime/runtime_info.rs`, `crates/zxcz-tool-contracts/src/registry/output_schemas/discovery.rs`: deployment diagnostics wire contract
+- `crates/zxcz-runner/src/zxcz_runner/config.rs`, `crates/zxcz-runner-config/src/lib.rs`: Runner policy and defaults
 - `apps/desktop/src-tauri/src/state/readiness.rs`: Desktop-managed Server deployment values
 
 This is a **first-stage representative inventory**, not certification that every internal constant has been audited or that advanced tuning is ready to expose. Re-audit against the then-current main before Phase 2.
@@ -66,10 +66,10 @@ This is a **first-stage representative inventory**, not certification that every
 
 This section supersedes the **not separately configurable** classification of the two timing candidates in the Phase 1 historical table above. It is not a reinterpretation of its `main@6f8ed6d8` source snapshot.
 
-- `WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS` (optional integer, 1–60) controls the deployment ceiling for MCP structured-execution synchronous handoff.
-- `WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS` (optional integer, 1–100) controls ordinary MCP Job observation and generated `observe_jobs` continuation waiting.
+- `ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS` (optional integer, 1–60) controls the deployment ceiling for MCP structured-execution synchronous handoff.
+- `ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS` (optional integer, 1–100) controls ordinary MCP Job observation and generated `observe_jobs` continuation waiting.
 - Both are parsed once on Server startup, require restart, reject invalid input without echoing values, and are limited by the request's effective Host budget minus the existing return guard.
-- These explicit deployment caps are retained internally through request-local profile changes, so changing `X-WebCodex-MCP-Profile` cannot escape them. The request-local Host budget still can only narrow the deployment budget.
+- These explicit deployment caps are retained internally through request-local profile changes, so changing `X-zxcz-runner-MCP-Profile` cannot escape them. The request-local Host budget still can only narrow the deployment budget.
 - When omitted, profile defaults and prior request-local profile switching behavior remain unchanged. `wait_for_job_readiness`, API transport, Runner configuration, Job execution lifetime and internal Code Mode child controls are unchanged.
 - The legacy `initial_job_handoff_secs` projection remains present and does not become a control. Effective values appear in the existing allowlisted `get_runtime_status` deployment configuration, without disclosing environment names/contents or internal cap metadata.
 

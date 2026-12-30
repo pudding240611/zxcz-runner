@@ -1,6 +1,6 @@
 # Goal workflow and single-window continuity — G4/G5/G6/G7
 
-This is the current WebCodex-owned Goal workflow contract, not repository
+This is the current zxcz-runner-owned Goal workflow contract, not repository
 `AGENTS.md` policy. Architecture is defined in
 [`durable-agent-runtime.md`](../architecture/durable-agent-runtime.md) and
 [`durable-agent-conversation.md`](../architecture/durable-agent-conversation.md).
@@ -8,8 +8,8 @@ This is the current WebCodex-owned Goal workflow contract, not repository
 ## Optional single-window flow
 
 Workflow selection is now [deployment guidance](model-workflow-policy.md), default
-`on_demand`, not a requirement for every substantial task. Load `webcodex.workflow`
-for current selection and `webcodex.goal_workflow` only for selected Goal work.
+`on_demand`, not a requirement for every substantial task. Load `zxcz.workflow`
+for current selection and `zxcz.goal_workflow` only for selected Goal work.
 Tool inventories and schemas stay fixed when this preference changes.
 
 For explicitly selected **new** durable Goal work, first establish the
@@ -57,7 +57,7 @@ Goal Plan presentation and Wake creation are never part of `prepare_goal_workflo
 success. The Agent may remain another Coordinator's Worker/Task assignee at the same
 time. Do not infer identity from Window co-location or create a second Goal-only Agent.
 
-The Goal Plan resource is solely `ui://webcodex/goal-plan/v11`, wire version 3. It
+The Goal Plan resource is solely `ui://zxcz/goal-plan/v11`, wire version 3. It
 renders step counts, current step, bounded milestones, last checkpoint, activity,
 and a bounded read-only continuity projection. Continuity keeps production Host
 carrier readiness and the exact current Goal-stall Wake lifecycle separate from
@@ -119,17 +119,17 @@ exact Wake consume before the named real-Host gate can pass.
 Representative focused commands:
 
 ```sh
-cargo test -p webcodex-store --lib
-cargo test -p webcodex-tool-contracts --lib
-cargo test -p webcodex-tool-runtime-contracts --lib
-cargo test -p webcodex-workflow-session --lib
-cargo test -p webcodex --lib goal
-cargo test -p webcodex --lib agent_continuation
-cargo test -p webcodex --lib agent_wake
-cargo test -p webcodex --lib window_
-cargo test -p webcodex --lib workflow_session
-cargo test -p webcodex --lib finish_coding_task
-cargo test -p webcodex --lib startup_brief
+cargo test -p zxcz-store --lib
+cargo test -p zxcz-tool-contracts --lib
+cargo test -p zxcz-tool-runtime-contracts --lib
+cargo test -p zxcz-workflow-session --lib
+cargo test -p zxcz --lib goal
+cargo test -p zxcz --lib agent_continuation
+cargo test -p zxcz --lib agent_wake
+cargo test -p zxcz --lib window_
+cargo test -p zxcz --lib workflow_session
+cargo test -p zxcz --lib finish_coding_task
+cargo test -p zxcz --lib startup_brief
 node --test src/mcp_tests/goal_plan_app.test.mjs src/mcp_tests/goal_workflow_app.test.mjs
 node --test src/mcp_tests/agent_continuation_app.test.mjs
 ```

@@ -8,9 +8,9 @@ human to create resources. Missing resources fail immediately. It does not creat
 resources, invoke tools, send messages, dispatch/retry Wakes or change readiness.
 
 This implements the evidence-collection follow-up in
-[#1284](https://github.com/yyjeqhc/webcodex/issues/1284), related to
-[#1159](https://github.com/yyjeqhc/webcodex/issues/1159) and
-[#1051](https://github.com/yyjeqhc/webcodex/issues/1051). It is not a new Host
+[#1284](https://github.com/yyjeqhc/zxcz/issues/1284), related to
+[#1159](https://github.com/yyjeqhc/zxcz/issues/1159) and
+[#1051](https://github.com/yyjeqhc/zxcz/issues/1051). It is not a new Host
 acceptance result or a replacement for the
 continuation acceptance procedure.
 
@@ -43,7 +43,7 @@ Example (replace placeholders with verified local paths and exact identifiers):
 ```bash
 mkdir -m 700 /private/test-evidence/new-capture
 python3 scripts/continuation_capture.py \
-  --database /private/test-runtime/data/webcodex.db \
+  --database /private/test-runtime/data/zxcz.db \
   --source-record /private/test-runtime/current-deployment.json \
   --expected-source FULL_VERIFIED_40_HEX_COMMIT \
   --goal-id EXACT_GOAL_ID --agent-id EXACT_AGENT_ID --session-id EXACT_SESSION_ID \

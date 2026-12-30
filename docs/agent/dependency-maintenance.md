@@ -16,8 +16,8 @@ separate workspace and lockfile. Package counts below are not build-time benchma
 
 | Entry point | Initial unique normal/build packages | After cleanup |
 | --- | ---: | ---: |
-| Server (`webcodex`) | 300 | 295 |
-| Runner (`webcodex-runner`) | 223 | 220 |
+| Server (`zxcz`) | 300 | 295 |
+| Runner (`zxcz-runner`) | 223 | 220 |
 
 Count package identities once, including workspace packages and distinct external
 versions, not repeated `(*)` entries. Do not count everything in Cargo.lock as an
@@ -94,13 +94,13 @@ reduction must not be attributed solely to this branch. This is not a clean
 - `cargo test --locked --workspace`: **6230 passed, 0 failed, 29 ignored**, including
   the default test/doc-test targets. The Server accounts for 3040 passing tests;
   the Runner accounts for 945.
-- `cargo test --locked -p webcodex-validation --lib --no-default-features`,
+- `cargo test --locked -p zxcz-validation --lib --no-default-features`,
   without session-evidence: **101 passed, 0 failed, 0 ignored**.
 - Isolated Server, Runner, environment, validation-minimal (`--no-default-features`)
   and validation-default/session-evidence production checks: pass. The final isolated
   graphs retain `system-proxy` and the
   reduced package counts above.
-- `webcodex-computer --lib` cross-checks for `x86_64-pc-windows-msvc` and
+- `zxcz-computer --lib` cross-checks for `x86_64-pc-windows-msvc` and
   `aarch64-apple-darwin`: pass. These are type/build checks, not native GUI tests or
   full Runner/Desktop builds.
 - Cargo machete, formatting, workspace boundary validation and its **16 self-tests**,
@@ -118,10 +118,10 @@ self-referential commit hash in this document.
 cargo machete
 bash scripts/workspace_boundary_check.sh --self-test
 bash scripts/workspace_boundary_check.sh
-cargo check --locked -p webcodex-validation --no-default-features
-cargo check --locked -p webcodex-validation
-cargo check --locked -p webcodex-runner --bins
-cargo check --locked -p webcodex --lib --bins
+cargo check --locked -p zxcz-validation --no-default-features
+cargo check --locked -p zxcz-validation
+cargo check --locked -p zxcz-runner --bins
+cargo check --locked -p zxcz --lib --bins
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets
 cargo test --locked --workspace

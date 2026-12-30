@@ -1,6 +1,6 @@
 # Runner observability
 
-Issue [#579](https://github.com/yyjeqhc/webcodex/issues/579) converges public Runner
+Issue [#579](https://github.com/yyjeqhc/zxcz/issues/579) converges public Runner
 observations on one vocabulary. Implementation baseline:
 `5e6abf79b651c27d142299813a16a54d6ecadb73`.
 

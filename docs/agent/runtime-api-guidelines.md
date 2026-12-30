@@ -1,6 +1,6 @@
 # Runtime API and MCP guidelines
 
-WebCodex v0.5 has one canonical ToolRuntime and no GPT Actions adapter, feature,
+zxcz-runner v0.5 has one canonical ToolRuntime and no GPT Actions adapter, feature,
 frozen tool-name snapshots, or generated Action OpenAPI document. Model clients
 use [MCP](../MCP.md); operational clients use the authenticated Runtime API.
 
@@ -23,14 +23,14 @@ Hidden/App-only tools remain independently capability-admitted. A gateway cannot
 turn presentation metadata into authority or call an unadmitted hidden tool.
 Host schema refresh and workflow guidance refresh remain distinct operations.
 
-The MCP adapter owns `WEBCODEX_MCP_TOOL_EXPOSURE`. Optional workflow surfaces
+The MCP adapter owns `ZXCZ_MCP_TOOL_EXPOSURE`. Optional workflow surfaces
 remain independently configurable on Adaptive, including bounded authenticated
 OAuth-client overrides. CLI is execution-only even if legacy CLI exposure flags
 are enabled. Configuration never changes canonical authority. Discovery,
 manifests, suggested calls, resources and dispatch must agree on admission.
 See [client configuration](../MCP.md#optional-workflow-tools-per-client).
 
-`X-WebCodex-MCP-Surface: cli` selects canonical execution tools and text projection.
+`X-zxcz-runner-MCP-Surface: cli` selects canonical execution tools and text projection.
 Use one default command entry (`run_shell`), `observe_jobs` for bounded wait/read,
 and `stop_job` for cancellation; specialized execution and navigation remain
 available by manifest/gateway. Workflow, communication, Skills, Memory and Apps

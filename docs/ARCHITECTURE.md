@@ -1,6 +1,6 @@
 # Architecture
 
-WebCodex is a self-hosted tool runtime that lets online AI clients work with
+zxcz-runner is a self-hosted tool runtime that lets online AI clients work with
 registered directories, files, and code through a Server and a local Runner.
 The Server can also retain
 durable Agent/Conversation state independently of a browser window. This page is the
@@ -18,13 +18,13 @@ published release or Host exposes the same capability.
 
 ```mermaid
 flowchart LR
-  C[AI client] -->|MCP| S[WebCodex Server]
-  S -->|authenticated Runner connection| R[webcodex-runner]
+  C[AI client] -->|MCP| S[zxcz-server]
+  S -->|authenticated Runner connection| R[zxcz-runner]
   R --> P[Registered Project]
   R --> G[Git / Tests / Shell / Jobs]
 ```
 
-The online client calls WebCodex over MCP. The Server
+The online client calls zxcz-runner over MCP. The Server
 authenticates the caller, applies policy, and routes runtime tool calls to a
 connected Runner. The Runner owns the local project boundary and performs the
 file, Git, validation, shell, and Job work on the machine that has the code.
@@ -37,7 +37,7 @@ project id `agent:<client_id>:<project_id>`.
 
 ## Product surfaces
 
-WebCodex exposes the same Server/Runner runtime through several user-facing adapters:
+zxcz-runner exposes the same Server/Runner runtime through several user-facing adapters:
 
 - **MCP** — the recommended model-facing integration for ChatGPT, Claude, and other MCP clients.
 - **REST** — the Server HTTP runtime API.
@@ -45,7 +45,7 @@ WebCodex exposes the same Server/Runner runtime through several user-facing adap
 - **Desktop** — native setup and management UI over the same Environment and runtime; it is not a second execution backend.
 - **Console** — the Server-hosted operator browser surface.
 
-A regular Server + Runner and the local `webcodex share` / `webcodex run` lifecycle all expose the ordinary WebCodex runtime. `share` and `run` are deployment/auth/reachability conveniences around one locally registered Project; they do not define a second coding runtime or task model. Their project-scoped credentials restrict which Runner/Project is visible without changing ToolRuntime semantics.
+A regular Server + Runner and the local `zxcz share` / `zxcz run` lifecycle all expose the ordinary zxcz-runner runtime. `share` and `run` are deployment/auth/reachability conveniences around one locally registered Project; they do not define a second coding runtime or task model. Their project-scoped credentials restrict which Runner/Project is visible without changing ToolRuntime semantics.
 
 Internal type names used to route these adapters are maintainer implementation details; ordinary users should follow the tools and connection instructions returned by the current Server.
 
@@ -135,7 +135,7 @@ The Runner is the trust boundary closest to the repository:
   that capability, or when the recovery deadline expires or the instance is
   replaced, ordinary Jobs become `lost`. Reconnection never authorizes replay.
 
-Runner Job wire lifecycle vocabulary is interpreted once by the canonical typed contract in `webcodex-core`; the Runner, Registry, Store, and Workflow Session then project that lifecycle into their own domain states. Server
+Runner Job wire lifecycle vocabulary is interpreted once by the canonical typed contract in `zxcz-core`; the Runner, Registry, Store, and Workflow Session then project that lifecycle into their own domain states. Server
 recovery remains an orthogonal Registry overlay, so `recovering` is an observed
 recovery state rather than a Runner wire lifecycle value.
 
@@ -143,7 +143,7 @@ recovery state rather than a Runner wire lifecycle value.
 
 ```mermaid
 flowchart TD
-  M[Online model] -->|tool calls only| S[WebCodex Server]
+  M[Online model] -->|tool calls only| S[zxcz-server]
   S -->|policy + auth + session ledger| R[Runner]
   R -->|project policy / OS account permissions| P[Registered directory]
   M -. no direct filesystem access .- P
@@ -164,7 +164,7 @@ See [SECURITY.md](../SECURITY.md) and [AUTH_MODEL.md](AUTH_MODEL.md).
 
 ## Persistence and recovery
 
-The Server persists managed accounts, OAuth state, Workflow Session evidence, durable Agent/Conversation/Agent Task state, and durable Goal state. Workflow Session, Agent Task, and Goal continuity is restored from each domain's own durable identifiers; WebCodex does not invent continuity from a credential, current browser window, Project, or neighboring domain identity.
+The Server persists managed accounts, OAuth state, Workflow Session evidence, durable Agent/Conversation/Agent Task state, and durable Goal state. Workflow Session, Agent Task, and Goal continuity is restored from each domain's own durable identifiers; zxcz-runner does not invent continuity from a credential, current browser window, Project, or neighboring domain identity.
 
 Runner Jobs are reconciled when the same live Runner process reconnects. Ordinary child processes cannot be adopted by an unrelated replacement Runner; specialized detached execution has its own explicit durable ownership path. The stable Runner `client_id` and the current process lease are separate, but the exact lease field is an internal wire detail.
 
@@ -272,7 +272,7 @@ Audit is observational: its projection never supplies execution arguments, OAuth
 scopes, permission decisions, Runner identity or retry authority. Static Session
 policy declares evidence meaning; typed bounded Session projectors still decode
 results and enforce privacy. Validation identity normalization/hashing stays in
-`webcodex-core`, not in a second schema or serialized-result registry. See the
+`zxcz-core`, not in a second schema or serialized-result registry. See the
 [Session model](agent/session-model.md) and [tracing contract](agent/tool-request-tracing.md).
 
 ### Optional workspace snapshots
@@ -297,16 +297,16 @@ are separately pinned to declared development dependencies.
 
 The current layers are:
 
-- **leaf** — low-level contracts/primitives in `webcodex-core`,
-  `webcodex-process`, `webcodex-computer`, and `webcodex-admin`; computer primitives
+- **leaf** — low-level contracts/primitives in `zxcz-core`,
+  `zxcz-process`, `zxcz-computer`, and `zxcz-admin`; computer primitives
   consume core contracts, while core/process/admin have no workspace dependencies.
 - **domain** — Runner config/registry, Store, Workspace, Workflow Session,
   Tool contracts, Validation, Persistent Shell, and native LSP ownership.
-- **runtime** — `webcodex-runner`, `webcodex-tool-runtime-contracts`, environment
-  lifecycle, and the composition-only `webcodex-build-info` provider.
-- **composition** — the root `webcodex` package, which owns Server composition
+- **runtime** — `zxcz-runner`, `zxcz-tool-runtime-contracts`, environment
+  lifecycle, and the composition-only `zxcz-build-info` provider.
+- **composition** — the root `zxcz` package, which owns Server composition
   and protocol adapters rather than forcing those concerns into lower crates.
-- **entrypoint** — `webcodex-cli`, the user-facing executable over the lower
+- **entrypoint** — `zxcz`, the user-facing executable over the lower
   composition and setup crates.
 
 CI validates this policy from `cargo metadata`; adding a workspace crate or a
@@ -315,8 +315,8 @@ update rather than silently changing the architecture.
 
 ### Build identity does not own core invalidation
 
-`webcodex-core::build_info` contains only stable metadata types and formatting.
-The small `webcodex-build-info` package owns the Git/dirty build script and its
+`zxcz-core::build_info` contains only stable metadata types and formatting.
+The small `zxcz-build-info` package owns the Git/dirty build script and its
 compile-time capture. Server, Runner, CLI and the separate Desktop workspace use
 that provider directly; domain crates never depend on it. There is no runtime
 Git lookup, mutable global identity, copied collector, or new external dependency.
@@ -338,7 +338,7 @@ negative/recovery tests before treating a diagram or benchmark as a guarantee:
   the existing Memory/Skill/Plugin owners from research directions. Memory and tool
   discovery are not a built-in vector RAG pipeline.
 - The [composition research record](architecture/tool-composition-research.md)
-  separates Host orchestration from WebCodex's feature-gated V8 experiment and
+  separates Host orchestration from zxcz-runner's feature-gated V8 experiment and
   does not promise automatic Host continuation or production adoption.
 - [Authentication](AUTH_MODEL.md), [SECURITY.md](../SECURITY.md),
   [Runner](RUNNER.md) and [Deployment](DEPLOYMENT.md) own operational boundaries.

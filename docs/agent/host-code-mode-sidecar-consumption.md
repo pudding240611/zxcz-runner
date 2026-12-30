@@ -1,20 +1,20 @@
-# Host-native Code Mode: preserving WebCodex Sidecars
+# Host-native Code Mode: preserving zxcz-runner Sidecars
 
 This document covers **ChatGPT Host Code Mode** (the JavaScript that invokes
-WebCodex MCP tools and chooses which results to print). It does not change or
-describe the separate, Server-hosted WebCodex nested `execute_code_mode` VM.
+zxcz-runner MCP tools and chooses which results to print). It does not change or
+describe the separate, Server-hosted zxcz-runner nested `execute_code_mode` VM.
 
 ## Why this matters
 
-A model-visible WebCodex tool can return a normal business result together with
+A model-visible zxcz-runner tool can return a normal business result together with
 optional post-result attention. The Server projects the attention into
 `structuredContent.output`, but a Host Code Mode program can silently discard
 it by printing only `stdout_tail`, `service`, or another business field.
 
 Successful Server projection is **not** proof that the Host printed the message,
-that the model retained it, or that the model acted on it. WebCodex cannot force
+that the model retained it, or that the model acted on it. zxcz-runner cannot force
 arbitrary Host JavaScript to preserve fields. The host-specific built-in
-`webcodex.workflow.tool_strategy.guidance` therefore asks the caller to forward
+`zxcz.workflow.tool_strategy.guidance` therefore asks the caller to forward
 nonempty attention before compact business output.
 
 The four principal attention channels are:
@@ -37,11 +37,11 @@ For a result that may contain Sidecars, keep the raw result inside the cell and
 print **nonempty attention before large business logs**. This example uses a
 normal `get_runtime_status` call only as a small reproducible carrier; use the
 same pattern for other ordinary model-visible tools. The example uses the
-illustrative `NewWebCodex` connector tool name; use the exact callable exposed
+illustrative `Newzxcz-runner` connector tool name; use the exact callable exposed
 by your Host. Connector labels are not a runtime contract.
 
 ```javascript
-const raw = await tools.mcp__NewWebCodex__get_runtime_status({
+const raw = await tools.mcp__Newzxcz-runner__get_runtime_status({
   compact: true,
   _wc: {record: "<existing-authorized-session-id>"}
 });
@@ -70,7 +70,7 @@ for (const key of [
   "session_hint", "workflow_recording_attention", "peer_awareness"
 ]) {
   if (hasAttention(key, output[key])) {
-    text(JSON.stringify({kind: "webcodex_attention", channel: key, value: output[key]}));
+    text(JSON.stringify({kind: "zxcz_attention", channel: key, value: output[key]}));
   }
 }
 

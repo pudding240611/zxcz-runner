@@ -51,7 +51,7 @@ appearing in this registry.
 
 Work Result inputs may use issued Project and Workflow Session selectors. Only a
 successful admitted `present_work_result` response echoes those typed selectors
-in private `_meta["webcodex/workResultInput"]`; its existing canonical Work Result
+in private `_meta["zxcz/workResultInput"]`; its existing canonical Work Result
 supplies their resolved identities. The View waits for that pairing before using
 a selector-bearing input, regardless of notification order. Refresh and all later
 reads use canonical identities. Missing or conflicting selector projections fail

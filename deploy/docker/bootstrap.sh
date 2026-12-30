@@ -2,7 +2,7 @@
 set -eu
 
 ENV_FILE=.env
-RECEIPT_FILE=.webcodex-bootstrap.receipt
+RECEIPT_FILE=.zxcz-bootstrap.receipt
 RECEIPT_VERSION=1
 BUILD_OVERLAY=compose.build.yaml
 HOST_IP=127.0.0.1
@@ -33,8 +33,8 @@ Usage:
   $0 rollback
 
 Examples:
-  $0 https://webcodex.example.com
-  $0 https://webcodex.example.com --build-from-source
+  $0 https://zxcz.example.com
+  $0 https://zxcz.example.com --build-from-source
   $0 status
   $0 resume
   $0 rollback
@@ -481,13 +481,13 @@ preflight_fresh_install() {
         existing=$(ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" \
             compose_full ps -aq zxcz 2>/dev/null || true)
     fi
-    [ -z "$existing" ] || fail "an existing WebCodex Compose container was found without an installation receipt; refusing to adopt it implicitly"
+    [ -z "$existing" ] || fail "an existing zxcz-runner Compose container was found without an installation receipt; refusing to adopt it implicitly"
     port_preflight
 
     if [ "$MODE" = image ]; then
         ZXCZ_TOKEN=$ZERO_TOKEN ZXCZ_PUBLIC_URL="$PUBLIC_URL" ZXCZ_SERVER_IMAGE="$SERVER_IMAGE" \
             compose_base pull zxcz || {
-                echo "could not pull the published WebCodex Server image: $SERVER_IMAGE" >&2
+                echo "could not pull the published zxcz-runner Server image: $SERVER_IMAGE" >&2
                 echo "If the official image is not published/public yet, retry with --build-from-source." >&2
                 exit 1
             }
@@ -582,25 +582,25 @@ start_container_if_needed() {
 
 wait_for_server_health() {
     cid=$(container_id)
-    [ -n "$cid" ] || fail "WebCodex container is missing; run '$0 rollback' and retry resume"
+    [ -n "$cid" ] || fail "zxcz-runner container is missing; run '$0 rollback' and retry resume"
     waited=0
     while [ "$waited" -le "$HEALTH_WAIT_SECS" ]; do
         health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || true)
         case "$health" in
             healthy)
                 compose_full exec -T zxcz curl -fsS http://127.0.0.1:8080/healthz >/dev/null \
-                    || fail "WebCodex healthcheck is healthy but /healthz verification failed"
+                    || fail "zxcz-runner healthcheck is healthy but /healthz verification failed"
                 write_receipt ServerHealthy "$ENV_DIGEST"
                 return 0
                 ;;
             unhealthy|exited|dead)
-                fail "WebCodex container became $health before the Server was ready; fix the cause and run '$0 resume'"
+                fail "zxcz-runner container became $health before the Server was ready; fix the cause and run '$0 resume'"
                 ;;
         esac
         sleep 2
         waited=$((waited + 2))
     done
-    fail "timed out waiting for WebCodex Server health; run '$0 status' and '$0 resume' after fixing the cause"
+    fail "timed out waiting for zxcz-runner Server health; run '$0 status' and '$0 resume' after fixing the cause"
 }
 
 print_success() {
@@ -663,7 +663,7 @@ show_status() {
         if [ -e "$ENV_FILE" ]; then
             fail "$ENV_FILE exists without an installation receipt; this deployment predates recoverable bootstrap state"
         fi
-        echo "WebCodex bootstrap status: not started"
+        echo "zxcz-runner bootstrap status: not started"
         return 0
     fi
     load_receipt
@@ -677,7 +677,7 @@ show_status() {
         env_status=yes
     fi
     cat <<EOF_STATUS
-WebCodex bootstrap status
+zxcz-runner bootstrap status
   phase:       $PHASE
   mode:        $MODE
   public URL:  $PUBLIC_URL
@@ -691,7 +691,7 @@ rollback_install() {
         if [ -e "$ENV_FILE" ]; then
             fail "$ENV_FILE exists without an installation receipt; refusing to delete an untracked administrator token"
         fi
-        echo "WebCodex bootstrap rollback: nothing to do"
+        echo "zxcz-runner bootstrap rollback: nothing to do"
         return 0
     fi
     load_receipt
@@ -705,7 +705,7 @@ rollback_install() {
     fi
     if [ "$PHASE" = AssetsPrepared ]; then
         rm -f "$RECEIPT_FILE"
-        echo "WebCodex bootstrap rollback: returned to Preflight; no administrator token existed"
+        echo "zxcz-runner bootstrap rollback: returned to Preflight; no administrator token existed"
         return 0
     fi
 
@@ -718,7 +718,7 @@ rollback_install() {
     # after the Server may have initialized durable state can create a real lockout.
     write_receipt SecretCommitted "$ENV_DIGEST"
     cat <<EOF_ROLLBACK
-WebCodex bootstrap rollback stopped runtime effects and returned to SecretCommitted.
+zxcz-runner bootstrap rollback stopped runtime effects and returned to SecretCommitted.
 $ENV_FILE and the named data volume were preserved intentionally.
 After fixing the failure, run:
   $0 resume

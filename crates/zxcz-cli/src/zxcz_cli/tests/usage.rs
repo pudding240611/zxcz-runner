@@ -23,7 +23,7 @@ fn cli_help_and_version_exit_before_dispatch() {
     match cli_action(["--help"]) {
         CliAction::Exit { code, stdout, .. } => {
             assert_eq!(code, 0);
-            assert!(stdout.contains("Usage: webcodex"));
+            assert!(stdout.contains("Usage: zxcz"));
         }
         other => panic!("expected help exit, got {other:?}"),
     }
@@ -84,7 +84,7 @@ fn project_register_and_activate_dispatch() {
 }
 
 #[test]
-fn webcodex_cli_help_presents_primary_mental_model() {
+fn zxcz_cli_help_presents_primary_mental_model() {
     let stdout = cli_exit(["--help"]).unwrap();
     for section in [
         "Daily self-hosted setup:",
@@ -103,8 +103,8 @@ fn webcodex_cli_help_presents_primary_mental_model() {
     ] {
         assert!(stdout.contains(command), "help missing {command}: {stdout}");
     }
-    assert!(stdout.contains("webcodex server --help"));
-    assert!(stdout.contains("webcodex runner --help"));
+    assert!(stdout.contains("zxcz server --help"));
+    assert!(stdout.contains("zxcz runner --help"));
     assert!(!stdout.contains("setup single-user"));
     assert!(!stdout.contains("client enroll"));
     assert!(!stdout.contains("server init|install|run|start|stop|restart|status|logs|uninstall"));
@@ -129,13 +129,13 @@ fn project_registration_and_activation_help_prioritize_user_language() {
 #[test]
 fn foreground_run_banner_describes_lifetime_without_false_readiness() {
     let server = foreground_run_banner("Server");
-    assert!(server.contains("Starting WebCodex Server in the foreground."));
+    assert!(server.contains("Starting zxcz Server in the foreground."));
     assert!(server.contains("Keep this terminal open."));
     assert!(server.contains("Ctrl-C stops the Server."));
     assert!(!server.contains("Server is running"));
 
     let runner = foreground_run_banner("Runner");
-    assert!(runner.contains("Starting WebCodex Runner in the foreground."));
+    assert!(runner.contains("Starting zxcz Runner in the foreground."));
     assert!(runner.contains("Ctrl-C stops the Runner."));
     assert!(!runner.contains("Runner connected"));
 }
@@ -146,7 +146,7 @@ fn common_help_entrypoints_smoke() {
         (
             &["--help"],
             &[
-                "Usage: webcodex [COMMAND]",
+                "Usage: zxcz [COMMAND]",
                 "Daily self-hosted setup:",
                 "Advanced component commands:",
                 "Account:",
@@ -156,7 +156,7 @@ fn common_help_entrypoints_smoke() {
         (
             &["server", "--help"],
             &[
-                "Usage: webcodex server <COMMAND>",
+                "Usage: zxcz server <COMMAND>",
                 "Commands:",
                 "init",
                 "install",
@@ -167,7 +167,7 @@ fn common_help_entrypoints_smoke() {
         (
             &["runner", "--help"],
             &[
-                "Usage: webcodex runner <COMMAND>",
+                "Usage: zxcz runner <COMMAND>",
                 "Linux systemd Runner service",
                 "foreground (all supported platforms)",
                 "Linux systemd service commands",
@@ -221,14 +221,14 @@ fn auth_status_dispatches_and_retired_namespaces_fail_closed() {
     match cli_action(["auth", "status", "--help"]) {
         CliAction::Exit { code, stdout, .. } => {
             assert_eq!(code, 0);
-            assert!(stdout.contains("Usage: webcodex auth status"));
+            assert!(stdout.contains("Usage: zxcz auth status"));
         }
         other => panic!("expected auth status help, got {other:?}"),
     }
 }
 
 #[test]
-fn webcodex_cli_runner_help_mentions_lifecycle_subcommands() {
+fn zxcz_cli_runner_help_mentions_lifecycle_subcommands() {
     match cli_action(["runner", "--help"]) {
         CliAction::Exit { code, stdout, .. } => {
             assert_eq!(code, 0);
@@ -254,7 +254,7 @@ fn webcodex_cli_runner_help_mentions_lifecycle_subcommands() {
     match cli_action(["runner", "init", "--help"]) {
         CliAction::Exit { code, stdout, .. } => {
             assert_eq!(code, 0);
-            assert!(stdout.contains("Usage: webcodex runner init"));
+            assert!(stdout.contains("Usage: zxcz runner init"));
             assert!(stdout.contains("Stable Runner client id"));
             assert!(stdout.contains("Human-readable Runner name"));
             assert!(stdout.contains("runner.toml"));
@@ -278,7 +278,7 @@ fn webcodex_cli_runner_help_mentions_lifecycle_subcommands() {
     match cli_action(["runner", "restart", "--help"]) {
         CliAction::Exit { code, stdout, .. } => {
             assert_eq!(code, 0);
-            assert!(stdout.contains("Usage: webcodex runner restart"));
+            assert!(stdout.contains("Usage: zxcz runner restart"));
         }
         other => panic!("expected help exit, got {other:?}"),
     }
@@ -322,7 +322,7 @@ fn runner_namespace_owns_all_lifecycle_commands_and_agent_is_unknown() {
             CliAction::Exit { code, stdout, .. } => {
                 assert_eq!(code, 0, "runner {command} help must dispatch");
                 assert!(
-                    stdout.contains("webcodex runner"),
+                    stdout.contains("zxcz runner"),
                     "runner {command} help did not stay in Runner namespace: {stdout}"
                 );
             }
@@ -350,9 +350,9 @@ fn runner_namespace_owns_all_lifecycle_commands_and_agent_is_unknown() {
 #[test]
 fn existing_removed_lifecycle_stubs_stay_fail_closed() {
     for (args, replacement) in [
-        (vec!["server", "up"], "webcodex server init"),
-        (vec!["server", "install-service"], "webcodex server install"),
-        (vec!["runner", "install-service"], "webcodex runner install"),
+        (vec!["server", "up"], "zxcz server init"),
+        (vec!["server", "install-service"], "zxcz server install"),
+        (vec!["runner", "install-service"], "zxcz runner install"),
     ] {
         match cli_action(args) {
             CliAction::Exit {
@@ -450,8 +450,8 @@ fn canonical_plural_admin_actions_dispatch_and_singular_groups_fail_closed() {
     ));
 
     for (group, replacement) in [
-        ("token", "webcodex tokens"),
-        ("agent-token", "webcodex runner-tokens"),
+        ("token", "zxcz tokens"),
+        ("agent-token", "zxcz runner-tokens"),
     ] {
         match cli_action([group, "list"]) {
             CliAction::Exit {
@@ -482,7 +482,7 @@ fn retired_agent_tokens_alias_reports_canonical_replacement() {
                 assert!(stdout.is_empty());
                 assert!(stderr.contains("agent-tokens"), "{stderr}");
                 assert!(stderr.contains("removed"), "{stderr}");
-                assert!(stderr.contains("webcodex runner-tokens"), "{stderr}");
+                assert!(stderr.contains("zxcz runner-tokens"), "{stderr}");
             }
             other => panic!("retired agent-tokens alias still dispatched: {other:?}"),
         }

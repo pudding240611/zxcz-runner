@@ -39,9 +39,9 @@ coding guidance chapters use the existing context request mechanism without
 being added to every tool descriptor. Adding an internal material requires one
 complete provider definition and one registry entry, not a new ToolCall.
 
-`webcodex.coding` is public model guidance with no Project requirement. On MCP
+`zxcz.coding` is public model guidance with no Project requirement. On MCP
 surfaces that support `_wc` sidecars, code implementation or explicitly requested
-code review tasks may request `_wc.context=["webcodex.coding"]` and select the
+code review tasks may request `_wc.context=["zxcz.coding"]` and select the
 applicable `coding` or `independent_review` role. The chapter is optional and
 grants no authority. CLI presentation does not infer task type and has no
 `_wc.context` route; its `_wc.ack` / `_wc.reply` communication fields remain
@@ -71,7 +71,7 @@ hard 30 KiB startup / 20 KiB context budgets remain unchanged. Optional coding
 material uses the existing request order and trimming receipts; it has no new
 budget priority. Workflow version 32 removes the default review roles and points
 to the optional chapter. Existing conversations can request
-`_wc.context=["webcodex.workflow"]` on supported MCP surfaces to refresh retained
+`_wc.context=["zxcz.workflow"]` on supported MCP surfaces to refresh retained
 guidance. The output schema reflects the new envelope; there is no persisted
 data migration or Runner protocol change.
 
@@ -111,8 +111,8 @@ size-budget checks. The Python preflight validates contributor structure and
 bounds directly, without parsing Rust tests or fixing editorial wording.
 
 ```sh
-cargo test --locked -p webcodex --lib context_projection
-cargo test --locked -p webcodex --lib guidance_registry
-cargo test --locked -p webcodex --lib builtin_coding_workflow
-cargo test --locked -p webcodex --lib startup_brief
+cargo test --locked -p zxcz --lib context_projection
+cargo test --locked -p zxcz --lib guidance_registry
+cargo test --locked -p zxcz --lib builtin_coding_workflow
+cargo test --locked -p zxcz --lib startup_brief
 ```

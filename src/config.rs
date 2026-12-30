@@ -54,13 +54,13 @@ impl fmt::Debug for Config {
 }
 
 /// Server-side QUIC Runner transport configuration. Sourced from
-/// `WEBCODEX_QUIC_*` env vars, mirroring the project's env-var config pattern.
+/// `ZXCZ_QUIC_*` env vars, mirroring the project's env-var config pattern.
 /// Kept as a standalone struct (not embedded in [`Config`]) so existing
 /// `Config { ... }` test literals and constructors are untouched. The listener
 /// is **off by default**; operators must explicitly set
 /// `ZXCZ_QUIC_ENABLED=true` and provide a cert/key.
 ///
-/// This is a custom WebCodex QUIC stream transport, NOT HTTP/3. Nginx is
+/// This is a custom zxcz-runner QUIC stream transport, NOT HTTP/3. Nginx is
 /// not involved; the server listens on UDP directly. The cert/key paths are
 /// NOT hardcoded to production Let's Encrypt paths — they are read from env so
 /// dev/staging/prod can differ. Paths are validated at listener startup so a
@@ -416,7 +416,21 @@ impl Config {
     }
 
     pub fn db_path(&self) -> PathBuf {
-        self.data_dir.join("webcodex.db")
+        let canonical = self.data_dir.join("zxcz.db");
+        if canonical.exists() {
+            return canonical;
+        }
+        // Compatibility fallback for existing deployments upgrading in place.
+        let legacy = self.data_dir.join("webcodex.db");
+        if legacy.exists() {
+            tracing::warn!(
+                legacy_path = %legacy.display(),
+                canonical_path = %canonical.display(),
+                "using legacy SQLite database path; rename to zxcz.db during maintenance"
+            );
+            return legacy;
+        }
+        canonical
     }
 
     pub fn runtime_state_dir(&self) -> PathBuf {
@@ -875,5 +889,28 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(explicit_reader, ToolRequestTraceMode::Full);
+    }
+
+    #[test]
+    fn db_path_prefers_zxcz_db_and_falls_back_to_legacy_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = crate::test_support::TestEnvGuard::new();
+        env.set("ZXCZ_ADDR", "127.0.0.1:0");
+        env.set("ZXCZ_TOKEN", "test-token");
+        let mut cfg = Config::from_env().unwrap();
+        cfg.data_dir = dir.path().to_path_buf();
+
+        // Fresh directory defaults to zxcz.db.
+        assert_eq!(cfg.db_path(), dir.path().join("zxcz.db"));
+
+        // Existing legacy database is preserved on in-place upgrade.
+        let legacy = dir.path().join("webcodex.db");
+        std::fs::write(&legacy, b"").unwrap();
+        assert_eq!(cfg.db_path(), legacy);
+
+        // Once zxcz.db exists, it takes precedence over the legacy file.
+        let canonical = dir.path().join("zxcz.db");
+        std::fs::write(&canonical, b"").unwrap();
+        assert_eq!(cfg.db_path(), canonical);
     }
 }

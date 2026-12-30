@@ -32,7 +32,7 @@ That correction materially improved the observed behavior, but it is not proven 
 
 **Invariant:** a transport adapter that rewrites structured output must advertise the post-adapter schema on that transport. Do not reuse a pre-adapter ToolRuntime schema when the fields actually delivered to the MCP client differ. Keep the generic ToolRuntime/API schema unchanged when only the MCP representation changes.
 
-The current boundary is owned by the generic Computer output schema (`crates/webcodex-tool-contracts/src/registry/output_schemas/computer.rs`, removed in Phase 3),
+The current boundary is owned by the generic Computer output schema (`crates/zxcz-tool-contracts/src/registry/output_schemas/computer.rs`, removed in Phase 3),
 `adapt_native_image_output_schema_for_mcp` in the [MCP tool adapter](../../src/mcp/tools.rs),
 and native-image framing in [MCP resources](../../src/mcp/resources.rs).
 The generic runtime retains `content_base64`; the MCP descriptor substitutes
@@ -43,7 +43,7 @@ handshake and caller/scope-bound snapshot links.
 
 Resource identity bumps alone did not eliminate the intermittent gray card. During the August investigation the canonical resource was `v11` with `ttlMs = 0`. Live ActionAudit on 2026-08-16 showed that `ttlMs = 0` is only cache guidance: after the last recorded v11 `resources/read`, fifteen subsequent successful snapshots—including calls against different windows and `surface_id` values—rendered normally without another resource read. Template/resource reuse was therefore compatible with successful rendering and was not by itself the gray-card cause.
 
-The former App registry (`src/mcp/app_registry/builtin.rs`, removed in Phase 1C) registered the Computer resource as `ui://webcodex/computer/v12` with `ttlMs = 0`. URI lookup (`src/mcp/app_registry.rs`, removed in Phase 1C) matched the exact registered identity; prior Computer resource versions were not admitted as hidden read aliases. This current admission rule is separate from the historical Host cache/reuse observations above.
+The former App registry (`src/mcp/app_registry/builtin.rs`, removed in Phase 1C) registered the Computer resource as `ui://zxcz/computer/v12` with `ttlMs = 0`. URI lookup (`src/mcp/app_registry.rs`, removed in Phase 1C) matched the exact registered identity; prior Computer resource versions were not admitted as hidden read aliases. This current admission rule is separate from the historical Host cache/reuse observations above.
 
 Computer App `resources/read` outcomes are recorded in ActionAudit as bounded metadata only (`resource_uri`/version, protocol era, UI-capability presence, HTTP status, and MCP error code); HTML, screenshot bytes, tool arguments, window titles, and result content are never persisted by this diagnostic projection.
 

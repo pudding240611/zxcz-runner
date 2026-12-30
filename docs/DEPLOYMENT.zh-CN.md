@@ -12,9 +12,9 @@ Linux Runtime 软件包结构与升级说明见 [Runtime 安装指南](runtime-i
 
 ## 组件
 
-- `webcodex` —— 统一 CLI：项目工作流、Server/Runner 生命周期、接入与运维。
-- `webcodex-server` —— Server 进程：暴露 REST、MCP 与 Runner endpoint。
-- `webcodex-runner` —— 运行在持有仓库机器上的长驻 worker。
+- `zxcz` —— 统一 CLI：项目工作流、Server/Runner 生命周期、接入与运维。
+- `zxcz-server` —— Server 进程：暴露 REST、MCP 与 Runner endpoint。
+- `zxcz-runner` —— 运行在持有仓库机器上的长驻 worker。
 
 执行配置属于实际工作的 Runner。旧 Server 的 `CODEX_*` 设置不再用于选择编码代理的可执行文件、审批模式、超时或参数白名单；编码代理应通过 Runner 的 `[acp]` / `[[acp.agents]]` 配置，参见 [ACP 编码代理指南](agent/acp-coding-agent-run.md)。Server 需要可写的数据目录，不需要单独的旧 `uploads` 目录。
 
@@ -23,10 +23,10 @@ Linux Runtime 软件包结构与升级说明见 [Runtime 安装指南](runtime-i
 已有的 runtime/CLI 发布产物仍可通过 npm 薄安装器/包装器获取：
 
 ```bash
-npm install -g @yyjeqhc/webcodex
+npm install -g @yyjeqhc/zxcz
 ```
 
-支持 Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64 与 Windows arm64。Windows 支持 CLI + Runner、显式前台 Server，以及显式本机 `webcodex share --tunnel cloudflare|openai|none`。Windows x64 支持 managed Cloudflare 获取；Windows ARM64 在系统确认支持 x64 用户程序时使用相同的已验证 x64 组件。其他 ARM64 系统需要显式指定可信的兼容程序或将其加入 `PATH`。原生 OpenAI Tunnel 支持 Windows x64/arm64。旧 `server install` / `runner install` 命令不托管 Windows 服务，仍可使用下文前台流程。新的 `environment` 配置默认使用 user scope，在 Windows 上由已登录用户的计划任务托管。显式 `--scope system` 才选择 SCM 服务，并要求 OS 授权与账户配置；已有环境保留其已保存范围和所有者。user scope 不保证登录前或注销后运行。npm 包装器要求 Node.js 18 或更新。Linux x64 native artifact 以 glibc 2.17 或更新为兼容基线。
+支持 Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64 与 Windows arm64。Windows 支持 CLI + Runner、显式前台 Server，以及显式本机 `zxcz share --tunnel cloudflare|openai|none`。Windows x64 支持 managed Cloudflare 获取；Windows ARM64 在系统确认支持 x64 用户程序时使用相同的已验证 x64 组件。其他 ARM64 系统需要显式指定可信的兼容程序或将其加入 `PATH`。原生 OpenAI Tunnel 支持 Windows x64/arm64。旧 `server install` / `runner install` 命令不托管 Windows 服务，仍可使用下文前台流程。新的 `environment` 配置默认使用 user scope，在 Windows 上由已登录用户的计划任务托管。显式 `--scope system` 才选择 SCM 服务，并要求 OS 授权与账户配置；已有环境保留其已保存范围和所有者。user scope 不保证登录前或注销后运行。npm 包装器要求 Node.js 18 或更新。Linux x64 native artifact 以 glibc 2.17 或更新为兼容基线。
 
 从源码构建：
 
@@ -35,7 +35,7 @@ cargo build --release --workspace --bins
 export PATH="$PWD/target/release:$PATH"
 ```
 
-这会生成 `webcodex`、`webcodex-server`、`webcodex-runner`。
+这会生成 `zxcz`、`zxcz-server`、`zxcz-runner`。
 
 ## Windows 前台 Server 与 Runner
 
@@ -44,26 +44,26 @@ npm 包会同时安装三个 Windows 可执行文件。Windows 不需要 Linux�
 在 Windows Server 机器上，从 PowerShell 初始化显式 env 文件并启动 Server：
 
 ```powershell
-$envFile = Join-Path $HOME ".config\webcodex\webcodex.env"
-$dataDir = Join-Path $HOME ".local\share\webcodex"
-webcodex server init --listen 127.0.0.1:8080 --data-dir $dataDir --env-file $envFile
-webcodex server run --env-file $envFile
+$envFile = Join-Path $HOME ".config\zxcz\zxcz.env"
+$dataDir = Join-Path $HOME ".local\share\zxcz"
+zxcz server init --listen 127.0.0.1:8080 --data-dir $dataDir --env-file $envFile
+zxcz server run --env-file $envFile
 ```
 
 启动前台 Server 时继续显式传入同一个 `--env-file`，不要依赖受管 service 的默认行为。如果先做同一台机器上的本地接入，再打开一个 PowerShell 窗口创建短期 pairing code：
 
 ```powershell
-webcodex pairing create --server-url http://127.0.0.1:8080 --env-file $envFile --username workstation --display-name "Windows Workstation" --ttl-secs 600
+zxcz pairing create --server-url http://127.0.0.1:8080 --env-file $envFile --username workstation --display-name "Windows Workstation" --ttl-secs 600
 ```
 
 然后在持有仓库的 Windows 机器上只兑换该短期 code，并以前台方式运行登录流程生成的 Runner 配置：
 
 ```powershell
-webcodex login http://127.0.0.1:8080 --code <wc_pair_...> --allowed-root C:\src --project C:\src\my-repo
-webcodex runner run --config <login-reported-runner-config>
+zxcz login http://127.0.0.1:8080 --code <wc_pair_...> --allowed-root C:\src --project C:\src\my-repo
+zxcz runner run --config <login-reported-runner-config>
 ```
 
-如果 Server 与 Runner 位于不同机器，把 loopback URL 替换为 Server 可访问的 HTTPS URL，并按下文配置 Server listener/public URL 与受信任的反向代理或 tunnel。不要把 Server bootstrap token 或 env 文件复制到 Runner 机器。Windows 仍不支持 `webcodex server install/start/stop/restart/logs/uninstall` 与 `webcodex runner install`；Ctrl-C 或 Ctrl-Break 会结束前台 runtime。
+如果 Server 与 Runner 位于不同机器，把 loopback URL 替换为 Server 可访问的 HTTPS URL，并按下文配置 Server listener/public URL 与受信任的反向代理或 tunnel。不要把 Server bootstrap token 或 env 文件复制到 Runner 机器。Windows 仍不支持 `zxcz server install/start/stop/restart/logs/uninstall` 与 `zxcz runner install`；Ctrl-C 或 Ctrl-Break 会结束前台 runtime。
 
 如果希望 Server 仅监听回环地址并通过外部隧道或反向代理暴露，请将 Server 绑定到回环地址，并保持 Runner 连接独立鉴权。
 
@@ -74,15 +74,15 @@ hosted shared-key 路径不需要本地 Server、数据库、反向代理或 sys
 
 ```bash
 cd /path/to/your/repository
-webcodex connect https://your-server.example --key-file /private/path/shared-key
+zxcz connect https://your-server.example --key-file /private/path/shared-key
 ```
 
 `connect` 把当前目录作为项目，写入 owner-only profile，启动 detached Runner，并等待
 Server 同时看到 Runner 与项目。把输出的 `/mcp` URL 与 credential 填入 MCP client。
-机器重启后，重新运行同一条 `connect` 或使用 `webcodex runner start --profile <profile>`。
+机器重启后，重新运行同一条 `connect` 或使用 `zxcz runner start --profile <profile>`。
 
 这不是刚完成 bootstrap 的自托管 Server 的首次 enrollment。那种情况应把 bootstrap
-administrator token 留在 Server，并按下文 pairing / `webcodex login` 流程接入仓库机器。
+administrator token 留在 Server，并按下文 pairing / `zxcz login` 流程接入仓库机器。
 shared-key 自动化场景优先使用 `--key-file <path>`，不要与 `--key` 同时传入。
 
 ## 首次生产部署
@@ -90,23 +90,23 @@ shared-key 自动化场景优先使用 `--key-file <path>`，不要与 `--key` �
 初次运维者不需要 OAuth、QUIC 或 account credential。最小生产路径：
 
 1. 使用带 systemd、`sudo` 与公网 HTTPS 域名（或受信 tunnel）的 Linux x64 主机。
-2. 安装 `@yyjeqhc/webcodex`，运行 `webcodex server init`，安装
-   `webcodex-server` 服务。
-3. 配置反向代理并把 `WEBCODEX_PUBLIC_URL` 设为精确的公网 HTTPS origin。
+2. 安装 `@yyjeqhc/zxcz`，运行 `zxcz server init`，安装
+   `zxcz-server` 服务。
+3. 配置反向代理并把 `ZXCZ_PUBLIC_URL` 设为精确的公网 HTTPS origin。
 4. 在 server 上创建短期 pairing code，并在持有仓库的机器上运行
-   `webcodex login <server-url> --code <code>`。
-5. 在该仓库机器上安装 `webcodex-runner` 服务。
-6. 运行 `webcodex ops status --strict`；之后再添加 MCP connector。
+   `zxcz login <server-url> --code <code>`。
+5. 在该仓库机器上安装 `zxcz-runner` 服务。
+6. 运行 `zxcz ops status --strict`；之后再添加 MCP connector。
 
 ### Server 设置
 
-初始化 Server env 文件（创建 bootstrap `WEBCODEX_TOKEN` 与监听/数据设置）：
+初始化 Server env 文件（创建 bootstrap `ZXCZ_TOKEN` 与监听/数据设置）：
 
 ```bash
-sudo webcodex server init \
+sudo zxcz server init \
   --listen 127.0.0.1:8080 \
-  --data-dir /var/lib/webcodex \
-  --env-file /etc/webcodex/webcodex.env \
+  --data-dir /var/lib/zxcz \
+  --env-file /etc/zxcz-runner/zxcz.env \
   --public-url https://your-domain.example
 ```
 
@@ -115,27 +115,27 @@ sudo webcodex server init \
 安装并启动受管 systemd socket/service pair：
 
 ```bash
-sudo webcodex server install \
-  --env-file /etc/webcodex/webcodex.env \
-  --working-directory /var/lib/webcodex \
-  --bin /usr/local/bin/webcodex-server
-webcodex server status --env-file /etc/webcodex/webcodex.env
+sudo zxcz server install \
+  --env-file /etc/zxcz-runner/zxcz.env \
+  --working-directory /var/lib/zxcz \
+  --bin /usr/local/bin/zxcz-server
+zxcz server status --env-file /etc/zxcz-runner/zxcz.env
 ```
 
-省略 `--working-directory` 时，`server install` 会优先读取所选 env 文件中的 `WEBCODEX_DATA`，再回退到平台默认值。安装前会在任何 systemd mutation 之前拒绝缺失/不可执行 binary、缺失 WorkingDirectory、不可读 env file 或不存在的显式 User/Group。`server status` 也会默认从同一 env 的 `WEBCODEX_ADDR` 派生本地 HTTP probe；显式 `--url` 始终优先。
+省略 `--working-directory` 时，`server install` 会优先读取所选 env 文件中的 `ZXCZ_DATA`，再回退到平台默认值。安装前会在任何 systemd mutation 之前拒绝缺失/不可执行 binary、缺失 WorkingDirectory、不可读 env file 或不存在的显式 User/Group。`server status` 也会默认从同一 env 的 `ZXCZ_ADDR` 派生本地 HTTP probe；显式 `--url` 始终优先。
 
-受管 Linux 部署会明确拆分职责：`webcodex.socket` 持有固定的
-`WEBCODEX_ADDR` listener，`webcodex.service` 只持有 Server process。该结构建立后，
+受管 Linux 部署会明确拆分职责：`zxcz.socket` 持有固定的
+`ZXCZ_ADDR` listener，`zxcz.service` 只持有 Server process。该结构建立后，
 普通二进制替换应先放置新 binary，然后执行：
 
 ```bash
-sudo systemctl restart webcodex.service
+sudo systemctl restart zxcz.service
 ```
 
-正常替换路径不要 restart `webcodex.socket`。旧 Server drain 到新 Server 继承 listener
+正常替换路径不要 restart `zxcz.socket`。旧 Server drain 到新 Server 继承 listener
 期间，socket 仍持续绑定，因此在正常有界 backlog 条件下消除 listener ownership gap /
 `ECONNREFUSED` 窗口。收到 SIGTERM（受管 restart/stop）或 Ctrl-C/SIGINT（前台运行）后，
-WebCodex 会先让 process-local drain fence 生效，再要求 Salvo 停止 accept 新 connection
+zxcz-runner 会先让 process-local drain fence 生效，再要求 Salvo 停止 accept 新 connection
 并 graceful close 已有 HTTP connection。fence 生效前已经 admit 的有限生命周期 request
 最多可继续 315 秒完成并写回 response；fence 生效后若 request 仍到达旧进程，则会得到
 可重试的 HTTP 503，且不会进入业务 handler。315 秒由普通 HTTP hard timeout 300 秒加
@@ -149,13 +149,13 @@ request 接近最大 deadline，新 TCP connection 可能在 systemd socket back
 WebSocket continuity，也不宣称 literal zero interruption。
 
 只有替换已有受管 pair 时才在 `server install` 上使用 `--overwrite`。如果当前仍是
-正在运行的 legacy direct-bind `webcodex.service`，第一次迁移属于单独的一次 migration
+正在运行的 legacy direct-bind `zxcz.service`，第一次迁移属于单独的一次 migration
 boundary：installer 会 fail closed，避免与旧进程争抢地址。先停止 legacy Server，再用
 `--overwrite` 重新安装；这次首次迁移本身不保证无 gap。
 
 ### 可选项目验证要求
 
-将 `WEBCODEX_PROJECT_QUALITY_POLICY_FILE` 设置为 Server 上由 operator
+将 `ZXCZ_PROJECT_QUALITY_POLICY_FILE` 设置为 Server 上由 operator
 管理的 JSON 文件绝对路径，文件应位于代理可写工作区之外。Server 在启动时
 加载文件，修改后需重启。未设置时，closeout 行为保持不变。无效配置会导致
 启动失败（文件上限为 64 KiB，最多 128 个项目条目）。
@@ -204,42 +204,42 @@ canonical Project ID 为 `agent:<client_id>:<project.id>`，将该条目的
 MCP 调用等待属于 Server 侧的 Host 适配，与 Runner execution timeout 分开配置。普通 MCP Host 使用默认的 `direct` profile，通常无需额外配置：
 
 ```text
-WEBCODEX_MCP_HOST_PROFILE=direct
+ZXCZ_MCP_HOST_PROFILE=direct
 ```
 
 如果外部 Host 自带 native Code Mode/orchestration，并且整个 composition 的 wall-clock budget 约为 55 秒，可配置：
 
 ```text
-WEBCODEX_MCP_HOST_PROFILE=host_code_mode
+ZXCZ_MCP_HOST_PROFILE=host_code_mode
 # 可选：host_code_mode 本身默认就是 55 秒。
-WEBCODEX_MCP_HOST_BUDGET_SECS=55
+ZXCZ_MCP_HOST_BUDGET_SECS=55
 ```
 
 如果需要独立测试有界的 **Server 端等待上限**，可以显式配置以下两个可选变量；不配置时维持当前默认行为：
 
 ```text
 # 可选；未设置时 host_code_mode 仍采用原有的 5 秒派生值。
-WEBCODEX_MCP_HOST_SYNC_WAIT_MAX_SECS=8
-WEBCODEX_MCP_HOST_CONTINUATION_WAIT_MAX_SECS=5
+ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS=8
+ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS=5
 ```
 
 前者控制已启动的 structured Job 同步等待多久后移交续接（整数 1–60 秒）；后者控制普通 `observe_jobs`／`job_tail` 等待及生成的续接等待（整数 1–100 秒）。变量无效或超出范围时，Server 在启动阶段明确报错，错误文本只包含变量名称和合法范围，不回显输入值。两个数值还受到所选请求的 Host budget 减去 5 秒返回预留时间的约束；客户端通过请求头切换 profile 或缩小预算，不会绕过部署上限。`wait_for_job_readiness` 仍独立按照 Host budget 计算。
 
 这两个设置在 Server 重启后生效，不改变 Job 真实执行超时，也不是模型工具参数。上述数值仅用于**实验**，不是推荐的全局默认值；评估时应同时观察 Host 请求耗时及最终 Job 结果。`get_runtime_status.effective_config.mcp_host` 展示非敏感的部署生效值，而不是每次请求头缩小后的值。
 
-`WEBCODEX_MCP_HOST_BUDGET_SECS` 表示 Host 侧单次 MCP call / composition 的预算，不是 command runtime。工具的 `timeout_secs` 仍表示真实 execution lifetime，可以远大于 Host budget。WebCodex 不会根据 `clientInfo`、User-Agent 或 Host 产品名自动推断 profile。
+`ZXCZ_MCP_HOST_BUDGET_SECS` 表示 Host 侧单次 MCP call / composition 的预算，不是 command runtime。工具的 `timeout_secs` 仍表示真实 execution lifetime，可以远大于 Host budget。zxcz-runner 不会根据 `clientInfo`、User-Agent 或 Host 产品名自动推断 profile。
 
-`host_code_mode` 表示外部 MCP Host 提供的 orchestration，与 WebCodex experimental internal Code Mode 及其自身 nested-execution 防护不是同一个概念。`runtime_status.effective_config.mcp_host` 报告的是非敏感的**部署默认值**。同服混用时，在每个客户端连接上配置 `X-WebCodex-MCP-Profile`，并可用 `X-WebCodex-MCP-Budget-Secs` 缩短等待预算；不是模型工具参数。详见 [MCP 客户端策略](MCP.zh-CN.md#同一-server-的客户端策略)。省略 header 才使用部署默认值，不按品牌自动识别。
+`host_code_mode` 表示外部 MCP Host 提供的 orchestration，与 zxcz-runner experimental internal Code Mode 及其自身 nested-execution 防护不是同一个概念。`runtime_status.effective_config.mcp_host` 报告的是非敏感的**部署默认值**。同服混用时，在每个客户端连接上配置 `X-zxcz-runner-MCP-Profile`，并可用 `X-zxcz-runner-MCP-Budget-Secs` 缩短等待预算；不是模型工具参数。详见 [MCP 客户端策略](MCP.zh-CN.md#同一-server-的客户端策略)。省略 header 才使用部署默认值，不按品牌自动识别。
 
 ### Tool invocation trace
 
 Tool-request trace 是 **operator diagnostic**，默认关闭。轻量排障使用 metadata 模式；只有明确需要 request/response payload capture 时才使用 `full`：
 
 ```text
-WEBCODEX_TOOL_REQUEST_TRACE=full
-WEBCODEX_TOOL_REQUEST_TRACE_DIR=/var/lib/webcodex/tool-request-traces
-WEBCODEX_TOOL_REQUEST_TRACE_RETENTION_HOURS=168
-WEBCODEX_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES=2147483648
+ZXCZ_TOOL_REQUEST_TRACE=full
+ZXCZ_TOOL_REQUEST_TRACE_DIR=/var/lib/zxcz/tool-request-traces
+ZXCZ_TOOL_REQUEST_TRACE_RETENTION_HOURS=168
+ZXCZ_TOOL_REQUEST_TRACE_MAX_TOTAL_BYTES=2147483648
 ```
 
 `full` 可能包含源码、patch、command/script 输入输出、user message，以及本身就出现在 tool payload 中的 secret。应像保护其它敏感诊断数据一样保护 trace 目录，并设置有界 retention/budget。Trace capture 只用于诊断；trace 写入失败不会改变 tool execution。
@@ -251,9 +251,9 @@ Store 连接等待或持有达到 100 ms 时，会在 INFO 级别记录有界诊
 ### 公网 HTTPS
 
 Hosted MCP 客户端 需要公网 HTTPS URL。在 Server env 文件中设置
-`WEBCODEX_PUBLIC_URL`，并在 `127.0.0.1:8080` 前面配置反向代理。支持 Nginx；
+`ZXCZ_PUBLIC_URL`，并在 `127.0.0.1:8080` 前面配置反向代理。支持 Nginx；
 named Cloudflare Tunnel 也是有效入口。同一 hostname 必须承载普通 HTTPS 请求
-与 `/api/agents/ws`（Cloudflare 支持 WebSocket upgrade）。WebCodex CLI 不会自动
+与 `/api/agents/ws`（Cloudflare 支持 WebSocket upgrade）。zxcz 不会自动
 配置反向代理或 tunnel。
 
 ### 接入仓库机器
@@ -261,87 +261,87 @@ named Cloudflare Tunnel 也是有效入口。同一 hostname 必须承载普通 
 在持有仓库的机器上，以将运行项目命令的普通用户身份执行（不要用 `sudo`）：
 
 ```bash
-webcodex login https://your-domain.example --code <wc_pair_...> \
+zxcz login https://your-domain.example --code <wc_pair_...> \
   --allowed-root "$HOME/git" \
   --project "$HOME/git/my-repo"
-webcodex runner install --scope user \
+zxcz runner install --scope user \
   --config <login-reported-runner-config>
-webcodex runner status --scope user \
+zxcz runner status --scope user \
   --config <login-reported-runner-config>
-webcodex ops status --server-url https://your-domain.example \
-  --token-file <login-reported-webcodex-user-token> --strict
+zxcz ops status --server-url https://your-domain.example \
+  --token-file <login-reported-zxcz-user-token> --strict
 ```
 
-`webcodex login` 是 canonical 客户端入口：它自动派生唯一设备名、兑换 pairing code，并写入客户端侧 `webcodex-user-token` 与 `runner.toml`。`--allowed-root` 只授予 Project 注册 authority，`--project` 才表示要注册的实际 existing workspace；生成的 `project_registry_dir` 是 registry 而不是 workspace root。如果 login 时没有传 `--project`，应在 project-bound 工作前执行 `webcodex project register --config <login-reported-runner-config> /path/to/repo`。需要显式设备 identity 或不同的本地 base directory 时，使用 `login` 已文档化的 `--device` 与 `--dir`；不再有单独的 compatibility enrollment 命令。
+`zxcz login` 是 canonical 客户端入口：它自动派生唯一设备名、兑换 pairing code，并写入客户端侧 `zxcz-user-token` 与 `runner.toml`。`--allowed-root` 只授予 Project 注册 authority，`--project` 才表示要注册的实际 existing workspace；生成的 `project_registry_dir` 是 registry 而不是 workspace root。如果 login 时没有传 `--project`，应在 project-bound 工作前执行 `zxcz project register --config <login-reported-runner-config> /path/to/repo`。需要显式设备 identity 或不同的本地 base directory 时，使用 `login` 已文档化的 `--device` 与 `--dir`；不再有单独的 compatibility enrollment 命令。
 
 pairing code 由 server/admin 侧创建：
 
 ```bash
-webcodex pairing create \
+zxcz pairing create \
   --server-url https://your-domain.example \
-  --env-file /etc/webcodex/webcodex.env \
+  --env-file /etc/zxcz-runner/zxcz.env \
   --username friendname \
   --display-name "Friend Name" \
   --ttl-secs 600
 ```
 
-只把短期 `wc_pair_*` code 传给客户端。不要跨机器复制 `WEBCODEX_TOKEN`、user API
+只把短期 `wc_pair_*` code 传给客户端。不要跨机器复制 `ZXCZ_TOKEN`、user API
 token、Runner token、env 文件或完整 `runner.toml`。每个用户使用唯一 `username`。
 
 ## Runner 服务 scope
 
-`webcodex runner install` 支持 user 或 system scope。非 root 用户默认 user scope；
+`zxcz runner install` 支持 user 或 system scope。非 root 用户默认 user scope；
 root 默认 system scope。
 
 **User scope** 使用 `systemctl --user`，unit 写入
-`$XDG_CONFIG_HOME/systemd/user`，配置放在 `$XDG_CONFIG_HOME/webcodex`，无需
+`$XDG_CONFIG_HOME/systemd/user`，配置放在 `$XDG_CONFIG_HOME/zxcz-runner`，无需
 `sudo`：
 
 ```bash
-webcodex runner install --scope user --profile workstation
-webcodex runner status --scope user --profile workstation
-webcodex runner logs --scope user --profile workstation --lines 100
+zxcz runner install --scope user --profile workstation
+zxcz runner status --scope user --profile workstation
+zxcz runner logs --scope user --profile workstation --lines 100
 ```
 
 已启用的 user unit 跟随该账号的 user manager。如需无人值守的开机持久化，管理员
-可显式运行 `sudo loginctl enable-linger <runner-user>`；WebCodex 不会自动修改
+可显式运行 `sudo loginctl enable-linger <runner-user>`；zxcz-runner 不会自动修改
 lingering。
 
 **System scope** 使用 `/etc/systemd/system`，需要指定非 root `--user`：
 
 ```bash
-sudo webcodex runner install \
+sudo zxcz runner install \
   --scope system \
   --profile workstation \
   --user <runner-user> \
   --working-directory /home/<runner-user> \
-  --config /etc/webcodex/clients/workstation/runner.toml
-sudo webcodex runner status --scope system --profile workstation
+  --config /etc/zxcz-runner/clients/workstation/runner.toml
+sudo zxcz runner status --scope system --profile workstation
 ```
 
 除非显式 `--allow-root-runner`，否则拒绝以 root 运行 Runner（不推荐）。所有
-生命周期命令使用相同 `--scope`。示例文件在 `deploy/`（`webcodex.env.example`、
-`webcodex.service.example`、`webcodex-runner.toml.example`、
-`webcodex-runner.service.example`、`nginx.webcodex.example.conf`）。
+生命周期命令使用相同 `--scope`。示例文件在 `deploy/`（`zxcz.env.example`、
+`zxcz.service.example`、`zxcz-runner.toml.example`、
+`zxcz-runner.service.example`、`nginx.zxcz.example.conf`）。
 
 ## Docker（仅 Server）
 
-仓库提供 server-only Dockerfile 与 Compose 部署，运行 `webcodex-server` 与管理
+仓库提供 server-only Dockerfile 与 Compose 部署，运行 `zxcz-server` 与管理
 CLI；有意不包含 Runner、项目仓库与工具链。正式 Release 会向
-`ghcr.io/yyjeqhc/webcodex-server` 发布同时支持 `linux/amd64` 与 `linux/arm64`
+`ghcr.io/yyjeqhc/zxcz-server` 发布同时支持 `linux/amd64` 与 `linux/arm64`
 的多架构镜像。
 
 普通 Server 部署不再需要 clone 仓库，也不需要 Rust toolchain。直接从最新公开 Release
 下载一个 self-contained bootstrap 再运行：
 
 ```bash
-mkdir -p webcodex-server && cd webcodex-server
-curl -fLO https://github.com/yyjeqhc/webcodex/releases/latest/download/webcodex-server-bootstrap.sh
-sh webcodex-server-bootstrap.sh https://webcodex.example.com
+mkdir -p zxcz-server && cd zxcz-server
+curl -fLO https://github.com/yyjeqhc/zxcz/releases/latest/download/zxcz-server-bootstrap.sh
+sh zxcz-server-bootstrap.sh https://zxcz.example.com
 ```
 
 Release 生成的 bootstrap 内嵌固定到该 Release 不可变 multi-arch image digest 的 Compose
-定义，并在本地 materialize 为 `webcodex-server-compose.yaml`。因此即使使用
+定义，并在本地 materialize 为 `zxcz-server-compose.yaml`。因此即使使用
 `latest/download` 这个便捷入口，脚本下载完成后部署目标也已经固定，同时不存在两个 Release
 资产分别下载时发生版本切换的竞态。需要明确选择某个版本时，只需把 URL 中的
 `releases/latest/download` 替换为 `releases/download/v<VERSION>`。bootstrap 会把实际
@@ -350,7 +350,7 @@ Release 生成的 bootstrap 内嵌固定到该 Release 不可变 multi-arch imag
 
 bootstrap 现在是可恢复事务，而不是一次性脚本。它会在创建 administrator secret 之前完成
 严格 HTTPS origin、Compose/source asset、主机端口、Docker/Compose 与公开镜像 preflight；
-随后通过私有 `.webcodex-bootstrap.receipt` 依次记录 `AssetsPrepared`、
+随后通过私有 `.zxcz-bootstrap.receipt` 依次记录 `AssetsPrepared`、
 `SecretCommitted`、`ContainerStarted`、`ServerHealthy`、`PairingReady`。receipt 只保存
 hash 与阶段，不保存 administrator token。`.env` 通过 0600 临时文件写入、sync 后原子 rename。
 只有 Compose healthcheck 与 `/healthz` readiness 都验证通过后才打印成功，并在这个 readiness barrier 之后创建第一枚短期 pairing code。
@@ -359,10 +359,10 @@ hash 与阶段，不保存 administrator token。`.env` 通过 0600 临时文件
 bootstrap：
 
 ```bash
-sh webcodex-server-bootstrap.sh status
-sh webcodex-server-bootstrap.sh resume
+sh zxcz-server-bootstrap.sh status
+sh zxcz-server-bootstrap.sh resume
 # 清除运行时 effect，但保留已经提交的 administrator token 与 named data volume：
-sh webcodex-server-bootstrap.sh rollback
+sh zxcz-server-bootstrap.sh rollback
 ```
 
 `resume` 会复用已经提交的 administrator token，不会仅因为 `docker compose up` 或 health
@@ -373,9 +373,9 @@ check 失败就重新生成 token。`rollback` 在 secret 已提交后会回到 
 开发场景，或首个公开 GHCR 镜像尚未完成启用之前，再 clone 源码并显式选择 source build：
 
 ```bash
-git clone https://github.com/yyjeqhc/webcodex.git
-cd webcodex
-./deploy/docker/bootstrap.sh https://webcodex.example.com --build-from-source
+git clone https://github.com/yyjeqhc/zxcz.git
+cd zxcz
+./deploy/docker/bootstrap.sh https://zxcz.example.com --build-from-source
 # 后续源码重建继续显式带上 override：
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
@@ -424,14 +424,14 @@ docker compose -f compose.yaml -f deploy/docker/compose.isolated-bridge.yaml up 
 
 | 设置 | 说明 |
 | --- | --- |
-| `server_url` | 公网 WebCodex URL。 |
+| `server_url` | 公网 zxcz-runner URL。 |
 | `token` | Runner credential。不要提交或打印。 |
 | `client_id` | 用于 `agent:<client_id>:<project_id>` 的稳定 id。 |
 | `owner` | 该 Runner 的 owner principal。 |
 | `transport` | 配置 `[quic]` 时优先用 `auto`。 |
 | `project_registry_dir` | 项目注册文件目录。 |
 | `[policy]` | 本地执行边界（`allowed_roots` 等）。 |
-| `[skills].roots` | **自 v0.4.2 起可用。** 可选的 Runner 本机绝对 live Skill roots；WebCodex 不修改其中内容，受支持脚本可经 `run_skill_resource` 执行，也不会复制进 managed Skill Store。 |
+| `[skills].roots` | **自 v0.4.2 起可用。** 可选的 Runner 本机绝对 live Skill roots；zxcz-runner 不修改其中内容，受支持脚本可经 `run_skill_resource` 执行，也不会复制进 managed Skill Store。 |
 | `[instructions].files` | 可选 Runner 本机绝对 instruction 文件；应用于该 Runner 上每个 Project。无隐式默认路径；路径列表可 hot reload，文件内容本身 live。 |
 | `[shell]` | 可选 shell profile 定义与有界 persistent-shell 限制。 |
 | `[ssh.resources.<name>]` | 可选命名 SSH 目标，用于 Session 绑定的 `run_shell` / `run_job`。 |
@@ -469,22 +469,22 @@ Plugin candidate admission/atomic-commit primitive。Plugin provider Tool 始终
 capability，只通过 `plugin_tool` 暴露，不会 promotion 到外层 MCP `tools/list`，也不需要为了
 Plugin discovery 重启 Runner。
 
-前台测试可运行 `webcodex-runner --profile workstation`。高级手动生成配置用
-`webcodex runner init`。
+前台测试可运行 `zxcz-runner --profile workstation`。高级手动生成配置用
+`zxcz runner init`。
 
 ## OAuth2
 
-Server 没有公网 origin 时 OAuth2 仍默认关闭。使用 `webcodex server init --public-url https://your-domain.example` 时，初始化会写入 public URL，并以该 URL 作为 issuer 启用 OAuth。跨该 public boundary 的 direct shared-key auth 与 shared-key OAuth bridge 默认仍关闭；如需有意启用，必须额外传入 `--allow-remote-shared-key`。
+Server 没有公网 origin 时 OAuth2 仍默认关闭。使用 `zxcz server init --public-url https://your-domain.example` 时，初始化会写入 public URL，并以该 URL 作为 issuer 启用 OAuth。跨该 public boundary 的 direct shared-key auth 与 shared-key OAuth bridge 默认仍关闭；如需有意启用，必须额外传入 `--allow-remote-shared-key`。
 
 手工维护 env 且有意启用 remote shared-key auth 与 shared-key OAuth bridge 时，配置为：
 
 ```text
-WEBCODEX_PUBLIC_URL=https://your-domain.example
-WEBCODEX_OAUTH2_ENABLED=true
-WEBCODEX_OAUTH2_ISSUER=https://your-domain.example
-WEBCODEX_SHARED_KEY_ENABLED=true
-WEBCODEX_SHARED_KEY_REMOTE_ENABLED=true
-WEBCODEX_OAUTH2_SHARED_KEY_BRIDGE=true
+ZXCZ_PUBLIC_URL=https://your-domain.example
+ZXCZ_OAUTH2_ENABLED=true
+ZXCZ_OAUTH2_ISSUER=https://your-domain.example
+ZXCZ_SHARED_KEY_ENABLED=true
+ZXCZ_SHARED_KEY_REMOTE_ENABLED=true
+ZXCZ_OAUTH2_SHARED_KEY_BRIDGE=true
 ```
 
 如果配置了 direct shared-key auth，同时启用的 QUIC Runner listener 绑定到非 loopback 地址，也必须使用同一个 remote opt-in；QUIC 默认监听地址为 `0.0.0.0:8443`。
@@ -493,14 +493,14 @@ WEBCODEX_OAUTH2_SHARED_KEY_BRIDGE=true
 
 ```bash
 cd /path/to/your/repository
-webcodex connect https://your-domain.example --auth oauth \
+zxcz connect https://your-domain.example --auth oauth \
   --oauth-redirect-uri https://client.example/callback --project .
 ```
 
 如需让这个 ordinary shared-key OAuth client 提供固定的 optional Computer consent 集合，必须显式 opt in：
 
 ```bash
-webcodex connect https://your-domain.example --auth oauth \
+zxcz connect https://your-domain.example --auth oauth \
   --oauth-redirect-uri https://client.example/callback \
   --oauth-computer-permissions --project .
 ```
@@ -511,24 +511,24 @@ Browser Use 的 shared-key OAuth delegation 需要在 `connect --auth oauth` 时
 
 OAuth authority 迁移为 authorization-code、access-token、refresh-token 表增加 `admin_authority INTEGER NOT NULL DEFAULT 0 CHECK(admin_authority IN (0, 1))`。迁移 additive 且幂等，旧记录全部保持 false，不从 user role 或当前 PAT 回填。`users.role` 保留为 legacy metadata，不提供 runtime/admin authority。窄 PAT 不再因用户 role=admin 而获得 admin 操作权限，管理 OAuth client 还需 `account:manage`。
 
-旧 ChatGPT/NewWebCodex OAuth connection 不会自动获得 admin authority。需要使用 admin PAT，为同一用户自己拥有的 managed-user client 重新授权一次。新 grant 在 exchange 与 refresh 中持续保留内部 admin authority，不受原 PAT 后续撤销、过期或 scopes 变化影响。OAuth 撤销与 disabled-user 检查仍有效。公开 scopes 不含 `admin`，shared-key/project-share OAuth 仍无 admin authority。参见[认证模型](AUTH_MODEL.zh-CN.md#oauth2)。
+旧 ChatGPT/Newzxcz-runner OAuth connection 不会自动获得 admin authority。需要使用 admin PAT，为同一用户自己拥有的 managed-user client 重新授权一次。新 grant 在 exchange 与 refresh 中持续保留内部 admin authority，不受原 PAT 后续撤销、过期或 scopes 变化影响。OAuth 撤销与 disabled-user 检查仍有效。公开 scopes 不含 `admin`，shared-key/project-share OAuth 仍无 admin authority。参见[认证模型](AUTH_MODEL.zh-CN.md#oauth2)。
 
-只有明确需要 managed-user OAuth identity 时，才使用高级 `webcodex login` 流程，再执行 `webcodex connect ... --auth managed-oauth --oauth-redirect-uri ...`；`--user` 仅用于该模式。
+只有明确需要 managed-user OAuth identity 时，才使用高级 `zxcz login` 流程，再执行 `zxcz connect ... --auth managed-oauth --oauth-redirect-uri ...`；`--user` 仅用于该模式。
 
 创建 OAuth client（`client_secret` 只返回一次；服务端只存其 hash）：
 
 ```bash
 curl -fsS -X POST https://your-domain.example/api/oauth/clients/create \
-  -H "Authorization: Bearer $WEBCODEX_PAT" \
+  -H "Authorization: Bearer $ZXCZ_PAT" \
   -H "Content-Type: application/json" \
   -d '{"name":"ChatGPT MCP","redirect_uris":["https://chatgpt.com/connector/oauth/<callback-id>"],"allowed_scopes":["runtime:read","project:read","project:write","job:run"]}'
 ```
 
-`allowed_scopes` 限制 OAuth client 最多可以请求哪些权限。WebCodex 新增 permission 时不会静默扩大已有 client。要修改现有 client，请把期望保留的完整、非空 allow-list 提交到 `POST /api/oauth/clients/update_scopes`。真实变化会让旧 OAuth grant 失效并要求重新授权；提交相同 canonical list 是 no-op。安全模型见[认证](AUTH_MODEL.zh-CN.md#oauth2)。
+`allowed_scopes` 限制 OAuth client 最多可以请求哪些权限。zxcz-runner 新增 permission 时不会静默扩大已有 client。要修改现有 client，请把期望保留的完整、非空 allow-list 提交到 `POST /api/oauth/clients/update_scopes`。真实变化会让旧 OAuth grant 失效并要求重新授权；提交相同 canonical list 是 no-op。安全模型见[认证](AUTH_MODEL.zh-CN.md#oauth2)。
 
-ChatGPT MCP host-file import 采用两级 trust。手动配置且有效的 OAuth client 只能从 OpenAI attachment host 导入：`files.oaiusercontent.com` 及其子域，以及严格匹配的 Sediment Azure Blob 账户 `oaisdmntpr<region>.blob.core.windows.net`；这些 URL 仍要求 HTTPS、public DNS resolution + address pinning、443 端口、无 userinfo、禁止 redirect，并继续受 bounded download 与 Project write policy 约束。只有当某个 client 还需要从任意 public HTTPS host 导入时，才把其精确 server-generated OAuth client id 配入 `WEBCODEX_OAUTH2_TRUSTED_MCP_FILE_CLIENT_IDS`，获得同样 SSRF 防护下的 Tier 1 扩展信任。重新创建 client 会生成新 id，但普通 OpenAI-host attachment import 不再因此失效；更新该设置只用于恢复更宽的 Tier 1 trust。Client display name 与 redirect URI 永远不能授予 Tier 1 trust。
+ChatGPT MCP host-file import 采用两级 trust。手动配置且有效的 OAuth client 只能从 OpenAI attachment host 导入：`files.oaiusercontent.com` 及其子域，以及严格匹配的 Sediment Azure Blob 账户 `oaisdmntpr<region>.blob.core.windows.net`；这些 URL 仍要求 HTTPS、public DNS resolution + address pinning、443 端口、无 userinfo、禁止 redirect，并继续受 bounded download 与 Project write policy 约束。只有当某个 client 还需要从任意 public HTTPS host 导入时，才把其精确 server-generated OAuth client id 配入 `ZXCZ_OAUTH2_TRUSTED_MCP_FILE_CLIENT_IDS`，获得同样 SSRF 防护下的 Tier 1 扩展信任。重新创建 client 会生成新 id，但普通 OpenAI-host attachment import 不再因此失效；更新该设置只用于恢复更宽的 Tier 1 trust。Client display name 与 redirect URI 永远不能授予 Tier 1 trust。
 
-对于绑定到 loopback、并通过 OpenAI Secure Tunnel 访问的 operator-controlled Server，还有一个独立的 local-only 例外。设置 `WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true` 后，仅当请求由允许的本地 credential 认证时才信任 ChatGPT host-file rewrite：普通 user API token，或 Desktop regular Tunnel 使用的已配置 Server bootstrap credential。该 Tunnel 从本机 `WEBCODEX_TOKEN` 配置派生 credential 并私下完成注入；不要复制或暴露它。非 loopback bind 和其它 credential class 都会忽略该 flag；network-accessible Server 应保持未设置。
+对于绑定到 loopback、并通过 OpenAI Secure Tunnel 访问的 operator-controlled Server，还有一个独立的 local-only 例外。设置 `ZXCZ_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true` 后，仅当请求由允许的本地 credential 认证时才信任 ChatGPT host-file rewrite：普通 user API token，或 Desktop regular Tunnel 使用的已配置 Server bootstrap credential。该 Tunnel 从本机 `ZXCZ_TOKEN` 配置派生 credential 并私下完成注入；不要复制或暴露它。非 loopback bind 和其它 credential class 都会忽略该 flag；network-accessible Server 应保持未设置。
 
 仅上述明确受信任的 loopback 来源，在 HTTPS 主机名匹配现有 OpenAI 附件域名白名单时，
 才允许 DNS 解析结果落入 RFC 2544/TUN Fake-IP 网段 `198.18.0.0/15`。
@@ -539,15 +539,15 @@ DNS 地址固定、TLS 主机名校验、禁止代理与重定向、文件大小
 用 `POST /api/oauth/clients/list` 与 `POST /api/oauth/clients/revoke` 列出与
 撤销 client。OAuth 使用 authorization-code 流程；OIDC 与
 device-code 流程未实现。宿主提供 `offline_access` 时保持勾选——它是协议级
-refresh-token scope，不授予额外 WebCodex 权限。
+refresh-token scope，不授予额外 zxcz-runner 权限。
 
 ### 动态客户端注册
 
-要让 Gemini 或其他 OAuth 客户端自行注册，请在常规托管 Server 上设置 `WEBCODEX_OAUTH2_ENABLED=true`，将 `WEBCODEX_PUBLIC_URL` 设为公网 HTTPS 来源地址，并将 `WEBCODEX_OAUTH2_DCR_OWNER_USER_ID` 设为 `webcodex users list` 返回的已有用户的固定 `id`。使用该配置启动 Server 后，`/.well-known/oauth-authorization-server` 的元数据中会出现 `registration_endpoint`。默认关闭动态注册。
+要让 Gemini 或其他 OAuth 客户端自行注册，请在常规托管 Server 上设置 `ZXCZ_OAUTH2_ENABLED=true`，将 `ZXCZ_PUBLIC_URL` 设为公网 HTTPS 来源地址，并将 `ZXCZ_OAUTH2_DCR_OWNER_USER_ID` 设为 `zxcz users list` 返回的已有用户的固定 `id`。使用该配置启动 Server 后，`/.well-known/oauth-authorization-server` 的元数据中会出现 `registration_endpoint`。默认关闭动态注册。
 
 `POST /oauth/register` 接受 RFC 7591 JSON，要求提供非空的 `redirect_uris` 数组。每次注册均分配新的客户端 ID，授权时精确匹配回调地址。机密客户端使用 `client_secret_basic`（默认）或 `client_secret_post`，公共客户端可指定 `none`。三种方式都要求授权码和 S256 PKCE。需要轮换刷新令牌的客户端应在 `grant_types` 中同时申请 `authorization_code` 和 `refresh_token`。注册时默认采用本地用户的标准权限，也可申请其中的子集。指定用户登录后才能授予权限。动态注册的客户端不会继承内部管理员权限。移除 DCR 配置或更改所有者、签发者后，旧注册在新配置下无法使用。可通过 `/api/oauth/clients/revoke` 永久撤销客户端。
 
-部分 OAuth 宿主会请求授权服务器元数据公布的全部权限，即使动态注册时仅获准了更窄的范围。对于动态注册的客户端，WebCodex 只会在已知权限中取请求权限与注册允许权限的交集，并在 Token 响应中返回实际授予的权限；未知权限、没有任何可授予 WebCodex 权限的请求仍会被拒绝。此处理不会扩大客户端或用户权限；手动配置的客户端继续执行严格权限匹配。
+部分 OAuth 宿主会请求授权服务器元数据公布的全部权限，即使动态注册时仅获准了更窄的范围。对于动态注册的客户端，zxcz-runner 只会在已知权限中取请求权限与注册允许权限的交集，并在 Token 响应中返回实际授予的权限；未知权限、没有任何可授予 zxcz-runner 权限的请求仍会被拒绝。此处理不会扩大客户端或用户权限；手动配置的客户端继续执行严格权限匹配。
 
 注册请求上限为 16 KiB。Server 最多保留 128 个动态客户端。达到上限时，如果某个注册已满 24 小时或已被撤销，且相关授权记录均已清理，Server 可回收它。否则返回 HTTP 429。Desktop 托管的 Cloudflare 使用独立的 Profile 开关，默认关闭。临时 Project Share 使用自身的客户端配置流程。[Desktop Cloudflare 配置](MCP.zh-CN.md#desktop-cloudflare-配置)[Gemini 接入说明](MCP.zh-CN.md#gemini-网页端)
 
@@ -568,7 +568,7 @@ Server 或 Runner 已离线的证据。先使用下面的 operator checks 独立
 
 ### Authority mode
 
-`WEBCODEX_AUTHORITY_MODE` 控制有后果的 runtime 工具是自动执行还是需要人工审批：
+`ZXCZ_AUTHORITY_MODE` 控制有后果的 runtime 工具是自动执行还是需要人工审批：
 
 | 值 | 行为 |
 | --- | --- |
@@ -578,16 +578,16 @@ Server 或 Runner 已离线的证据。先使用下面的 operator checks 独立
 
 `trusted_agent` 永不放松硬安全边界（项目根、只读会话、路径策略、凭据脱敏、
 job 取消语义）。v0.5 只接受上表的 canonical 值；`dev_auto_approve`、`require_approval`
-不再作为别名。必须彻底取消设置旧的 `WEBCODEX_PERMISSION_MODE`（空值也不行）；
+不再作为别名。必须彻底取消设置旧的 `ZXCZ_PERMISSION_MODE`（空值也不行）；
 发现旧变量时明确拒绝，不能静默回落到 `trusted_agent`。
 
 ### 运维检查
 
 ```bash
-webcodex ops status --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE" --strict
-webcodex ops runners --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE"
-webcodex ops projects --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE"
-webcodex ops smoke-preflight --server-url "$SERVER_URL" \
+zxcz ops status --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE" --strict
+zxcz ops runners --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE"
+zxcz ops projects --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE"
+zxcz ops smoke-preflight --server-url "$SERVER_URL" \
   --token-file "$USER_TOKEN_FILE" --project agent:workstation:my-repo
 ```
 
@@ -598,8 +598,8 @@ webcodex ops smoke-preflight --server-url "$SERVER_URL" \
 
 推荐的生产 smoke 序列：
 
-1. `webcodex ops status ... --strict` 通过。
-2. `POST /api/runtime/status` 返回 `service=webcodex` 与预期公网 URL。
+1. `zxcz ops status ... --strict` 通过。
+2. `POST /api/runtime/status` 返回 `service=zxcz` 与预期公网 URL。
 3. `list_runners` 显示至少一个在线 Runner。
 4. `list_projects` 显示 `agent:<client_id>:<project_id>` id。
 5. 已知项目上的只读项目工具可用。

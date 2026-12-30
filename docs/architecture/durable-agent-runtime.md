@@ -3,7 +3,7 @@
 This document owns the current Goal and Agent Task/TaskAttempt contracts and
 explains the product direction beyond them. The implemented A3/A4a/A4b and Goal/Wait
 sections describe existing primitives; the scheduling and dependency-graph sections
-explicitly describe future boundaries. WebCodex is not a generic swarm framework
+explicitly describe future boundaries. zxcz-runner is not a generic swarm framework
 or workflow scheduler.
 
 Implementation details for the current communication and wake substrate live in
@@ -30,14 +30,14 @@ Agent. Closing a window therefore means that an Endpoint disappeared; it does no
 mean that the Agent, its Conversations, or its accepted work disappeared.
 
 This direction may eventually make multi-Agent scheduling possible, but scheduling
-is not the product definition. WebCodex should first make Agent identity and work
+is not the product definition. zxcz-runner should first make Agent identity and work
 independent from windows and synchronous model turns. Runnable-frontier scheduling,
 capacity management, graph execution, and autonomous delegation remain optional
 capabilities that require separate product evidence.
 
 ## Names that must not collapse
 
-WebCodex already contains several concepts that use similar words. They are separate
+zxcz-runner already contains several concepts that use similar words. They are separate
 domains and must remain explicit in code, schemas, documentation, and reviews.
 
 | Concept | Meaning | Not interchangeable with |
@@ -155,7 +155,7 @@ that proof; unknown delivery is never a reason to resend an effect. The carrier
 is optional and grants no Goal, Task, Project, Session or Job authority.
 For a new ChatGPT durable-Agent window, the canonical setup sequence is `create_agent_identity -> rotate_agent_continuation_endpoint -> present_agent_continuation -> normal final assistant response`. Let the current turn finalize promptly; the card/tool result alone does not end the assistant turn. Presentation can return before the MCP App has established its process-local Host binding, and the presenting model turn has no authoritative “card fully mounted” signal. Do not present the card and then continue a long coordinator/business turn or wait for wake readiness. On a later turn, `list_agent_identities.production_auto_resume_available` is the bounded readiness observation for the exact current generation; MCP App readiness still requires a separately verified `unattended` Host declaration and exact live authorized binding. ClientWindow continuity remains recovery input, not a correctness or model-liveness signal.
 
-Runtime Console, explicit activation, and push `ContinuationAdapter` behavior retain their existing contracts. The MCP App is an optional carrier, not a scheduler or a source of Agent, Task, Goal, Project, Workflow Session, or execution authority. Ordinary WebCodex Jobs are not materialized as MCP Tasks. See [`../agent/mcp-app-continuation-experiments.md`](../agent/mcp-app-continuation-experiments.md) for the Host evidence and production mapping.
+Runtime Console, explicit activation, and push `ContinuationAdapter` behavior retain their existing contracts. The MCP App is an optional carrier, not a scheduler or a source of Agent, Task, Goal, Project, Workflow Session, or execution authority. Ordinary zxcz-runner Jobs are not materialized as MCP Tasks. See [`../agent/mcp-app-continuation-experiments.md`](../agent/mcp-app-continuation-experiments.md) for the Host evidence and production mapping.
 
 These invariants, the natural-conversation slice, and the durable A3 ownership
 substrate support asynchronous Agent work without introducing a scheduler.
@@ -169,7 +169,7 @@ current-work context: Project, validation, Jobs, provenance, and recovery. Task 
 TaskAttempt remains the owner of concrete execution. None replaces another.
 
 Goal selection is deployment guidance, not execution admission. The default
-`WEBCODEX_GOAL_WORKFLOW=on_demand` does not require a Goal for ordinary
+`ZXCZ_GOAL_WORKFLOW=on_demand` does not require a Goal for ordinary
 implementation, review or multi-step work. Use one for an explicit durable
 plan/handoff request or established exact Goal. The optional `preferred` setting
 expresses a preference when useful; user intent still wins, and it neither proves
@@ -178,7 +178,7 @@ selection and continuation policy was historically owned by
 [`model-workflow-policy.md`](../agent/model-workflow-policy.md) and
 `src/model_workflow.rs` (retired in `zxcz-runner` slimming).
 
-For selected Goal work, request the optional `webcodex.goal_workflow` guidance.
+For selected Goal work, request the optional `zxcz.goal_workflow` guidance.
 On exact Workflow Session re-entry, `work_on_project` may return owner-scoped
 `goal_context` for active Goals explicitly correlated to that Session. Re-read
 and select the exact Goal; multiple candidates require an explicit choice.
@@ -329,7 +329,7 @@ coding tools, and no Goal lifecycle is inferred from Session closeout.
 
 The sole current Goal Plan resource is declared by
 `MCP_GOAL_PLAN_UI_RESOURCE_URI` (`src/mcp/app_registry/builtin.rs`, removed in Phase 1C)
-(`ui://webcodex/goal-plan/v11` at this revision); its current wire version is **3**.
+(`ui://zxcz/goal-plan/v11` at this revision); its current wire version is **3**.
 Registry tests (`src/mcp/app_registry/tests.rs`, removed in Phase 1C) rejected retired aliases.
 Goal Plan deliberately advances its canonical resource URI whenever its shipped View
 or App-tool wire changes: production Hosts may retain a same-URI View across Server
@@ -644,7 +644,7 @@ that eventually exist.
 
 ## Idempotency, replay, and uncertainty
 
-Agent Task mutations should follow the existing WebCodex durable patterns:
+Agent Task mutations should follow the existing zxcz-runner durable patterns:
 
 - create-like operations use caller-generated idempotency keys plus canonical
   request fingerprints;
@@ -939,7 +939,7 @@ one-hop recovery. The App validates every edge and stops after eight hops. Ordin
 replacement, push takeover, detach, different ClientWindow/principal, stale binding,
 and generic JSON-RPC `-32000` still fail closed.
 
-Only after A4a and A4b reveal repeated common machinery should WebCodex consider a
+Only after A4a and A4b reveal repeated common machinery should zxcz-runner consider a
 minimal shared execution binding/adapter abstraction.
 
 ## Asynchronous events and scheduling are derived capabilities
@@ -991,7 +991,7 @@ transaction. Goal-scoped registration is intentionally stricter. The exact Goal 
 owned by the same principal and `active`, must have an explicit `controller_agent_id`
 equal to the Wait target Agent, every selected exact Task must be owned by the same
 principal and already explicitly correlated to that exact Goal, and every selected Task
-must still be non-terminal. The model supplies the exact 1..8 Task ids; WebCodex never
+must still be non-terminal. The model supplies the exact 1..8 Task ids; zxcz-runner never
 discovers them from Goal correlations. A late Goal-scoped registration fails closed with
 `Goal-scoped rendezvous must be registered before selected source Tasks terminalize.`
 rather than retracting prior attention, rewriting Event/Wake history, or guessing whether
@@ -1101,7 +1101,7 @@ Useful future invariants include:
 Capacity is therefore potentially per execution class rather than simply
 "number of active Agent Tasks = number of ChatGPT windows".
 
-This is a possible later product slice, not an A4b requirement and not WebCodex's
+This is a possible later product slice, not an A4b requirement and not zxcz-runner's
 north star.
 
 ## Dependencies and workflow graphs come later

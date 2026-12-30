@@ -345,7 +345,7 @@ fn uninstall_controller_service(service_file: &Path, confirm: bool) -> Result<St
 fn parse_controller_project_command(args: &[String]) -> Result<ControllerCommand, String> {
     let Some(action) = args.first().map(String::as_str) else {
         return Err(
-            "Usage: webcodex controller project <list|register|remove> [TARGET] [--config PATH] [--user-token-file PATH] [--json]"
+            "Usage: zxcz controller project <list|register|remove> [TARGET] [--config PATH] [--user-token-file PATH] [--json]"
                 .to_string(),
         );
     };

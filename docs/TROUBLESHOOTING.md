@@ -2,50 +2,50 @@
 
 [English](TROUBLESHOOTING.md) | [简体中文](TROUBLESHOOTING.zh-CN.md)
 
-Practical checks for common WebCodex deployment issues. Do not paste or share real tokens, env files, `Authorization` headers, or complete `runner.toml` files while debugging.
+Practical checks for common zxcz-runner deployment issues. Do not paste or share real tokens, env files, `Authorization` headers, or complete `runner.toml` files while debugging.
 
 ## Operational checklist
 
 Server:
 
-- `webcodex --version` prints a version.
-- `webcodex server status --env-file /etc/webcodex/webcodex.env` reports the local server reachable.
+- `zxcz --version` prints a version.
+- `zxcz server status --env-file /etc/zxcz-runner/zxcz.env` reports the local server reachable.
 - `curl -f http://127.0.0.1:8080/healthz` returns HTTP 200 on the server host.
 - Public HTTPS is reachable through nginx or your chosen reverse proxy, if used.
 
 Client:
 
-- `webcodex-runner --version` prints a version.
-- For hosted quick-start, `webcodex runner status --profile <profile-from-connect>`
+- `zxcz-runner --version` prints a version.
+- For hosted quick-start, `zxcz runner status --profile <profile-from-connect>`
   reports `runner mode: hosted local process`, `runner active: true`, and
   `client online: yes`.
-- `webcodex runner status --profile workstation` can read the local Runner config (`runner.toml`).
-- `webcodex doctor` passes for a canonical project, or advanced
-  `webcodex ops status --strict --server-url https://your-domain.example`
+- `zxcz runner status --profile workstation` can read the local Runner config (`runner.toml`).
+- `zxcz doctor` passes for a canonical project, or advanced
+  `zxcz ops status --strict --server-url https://your-domain.example`
   passes for a managed deployment.
 - `list_runners` / `get_runtime_status` shows the Runner online.
 
 ## Identify the failing layer first
 
 When ChatGPT says an app, plugin, or tool is blocked, do not start by restarting the
-Runner. First determine whether the request reached WebCodex at all.
+Runner. First determine whether the request reached zxcz-runner at all.
 
 | Signal | Likely layer | Next check |
 | --- | --- | --- |
-| ChatGPT reports `FORBIDDEN: This conversation does not support developer MCPs` or says the current conversation disabled the developer MCP server | ChatGPT Host / conversation MCP admission, when no matching request reaches WebCodex | Verify WebCodex independently from the operator/Runner host; then test the Host connection separately |
-| WebCodex returns HTTP 401/403, an MCP authentication error, or a normal structured ToolResult failure | Server authentication / authorization / ToolRuntime | Check the user/API credential, OAuth scopes, Server logs, and the exact WebCodex error |
-| `get_runtime_status` succeeds but shows the Runner offline or the project missing | Runner / project registration | Use `webcodex runner status` and bounded Runner logs on the Runner host |
-| `plugin_tool` reaches WebCodex and returns `ready=false`, `plugin_check_busy`, `plugin_reload_busy`, or another Plugin diagnostic | WebCodex Native Tool Plugin runtime | Use `webcodex plugin check/list/describe/reload` |
+| ChatGPT reports `FORBIDDEN: This conversation does not support developer MCPs` or says the current conversation disabled the developer MCP server | ChatGPT Host / conversation MCP admission, when no matching request reaches zxcz-runner | Verify zxcz-runner independently from the operator/Runner host; then test the Host connection separately |
+| zxcz-runner returns HTTP 401/403, an MCP authentication error, or a normal structured ToolResult failure | Server authentication / authorization / ToolRuntime | Check the user/API credential, OAuth scopes, Server logs, and the exact zxcz-runner error |
+| `get_runtime_status` succeeds but shows the Runner offline or the project missing | Runner / project registration | Use `zxcz runner status` and bounded Runner logs on the Runner host |
+| `plugin_tool` reaches zxcz-runner and returns `ready=false`, `plugin_check_busy`, `plugin_reload_busy`, or another Plugin diagnostic | zxcz-runner Native Tool Plugin runtime | Use `zxcz plugin check/list/describe/reload` |
 
 The first row is important: if the ChatGPT Host refuses to dispatch
-`get_runtime_status`, the displayed `FORBIDDEN` text is **not** a WebCodex
+`get_runtime_status`, the displayed `FORBIDDEN` text is **not** a zxcz-runner
 `get_runtime_status` result. Restarting or reconfiguring the Runner cannot repair a
 request that never reached the Server.
 
 ### ChatGPT says developer MCP is disabled or unsupported
 
-Reports in [Issue #500](https://github.com/yyjeqhc/webcodex/issues/500) include a
-conversation that had already used WebCodex successfully, then repeatedly received:
+Reports in [Issue #500](https://github.com/yyjeqhc/zxcz/issues/500) include a
+conversation that had already used zxcz-runner successfully, then repeatedly received:
 
 ```text
 FORBIDDEN: This conversation does not support developer MCPs
@@ -53,27 +53,27 @@ FORBIDDEN: This conversation does not support developer MCPs
 
 The same Server, Runner, project, and local workspace remained usable through
 independent paths, and the same ChatGPT conversation later recovered without a
-WebCodex configuration change. This is consistent with a Host/conversation-level
+zxcz-runner configuration change. This is consistent with a Host/conversation-level
 developer-MCP routing or permission state, not with a durable Runner failure.
 
 Use this order:
 
 1. Record the exact error text, timestamp, timezone, and ChatGPT surface
    (web/desktop/mobile if relevant).
-2. Verify WebCodex independently of that conversation. For a hosted profile:
+2. Verify zxcz-runner independently of that conversation. For a hosted profile:
 
    ```bash
-   webcodex --version
-   webcodex-runner --version
-   webcodex runner status --profile <profile-from-connect>
-   webcodex runner logs --profile <profile-from-connect> --lines 100
+   zxcz --version
+   zxcz-runner --version
+   zxcz runner status --profile <profile-from-connect>
+   zxcz runner logs --profile <profile-from-connect> --lines 100
    ```
 
    For a managed deployment, the read-only operator checks are also useful:
 
    ```bash
-   webcodex ops status --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE" --strict
-   webcodex ops runners --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE"
+   zxcz ops status --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE" --strict
+   zxcz ops runners --server-url "$SERVER_URL" --token-file "$USER_TOKEN_FILE"
    ```
 
    For a systemd Runner, use the same `--scope user|system` that installed it.
@@ -81,7 +81,7 @@ Use this order:
    logs are insufficient, use the bounded one-call trace procedure in
    [Capture one failing tool call](#capture-one-failing-tool-call). A healthy
    Server/Runner plus no matching inbound request at the exact reproduction time
-   is strong evidence that the failure is before WebCodex. Check trace-capture
+   is strong evidence that the failure is before zxcz-runner. Check trace-capture
    warnings before treating an absent file as definitive.
 4. In ChatGPT, verify that Developer Mode / the developer MCP app is still
    available for that conversation/workspace. Reconnect or re-enable the same MCP
@@ -89,12 +89,12 @@ Use this order:
    conversation is a useful isolation step: if one conversation works and another
    does not, do not change Runner/project configuration just to make the failing
    conversation look healthy.
-5. Change WebCodex configuration only when the independent checks show a WebCodex
+5. Change zxcz-runner configuration only when the independent checks show a zxcz-runner
    problem (Server unreachable/auth failure, Runner offline, project missing, or a
    real `plugin_tool` diagnostic).
 
 Creating another MCP entry with a different display name may cause the Host to
-mount a fresh connection, but it is not a reliable WebCodex fix and does not
+mount a fresh connection, but it is not a reliable zxcz-runner fix and does not
 explain the underlying Host state. Likewise, do not rotate tokens, rewrite
 `runner.toml`, re-register projects, or repeatedly restart a healthy Runner
 solely because of the exact Host-level developer-MCP error above.
@@ -103,8 +103,8 @@ When reporting this class of issue, include only safe evidence:
 
 - exact Host error text plus reproduction/recovery timestamps and timezone;
 - ChatGPT surface and whether the same MCP works in a fresh conversation;
-- `webcodex --version` and `webcodex-runner --version`;
-- sanitized `webcodex runner status` / `webcodex ops status` output;
+- `zxcz --version` and `zxcz-runner --version`;
+- sanitized `zxcz runner status` / `zxcz ops status` output;
 - if another conversation/client can still call `get_runtime_status`, its sanitized build/connection-layer summary;
 - whether a matching Server request/trace was observed at the failure time.
 
@@ -113,11 +113,11 @@ complete env files, complete `runner.toml`, or an unreviewed raw full trace.
 
 ### ChatGPT reports `Thinking stopped` / `Thinking failed` during long-running work
 
-A long-running WebCodex Job does not depend on one ChatGPT/model turn remaining
+A long-running zxcz-runner Job does not depend on one ChatGPT/model turn remaining
 open. When a command or validation outlives the synchronous grace period, it
 continues as the same Job with a stable `job_id`. Therefore, `Thinking stopped`
 or `Thinking failed` in the ChatGPT UI during long-running work does **not by
-itself** mean that the local process or WebCodex Job failed, and it does not
+itself** mean that the local process or zxcz-runner Job failed, and it does not
 establish that a fixed Host/server timeout was reached.
 
 When this happens:
@@ -142,15 +142,15 @@ lifecycle details.
 
 ## Common issues
 
-### `webcodex connect` cannot finish
+### `zxcz connect` cannot finish
 
 `connect` waits up to 15 seconds for the complete path: Server reachable,
 Runner visible, and target project visible to the same key. Its error includes
 the profile Runner log path. Check:
 
 ```bash
-webcodex runner status --profile <profile-from-connect>
-webcodex runner logs --profile <profile-from-connect> --lines 100
+zxcz runner status --profile <profile-from-connect>
+zxcz runner logs --profile <profile-from-connect> --lines 100
 ```
 
 Confirm that the Server URL points to the root origin, the Server enables
@@ -160,7 +160,7 @@ started a Runner that could not register, `connect` stops it; the local config
 is retained so the command can be retried.
 
 The hosted log is
-`$XDG_STATE_HOME/webcodex/clients/<profile>/runner.log` (or the equivalent
+`$XDG_STATE_HOME/zxcz-runner/clients/<profile>/runner.log` (or the equivalent
 default under `~/.local/state`). It rotates while the Runner is alive and keeps
 only the current file plus `.1` and `.2`, at approximately 10 MiB each.
 `runner logs --lines` reads only bounded file tails and can span those archives;
@@ -177,35 +177,35 @@ shared-key count or retention limits. All Runner registrations have a
 
 This is deliberate. `wc_pat_*`, `wc_agent_*`, `wc_acct_*`, and other `wc_*`
 values are managed credentials and never fall back to shared-key auth. Use a
-different random key for the hosted shared-key flow, or use `webcodex login`
+different random key for the hosted shared-key flow, or use `zxcz login`
 for managed identity.
 
-`webcodex tokens generate` is offline material generation only. It does not
+`zxcz tokens generate` is offline material generation only. It does not
 register the generated credential with a remote Server, so do not use its
 output as a hosted shared key.
 
 ### A hosted Runner stopped or its PID is stale
 
-Re-run the same `webcodex connect` command. The profile lock prevents duplicate
+Re-run the same `zxcz connect` command. The profile lock prevents duplicate
 starts; a live Runner with the same config is reused, while stale or
 non-Runner PID state is discarded before one replacement Runner starts. To
 stop it explicitly:
 
 ```bash
-webcodex runner stop --profile <profile-from-connect>
+zxcz runner stop --profile <profile-from-connect>
 ```
 
 The key is stored only in the protected profile config and is not printed by
 status or written to the project checkout.
 
-### `webcodex server install` says the service already exists
+### `zxcz server install` says the service already exists
 
 Use `--overwrite` only when you intentionally want to replace the existing unit:
 
 ```bash
-sudo webcodex server install \
-  --env-file /etc/webcodex/webcodex.env \
-  --bin /usr/local/bin/webcodex-server \
+sudo zxcz server install \
+  --env-file /etc/zxcz-runner/zxcz.env \
+  --bin /usr/local/bin/zxcz-server \
   --overwrite
 sudo systemctl daemon-reload
 ```
@@ -217,12 +217,12 @@ Then restart or start the service according to your normal deployment process.
 Check the local service first, then the reverse proxy:
 
 ```bash
-systemctl status webcodex
-journalctl -u webcodex
+systemctl status zxcz
+journalctl -u zxcz
 curl -f http://127.0.0.1:8080/healthz
 ```
 
-If local HTTP works but public HTTPS does not, check the nginx upstream host/port and TLS configuration. WebCodex CLI does not automate reverse proxy setup.
+If local HTTP works but public HTTPS does not, check the nginx upstream host/port and TLS configuration. zxcz does not automate reverse proxy setup.
 
 ### Capture one failing tool call
 
@@ -230,8 +230,8 @@ When status/log output is not enough on a self-hosted Server, temporarily enable
 full tool-request tracing and reproduce the failing call **once**:
 
 ```text
-WEBCODEX_TOOL_REQUEST_TRACE=full
-WEBCODEX_TOOL_REQUEST_TRACE_DIR=/var/lib/webcodex/tool-request-traces
+ZXCZ_TOOL_REQUEST_TRACE=full
+ZXCZ_TOOL_REQUEST_TRACE_DIR=/var/lib/zxcz/tool-request-traces
 ```
 
 Apply the Server environment change using your normal deployment lifecycle, note
@@ -248,25 +248,25 @@ For the internal trace layout, request/Runner correlation fields, payload layers
 and capture-omission semantics, see the maintainer-only
 [Tool Request Tracing](agent/tool-request-tracing.md) contract.
 
-### Client says `webcodex: command not found`
+### Client says `zxcz: command not found`
 
 Install or symlink the CLI onto the client's `PATH`, for example:
 
 ```bash
-sudo ln -s /opt/webcodex/bin/webcodex /usr/local/bin/webcodex
+sudo ln -s /opt/zxcz/bin/zxcz /usr/local/bin/zxcz
 ```
 
 Use the actual install path for your host.
 
-### Client accidentally runs `pairing create` and `/etc/webcodex/webcodex.env` is missing
+### Client accidentally runs `pairing create` and `/etc/zxcz-runner/zxcz.env` is missing
 
-`webcodex pairing create` is server/admin-side and uses the server bootstrap env file. A friend/client machine should run `webcodex login <server-url> --code <wc_pair_...>` with the short-lived `wc_pair_*` code from the server owner.
+`zxcz pairing create` is server/admin-side and uses the server bootstrap env file. A friend/client machine should run `zxcz login <server-url> --code <wc_pair_...>` with the short-lived `wc_pair_*` code from the server owner.
 
-Copy only the `wc_pair_*` code between machines. Do not copy `WEBCODEX_TOKEN`, user API tokens, Runner tokens, env files, or complete `runner.toml` files.
+Copy only the `wc_pair_*` code between machines. Do not copy `ZXCZ_TOKEN`, user API tokens, Runner tokens, env files, or complete `runner.toml` files.
 
-### Doctor warns `binary webcodex not found in PATH` on a client
+### Doctor warns `binary zxcz not found in PATH` on a client
 
-That can be acceptable on Runner-only client machines. Runner-only clients need the public `webcodex` CLI and `webcodex-runner`; `webcodex-server` is only required on server hosts.
+That can be acceptable on Runner-only client machines. Runner-only clients need the public `zxcz` CLI and `zxcz-runner`; `zxcz-server` is only required on server hosts.
 
 ### `client online: no`
 
@@ -278,12 +278,12 @@ Use the same scope that installed the service:
 
 ```bash
 # Ordinary user service
-webcodex runner status --scope user
-webcodex runner logs --scope user --lines 100
+zxcz runner status --scope user
+zxcz runner logs --scope user --lines 100
 
 # Administrator-managed system service
-sudo webcodex runner status --scope system
-sudo webcodex runner logs --scope system --lines 100
+sudo zxcz runner status --scope system
+sudo zxcz runner logs --scope system --lines 100
 ```
 
 Also verify the server URL, local token files, and Runner `allowed_roots`. Missing or empty `allowed_roots` defaults to `$HOME`; explicit `allowed_roots` replaces that default.
@@ -323,8 +323,8 @@ cannot certify a particular Host's cache or published plugin state.
 Run `get_runtime_status` or `list_runners`, then check the Runner host:
 
 ```bash
-webcodex runner status --scope user
-webcodex runner logs --scope user --lines 100
+zxcz runner status --scope user
+zxcz runner logs --scope user --lines 100
 # Use `sudo ... --scope system` for an administrator-managed system service.
 ```
 
@@ -334,12 +334,12 @@ Confirm the Runner server URL, token file, service user, and `allowed_roots`.
 
 In the hosted quick-start, MCP and Runner use the same non-`wc_` shared key.
 In managed mode, MCP and ordinary REST/project APIs use
-`webcodex-user-token` (`wc_pat_*`), while the Runner token (`wc_agent_*`) is
-only for Runner transport — after `webcodex login` it lives inline in
-`runner.toml`, with no separate `webcodex-runner-token` file. A 403 after putting a `wc_agent_*`
+`zxcz-user-token` (`wc_pat_*`), while the Runner token (`wc_agent_*`) is
+only for Runner transport — after `zxcz login` it lives inline in
+`runner.toml`, with no separate `zxcz-runner-token` file. A 403 after putting a `wc_agent_*`
 value in `--token` or `--token-file` is the expected security boundary: select
-the generated `webcodex-user-token` instead. Recent CLI commands also diagnose
-this mismatch without printing the complete token. `WEBCODEX_TOKEN` is
+the generated `zxcz-user-token` instead. Recent CLI commands also diagnose
+this mismatch without printing the complete token. `ZXCZ_TOKEN` is
 bootstrap/admin-oriented and should not be copied into MCP or
 Runner config.
 
@@ -354,7 +354,7 @@ Non-root callers default to user scope. Root callers default to system scope,
 but installation still requires a non-root `--user`; an intentional root
 Runner additionally requires `--allow-root-runner` and is discouraged. If a
 custom `--service-file` was used during install, pass that same absolute path
-and scope to later commands. WebCodex does not silently migrate or overwrite a
+and scope to later commands. zxcz-runner does not silently migrate or overwrite a
 unit in the other scope.
 
 ### Non-git smoke workspace cannot run `get_git_status`

@@ -37,8 +37,8 @@ independently when native window interaction is unnecessary.
 
 ## Execution and recovery
 
-`webcodex-computer-control` owns the local gate and bounded management protocol;
-`webcodex-computer` retains native target validation and Browser handoff reservations.
+`zxcz-computer-control` owns the local gate and bounded management protocol;
+`zxcz-computer` retains native target validation and Browser handoff reservations.
 The Runner and its interactive helper use the same gate for request admission and
 native effect entry. Resume never releases a Browser user handoff.
 
@@ -80,7 +80,7 @@ interactive session, rejects remote pipe clients, and grants access to its creat
 account and LocalSystem. Desktop pins the server executable and the observed epoch.
 Management is independent of the serialized native-operation pipe. It carries no
 credentials, screenshots, window titles, typed text or clipboard contents. There is
-no remote Computer tool for resuming the gate. This is a gate for WebCodex
+no remote Computer tool for resuming the gate. This is a gate for zxcz-runner
 Computer operations, not an operating-system sandbox for separately authorized
 Shell/script execution. Code running as the same interactive account could still
 use native input APIs or access the account-scoped management pipe; the local

@@ -1,7 +1,7 @@
 # Dedicated PDF document viewer
 
 `present_pdf(project, path)` binds a direct model tool to the self-contained
-`src/mcp_pdf_app.html` resource, `ui://webcodex/pdf/v7`. It selects one
+`src/mcp_pdf_app.html` resource, `ui://zxcz/pdf/v7`. It selects one
 authorized project-relative `.pdf`, independent of Git changes, a Work Result
 card, or a Workflow Session. The App contains only document controls and the
 reading area; the Host owns the surrounding chrome and display mode.
@@ -27,7 +27,7 @@ DOCX/PPTX/XLSX renderers can share the same transport. Every read:
 
 The adapter removes `content_base64` from model-visible structured/text
 framing and places bytes only in private
-`_meta["webcodex/artifactChunk"].content_base64`. The App accepts the Host
+`_meta["zxcz/artifactChunk"].content_base64`. The App accepts the Host
 wrapper aliases observed for both structured results and private metadata
 (`result`, `result.result`, `result.toolResult`, and
 `result.tool_result`) before validating the chunk identity and continuation.
@@ -122,8 +122,8 @@ Run:
 ```sh
 npm --prefix frontend run build:work-result
 node --test frontend/test/pdf-document-reader.test.mjs frontend/test/pdf-continuous-preview.test.mjs
-cargo test --locked -p webcodex --lib pdf_document
-cargo test --locked -p webcodex --lib pdf_document_app
+cargo test --locked -p zxcz --lib pdf_document
+cargo test --locked -p zxcz --lib pdf_document_app
 npm --prefix scripts/ui-smoke ci
 npm --prefix scripts/ui-smoke exec -- playwright install chromium
 npm --prefix scripts/ui-smoke run test:pdf

@@ -4,7 +4,7 @@ Status: current ownership and continuity contract. The navigation investigation
 below preserves its original revision, reproduced defects and unverified incident
 attribution. The explicitly marked child-tab consent section is a future design.
 
-This extends the existing `webcodex-browser` domain. It does not add raw CDP,
+This extends the existing `zxcz-browser` domain. It does not add raw CDP,
 selectors, scripts, debugger ports, native IDs or filesystem profile paths to tools.
 For a timed manual step such as login, use the separate
 Browser user handoff contract;
@@ -104,7 +104,7 @@ three separate defects in the preceding continuity path:
 
 The extension forwards only the seven diagnostic events consumed by
 `record_cdp_event`. Oversized diagnostics become a bounded internal
-`WebCodex.eventsDiscarded` marker rather than a disconnect. Console/network
+`zxcz-runner.eventsDiscarded` marker rather than a disconnect. Console/network
 observations report truncation; lost Network events make stability explicitly
 false with `diagnostic_events_discarded` until diagnostics are cleared. Snapshot
 and page operations remain available. Event bodies, Chrome exception strings,
@@ -175,8 +175,8 @@ presented as exact.
 Build the regular Runner and the same-revision native binary:
 
 ```
-cargo build --locked --profile dogfood -p webcodex-runner -p webcodex-browser
-python3 scripts/install_browser_bridge.py --binary /absolute/path/webcodex-browser-bridge
+cargo build --locked --profile dogfood -p zxcz-runner -p zxcz-browser
+python3 scripts/install_browser_bridge.py --binary /absolute/path/zxcz-browser-bridge
 ```
 
 The installer writes only the current-user Chrome Native Messaging manifest (and
@@ -194,10 +194,10 @@ initial development distribution.
 ## Validation
 
 ```
-cargo test --locked -p webcodex-browser
-cargo test --locked -p webcodex-computer browser_handoff
-cargo test --locked -p webcodex-tool-contracts browser
-cargo test --locked -p webcodex --lib browser
+cargo test --locked -p zxcz-browser
+cargo test --locked -p zxcz-computer browser_handoff
+cargo test --locked -p zxcz-tool-contracts browser
+cargo test --locked -p zxcz --lib browser
 node --test extensions/browser-bridge/worker.test.cjs
 ```
 

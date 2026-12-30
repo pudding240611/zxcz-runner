@@ -4,10 +4,10 @@
 
 The original caller-visible fleet contained 138 Projects, including 53 on special.
 These are authorized inventory counts, not a global database count. Work was done
-in `/root/git/webcodex-review` on `refactor/tool-surface-categories`, starting at
+in `/root/git/zxcz-review` on `refactor/tool-surface-categories`, starting at
 `ec0716c9246de502cb16b35610fd1c178c89a442`. No live deployment or service was changed.
 
-A read-only SQLite aggregation on sf `/var/lib/webcodex/webcodex.db`,
+A read-only SQLite aggregation on sf `/var/lib/zxcz/zxcz.db`,
 `action_events`, ended at 2026-09-28 13:21:14 UTC:
 
 | Window | All ActionAudit events | get_work_result_state | Share |
@@ -171,7 +171,7 @@ claim that production requests or latency have fallen by that ratio.
 
 This change preserves ordinary model Direct tools and adds no new tool name.
 It deliberately changes one existing App-only request/output contract and ships
-`ui://webcodex/work-result/v12`; v11 remains readable for previously shipped
+`ui://zxcz/work-result/v12`; v11 remains readable for previously shipped
 resources. Deployment must coordinate **one Host schema/resource refresh**. A
 Server restart alone does not replace already cached Host schemas or mounted HTML.
 After that refresh, folding, pagination and backoff do not dynamically modify the

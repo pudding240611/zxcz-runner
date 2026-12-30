@@ -46,7 +46,7 @@ not mutate another clone's policy. Neither writes nor new observations invalidat
 old revision handles proactively. They still map to exact target + SHA, and the
 Runner checks that SHA at use. Even a cache hit needs a fresh full-file SHA probe;
 the cache saves range transfer, never filesystem evidence. This also covers edits
-made outside WebCodex. Restart creates a fresh epoch and empty read cache.
+made outside zxcz-runner. Restart creates a fresh epoch and empty read cache.
 
 ## Candidate boundaries, not a mandatory decomposition tree
 

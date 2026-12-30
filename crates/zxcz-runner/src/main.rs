@@ -50,7 +50,7 @@ fn usage() -> &'static str {
        client_id = \"xrh\"\n\
        display_name = \"XRH\"\n\
        owner = \"yyjeqhc\"\n\
-       project_registry_dir = \"/root/.config/webcodex/project-registry\"\n\
+       project_registry_dir = \"/root/.config/zxcz-runner/project-registry\"\n\
        poll_interval_ms = 1000\n\
 \n\
        [policy]\n\
@@ -212,7 +212,7 @@ fn main() {
                 eprintln!("Runner configuration invalid or unreadable. Check the current configuration contract; use project_registry_dir, not projects_dir. No Runner was started.");
                 std::process::exit(2);
             }
-            println!("WebCodex Runner configuration valid");
+            println!("zxcz-runner configuration valid");
             return;
         }
         RunnerCliAction::Exit {

@@ -2,10 +2,10 @@
 
 [English](CODING_WORKFLOW.md) | [简体中文](CODING_WORKFLOW.zh-CN.md)
 
-This guide is for coding/review through a connected WebCodex runtime. Its tool
+This guide is for coding/review through a connected zxcz-runner runtime. Its tool
 names and Workflow Sessions belong to that runtime. For local development of the
-WebCodex repository with another host's tools, follow [CONTRIBUTING.md](../CONTRIBUTING.md)
-and [AGENTS.md](../AGENTS.md). This guide does not require installing WebCodex to contribute.
+zxcz-runner repository with another host's tools, follow [CONTRIBUTING.md](../CONTRIBUTING.md)
+and [AGENTS.md](../AGENTS.md). This guide does not require installing zxcz-runner to contribute.
 
 ## Plan and continue
 
@@ -31,7 +31,7 @@ bootstrap form, with the same authorization as before.
 
 ## Normal loop
 
-The ordinary WebCodex coding loop is intentionally small:
+The ordinary zxcz-runner coding loop is intentionally small:
 
 ```text
 work_on_project
@@ -65,22 +65,22 @@ For substantial cross-turn work, a durable Goal can record the objective and com
 
 The **Projects & Resources** Workbench adds Files, Work and Goals views to the existing Project and Session resource browser. Files are read-only previews and references; choosing **Add selected references** updates the Host model context when the Host advertises a supported modality. It does not edit Project files. Goals belong to the current communication account and remain available across Projects.
 
-The Workbench instance label defaults to `WebCodex`. Set `WEBCODEX_INSTANCE_NAME` on the Server to choose a shared instance name. Each authenticated account can also save a personal display-name override in Workbench settings; clearing it returns to the configured instance name. If the Workbench commands do not appear after upgrading, refresh the Host's tool list or reconnect the Server so it can discover the current App tools. Native Host rendering has separate capability requirements; a local fixture test does not certify a live Host.
+The Workbench instance label defaults to `zxcz-runner`. Set `ZXCZ_INSTANCE_NAME` on the Server to choose a shared instance name. Each authenticated account can also save a personal display-name override in Workbench settings; clearing it returns to the configured instance name. If the Workbench commands do not appear after upgrading, refresh the Host's tool list or reconnect the Server so it can discover the current App tools. Native Host rendering has separate capability requirements; a local fixture test does not certify a live Host.
 
 Submitting work requires an explicitly selected Project, an owned Agent, and one exact currently available route: a verified continuation in this chat, or a provider exposed by that Project's Runner. The Workbench creates the canonical AgentTask and Attempt and dispatches through that existing route. It does not accept a free-form command or create a new execution backend. If submission returns an uncertain result, retry the same draft with the same key and unchanged fields; inspect the returned Task or reconcile it before starting a different submission. Optional Goal association uses the selected caller-owned Goal.
 
-Session todos appear only after selecting both a Project and one authorized Workflow Session. The Workbench does not infer a Session from recent activity. Historical 32-hex Goal identifiers came from pre-stable development; supported stable versions use compact `wc_goal_` identifiers. Do not rewrite database IDs by hand. If an older development database produces an invalid Goal ID or storage error, preserve a backup and report the WebCodex version and sanitized error to the maintainer for version-specific migration guidance; do not delete or reset the database as a first step.
+Session todos appear only after selecting both a Project and one authorized Workflow Session. The Workbench does not infer a Session from recent activity. Historical 32-hex Goal identifiers came from pre-stable development; supported stable versions use compact `wc_goal_` identifiers. Do not rewrite database IDs by hand. If an older development database produces an invalid Goal ID or storage error, preserve a backup and report the zxcz-runner version and sanitized error to the maintainer for version-specific migration guidance; do not delete or reset the database as a first step.
 
 ## Start or continue a task
 
-Use `work_on_project` for both a new coding task and an explicit continuation. WebCodex keeps bounded Workflow Session evidence so validation, review, and handoff can refer to the same unit of work, but that Session is not an authentication credential and does not widen project access.
+Use `work_on_project` for both a new coding task and an explicit continuation. zxcz-runner keeps bounded Workflow Session evidence so validation, review, and handoff can refer to the same unit of work, but that Session is not an authentication credential and does not widen project access.
 
-For ordinary use you do not need to reason about WebCodex's internal continuity or audit fields. Those are implementation/maintainer contracts.
+For ordinary use you do not need to reason about zxcz-runner's internal continuity or audit fields. Those are implementation/maintainer contracts.
 
-The shared `webcodex.workflow` guidance applies to any project task: tool
+The shared `zxcz.workflow` guidance applies to any project task: tool
 selection, permissions, Session/Job identity, retries, recovery and delivery.
 For code implementation or an explicit code review, MCP surfaces that support
-`_wc` context sidecars can request `_wc.context=["webcodex.coding"]`. That
+`_wc` context sidecars can request `_wc.context=["zxcz.coding"]`. That
 optional chapter contains `coding` and `independent_review` task roles; select
 only the role applicable to the task. It is model guidance, not Session state or
 authority, and does not change Direct, Host Code Mode or Code Mode tool strategy.
@@ -130,7 +130,7 @@ Delivery is not proof that a model read, retained, or followed the guidance.
 `work_on_project` keeps its primary result compact: request static model-facing
 material only when the current model context needs it, using
 `context_request=["project.instructions"]` and/or
-`context_request=["webcodex.workflow"]`. Workflow Session identity never proves
+`context_request=["zxcz.workflow"]`. Workflow Session identity never proves
 that the current model retained either material.
 
 When bootstrap or discovery returns `project_ref`, reuse it as the `project` selector on ordinary Project-scoped calls. The canonical `agent:<client_id>:<project_id>` identity remains visible for diagnostics and explicit addressing, but the model does not need to mechanically repeat it. A short ref is Server-owned, durable and principal-scoped, carries no authority, and is reauthorized against its pinned canonical Project/root identity on every call.
@@ -159,18 +159,18 @@ recovery and configured model review flow.
 
 `work_on_project` accepts an optional `guidance_profile`. An explicit value always
 wins for guidance only. MCP omission uses the current request's
-`X-WebCodex-MCP-Profile`, or the deployment `WEBCODEX_MCP_HOST_PROFILE` when absent.
+`X-zxcz-runner-MCP-Profile`, or the deployment `ZXCZ_MCP_HOST_PROFILE` when absent.
 See [request-local client policy](MCP.md#request-local-client-policy); HTTP headers
 select transport timing independently from this tool argument. Non-MCP/internal
 omission falls back to `direct`.
 The current workflow contract returns shared `guidance` and `model_protocol`,
 plus only the selected `tool_strategy`, when requested through
-`_wc.context=["webcodex.workflow"]`. Coding/review roles are in the separate
+`_wc.context=["zxcz.workflow"]`. Coding/review roles are in the separate
 optional chapter. The selection is request-local: choose again
 on exact resume without changing Session identity or business state. It is never
 remembered from a Window, Session or past tool use, and grants no tools, admission,
 authority or execution semantics. Builds without Experimental Code Mode reject
-explicit `code_mode` as an invalid profile. Startup and later `webcodex.workflow`
+explicit `code_mode` as an invalid profile. Startup and later `zxcz.workflow`
 context refreshes use the same effective-profile rule.
 
 - `direct`: use the simplest sufficient primitive; batch predetermined independent
@@ -210,7 +210,7 @@ context refreshes use the same effective-profile rule.
   `ToolDefinition` metadata. They are guidance only and do not alter
   `ToolCompositionPolicy`, authority, effects, permissions, retry, idempotency, or
   runtime scheduling; broad/default ToolSpecs do not carry them. This profile grants
-  no WebCodex capability or authority and does not require nested WebCodex Code Mode.
+  no zxcz-runner capability or authority and does not require nested zxcz-runner Code Mode.
 - `code_mode`: still use a direct primitive for one simple observation. Prefer
   read-only orchestration when related search/read work, cross-file investigation
   or synthesis saves outer model turns. Keep dependent follow-ups sequential inside
@@ -249,7 +249,7 @@ For specialist `apply_patch` `matching_mode_rejected`, keep the matching guard a
 
 For deterministic `context_mismatch`, consume the bounded `read_files` recovery and regenerate against current source; do not blindly repeat the same patch. If the result is `outcome_unknown`, inspect the workspace before deciding whether any write should be retried.
 
-The exact matching metadata and transactional protocol are maintainer details; see the tool contract/tests when developing WebCodex itself.
+The exact matching metadata and transactional protocol are maintainer details; see the tool contract/tests when developing zxcz-runner itself.
 
 ## Validation
 
@@ -257,7 +257,7 @@ Formatting is finalization, not per-edit validation. The normal loop is edit →
 
 Prefer `project_validate` for ordinary portable structured validation. Keep `cargo_check`, `cargo_test`, and `go_test` for advanced ecosystem-specific options that need their specialist contracts. Use the smallest check that can detect the regression, and broaden only when the affected boundary requires it.
 
-For ordinary package-scoped validation, use `project_validate.scope.packages`; WebCodex validates a bounded set and lets the selected adapter translate that portable scope. Rust maps it to one Cargo invocation with repeated `-p` selectors after deterministic sort/dedup. Use the `cargo_check` `package` / `packages` specialist selectors only when its advanced Cargo-specific contract is actually needed.
+For ordinary package-scoped validation, use `project_validate.scope.packages`; zxcz-runner validates a bounded set and lets the selected adapter translate that portable scope. Rust maps it to one Cargo invocation with repeated `-p` selectors after deterministic sort/dedup. Use the `cargo_check` `package` / `packages` specialist selectors only when its advanced Cargo-specific contract is actually needed.
 
 When a required validation outlasts its Server-managed synchronous grace, it hands off automatically as the **same execution** Job. The model should not tune handoff timing. Continue only independent reads, search, diff/architecture inspection, or review, then observe that Job. Do not start extra CPU-heavy validations merely for parallelism. If source covered by the running validation changes afterward, its result is stale/cache-warmup evidence rather than proof of the final workspace; run task-appropriate validation again on the final source.
 
@@ -279,7 +279,7 @@ Execution completion and successful historical checks do not prove current sourc
 
 ## Long-running work
 
-A command or validation that outlives the synchronous grace period continues as the same WebCodex Job. Retain its exact identity and fallback continuation, then finish independent work in the current turn. When Job dependencies block progress, use one bounded `wait_for_job_readiness` join: `any` when one terminal outcome unlocks work, `all` only when every selected dependency is needed. Read logs/details with `observe_jobs`; observation may itself use bounded `terminal` / `all_terminal` waiting when needed. MCP waiting respects the current request policy without shortening execution lifetime. At deadline reassess work and dependencies, never mechanically refill waits or redispatch. A Host cell ending is not task completion; ordinary work does not require an automatic next turn. Preserve pending identities when the task cannot finish. Durable `wait_for_job_terminal` is only for an explicitly established optional continuation workflow, not ordinary waiting. Recovery hints never authorize uncertain-effect retries.
+A command or validation that outlives the synchronous grace period continues as the same zxcz-runner Job. Retain its exact identity and fallback continuation, then finish independent work in the current turn. When Job dependencies block progress, use one bounded `wait_for_job_readiness` join: `any` when one terminal outcome unlocks work, `all` only when every selected dependency is needed. Read logs/details with `observe_jobs`; observation may itself use bounded `terminal` / `all_terminal` waiting when needed. MCP waiting respects the current request policy without shortening execution lifetime. At deadline reassess work and dependencies, never mechanically refill waits or redispatch. A Host cell ending is not task completion; ordinary work does not require an automatic next turn. Preserve pending identities when the task cannot finish. Durable `wait_for_job_terminal` is only for an explicitly established optional continuation workflow, not ordinary waiting. Recovery hints never authorize uncertain-effect retries.
 
 ## Manual multi-window collaboration
 
@@ -303,7 +303,7 @@ calls, and token cost. Do not infer a success-rate improvement from schema tests
 
 ## Internal protocol details
 
-When developing WebCodex itself, use the maintainer contracts rather than expanding this user guide:
+When developing zxcz-runner itself, use the maintainer contracts rather than expanding this user guide:
 
 - [Session model](agent/session-model.md) — Workflow Session continuity, messages, and evidence semantics.
 - [Authority model](agent/permission-model.md) — execution authority and hard-safety layering.

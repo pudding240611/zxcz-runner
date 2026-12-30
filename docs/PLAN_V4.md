@@ -11,14 +11,14 @@
 
 ### 已确认的三项决策
 
-1. **删除 `project_validate` 及 `crates/webcodex-validation`（468K）**：
+1. **删除 `project_validate` 及 `crates/zxcz-validation`（468K）**：
    - `zxcz-code` 的 `RemotePolicy.ts` 允许列表未包含 `project_validate`。
-   - `crates/webcodex-validation` 在生产代码（`evidence.rs`、`required_evidence.rs`）直接依赖 `webcodex-workflow-session`，并非轻量独立模块。
+   - `crates/zxcz-validation` 在生产代码（`evidence.rs`、`required_evidence.rs`）直接依赖 `zxcz-workflow-session`，并非轻量独立模块。
    - 同步移除 `project_build`、`project_format`、`cargo_fmt`、`cargo_check`、`cargo_test`、`go_test` 及 `list_jobs` 中对应的 `validation.action` 投影。
 2. **保留 `runner_quic`（`quinn`）传输**：
    - 与 WebSocket（`/api/agents/ws`）及 HTTP Polling 兜底并存，复用 `rustls`，适配跨公网或弱网 Runner。
 3. **暂保持三二进制名称与打包契约不变**：
-   - 继续产出 `webcodex-server`、`webcodex-runner`、`webcodex`（对齐 [`.github/workflows/fork-runtime.yml`](../.github/workflows/fork-runtime.yml) 的 `linux-x64`、`linux-arm64`、`darwin-arm64` 归档与 `SHA256SUMS`），避免破坏现有部署脚本与 `systemd` unit。
+   - 继续产出 `zxcz-server`、`zxcz-runner`、`zxcz`（对齐 [`.github/workflows/fork-runtime.yml`](../.github/workflows/fork-runtime.yml) 的 `linux-x64`、`linux-arm64`、`darwin-arm64` 归档与 `SHA256SUMS`），避免破坏现有部署脚本与 `systemd` unit。
 
 ---
 
@@ -39,7 +39,7 @@
   - `read_workspace_changes`
   - `read_git_log`
   - `read_git_blob`（新增受限历史版本单文件读取）
-- **运维与项目生命周期工具**（供 `webcodex` CLI 与运维接口使用）：
+- **运维与项目生命周期工具**（供 `zxcz` CLI 与运维接口使用）：
   - `list_projects`、`register_project`、`unregister_project`、`unregister_projects`、`create_project`、`resolve_workspace`、`list_runners`、`get_runtime_status`、`read_tool_manifest`
   - 过渡期：`call_runtime_tool` 仅在 Phase 2–5 保留，供未切换的 `zxcz-code` 使用；Phase 6 退役。
 
@@ -50,17 +50,17 @@
 ### 3. Workspace Crates 边界
 
 - **彻底删除的 9 个 Crates**：
-  1. `webcodex-browser`
-  2. `webcodex-computer`
-  3. `webcodex-computer-control`
-  4. `webcodex-code-mode`
-  5. `webcodex-lsp`
-  6. `webcodex-openai-tunnel`（含自带 `webcodex-tunnel` 二进制）
-  7. `webcodex-persistent-shell`
-  8. `webcodex-validation`
-  9. `webcodex-workflow-session`
+  1. `zxcz-browser`
+  2. `zxcz-computer`
+  3. `zxcz-computer-control`
+  4. `zxcz-code-mode`
+  5. `zxcz-lsp`
+  6. `zxcz-openai-tunnel`（含自带 `zxcz-tunnel` 二进制）
+  7. `zxcz-persistent-shell`
+  8. `zxcz-validation`
+  9. `zxcz-workflow-session`
 - **保留并内部瘦身的 13 个 Crates + Root Package**：
-  - `webcodex`（root server）、`webcodex-admin`、`webcodex-build-info`、`webcodex-cli`、`webcodex-core`、`webcodex-environment`（仅保留 Linux/macOS 环境与服务辅助）、`webcodex-process`、`webcodex-runner`、`webcodex-runner-config`、`webcodex-runner-registry`、`webcodex-store`、`webcodex-tool-contracts`、`webcodex-tool-runtime-contracts`、`webcodex-workspace`。
+  - `zxcz`（root server）、`zxcz-admin`、`zxcz-build-info`、`zxcz`、`zxcz-core`、`zxcz-environment`（仅保留 Linux/macOS 环境与服务辅助）、`zxcz-process`、`zxcz-runner`、`zxcz-runner-config`、`zxcz-runner-registry`、`zxcz-store`、`zxcz-tool-contracts`、`zxcz-tool-runtime-contracts`、`zxcz-workspace`。
 
 ### 4. 按完整垂直切片切除的非核心域
 
@@ -75,14 +75,14 @@
   - `ssh_resource_gateway.rs` + Runner `ssh` / `remote_shell` / `managed_ssh` + `session_shell`。
   - Server 与 Runner `mcp_gateway`（`mcp_tool`）。
   - `plugins/` + `plugin_gateway.rs` + Runner `plugin.rs` + CLI `plugin*`。
-  - `detached_job`（连同 `crates/webcodex-runner/src/webcodex_runner/transport/bootstrap.rs` 中的 `recover_detached_jobs`、`JobManager` detached 状态/停机分支、`DetachedProcessJobs` 能力、`SCOPE_JOB_DETACH` 与 `run_detached_process` 整片切除；普通 `run_shell` / `run_process` 走标准 `JobManager` 进程树，不依赖它）。
+  - `detached_job`（连同 `crates/zxcz-runner/src/zxcz_runner/transport/bootstrap.rs` 中的 `recover_detached_jobs`、`JobManager` detached 状态/停机分支、`DetachedProcessJobs` 能力、`SCOPE_JOB_DETACH` 与 `run_detached_process` 整片切除；普通 `run_shell` / `run_process` 走标准 `JobManager` 进程树，不依赖它）。
   - `workspace-checkpoints` feature 与 `checkpoints` 工具。
-  - `X-WebCodex-MCP-Profile: host_code_mode` 选项（`src/mcp/request_policy.rs:96`）随 `webcodex-code-mode` 一起删除。
+  - `X-zxcz-runner-MCP-Profile: host_code_mode` 选项（`src/mcp/request_policy.rs:96`）随 `zxcz-code-mode` 一起删除。
 - **隧道、OAuth 2.1、公网入口与 Windows 平台代码**：
   - `cloudflare_host`、`cloudflare_ingress`、`server_tunnels`、`project_entry_*`、`oauth_http/`、`public_ingress_auth/`、CLI `connect` / `oauth` / `cloudflare` / WSL2 NAT 控制器、`windows-sys` 及 Windows SCM/计划任务代码。
   - **关键必改约束（`public_ingress_auth` 解耦）**：`src/mcp.rs`（374、617 行）与 `src/auth/middleware.rs`（299 行）当前必经 `public_ingress_auth` 校验 `/mcp` 请求（无公网入口时回退至 `auth::require_mcp_request_authority` 与 `auth::middleware::require_mcp_json_request`）。删除 `public_ingress_auth` 时**必须将其直接改接至上述两个 `auth` 函数**，并保留/补齐 `Host` / `Origin` 权威性单测。
 - **Workflow Session 与多窗口编排域**：
-  - `webcodex-workflow-session`（`src/` 与其他 crate 约 30 个文件引用）、`model_workflow`、`sessions/*`、`work_on_project`、`agent_wake`、`agent_tasks`、`agent_waits`、`job_terminal_attention`、`goals`、`memory`、`skills`、`communication`、`window_*`、`peer_*`。
+  - `zxcz-workflow-session`（`src/` 与其他 crate 约 30 个文件引用）、`model_workflow`、`sessions/*`、`work_on_project`、`agent_wake`、`agent_tasks`、`agent_waits`、`job_terminal_attention`、`goals`、`memory`、`skills`、`communication`、`window_*`、`peer_*`。
 
 ---
 
@@ -92,14 +92,14 @@
 
 - `src/mcp/cli/text.rs:119` 主动执行 `result.remove("structuredContent")`，将输出压成省略 exit-0 状态头、尾部拼接 `next: observe_jobs ...`、行格式不统一的纯文本。
 - `src/tool_runtime/result_projection.rs` 在 MCP 渲染前就从 `ToolResult.output` 中删掉了同步成功时的 `execution_state`、`exit_code`、`job_id`、`terminal` 等关键字段。
-- `src/tool_runtime/job_query.rs:205` 与 `crates/webcodex-runner-registry/src/job_updates.rs:1303,1843` 三处硬编码默认 20 条上限，且 `job_query.rs:228` 只做字面量 `status == job.status` 匹配，漏掉活跃态变体与 `recovering`。
+- `src/tool_runtime/job_query.rs:205` 与 `crates/zxcz-runner-registry/src/job_updates.rs:1303,1843` 三处硬编码默认 20 条上限，且 `job_query.rs:228` 只做字面量 `status == job.status` 匹配，漏掉活跃态变体与 `recovering`。
 - `src/tool_runtime/git/log.rs:42` 未输出父提交 `%P`，`review_changes` 不支持单提交/根提交对比。
 
 ### 2. 极简表面设计（不加 `json_only`，不另写第二套渲染器）
 
 唯一消费方是 `zxcz-code`，`zxcz-v1` 只在现有 `cli` 路径上增加一个表面开关：
 
-- 新增请求头值 `X-WebCodex-MCP-Surface: zxcz-v1`（同步允许 `X-WebCodex-MCP-Project` 在 `zxcz-v1` 下生效；过渡期保留 `cli` 行为完全不变）。
+- 新增请求头值 `X-zxcz-runner-MCP-Surface: zxcz-v1`（同步允许 `X-zxcz-runner-MCP-Project` 在 `zxcz-v1` 下生效；过渡期保留 `cli` 行为完全不变）。
 - 在 `src/tool_runtime/result_projection.rs` 执行破坏性稀疏化**之前**，克隆完整规范 `ToolResult`（`{ "success": bool, "output": Value, "error": string | null }`）写入 `result.structuredContent`。
 - `src/mcp/cli/text.rs` 在 `zxcz-v1` 下**保留 `result.structuredContent` 不删除**，`content[0].text` 继续复用现有紧凑文本供模型阅读（节省上下文 Token）。
 - `zxcz-v1` 的 `tools/list` 直接暴露 `list_jobs`、`fence_execution_requests`、`review_changes`、`read_workspace_changes`、`read_git_log`、`read_git_blob`（均包含 `project` 属性），消除 `call_runtime_tool` 二次包装。
@@ -112,21 +112,21 @@
 
 ### 4. 规范任务生命周期、恢复叠加态与 `list_jobs` 截断语义
 
-- 严格复用 `crates/webcodex-core/src/runner_job_lifecycle.rs` 的 12 个 `RunnerJobLifecycle` 线格式状态值：
+- 严格复用 `crates/zxcz-core/src/runner_job_lifecycle.rs` 的 12 个 `RunnerJobLifecycle` 线格式状态值：
   - 活跃：`queued`、`agent_queued`、`started`、`running`、`stop_requested`
   - 终态：`completed`、`failed`、`stopped`、`timeout`、`timed_out`、`lost`、`cancelled`
 - 执行与 Job 输出显式保留三个正交字段（不把 `recovering` 混入 `RunnerJobLifecycle`）：
   - `lifecycle`：上述 12 个规范状态之一
   - `terminal: bool`（处于活跃态或 Server 恢复叠加态时一律为 `false`）
   - `server_recovery_state: "none" | "recovering"`（Server 断线恢复叠加态）
-- `list_jobs` 支持服务端伪状态过滤 `status: "active"`（匹配全部活跃态及 `recovering`），过滤先于排序和分页；**同时修改 `src/tool_runtime/job_query.rs:205` 与 `crates/webcodex-runner-registry/src/job_updates.rs:1303,1843` 三处默认 20 条上限**（`status: "active"` 默认 `limit` 提升至 `100`，上限 `256`）。
+- `list_jobs` 支持服务端伪状态过滤 `status: "active"`（匹配全部活跃态及 `recovering`），过滤先于排序和分页；**同时修改 `src/tool_runtime/job_query.rs:205` 与 `crates/zxcz-runner-registry/src/job_updates.rs:1303,1843` 三处默认 20 条上限**（`status: "active"` 默认 `limit` 提升至 `100`，上限 `256`）。
 - **明确截断语义**：`JOB_INVENTORY_MAX_ACTIVE_JOBS = 64` 仅约束单 Runner 上报清单，Server 侧排队任务可能超出该值，因此**不能承诺“活跃任务永不截断”**；必须如实返回 `truncated: bool`，`zxcz-code` 遇 `truncated == true` 按信息不完整 fail-closed 处理。
 
 ### 5. 复用 `client_request_id` 的原子墓碑封堵围栏（消除网络在途竞态）
 
 遵循 A+「绝不在 Hub 侧自动重试副作用命令」原则：`client_request_id` 仅用于**唯一准入互斥与中断归属确认**，永远不重放副作用。
 
-- 直接复用 `crates/webcodex-core/src/runner_protocol/job.rs:125` 已有的 `ShellJobInfo.client_request_id: Option<String>` 字段，并在 `run_shell` / `run_process` 入参开放可选 `client_request_id`（1..=128 安全 ASCII 字符）。
+- 直接复用 `crates/zxcz-core/src/runner_protocol/job.rs:125` 已有的 `ShellJobInfo.client_request_id: Option<String>` 字段，并在 `run_shell` / `run_process` 入参开放可选 `client_request_id`（1..=128 安全 ASCII 字符）。
 - SQLite 新增有界表 `wc_execution_admissions`（主键 `(principal_partition, project_id, client_request_id)`）与持久化单调序号表 `wc_execution_admission_meta(singleton_id = 1, next_seq, min_retained_seq)`：
   - `initialize` 及每次执行/围栏响应返回 `current_admission_seq`；调用方必须在**发出执行请求之前**获取并保存该序号作为 `sent_after_seq`。
   - **执行准入**（入队 `RunnerRegistry` 之前，单键互斥 + SQLite `IMMEDIATE` 事务）：
@@ -149,10 +149,10 @@
 
 ## 四、SQLite 存储演进与备份回滚策略
 
-- **保留 `data_dir/webcodex.db` 文件路径不变**（兼容 `src/config.rs:756`、环境清单与现有 `systemd` 部署配置）。
+- **保留 `data_dir/zxcz.db` 文件路径不变**（兼容 `src/config.rs:756`、环境清单与现有 `systemd` 部署配置）。
 - **不使用依赖上游报错文案的哨兵表**；改用 `PRAGMA user_version`（设为 `1001`）标记二开库版本：
-  - 首次打开既有 `user_version < 1001` 的 `webcodex.db` 时，在执行任何迁移写入之前，自动通过 SQLite 在线备份生成一致性快照 `webcodex.db.pre-zxcz-<timestamp>.bak`。
-  - 回滚到 `v0.5.1` 的标准步骤：停服 → 将对应 `webcodex.db.pre-zxcz-<timestamp>.bak` 恢复为 `webcodex.db` → 启动旧二进制。
+  - 首次打开既有 `user_version < 1001` 的 `zxcz.db` 时，在执行任何迁移写入之前，自动通过 SQLite 在线备份生成一致性快照 `zxcz.db.pre-zxcz-<timestamp>.bak`。
+  - 回滚到 `v0.5.1` 的标准步骤：停服 → 将对应 `zxcz.db.pre-zxcz-<timestamp>.bak` 恢复为 `zxcz.db` → 启动旧二进制。
 - 迁移事务内幂等执行：
   - `DROP TRIGGER IF EXISTS` 清理 `window_inventory` 在 `action_events` 与 `action_event_workflow_links` 上的全部 6 个触发器。
   - `DROP VIEW IF EXISTS` 清理 `code_mode_nested_tool_usage` 与 `code_mode_action_traces` 2 个视图。
@@ -167,11 +167,11 @@
 
 | 阶段 | 目标与内容 | 退出验证 |
 | --- | --- | --- |
-| **Phase 1** | **静态资产、前端控制台与内嵌 MCP HTML Apps 切除**：清理 `apps/desktop`、`artifacts/`、`npm/`、`extensions/`、`integrations/`、`download/`、`examples/`、冗余 workflows/docs/scripts；垂直切除 `console_web` + `runtime_console_http` + `frontend/` 及 `mcp/app_registry*` + 10 个 `src/mcp_*_app.html` + `docx`/`pdf_document`/`artifacts` 预览工具。 | `cargo check -p webcodex -p webcodex-cli` |
+| **Phase 1** | **静态资产、前端控制台与内嵌 MCP HTML Apps 切除**：清理 `apps/desktop`、`artifacts/`、`npm/`、`extensions/`、`integrations/`、`download/`、`examples/`、冗余 workflows/docs/scripts；垂直切除 `console_web` + `runtime_console_http` + `frontend/` 及 `mcp/app_registry*` + 10 个 `src/mcp_*_app.html` + `docx`/`pdf_document`/`artifacts` 预览工具。 | `cargo check -p zxcz -p zxcz` |
 | **Phase 2** | **`zxcz-v1` 结构化协议与 Job/Git 能力落地（高优解痛点）**：仅触碰保留模块（`request_policy.rs`、`cli.rs`、`cli/text.rs`、`result_projection.rs`、`job_query.rs`、`job_updates.rs`、`wc_execution_admissions` + `fence_execution_requests`、`git/log.rs`、`review_changes.rs`、`read_git_blob`），保留 `cli` 并存，让 `zxcz-code` 可尽早接入删减正则。 | 靶向单测：投影/表面、`list_jobs` 三处上限与 `active`/`truncated`、墓碑封堵竞态、Git `parents`/root commit/`read_git_blob` |
-| **Phase 3** | **Runner 与 Server 无关执行域垂直切片切除**：按独立可编译切片依次切除 `coding_agent` → `browser` → `computer` → `lsp` → `persistent_shell` & `ssh` → `plugins` & `mcp_gateway` → `code_mode`（含 `host_code_mode`）& `workspace-checkpoints` → `detached_job` → `webcodex-validation`（`project_validate`/`project_build`/`project_format`/`cargo_*`/`go_test`）及零调用工具，同步更新 `Cargo.toml` 与 `workspace-boundaries.toml`。 | 每个切片后执行 `cargo check` 与受影响 crate 靶向单测 |
-| **Phase 4** | **隧道、OAuth 2.1、`public_ingress_auth` 改接与 Windows 平台移除**：切除 `webcodex-openai-tunnel`（含 `webcodex-tunnel` bin）、`cloudflare_*`、`server_tunnels`、`project_entry_*`、`oauth_http`、`public_ingress_auth`（将 `/mcp` 直接改接至 `auth::require_mcp_request_authority` / `require_mcp_json_request` 并补测 `Host` / `Origin` 校验），移除 Windows 专属代码。 | 靶向单测：`/mcp` Host/Origin 权威性、Bearer PAT/Runner token 鉴权、`cargo check` |
-| **Phase 5** | **`webcodex-workflow-session` 与编排域切除 + SQLite 收敛 + 文档对齐**：切除 `webcodex-workflow-session`（约 30 个引用文件）及 `sessions`/`agent_*`/`goals`/`memory`/`skills`/`communication`/`window_*`/`peer_*`；落地 `webcodex.db` 自动在线备份迁移与 `webcodex-store` 瘦身；重写 [`AGENTS.md`](../AGENTS.md) 第 1/5 节、`src/mcp/cli.rs` `INSTRUCTIONS`、[`README.md`](../README.md) 与 [`docs/zxcz-code-fork.md`](zxcz-code-fork.md)。 | store 迁移/触发器清理/备份单测 + `python3 scripts/check_markdown_links.py` 零报错 |
+| **Phase 3** | **Runner 与 Server 无关执行域垂直切片切除**：按独立可编译切片依次切除 `coding_agent` → `browser` → `computer` → `lsp` → `persistent_shell` & `ssh` → `plugins` & `mcp_gateway` → `code_mode`（含 `host_code_mode`）& `workspace-checkpoints` → `detached_job` → `zxcz-validation`（`project_validate`/`project_build`/`project_format`/`cargo_*`/`go_test`）及零调用工具，同步更新 `Cargo.toml` 与 `workspace-boundaries.toml`。 | 每个切片后执行 `cargo check` 与受影响 crate 靶向单测 |
+| **Phase 4** | **隧道、OAuth 2.1、`public_ingress_auth` 改接与 Windows 平台移除**：切除 `zxcz-openai-tunnel`（含 `zxcz-tunnel` bin）、`cloudflare_*`、`server_tunnels`、`project_entry_*`、`oauth_http`、`public_ingress_auth`（将 `/mcp` 直接改接至 `auth::require_mcp_request_authority` / `require_mcp_json_request` 并补测 `Host` / `Origin` 校验），移除 Windows 专属代码。 | 靶向单测：`/mcp` Host/Origin 权威性、Bearer PAT/Runner token 鉴权、`cargo check` |
+| **Phase 5** | **`zxcz-workflow-session` 与编排域切除 + SQLite 收敛 + 文档对齐**：切除 `zxcz-workflow-session`（约 30 个引用文件）及 `sessions`/`agent_*`/`goals`/`memory`/`skills`/`communication`/`window_*`/`peer_*`；落地 `zxcz.db` 自动在线备份迁移与 `zxcz-store` 瘦身；重写 [`AGENTS.md`](../AGENTS.md) 第 1/5 节、`src/mcp/cli.rs` `INSTRUCTIONS`、[`README.md`](../README.md) 与 [`docs/zxcz-code-fork.md`](zxcz-code-fork.md)。 | store 迁移/触发器清理/备份单测 + `python3 scripts/check_markdown_links.py` 零报错 |
 | **Phase 6** | **跨仓切换与旧表面收尾**：`zxcz-code` 切换至 `zxcz-v1`（内部读取并剥离 `structuredContent`、简化 `RemoteRevision.ts`、删除近万行正则解析、清理 `read_file` / `search_project_files` 死条目）；稳定后在本仓移除 `call_runtime_tool` 与旧 `cli` 兼容分支。 | 双仓联调 smoke + CI [`.github/workflows/fork-runtime.yml`](../.github/workflows/fork-runtime.yml) 全量构建打包 |
 
 ---

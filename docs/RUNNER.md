@@ -1,8 +1,8 @@
 # Runner
 
 The Runner is the component that executes the actual work. The executable is
-`webcodex-runner`; the CLI namespace that manages it is `webcodex runner ...`.
-`webcodex` and `webcodex-runner` are separate executables. Operator lifecycle
+`zxcz-runner`; the CLI namespace that manages it is `zxcz runner ...`.
+`zxcz` and `zxcz-runner` are separate executables. Operator lifecycle
 commands use the `runner` namespace; historical `agent` terminology remains only
 where it is part of a compatibility-facing token, storage, identity, project-id,
 or wire contract. This page explains what the Runner does, how it connects, how it
@@ -15,7 +15,7 @@ commands that manage the Runner, see [CLI](CLI.md#runner-lifecycle).
 ## What the Runner does
 
 The Runner runs on the machine that owns the repositories. It connects out to
-a WebCodex Server, registers the projects it is allowed to serve, and executes
+a zxcz-server, registers the projects it is allowed to serve, and executes
 bounded operations — file reads and edits, Git inspection, structured
 validation, shell commands, and long-running Jobs — inside those project
 boundaries.
@@ -29,17 +29,17 @@ shell state.
 | Term | Meaning |
 | --- | --- |
 | **Server** | Authenticates callers, stores shared runtime state, and routes work. |
-| **CLI** | The `webcodex` operator/developer command. |
-| **Runner** | The `webcodex-runner` process that executes repository work. |
+| **CLI** | The `zxcz` operator/developer command. |
+| **Runner** | The `zxcz-runner` process that executes repository work. |
 | **profile** | A named local Runner/client configuration. |
 | **client_id** | Stable logical name for one Runner/device. |
 | **Project** | A repository/workspace registered by that Runner. |
 
-Some compatibility-facing values still use the historical word `agent`, including the `wc_agent_*` Runner-token prefix and `agent:<client_id>:<project_id>` runtime Project address. They do not refer to WebCodex's separate Durable Agent domain, and ordinary users do not need the process-level lease identifiers behind Runner recovery.
+Some compatibility-facing values still use the historical word `agent`, including the `wc_agent_*` Runner-token prefix and `agent:<client_id>:<project_id>` runtime Project address. They do not refer to zxcz-runner's separate Durable Agent domain, and ordinary users do not need the process-level lease identifiers behind Runner recovery.
 
 ### Runner configuration names
 
-WebCodex 0.5 uses only the canonical Runner startup names: automatic/default/profile discovery targets `runner.toml`, the default-path environment override is `WEBCODEX_RUNNER_CONFIG`, the registry field is `project_registry_dir`, and the default registry directory is `project-registry/`. The 0.4.x compatibility inputs `agent.toml`, `WEBCODEX_AGENT_CONFIG`, `projects_dir`, and automatic `projects.d/` discovery are no longer startup inputs. A retired `projects_dir` field is rejected rather than silently ignored so an old configuration cannot appear to start against a different registry. Explicit `--config PATH` remains an exact caller-selected path; its filename is not reinterpreted.
+zxcz-runner 0.5 uses only the canonical Runner startup names: automatic/default/profile discovery targets `runner.toml`, the default-path environment override is `ZXCZ_RUNNER_CONFIG`, the registry field is `project_registry_dir`, and the default registry directory is `project-registry/`. The 0.4.x compatibility inputs `agent.toml`, `ZXCZ_AGENT_CONFIG`, `projects_dir`, and automatic `projects.d/` discovery are no longer startup inputs. A retired `projects_dir` field is rejected rather than silently ignored so an old configuration cannot appear to start against a different registry. Explicit `--config PATH` remains an exact caller-selected path; its filename is not reinterpreted.
 ## Connecting to the Server
 
 The Runner connects out to the Server using one of four transports, selected by
@@ -77,7 +77,7 @@ shutdown cancels its Git probes through the existing owned-tree cleanup path.
 
 A ChatGPT Host message that the current conversation does not support developer
 MCPs is not a Runner heartbeat or reconnect result. If ChatGPT cannot dispatch
-`get_runtime_status`, first run `webcodex runner status` locally (and inspect bounded
+`get_runtime_status`, first run `zxcz runner status` locally (and inspect bounded
 Runner logs) before restarting or changing Runner configuration. See
 [Troubleshooting](TROUBLESHOOTING.md) for the Host-vs-Server-vs-Runner decision
 tree.
@@ -94,9 +94,9 @@ Each registered project is a one-file-per-project TOML file in the Runner's
 `project_registry_dir` (default `project-registry`). The format:
 
 ```toml
-id = "webcodex"
-path = "/srv/webcodex/projects/webcodex"
-name = "WebCodex"
+id = "zxcz"
+path = "/srv/zxcz/projects/zxcz"
+name = "zxcz-runner"
 kind = "repo"
 allow_patch = true
 ```
@@ -104,7 +104,7 @@ allow_patch = true
 `id` and `path` are the important fields; `kind` is optional descriptive metadata.
 The registry directory is storage for Project records, not a workspace root.
 
-New configurations and default discovery use only `project-registry/` and `project_registry_dir`. WebCodex 0.5 does not automatically select a historical `projects.d/` directory, and the retired `projects_dir` config field is rejected with migration guidance. Move or explicitly recreate required registration records under the canonical registry before upgrading. The old `--projects-dir` CLI flag remains retired; use `--project-registry-dir` for explicit CLI selection.
+New configurations and default discovery use only `project-registry/` and `project_registry_dir`. zxcz-runner 0.5 does not automatically select a historical `projects.d/` directory, and the retired `projects_dir` config field is rejected with migration guidance. Move or explicitly recreate required registration records under the canonical registry before upgrading. The old `--projects-dir` CLI flag remains retired; use `--project-registry-dir` for explicit CLI selection.
 Runtime Project ids take the canonical shape `agent:<client_id>:<project_id>`, for example `agent:workstation:my-repo`. That canonical identity remains the authorization, persistence, audit, Runner-routing, diagnostic, API and CLI address. Model-facing bootstrap/discovery may additionally return a short Server-issued `project_ref` such as `~p1`. Models should normally reuse that selector on later Project-scoped tool calls instead of copying the canonical id. The mapping is durable and scoped to the authenticated caller, is pinned to the canonical id plus Runner-reported Project root identity, and grants no authority: every use re-runs current Project visibility/authorization. It never depends on Workflow Session, ClientWindow, MCP session, transport connection, recent activity or hidden Host state, and a stale ref is never silently rebound to another Project.
 
 ### Allowed roots
@@ -121,7 +121,7 @@ or created:
 allow_cwd_anywhere = false
 allowed_roots = ["/root/git"]
 # Optional central namespace for newly created managed worktrees.
-managed_worktree_root = "/srv/webcodex-worktrees"
+managed_worktree_root = "/srv/zxcz-worktrees"
 ```
 
 Managed-worktree bootstrap uses the same boundary. The Runner may derive a
@@ -159,12 +159,12 @@ authorized roots; creating Projects on network shares remains unsupported.
 `list_skills` presents one catalog while preserving three distinct ownership and
 lifecycle models:
 
-**Available since v0.4.2:** configured live Runner Skill roots and the Managed Runner Skill Store participate in this unified catalog. WebCodex v0.4.1 `list_skills` did not implicitly scan `~/.codex/skills`; configure `[skills].roots` explicitly on v0.4.2+ when that directory should participate.
+**Available since v0.4.2:** configured live Runner Skill roots and the Managed Runner Skill Store participate in this unified catalog. zxcz-runner v0.4.1 `list_skills` did not implicitly scan `~/.codex/skills`; configure `[skills].roots` explicitly on v0.4.2+ when that directory should participate.
 
 | Source | Location / owner | Trust | Version semantics |
 | --- | --- | --- | --- |
 | Project Skills | `<project>/.agents/skills/<package>/SKILL.md` | `project_content` | Live project content; no package revision. |
-| Configured live Runner Skill roots | Operator-selected absolute directories on the Runner host | `operator_configured_guidance` | Live filesystem content that WebCodex does not modify; supported scripts may execute through `run_skill_resource`; no install, activation, rollback, or package revision. |
+| Configured live Runner Skill roots | Operator-selected absolute directories on the Runner host | `operator_configured_guidance` | Live filesystem content that zxcz-runner does not modify; supported scripts may execute through `run_skill_resource`; no install, activation, rollback, or package revision. |
 | Managed Runner Skill Store | Runner state under `runner-skills-v1` | `operator_installed_guidance` | Immutable package revisions with install, activation, removal, and rollback-oriented Store semantics. |
 
 `skill_list.sources` always reports these three logical sources with bounded `status`, counts, truncation, and safe reason codes. An available source with `skill_count=0` means discovery succeeded and found no Skills; it is not an index failure. Only the Project source exposes the logical root hint `.agents/skills`; native configured Runner paths remain private.
@@ -194,7 +194,7 @@ roots = [
 
 A root has the form `<root>/<package>/SKILL.md`, with optional package resources
 such as `references/` and `scripts/`. These directories are read directly by the
-Runner. WebCodex does not modify files in configured roots or copy them into the
+Runner. zxcz-runner does not modify files in configured roots or copy them into the
 managed Store; `install_skill`, `activate_skill`, and `remove_skill_revision`
 continue to mutate only that Store. This non-mutating behavior does not make the
 source non-executable: `run_skill_resource` may execute supported `scripts/*.py`
@@ -221,7 +221,7 @@ current generation. No Runner process restart is required.
 
 ## Runner build identity
 
-A connected Runner reports bounded, non-secret binary identity through `get_runtime_status(client_id=...)` and `list_runners`: package version, Git commit/dirty state, build timestamp, Cargo target triple, and architecture. Older Runners may omit any of these optional fields. This is intended for deployment/source-alignment diagnostics; executable paths, environment, tokens, and credentials are not included. `webcodex-runner --version` remains the local pre-connection identity check.
+A connected Runner reports bounded, non-secret binary identity through `get_runtime_status(client_id=...)` and `list_runners`: package version, Git commit/dirty state, build timestamp, Cargo target triple, and architecture. Older Runners may omit any of these optional fields. This is intended for deployment/source-alignment diagnostics; executable paths, environment, tokens, and credentials are not included. `zxcz-runner --version` remains the local pre-connection identity check.
 
 ## Runner-level configured instructions
 
@@ -370,7 +370,7 @@ for lifecycle and configuration boundaries.
 
 ## Local MCP providers
 
-The Runner can directly host persistent stdio MCP providers for WebCodex's built-in MCP gateway:
+The Runner can directly host persistent stdio MCP providers for zxcz-runner's built-in MCP gateway:
 
 ```toml
 [mcp]
@@ -391,11 +391,11 @@ timeout_secs = 30
 
 `executable` and optional `cwd` must be absolute host-local operator configuration. Invalid paths fail closed. `[mcp]` participates in the normal generation-fenced Runner config reload transaction: unchanged providers keep their exact provider identity and live connection, changed providers receive a fresh provider identity, and added/removed providers update routing without restarting the Runner. Old exact provider identities fail closed and are never retargeted.
 
-Provider processes do not inherit the Runner environment wholesale. `env_from_env` copies only explicitly named variables, and WebCodex's own sensitive transport/account credential variables cannot be mapped. A missing configured source variable fails before provider start. On Windows, the Runner additionally supplies only the non-secret `SYSTEMROOT` OS bootstrap after clearing the environment, unless that destination is explicitly mapped; `PATH`, user-profile state, proxies, and credentials are still not inherited.
+Provider processes do not inherit the Runner environment wholesale. `env_from_env` copies only explicitly named variables, and zxcz-runner's own sensitive transport/account credential variables cannot be mapped. A missing configured source variable fails before provider start. On Windows, the Runner additionally supplies only the non-secret `SYSTEMROOT` OS bootstrap after clearing the environment, unless that destination is explicitly mapped; `PATH`, user-profile state, proxies, and credentials are still not inherited.
 
-Mapping a credential delegates that credential to the configured provider process. The provider can use it according to its own implementation and can choose to return derived or raw values through normal tool results; WebCodex does not attempt to redact arbitrary provider output. Treat configured providers as credential recipients, use least-privilege provider credentials, and remember that any caller authorized for `mcp:local` can exercise the provider capabilities that those credentials enable.
+Mapping a credential delegates that credential to the configured provider process. The provider can use it according to its own implementation and can choose to return derived or raw values through normal tool results; zxcz-runner does not attempt to redact arbitrary provider output. Treat configured providers as credential recipients, use least-privilege provider credentials, and remember that any caller authorized for `mcp:local` can exercise the provider capabilities that those credentials enable.
 
-A provider connection starts on first real interaction and is reused while healthy. A fatal stdio/protocol failure retires only that connection; WebCodex never replays the failed request. A later explicit request may start a fresh connection under the same logical provider identity, and an effectful `tools/call` re-lists and checks the bound tool schema before dispatch. The Server sees the logical provider `id`/`name`, not its executable path, environment values, PID, stderr, or Runner credential. `mcp_tool(action=list)` reports only routing resolvability. `mcp_tool(action=status, server=...)` is a passive Runner-side lifecycle observation that never starts, initializes, or pings a provider; it reports only `never_started`, `healthy`, `connection_retired`, or `busy`. Here `healthy` means the retained connection's child process is still running, not that an end-to-end MCP health probe was performed. `list(server=...)` and `describe` interact with the provider.
+A provider connection starts on first real interaction and is reused while healthy. A fatal stdio/protocol failure retires only that connection; zxcz-runner never replays the failed request. A later explicit request may start a fresh connection under the same logical provider identity, and an effectful `tools/call` re-lists and checks the bound tool schema before dispatch. The Server sees the logical provider `id`/`name`, not its executable path, environment values, PID, stderr, or Runner credential. `mcp_tool(action=list)` reports only routing resolvability. `mcp_tool(action=status, server=...)` is a passive Runner-side lifecycle observation that never starts, initializes, or pings a provider; it reports only `never_started`, `healthy`, `connection_retired`, or `busy`. Here `healthy` means the retained connection's child process is still running, not that an end-to-end MCP health probe was performed. `list(server=...)` and `describe` interact with the provider.
 
 ### Provider-side gateway V1 compatibility
 
@@ -419,7 +419,7 @@ Unsupported protocol/content shapes fail closed instead of being silently transl
 
 Ordinary project shell/process execution defaults to `[shell] environment_mode =
 "inherit"`: PATH, HOME/USERPROFILE and toolchain variables come from the process
-that started the Runner. WebCodex transport/account credentials are filtered.
+that started the Runner. zxcz-runner transport/account credentials are filtered.
 Shell `env` overrides inherited values; profile `env` overrides shell `env`.
 Profiles cache this environment per project/config generation. An explicit
 `init_script` can modify the snapshot; no startup script runs otherwise.
@@ -427,7 +427,7 @@ Profiles cache this environment per project/config generation. An explicit
 Set `environment_mode = "isolated"` for a minimal environment: `/usr/bin:/bin` on
 Unix, or SystemRoot and its System32 PATH on Windows, plus configured env and
 path_prepend. This is environment isolation, not a filesystem sandbox.
-WebCodex does not automatically source `~/.bashrc` or `~/.profile`.
+zxcz-runner does not automatically source `~/.bashrc` or `~/.profile`.
 Configured MCP credential delegation remains explicit; this setting does not
 expand its `env_from_env` allowlist. Native Plugins continue to use the existing
 filtered shell/profile environment and native-only executable contract.
@@ -511,7 +511,7 @@ Security notes for profiles:
 ### Typed `run_script` languages
 
 `run_script` accepts `sh`, `bash`, `powershell`, `javascript`, and `typescript`.
-JavaScript and TypeScript are external Node.js execution on the Runner. WebCodex
+JavaScript and TypeScript are external Node.js execution on the Runner. zxcz-runner
 resolves `node` from the prepared shell/profile PATH (or uses the configured
 shell/profile program when it is `node`/`node.exe`). JavaScript bodies are
 written to Runner-owned `.mjs` files and launched as
@@ -533,13 +533,13 @@ runtime semantics, the ordinary started-process lifecycle remains authoritative.
 
 The TypeScript contract covers syntax that Node can erase, including type
 annotations, interfaces/type aliases, generics, and ordinary JavaScript features
-such as async/await, ESM, and Node built-ins. WebCodex does not type-check, invoke
+such as async/await, ESM, and Node built-ins. zxcz-runner does not type-check, invoke
 `tsc`, consume `tsconfig.json` as a build configuration, implement path aliases,
 or promise transform-required TypeScript syntax such as enums, parameter
-properties, runtime namespaces, or import aliases. WebCodex also does not use
+properties, runtime namespaces, or import aliases. zxcz-runner also does not use
 `--experimental-transform-types`: that flag is not part of the stable runtime
 contract. On older Node versions that still mark type stripping experimental,
-Node's own `ExperimentalWarning` may appear on stderr. WebCodex does not suppress
+Node's own `ExperimentalWarning` may appear on stderr. zxcz-runner does not suppress
 or filter that warning because doing so could also hide warnings emitted by the
 user script.
 
@@ -552,7 +552,7 @@ native argv values, stdin remains independent, and both languages use the same
 resolved project cwd, timeout/cancellation, Runner policy, and Job lifecycle as
 other typed scripts.
 
-WebCodex does not install or bootstrap npm dependencies, inject `node_modules`
+zxcz-runner does not install or bootstrap npm dependencies, inject `node_modules`
 or `NODE_PATH`, select a package manager, or fall back to Bun, Deno, `tsx`,
 `npx`, or another runtime. Because the `.mjs`/`.mts` entry lives in a Runner-owned
 temporary directory, relative ESM imports resolve from that temporary module,
@@ -630,11 +630,11 @@ inspect the target state before deciding whether another attempt is safe.
 Enable the QUIC listener on the Server and open the chosen UDP port:
 
 ```sh
-WEBCODEX_QUIC_ENABLED=true
-WEBCODEX_QUIC_LISTEN=0.0.0.0:8443
-WEBCODEX_QUIC_CERT=/etc/letsencrypt/live/<host>/fullchain.pem
-WEBCODEX_QUIC_KEY=/etc/letsencrypt/live/<host>/privkey.pem
-WEBCODEX_QUIC_ALPN=webcodex-runner/1
+ZXCZ_QUIC_ENABLED=true
+ZXCZ_QUIC_LISTEN=0.0.0.0:8443
+ZXCZ_QUIC_CERT=/etc/letsencrypt/live/<host>/fullchain.pem
+ZXCZ_QUIC_KEY=/etc/letsencrypt/live/<host>/privkey.pem
+ZXCZ_QUIC_ALPN=zxcz-runner/1
 ```
 
 The certificate SAN must match the `server_name` configured on the Runner.
@@ -643,7 +643,7 @@ The certificate SAN must match the `server_name` configured on the Runner.
 `[quic].keepalive_interval_secs` controls Quinn's transport-level UDP/QUIC
 keepalive. It defaults to 20 seconds and accepts 1 through 25 seconds; values
 outside that range are rejected rather than clamped. This is separate from
-WebCodex application `Ping`/`Pong` liveness, which remains on its own 30-second
+zxcz-runner application `Ping`/`Pong` liveness, which remains on its own 30-second
 cadence. QUIC connects directly over UDP and does not use the Runner's HTTP
 proxy settings.
 
@@ -741,18 +741,18 @@ with the `dogfood` profile by default. It does not restart deployed services.
 
 ## Shutting down and restarting
 
-`webcodex-runner` stops cleanly on `SIGINT`/`SIGTERM`. It does not daemonize
-itself. For a supervised deployment, use `webcodex runner install --scope
+`zxcz-runner` stops cleanly on `SIGINT`/`SIGTERM`. It does not daemonize
+itself. For a supervised deployment, use `zxcz runner install --scope
 user|system` to install and supervise it as a user or system service, and keep
 the token in the service environment.
 
 After a machine reboot, a hosted `connect` profile is restarted by rerunning
-`webcodex connect` or `webcodex runner start --profile <profile>`. Automatic
+`zxcz connect` or `zxcz runner start --profile <profile>`. Automatic
 startup at logon is not implemented for hosted profiles.
 
 On Windows, each Runner process also writes one small bounded lifecycle record under
-`%LOCALAPPDATA%\webcodex\runner-exit-diagnostics-v1\<runner-hash>\` (falling
-back to `%USERPROFILE%\.local\state\webcodex` and then `%TEMP%\webcodex` through
+`%LOCALAPPDATA%\zxcz\runner-exit-diagnostics-v1\<runner-hash>\` (falling
+back to `%USERPROFILE%\.local\state\zxcz` and then `%TEMP%\zxcz` through
 the normal Runner state-path rules). Only the newest eight process records are
 retained. A record contains the local PID, process start time, build identity,
 transport, shutdown-signal observation, transport return class, and clean/fatal
@@ -785,7 +785,7 @@ long-lived `ssh.exe` channel.
 ```toml
 [ssh.resources.tmp]
 host = "tmp"
-default_cwd = "/opt/webcodex-edge"
+default_cwd = "/opt/zxcz-edge"
 ```
 
 The `host` value is passed to the Runner machine's OpenSSH client, so normal
@@ -813,7 +813,7 @@ then `list` again before binding the resource into a Workflow Session. An
 idempotent operation already aligned with the frozen startup snapshot may
 return `restart_required=false`. Access is separately gated by the optional
 `ssh:local` permission; hosted OAuth clients opt in with
-`webcodex connect ... --oauth-local-ssh`.
+`zxcz connect ... --oauth-local-ssh`.
 
 The managed target is still consumed by the existing SSH transport. In
 particular, registering a Windows OpenSSH destination does not imply that
@@ -843,8 +843,8 @@ They are read-only, project-bound, and constrained so that starting a language
 server never executes repository code or fetches dependencies. Paths are
 project-relative; external/dependency locations are omitted. Servers must be
 installed on the Runner machine or pointed to by env overrides such as
-`WEBCODEX_RUST_ANALYZER` and `WEBCODEX_GOPLS`. The gopls profile also forces
-module/toolchain network access off and uses `-mod=readonly`; WebCodex never
+`ZXCZ_RUST_ANALYZER` and `ZXCZ_GOPLS`. The gopls profile also forces
+module/toolchain network access off and uses `-mod=readonly`; zxcz-runner never
 installs gopls or fetches missing Go dependencies for semantic navigation.
 
 Call hierarchy requires the separately advertised `lsp_call_hierarchy`
@@ -856,24 +856,24 @@ fails explicitly without grep, AST, shell, or reference fallback.
 Minimal commands:
 
 ```bash
-webcodex runner status --profile <profile>
-webcodex runner logs --profile <profile> --lines 100
-webcodex runner restart --profile <profile>
+zxcz runner status --profile <profile>
+zxcz runner logs --profile <profile> --lines 100
+zxcz runner restart --profile <profile>
 ```
 
 For a user service:
 
 ```bash
-webcodex runner install --scope user --config <login-reported-runner-config>
-webcodex runner status --scope user --config <login-reported-runner-config>
+zxcz runner install --scope user --config <login-reported-runner-config>
+zxcz runner status --scope user --config <login-reported-runner-config>
 ```
 
 For an administrator-managed system service:
 
 ```bash
-sudo webcodex runner install --scope system --profile <profile> \
+sudo zxcz runner install --scope system --profile <profile> \
   --user <runner-user> --working-directory /home/<runner-user>
-sudo webcodex runner status --scope system --profile <profile>
+sudo zxcz runner status --scope system --profile <profile>
 ```
 
 Use the same `--scope` for install, status, start, stop, restart, logs, and

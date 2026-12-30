@@ -1,6 +1,6 @@
 # General task workflow
 
-WebCodex supports ordinary directories as Projects. The ChatGPT caller drives the existing Project, Workflow Session and Runner Job loop for file organization, data processing, output generation, environment diagnosis and coding. The current task remains caller-driven; these changes do not establish an unattended Agent or guarantee a later chat turn.
+zxcz-runner supports ordinary directories as Projects. The ChatGPT caller drives the existing Project, Workflow Session and Runner Job loop for file organization, data processing, output generation, environment diagnosis and coding. The current task remains caller-driven; these changes do not establish an unattended Agent or guarantee a later chat turn.
 
 ## Select tools and verify the actual effect
 
@@ -89,7 +89,7 @@ same context; authoritative Host changes fence delayed acknowledgments.
 Build Server and Runner with the `dogfood` profile, then run:
 
 ```sh
-python3 scripts/e2e_generic_agent_ws.py --bin-dir target/dogfood --profile upgraded --source-version YOUR_COMMIT --report /tmp/webcodex-generic-upgraded.json
+python3 scripts/e2e_generic_agent_ws.py --bin-dir target/dogfood --profile upgraded --source-version YOUR_COMMIT --report /tmp/zxcz-generic-upgraded.json
 python3 -m unittest discover -s scripts/tests -p test_generic_agent_acceptance.py
 ```
 

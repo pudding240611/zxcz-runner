@@ -2,11 +2,11 @@
 
 [English](MCP.md) | [简体中文](MCP.zh-CN.md)
 
-WebCodex exposes an MCP endpoint so ChatGPT, Claude, and other MCP clients can work with repositories through the Runner that owns them. Ordinary users only need to choose between **full use** and a **temporary trial**; protocol surfaces, scopes, and credential taxonomy are reference material, not onboarding prerequisites.
+zxcz-runner exposes an MCP endpoint so ChatGPT, Claude, and other MCP clients can work with repositories through the Runner that owns them. Ordinary users only need to choose between **full use** and a **temporary trial**; protocol surfaces, scopes, and credential taxonomy are reference material, not onboarding prerequisites.
 
 ## ChatGPT: recommended full setup
 
-For everyday use, run a regular Server + Runner. Use `webcodex login --print-mcp-config` during one-time login and project registration to obtain regular HTTPS MCP connection values. Public HTTPS, Cloudflare Tunnel, and OpenAI Secure MCP Tunnel are reachability choices; they do not change the capabilities of this full development path.
+For everyday use, run a regular Server + Runner. Use `zxcz login --print-mcp-config` during one-time login and project registration to obtain regular HTTPS MCP connection values. Public HTTPS, Cloudflare Tunnel, and OpenAI Secure MCP Tunnel are reachability choices; they do not change the capabilities of this full development path.
 
 If you only want to try one repository temporarily, use the `share` path below.
 
@@ -18,31 +18,31 @@ If ChatGPT reports:
 FORBIDDEN: This conversation does not support developer MCPs
 ```
 
-The rejection comes from the ChatGPT host or the conversation-level Developer MCP admission and routing layer. It does not by itself mean that WebCodex permanently disabled developer access, that the Runner is offline, or that the project registration is invalid.
+The rejection comes from the ChatGPT host or the conversation-level Developer MCP admission and routing layer. It does not by itself mean that zxcz-runner permanently disabled developer access, that the Runner is offline, or that the project registration is invalid.
 
-Check the Runner and project state independently. If they remain available and the request did not reach WebCodex, retry in a conversation where ChatGPT admits Developer MCPs. No WebCodex configuration change is required solely because this host-side error appeared.
+Check the Runner and project state independently. If they remain available and the request did not reach zxcz-runner, retry in a conversation where ChatGPT admits Developer MCPs. No zxcz-runner configuration change is required solely because this host-side error appeared.
 
 ## ChatGPT Dot
 
-ChatGPT Dot support is best-effort. It depends on the plugin capabilities ChatGPT exposes for that Dot, and WebCodex does not define Dot as incompatible. Accounts and Dots can differ: some call WebCodex normally, while others discover the plugin and then ask to hand the work to a local Codex or local task. This project does not have a stable public description of when a Dot may operate on local resources directly, so this page does not treat one of those behaviors as the contract.
+ChatGPT Dot support is best-effort. It depends on the plugin capabilities ChatGPT exposes for that Dot, and zxcz-runner does not define Dot as incompatible. Accounts and Dots can differ: some call zxcz-runner normally, while others discover the plugin and then ask to hand the work to a local Codex or local task. This project does not have a stable public description of when a Dot may operate on local resources directly, so this page does not treat one of those behaviors as the contract.
 
-If a Dot lists the plugin but does not dispatch calls to WebCodex, delete that Dot, create it again, and add or authorize the WebCodex plugin once more. The difference can involve plugin state, a cache, or the capabilities saved when the Dot was created, and recreation has sometimes changed the behavior. Keep the existing ChatGPT authentication and permission settings; recreation does not require a WebCodex credential or configuration change.
+If a Dot lists the plugin but does not dispatch calls to zxcz-runner, delete that Dot, create it again, and add or authorize the zxcz-runner plugin once more. The difference can involve plugin state, a cache, or the capabilities saved when the Dot was created, and recreation has sometimes changed the behavior. Keep the existing ChatGPT authentication and permission settings; recreation does not require a zxcz-runner credential or configuration change.
 
-If the same behavior remains after recreation, add the steps to [issue #955](https://github.com/yyjeqhc/webcodex/issues/955). Those steps let us judge whether WebCodex itself can improve the case.
+If the same behavior remains after recreation, add the steps to [issue #955](https://github.com/yyjeqhc/zxcz/issues/955). Those steps let us judge whether zxcz-runner itself can improve the case.
 
 ## ChatGPT: temporary `share`
 
 Explicit `share` is supported on Linux, macOS, and Windows and owns a temporary single-project environment for that foreground run. Windows x64 can use the managed default Cloudflare Quick Tunnel; Windows ARM64 uses the same verified x64 asset when Windows reports x64 user-mode support. Other ARM64 systems need a compatible trusted explicit/PATH `cloudflared`. Native OpenAI Tunnel supports both Windows x64 and arm64.
 
-For the default temporary public path, WebCodex reuses an explicit/PATH `cloudflared` or downloads its pinned verified managed copy automatically, then run:
+For the default temporary public path, zxcz-runner reuses an explicit/PATH `cloudflared` or downloads its pinned verified managed copy automatically, then run:
 
 ```bash
-npm install -g @yyjeqhc/webcodex
+npm install -g @yyjeqhc/zxcz
 cd /path/to/your/repository
-webcodex share
+zxcz share
 ```
 
-When the CLI says **WebCodex ready**:
+When the CLI says **zxcz-runner ready**:
 
 1. In ChatGPT Developer Mode, create a custom app using MCP.
 2. Paste the printed **MCP URL**.
@@ -52,75 +52,75 @@ When the CLI says **WebCodex ready**:
 6. Try: `Inspect this repository and summarize its structure. Do not make changes.`
 
 The command performs project setup itself. Hosted ChatGPT cannot reach a
-loopback-only `webcodex run`, so `setup`, `doctor`, and `run` are not required
+loopback-only `zxcz run`, so `setup`, `doctor`, and `run` are not required
 steps before `share`. ChatGPT UI labels can vary by rollout; use the CLI output
 as the source of truth for URL and authentication. Developer Mode, custom MCP
 apps, and write/modify actions are controlled independently by the ChatGPT plan,
 workspace, and admin settings; those client-side permissions are not widened by
-WebCodex scopes.
+zxcz-runner scopes.
 
 If ChatGPT itself reports `FORBIDDEN: This conversation does not support
 developer MCPs` (or says the current conversation disabled the developer MCP
 server), treat that as a Host/conversation admission problem until proven
 otherwise. If the Host refuses to dispatch `get_runtime_status`, that text is not a
-WebCodex tool result. Verify the Server/Runner independently before changing
+zxcz-runner tool result. Verify the Server/Runner independently before changing
 credentials or Runner configuration; see [Troubleshooting](TROUBLESHOOTING.md).
 
 ## Gemini web app
 
-On a regular self-hosted Server with a public HTTPS origin, an operator can enable [OAuth dynamic client registration](DEPLOYMENT.md#dynamic-client-registration). In Gemini, open **Settings → Gemini Apps Developer Mode → Create new**, enter the public `https://your-domain.example/mcp` URL, and leave the advanced client ID and secret fields empty. Continue to the WebCodex sign-in page, enter the designated user's PAT there, and review the callback and scopes before allowing access. Gemini displays the discovered tools under **Available actions**. [Google's custom app instructions](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
+On a regular self-hosted Server with a public HTTPS origin, an operator can enable [OAuth dynamic client registration](DEPLOYMENT.md#dynamic-client-registration). In Gemini, open **Settings → Gemini Apps Developer Mode → Create new**, enter the public `https://your-domain.example/mcp` URL, and leave the advanced client ID and secret fields empty. Continue to the zxcz-runner sign-in page, enter the designated user's PAT there, and review the callback and scopes before allowing access. Gemini displays the discovered tools under **Available actions**. [Google's custom app instructions](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
 
 ### Desktop Cloudflare setup
 
 The CLI instructions below are for isolated diagnostics.
 
-Use a persistent Desktop Environment with private Server authentication, a connected Runner belonging to its managed user, and a Cloudflare Quick or Named profile. In an isolated test Environment, add `--oauth-dcr true` to the local `webcodex environment configure-tunnel` command when creating the profile. For a profile already saved in Desktop, use its exact ID and current revision. For the example below, set `TEST_ENVIRONMENT` to the test Environment directory. Replace `trial` with the saved profile ID and `N` with its `configured_revision` or the revision returned by the initial save.
+Use a persistent Desktop Environment with private Server authentication, a connected Runner belonging to its managed user, and a Cloudflare Quick or Named profile. In an isolated test Environment, add `--oauth-dcr true` to the local `zxcz environment configure-tunnel` command when creating the profile. For a profile already saved in Desktop, use its exact ID and current revision. For the example below, set `TEST_ENVIRONMENT` to the test Environment directory. Replace `trial` with the saved profile ID and `N` with its `configured_revision` or the revision returned by the initial save.
 
 ```sh
-webcodex environment cloudflare-status trial --environment-dir "$TEST_ENVIRONMENT" --json
-webcodex environment configure-tunnel trial --environment-dir "$TEST_ENVIRONMENT" \
+zxcz environment cloudflare-status trial --environment-dir "$TEST_ENVIRONMENT" --json
+zxcz environment configure-tunnel trial --environment-dir "$TEST_ENVIRONMENT" \
   --expected-revision N --oauth-dcr true --json
 ```
 
-Apply the returned start/restart action. For an embedded profile with autostart off, run `webcodex environment cloudflare-start trial --environment-dir "$TEST_ENVIRONMENT" --expected-revision N --json` with the **new** revision. Named requires its remote hostname to forward to the dedicated Cloudflare local target. Wait for `cloudflare-status` to report a running profile and its HTTPS `public_origin`. Fetch `/.well-known/oauth-authorization-server` at that origin and check that `registration_endpoint` points to its own `/oauth/register`. The profile supplies the owner and issuer. The regular Server's `WEBCODEX_OAUTH2_DCR_OWNER_USER_ID` applies only to that Server's listener.
+Apply the returned start/restart action. For an embedded profile with autostart off, run `zxcz environment cloudflare-start trial --environment-dir "$TEST_ENVIRONMENT" --expected-revision N --json` with the **new** revision. Named requires its remote hostname to forward to the dedicated Cloudflare local target. Wait for `cloudflare-status` to report a running profile and its HTTPS `public_origin`. Fetch `/.well-known/oauth-authorization-server` at that origin and check that `registration_endpoint` points to its own `/oauth/register`. The profile supplies the owner and issuer. The regular Server's `ZXCZ_OAUTH2_DCR_OWNER_USER_ID` applies only to that Server's listener.
 
-Enter the ready origin plus `/mcp` in Gemini's Developer Mode. Select **Dynamic Client Registration** if prompted. Sign in on the WebCodex origin with the profile owner's user PAT, review the callback and delegated scopes, and approve. Verify **Available actions**, then request the Runtime status and inspect the successful call in Gemini's **Event Log**. Registration alone issues client credentials. MCP requires an access token obtained through authorization and S256 PKCE. Desktop’s profile editor also exposes this switch. [Google's Developer Mode instructions](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
+Enter the ready origin plus `/mcp` in Gemini's Developer Mode. Select **Dynamic Client Registration** if prompted. Sign in on the zxcz-runner origin with the profile owner's user PAT, review the callback and delegated scopes, and approve. Verify **Available actions**, then request the Runtime status and inspect the successful call in Gemini's **Event Log**. Registration alone issues client credentials. MCP requires an access token obtained through authorization and S256 PKCE. Desktop’s profile editor also exposes this switch. [Google's Developer Mode instructions](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
 
 Quick requires fresh registration and consent after each new tunnel attempt. Update the MCP URL if its hostname changes. Named retains registrations and unexpired grants across restarts with the same owner and origin. Replacing either, or deleting and recreating the profile, retires the old authority. To close access immediately, stop the profile. To retire its dynamic clients, save `--oauth-dcr false` and apply that configuration. To revoke one client, use the private authenticated `/api/oauth/clients/revoke` endpoint. Each listener accepts its own grants. The coding scopes are bounded by the local-user profile and the owner's delegated scopes.
 
 Registration accepts at most 16 KiB per request and up to 16 dynamic clients per entry **in the current authorization epoch**, within the database-wide limit of 128 retained clients across all epochs. Quick reconnects rotate the epoch, freeing the new attempt's per-entry slots without reactivating old registrations or tokens. Historical registrations still count toward the global limit. At capacity, a revoked client or one at least 24 hours old can be reclaimed after its grant rows are gone. Otherwise the endpoint returns HTTP 429 with `temporarily_unavailable`. Anonymous callers share the entry quota, so one caller can occupy its slots. Forwarded IP headers have no effect on the quota.
 
-Manual Cloudflare OAuth and temporary OAuth Project Share use their provisioned credentials in Gemini's **Additional settings**. The OpenAI Secure MCP Tunnel client continues to inject its protected local credential on its dedicated path. The Cloudflare tunnel token is used by cloudflared. Enter only the owner PAT on the WebCodex login page. WebCodex rotates refresh tokens. Google's optional Persistent Linking profile expects a reusable refresh token. [Google's OAuth guide](https://developers.google.com/connected-apps/mcp/oauth)
+Manual Cloudflare OAuth and temporary OAuth Project Share use their provisioned credentials in Gemini's **Additional settings**. The OpenAI Secure MCP Tunnel client continues to inject its protected local credential on its dedicated path. The Cloudflare tunnel token is used by cloudflared. Enter only the owner PAT on the zxcz-runner login page. zxcz-runner rotates refresh tokens. Google's optional Persistent Linking profile expects a reusable refresh token. [Google's OAuth guide](https://developers.google.com/connected-apps/mcp/oauth)
 
 ## Claude and other MCP clients
 
 Use the same printed `/mcp` URL and authentication values. In Claude, add a
 custom connector and paste the MCP URL. Other MCP clients should be configured
 with the same endpoint and the authentication mechanism reported by the CLI.
-When a client cannot set a Bearer header, `webcodex share --auth query-token`
+When a client cannot set a Bearer header, `zxcz share --auth query-token`
 provides an explicit temporary-share fallback: paste the printed sensitive
 `/mcp?token=...` URL and choose No authentication. The query accepts only the
 current share Project Credential; it is not a general PAT/OAuth/shared-key query
 auth mechanism. Treat the full URL as a secret because URL queries may be logged.
-For local-only clients, `webcodex share --tunnel none` exposes the loopback MCP
+For local-only clients, `zxcz share --tunnel none` exposes the loopback MCP
 endpoint without `cloudflared`.
 
 For an OpenAI-only private transport, create/select a Secure MCP Tunnel, export
 `CONTROL_PLANE_TUNNEL_ID` plus a Restricted `CONTROL_PLANE_API_KEY` with Tunnels
-Read + Use, and run `webcodex share --tunnel openai`. ChatGPT uses Connection:
-Tunnel + No authentication; the temporary WebCodex Bearer stays local and is
+Read + Use, and run `zxcz share --tunnel openai`. ChatGPT uses Connection:
+Tunnel + No authentication; the temporary zxcz-runner Bearer stays local and is
 injected by the native Rust Tunnel client.
 
 For a long-lived **loopback-only** Server reached through OpenAI Secure Tunnel,
 ChatGPT host-file rewrites authenticated by the explicitly allowed local tunnel
 credential can be trusted by setting
-`WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true`. Starting with v0.4.2,
-WebCodex Desktop writes this value by default for the local loopback Server it owns; an
+`ZXCZ_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true`. Starting with v0.4.2,
+zxcz-runner Desktop writes this value by default for the local loopback Server it owns; an
 existing explicit value is never overwritten. The exception works only when
-`WEBCODEX_ADDR` resolves to loopback and the authenticated credential is either a
+`ZXCZ_ADDR` resolves to loopback and the authenticated credential is either a
 normal user API token or the configured Server bootstrap credential used by the
 Desktop regular Tunnel. The regular Tunnel derives that credential from the local
-`WEBCODEX_TOKEN` configuration and injects it into its private native Tunnel
+`ZXCZ_TOKEN` configuration and injects it into its private native Tunnel
 authorization; users should not copy or expose that credential. Independent/network-
 accessible Servers remain off by default and must not use this as a substitute for
 OAuth.
@@ -130,13 +130,13 @@ When a loopback-only Desktop Server is behind a local HTTP proxy and OpenAI
 attachment domains resolve to a proxy-managed fake IP, direct TLS connections
 may fail even after the trusted tunnel's fake-IP admission succeeds. Operators
 may opt in to the **OpenAI host-file import only** proxy by setting
-`WEBCODEX_OPENAI_FILE_IMPORT_PROXY=http://127.0.0.1:PORT` in the Server
+`ZXCZ_OPENAI_FILE_IMPORT_PROXY=http://127.0.0.1:PORT` in the Server
 environment and restarting the Server. IPv6 `http://[::1]:PORT` is also
 accepted. The setting defaults to off and is ignored for ordinary trusted MCP
 URLs and remote authenticated imports; it requires an explicitly trusted
 loopback MCP source and an allowlisted OpenAI attachment hostname. TLS server
 certificate verification and redirect rejection remain enabled. The HTTP
-CONNECT proxy chooses the upstream address instead of WebCodex's directly
+CONNECT proxy chooses the upstream address instead of zxcz-runner's directly
 pinned DNS addresses, so use only a proxy you control and trust; no remote
 proxy endpoints, credentials, or hostnames are accepted as proxy settings.
 
@@ -149,7 +149,7 @@ On Stateless MCP 2026 requests advertising MCP Apps HTML support, `list_jobs`,
 read-only milestone cards. The Job card foregrounds active or attention-requiring
 Jobs; validation and committed-review cards omit raw logs and diffs. These static
 cards do not poll, retry or invoke tools. High-frequency observation and validation
-calls retain native tool presentation. `WEBCODEX_MCP_APPS_ENABLED=false` removes
+calls retain native tool presentation. `ZXCZ_MCP_APPS_ENABLED=false` removes
 App metadata/resources without disabling the underlying ordinary tools.
 
 The live Work Result card and dedicated document readers have their own explicit
@@ -211,13 +211,13 @@ For an existing hosted Server intentionally configured for shared-key clients,
 use the long-lived shared-key path with the credential supplied by its operator:
 
 ```bash
-webcodex connect https://webcodex.example --key-file /private/path/shared-key
+zxcz connect https://zxcz.example --key-file /private/path/shared-key
 ```
 
 `connect` starts/reuses the local Runner and prints the MCP URL and credential
 source after the connection is verified. This is separate from fresh self-hosted
 Docker enrollment: keep the Docker Server bootstrap administrator token on the
-Server, create a short-lived pairing code there, and use `webcodex login` on the
+Server, create a short-lived pairing code there, and use `zxcz login` on the
 repository machine. Self-hosting is documented in [Deployment](DEPLOYMENT.md).
 
 Bearer/shared-key authentication is the simplest path. When a client requires
@@ -231,13 +231,13 @@ advanced identity flow.
 
 One canonical ToolRuntime serves both MCP projections. **Adaptive Runtime** remains the default, including ChatGPT: canonical `ToolDefinition` rank decides the direct tools; ordinary model-visible long-tail tools are invoked through `call_runtime_tool`; server-owned protocol capabilities and MCP App admission may add hidden extensions for the relevant protocol request. An explicit request-local CLI surface changes discovery and presentation only, as described below. `read_tool_manifest(tool_name=...)` is discovery only: it never dynamically registers a new Host tool. Its exact `route.primary` describes the preferred callable, and a normal direct tool also exposes `route.fallback` through `call_runtime_tool` for the case where that direct callable is not present; explicit MCP App presentation tools mark that fallback as blocked while Apps are enabled. Direct versus gateway routing changes presentation only and never bypasses the target tool's authentication, Project authority, permission, Runner capability, Session, or safety checks.
 
-When their workflow group is enabled, nine durable Agent and Goal operations have a stricter Host exposure contract: `create_agent_identity`, `rotate_agent_continuation_endpoint`, `list_agent_identities`, `prepare_goal_workflow`, `get_goal`, `checkpoint_goal`, `update_goal`, `bootstrap_agent_conversation`, and `consume_agent_wake` are independently exposed with their canonical input schemas, accurate effect annotations and applicable OAuth requirements. They require normal Host tool review before a new trial. If a Host does not load or rejects one of these dedicated descriptors, WebCodex does not substitute `call_runtime_tool`; that generic route is not a fallback for these operations. Their `_wc.control` forms for Goal checkpoints, Wake consumption and Goal completion are also rejected before any main or sidecar effect; use the standalone canonical tools. This bounded stage does not claim compliance for unrelated Plugin operations. This exposure policy does not grant authority or guarantee Host acceptance, and does not alter each operation's existing authentication, OAuth scopes, permissions, ownership, lifecycle, replay-safety, or effect checks. The cause of a prior Host refusal remains unknown; this contract does not claim to resolve it. Other ordinary direct tools retain their existing gateway fallback, and hidden App methods remain hidden.
+When their workflow group is enabled, nine durable Agent and Goal operations have a stricter Host exposure contract: `create_agent_identity`, `rotate_agent_continuation_endpoint`, `list_agent_identities`, `prepare_goal_workflow`, `get_goal`, `checkpoint_goal`, `update_goal`, `bootstrap_agent_conversation`, and `consume_agent_wake` are independently exposed with their canonical input schemas, accurate effect annotations and applicable OAuth requirements. They require normal Host tool review before a new trial. If a Host does not load or rejects one of these dedicated descriptors, zxcz-runner does not substitute `call_runtime_tool`; that generic route is not a fallback for these operations. Their `_wc.control` forms for Goal checkpoints, Wake consumption and Goal completion are also rejected before any main or sidecar effect; use the standalone canonical tools. This bounded stage does not claim compliance for unrelated Plugin operations. This exposure policy does not grant authority or guarantee Host acceptance, and does not alter each operation's existing authentication, OAuth scopes, permissions, ownership, lifecycle, replay-safety, or effect checks. The cause of a prior Host refusal remains unknown; this contract does not claim to resolve it. Other ordinary direct tools retain their existing gateway fallback, and hidden App methods remain hidden.
 
 ### Optional workflow tools per client
 
 Adaptive Runtime (including ChatGPT) keeps model-facing Goal, Agent continuation
 and Job continuation tools opt-in. The execution-only CLI surface excludes them;
-legacy CLI configuration fields remain readable but cannot reopen workflow routes. Configure the Server's `WEBCODEX_MCP_TOOL_EXPOSURE` as closed JSON:
+legacy CLI configuration fields remain readable but cannot reopen workflow routes. Configure the Server's `ZXCZ_MCP_TOOL_EXPOSURE` as closed JSON:
 
 ```json
 {
@@ -257,7 +257,7 @@ configuration. The value is read and validated once before the Server starts;
 restart the Server and refresh/reconnect the Host's tool catalog after an operator
 changes it. This example enables the full workflow surface only for the exact
 authenticated OAuth client, so online ChatGPT needs no custom request headers.
-`X-WebCodex-MCP-Surface: cli` still selects the CLI surface on each request.
+`X-zxcz-runner-MCP-Surface: cli` still selects the CLI surface on each request.
 An omitted client surface inherits its deployment surface; a supplied surface is
 a complete replacement, with omitted booleans defaulting to false. Client names,
 `clientInfo`, client windows, Sessions and previous requests never select an override.
@@ -284,10 +284,10 @@ Unknown fields, duplicate clients, malformed JSON and wrong types fail startup;
 diagnostics omit input values and client ids. Operator status reports surface
 defaults and the override count. Scope filtering, canonical business schemas,
 ownership, generation/revision fences, effect checks and the independent Host
-review requirement still apply. `WEBCODEX_MCP_COMPACT_SCHEMAS` controls schema
-detail, and `WEBCODEX_MCP_APPS_ENABLED` separately controls App admission; neither
+review requirement still apply. `ZXCZ_MCP_COMPACT_SCHEMAS` controls schema
+detail, and `ZXCZ_MCP_APPS_ENABLED` separately controls App admission; neither
 implicitly enables workflow tools. Exposure is also separate from
-`WEBCODEX_GOAL_WORKFLOW` preference and `WEBCODEX_MCP_APP_RESUME_MODE` readiness policy.
+`ZXCZ_GOAL_WORKFLOW` preference and `ZXCZ_MCP_APP_RESUME_MODE` readiness policy.
 
 ### Request-local client policy
 
@@ -296,12 +296,12 @@ changing tools or restarting between clients. Configure these optional HTTP
 headers on the **client connection**, or inject them on a dedicated proxy route:
 
 ```http
-X-WebCodex-MCP-Profile: direct
-X-WebCodex-MCP-Budget-Secs: 20
+X-zxcz-runner-MCP-Profile: direct
+X-zxcz-runner-MCP-Budget-Secs: 20
 ```
 
-`X-WebCodex-MCP-Profile` accepts exactly `direct` or `host_code_mode`. Omission
-uses `WEBCODEX_MCP_HOST_PROFILE` (whose default is `direct`); it does not detect
+`X-zxcz-runner-MCP-Profile` accepts exactly `direct` or `host_code_mode`. Omission
+uses `ZXCZ_MCP_HOST_PROFILE` (whose default is `direct`); it does not detect
 client brands or prove that a particular call was programmatically orchestrated.
 Send the header on each request, not just `initialize` or `work_on_project`.
 There is no sticky Window, Session, credential or transport selection. For a
@@ -309,7 +309,7 @@ Server defaulting to `host_code_mode`, ordinary clients must explicitly select
 `direct`; clients unable to set headers can use a configured proxy route.
 
 The optional positive-integer budget header can only **reduce** the deployment's
-resolved `WEBCODEX_MCP_HOST_BUDGET_SECS` budget. Return waits preserve the existing
+resolved `ZXCZ_MCP_HOST_BUDGET_SECS` budget. Return waits preserve the existing
 five-second guard (and the existing one-second floor for tiny budgets). A Direct
 request on a Server budget of 55 seconds has a 50-second synchronous/observation
 ceiling. CLI defaults to that ceiling; Adaptive retains its ten-second execution
@@ -355,7 +355,7 @@ wait or a prerequisite for ordinary MCP.
 For a client connecting directly to a local or hosted Server, add
 `X-Zxcz-MCP-Surface: zxcz-v1` to **every request**, including discovery (omission
 also defaults to `zxcz-v1`; retired `cli` / `adaptive` values and legacy
-`X-WebCodex-MCP-*` headers are rejected). This is independent of the
+`X-zxcz-runner-MCP-*` headers are rejected). This is independent of the
 `direct` / `host_code_mode` waiting strategy (`X-Zxcz-MCP-Profile` /
 `X-Zxcz-MCP-Budget-Secs`) and does not enable permissions,
 change authentication, or remember a Project/Session between calls. Reconnect or
@@ -395,7 +395,7 @@ gateway envelopes. Canonical audit evidence and existing history remain intact.
   communication and Apps are unavailable through discovery **and** dispatch.
   CLI workflow exposure flags cannot reopen these routes. Manifest workflow
   recipes are disabled (`include_recommended_flows=true` is rejected).
-- WebCodex results are text without duplicate `structuredContent`, using standard
+- zxcz-runner results are text without duplicate `structuredContent`, using standard
   `isError`. Source/read revisions, partial failures, unknown effects, Job
   identities, limits and fenced recovery remain visible. Native image/resource
   blocks and third-party provider passthrough retain their contracts.
@@ -458,7 +458,7 @@ CLI command and file behavior:
   revision-fenced paging. CLI descriptors request Claude `anthropic/alwaysLoad`
   and `anthropic/maxResultSizeChars=70000`; these are client presentation hints,
   not larger Server output budgets. The initialization hint asks clients to read
-  project AGENTS.md / CLAUDE.md; WebCodex does not inject their contents or plan
+  project AGENTS.md / CLAUDE.md; zxcz-runner does not inject their contents or plan
   the task. Client behavior should be checked with the acceptance harness.
 
 Images already have a gateway route: discover `read_project_artifact_chunk`, then
@@ -477,7 +477,7 @@ For the optional native-tool comparison, local Claude Code 2.1.319 accepts
 request still includes `DeferredToolPlaceholder`). Local Codex 0.166.0 accepts
 `--disable shell_tool`, removing `exec_command` / `write_stdin` while retaining
 `apply_patch`, `view_image` and other native tools. These are client controls,
-not WebCodex authority. The acceptance harness records the actual remaining
+not zxcz-runner authority. The acceptance harness records the actual remaining
 inventory with loopback protocol fixtures, using no real model. See
 [local-agent acceptance and metric limits](TESTING.md) for the
 three comparison arms and token accounting.
@@ -485,11 +485,11 @@ three comparison arms and token accounting.
 Generate connection configuration without reading a token or changing files:
 
 ```bash
-webcodex mcp-config --client claude --url http://127.0.0.1:8080/mcp --project agent:dev:repo
-webcodex mcp-config --client codex --url http://127.0.0.1:8080/mcp --project agent:dev:repo
+zxcz mcp-config --client claude --url http://127.0.0.1:8080/mcp --project agent:dev:repo
+zxcz mcp-config --client codex --url http://127.0.0.1:8080/mcp --project agent:dev:repo
 ```
 
-Set `WEBCODEX_TOKEN` separately, or select its name with `--token-env`. Output is
+Set `ZXCZ_TOKEN` separately, or select its name with `--token-env`. Output is
 Claude MCP JSON (including `alwaysLoad`) or a Codex TOML fragment with a 65-second
 client timeout and explicit approval settings for edit, shell, stop and gateway.
 Codex defaults these to `prompt`; `--approve-execution` deliberately selects
@@ -500,7 +500,7 @@ not install configuration or grant Server permissions. See the official
 
 **Migration from v0.5.0:** this intentionally replaces the previous CLI workflow
 bootstrap and `_wc.ack/reply` behavior. Reconnect/refresh `tools/list` and stop
-sending CLI sidecars. Clients needing WebCodex-managed workflows or collaboration
+sending CLI sidecars. Clients needing zxcz-runner-managed workflows or collaboration
 can explicitly choose `adaptive`, whose workflow behavior is preserved. Shared canonical editing and log contracts
 apply to both surfaces. No persisted
 Session, message, credential or Job is migrated or removed.
@@ -559,8 +559,8 @@ or tool-loading strategy.
 For a repository on another machine, a local `CLAUDE.md` / `AGENTS.md` note can say:
 
 ```text
-This task targets WebCodex Project agent:dev:repo on Runner dev.
-Use the webcodex-cli MCP tools for that repository's files, Git and commands.
+This task targets zxcz-runner Project agent:dev:repo on Runner dev.
+Use the zxcz MCP tools for that repository's files, Git and commands.
 The local shell/filesystem belongs to the client machine, not necessarily that Project.
 ```
 
@@ -570,11 +570,11 @@ On the default Adaptive surface, machine-readable MCP tool results are returned 
 
 For standard-client command failures (`isError=true`, `tool_failure=false`, and `failure_kind=command_exit_nonzero` or `timeout`), `content[0].text` also includes available stdout/stderr tails so hosts that hide structured errors can still diagnose the command. Each stream reuses the command tail limit of 12,000 Unicode characters (at most 48,000 UTF-8 bytes), plus a small label; `[truncated]` marks either upstream or presentation truncation. Empty, untruncated streams are omitted. This text-only projection preserves the compact structured error, execution state, retry guidance and successful receipts. OpenAI structured-failure compatibility keeps its existing presentation, and text JSON compatibility emits its JSON copy without additional log sections.
 
-Ordinary clients retain standard MCP `isError` behavior. For requests whose `_meta["io.modelcontextprotocol/clientInfo"].name` is exactly `openai-mcp` (any version), the MCP adapter applies an **OpenAI structured-failure compatibility projection**: WebCodex-owned canonical `ToolResult` failures use `isError=false`, while `structuredContent.success=false` remains authoritative and the complete output/error is preserved. The current OpenAI Host promotes `isError=true` to an exception without exposing `structuredContent`; this projection preserves machine-actionable failure and recovery data and can be removed when that Host behavior changes. JSON-RPC/protocol errors remain errors, and upstream third-party MCP/Plugin passthrough results retain provider semantics.
+Ordinary clients retain standard MCP `isError` behavior. For requests whose `_meta["io.modelcontextprotocol/clientInfo"].name` is exactly `openai-mcp` (any version), the MCP adapter applies an **OpenAI structured-failure compatibility projection**: zxcz-runner-owned canonical `ToolResult` failures use `isError=false`, while `structuredContent.success=false` remains authoritative and the complete output/error is preserved. The current OpenAI Host promotes `isError=true` to an exception without exposing `structuredContent`; this projection preserves machine-actionable failure and recovery data and can be removed when that Host behavior changes. JSON-RPC/protocol errors remain errors, and upstream third-party MCP/Plugin passthrough results retain provider semantics.
 
-Gemini may expose only the text of a tool result to the model. On the Adaptive surface, a `tools/call` request with the HTTP header `User-Agent: Google` receives the complete `structuredContent` JSON in `content[0].text` for ordinary WebCodex tools. The adapter checks the current request, including calls without `_meta`. This header selects only the text format. ChatGPT, other clients and requests without a User-Agent receive the usual concise text by default.
+Gemini may expose only the text of a tool result to the model. On the Adaptive surface, a `tools/call` request with the HTTP header `User-Agent: Google` receives the complete `structuredContent` JSON in `content[0].text` for ordinary zxcz-runner tools. The adapter checks the current request, including calls without `_meta`. This header selects only the text format. ChatGPT, other clients and requests without a User-Agent receive the usual concise text by default.
 
-Leave `WEBCODEX_MCP_TEXT_JSON_COMPAT` unset or set it to `false` for automatic selection. Set it to `true` to force the JSON text copy for ordinary tool results across clients, for example when serving a Claude Custom Connector that hides structured results. Native images, resource links, App-specific content and third-party passthrough use their own framing.
+Leave `ZXCZ_MCP_TEXT_JSON_COMPAT` unset or set it to `false` for automatic selection. Set it to `true` to force the JSON text copy for ordinary tool results across clients, for example when serving a Claude Custom Connector that hides structured results. Native images, resource links, App-specific content and third-party passthrough use their own framing.
 
 Recovery fields in a result describe the next safe **explicit** call. They never grant authority and never trigger a hidden retry. In particular, an uncertain outcome must be reconciled before repeating an effect.
 
@@ -584,7 +584,7 @@ A hosted Server can expose Runner-owned local stdio MCP providers through the sa
 
 Calls sharing a provider connection wait up to two seconds within the original request deadline. If `provider_busy` reports `dispatchState=not_started`, wait briefly and retry serially with the original arguments and any idempotency key, using bounded retries. Reconcile `outcome_unknown` before repeating an effect.
 
-Configure local providers on the Runner under `[mcp]`. Access requires the explicit `mcp:local` permission; hosted OAuth clients opt in with `webcodex connect ... --oauth-local-mcp`. See [Runner](RUNNER.md#provider-side-gateway-v1-compatibility) for provider compatibility details.
+Configure local providers on the Runner under `[mcp]`. Access requires the explicit `mcp:local` permission; hosted OAuth clients opt in with `zxcz connect ... --oauth-local-mcp`. See [Runner](RUNNER.md#provider-side-gateway-v1-compatibility) for provider compatibility details.
 
 ### Managed SSH resource onboarding
 
@@ -599,7 +599,7 @@ Session.
 
 This surface requires the optional `ssh:local` permission. It is not part of the
 ordinary hosted OAuth baseline; opt in explicitly with
-`webcodex connect ... --oauth-local-ssh`. See
+`zxcz connect ... --oauth-local-ssh`. See
 [Runner](RUNNER.md#ssh-session-resources-advanced) for static-vs-managed and
 PersistentShell details.
 
@@ -611,7 +611,7 @@ For ordinary hosted `connect --auth oauth`, the Runner keeps its hosted credenti
 
 Shared-key OAuth delegation for Browser Use requires explicit `--oauth-browser-permissions` on `connect --auth oauth`. It adds only `browser:read`, `browser:control`, and `browser:launch`. The baseline excludes Browser scopes. Browser authority is independent of `--oauth-computer-permissions` and its consent checkboxes. Existing clients never expand automatically; narrow historical profiles gain only the explicitly selected class. Scope ceiling changes revoke old grants and require reauthorization. Reusing a Browser-enabled profile requires the flag again.
 
-`read_tool_trace` requires credential-level admin authority and the Stateless MCP 2026 trace-diagnostics capability. A managed OAuth connection can acquire internal admin authority when an admin PAT authorizes its own managed-user client; tools/list, manifest discovery, direct calls and `call_runtime_tool` then use the same admin scope checks. `admin` remains absent from requestable scopes and public OAuth responses; ordinary OAuth denials do not advertise an `admin` scope challenge. Shared-key/project-share OAuth cannot acquire this authority. Pre-upgrade ChatGPT/NewWebCodex connections require one such reauthorization; refresh rotation then preserves authority. See [Authentication](AUTH_MODEL.md#oauth2).
+`read_tool_trace` requires credential-level admin authority and the Stateless MCP 2026 trace-diagnostics capability. A managed OAuth connection can acquire internal admin authority when an admin PAT authorizes its own managed-user client; tools/list, manifest discovery, direct calls and `call_runtime_tool` then use the same admin scope checks. `admin` remains absent from requestable scopes and public OAuth responses; ordinary OAuth denials do not advertise an `admin` scope challenge. Shared-key/project-share OAuth cannot acquire this authority. Pre-upgrade ChatGPT/Newzxcz-runner connections require one such reauthorization; refresh rotation then preserves authority. See [Authentication](AUTH_MODEL.md#oauth2).
 
 Project-first `share --auth oauth` remains bound to that temporary share environment. Managed-user OAuth is a separate advanced flow (`connect --auth managed-oauth`). OAuth credentials are never valid on Runner transport.
 
@@ -620,13 +620,13 @@ For the credential and scope model, see [Authentication](AUTH_MODEL.md#oauth2).
 ### Grok custom connector (OAuth)
 
 Grok supports custom MCP connectors and can complete the OAuth flow required by
-the MCP server. For a self-hosted WebCodex Server, first expose
+the MCP server. For a self-hosted zxcz-server, first expose
 `https://your-domain.example/mcp` over public HTTPS and enable OAuth:
 
 ```text
-WEBCODEX_OAUTH2_ENABLED=true
-WEBCODEX_OAUTH2_ISSUER=https://your-domain.example
-WEBCODEX_PUBLIC_URL=https://your-domain.example
+ZXCZ_OAUTH2_ENABLED=true
+ZXCZ_OAUTH2_ISSUER=https://your-domain.example
+ZXCZ_PUBLIC_URL=https://your-domain.example
 ```
 
 For the current Grok web connector flow (verified in August 2026), register this
@@ -642,7 +642,7 @@ once:
 
 ```bash
 curl -fsS -X POST https://your-domain.example/api/oauth/clients/create \
-  -H "Authorization: Bearer $WEBCODEX_PAT" \
+  -H "Authorization: Bearer $ZXCZ_PAT" \
   -H "Content-Type: application/json" \
   -d '{"name":"Grok MCP","redirect_uris":["https://grok.com/connectors-oauth-exchange-code/"],"allowed_scopes":["runtime:read","project:read","project:write","job:run"]}'
 ```
@@ -659,16 +659,16 @@ In Grok's **Custom Connector** form, use:
 | Scopes | `runtime:read`, `project:read`, `project:write`, `job:run`, `offline_access` |
 | Token Auth Method | `client_secret_post` |
 
-WebCodex advertises PKCE `S256`; Grok can use PKCE together with
-`client_secret_post`. Do not select `none (PKCE only)` for a WebCodex OAuth
+zxcz-runner advertises PKCE `S256`; Grok can use PKCE together with
+`client_secret_post`. Do not select `none (PKCE only)` for a zxcz-runner OAuth
 client that has a client secret. `offline_access` is a protocol-level scope for
 refresh tokens and is intentionally not stored in the OAuth client's
 `allowed_scopes` permission list. The MCP Protected Resource Metadata omits
 `scopes_supported` because pre-registered clients can have different scope
-ceilings. General-purpose MCP clients can therefore omit `scope` and let WebCodex
+ceilings. General-purpose MCP clients can therefore omit `scope` and let zxcz-runner
 default the authorization request to that client's registered `allowed_scopes`.
 
-When the WebCodex authorization page opens, sign in with a current user PAT
+When the zxcz-runner authorization page opens, sign in with a current user PAT
 (`wc_pat_*`) for the user whose authority Grok should receive. A Runner token
 (`wc_agent_*`) is not a user login token. The resulting OAuth access token is
 bound to that user and remains constrained by the registered/requested scopes.
@@ -678,9 +678,9 @@ Common setup failures:
 - **Save & Connect is disabled:** Grok requires a Client ID before it can start
   the OAuth flow.
 - **`invalid token`:** the PAT must authenticate against the same current
-  WebCodex Server database. Do not use a Runner token or a stale PAT left from
+  zxcz-server database. Do not use a Runner token or a stale PAT left from
   an older Server/database.
-- **`invalid scope`:** every requested WebCodex permission scope must be in the
+- **`invalid scope`:** every requested zxcz-runner permission scope must be in the
   OAuth client's `allowed_scopes`. For normal Grok MCP use, do not request
   `account:manage`; `offline_access` is accepted separately as a protocol scope.
 - **redirect mismatch:** the redirect URI must match the registered value
@@ -691,7 +691,7 @@ current Grok Custom MCP UI and availability.
 
 ## Project-scoped ordinary runtime
 
-`webcodex run` and `webcodex share` bind one configured repository, start a local Server + Runner, and expose the ordinary Adaptive Runtime. The temporary or persistent Project Credential is an authentication/ProjectGrant boundary; it does not select a separate capability surface.
+`zxcz run` and `zxcz share` bind one configured repository, start a local Server + Runner, and expose the ordinary Adaptive Runtime. The temporary or persistent Project Credential is an authentication/ProjectGrant boundary; it does not select a separate capability surface.
 
 A typical coding flow is:
 
@@ -724,7 +724,7 @@ Both gateways optionally accept `dependency_policy: {"mode":"locked"}`. This is 
 
 Rust `project_build` also supports optional `profile`, `targets: {"library": true, "binaries": ["server"]}` and `artifact_policy: "observe"`. They require `project_build_rust_options_v1`; other backends reject them. Omission preserves defaults. Observation is bounded, follows the same durable Job and verifies selected Project-local Cargo outputs, including cached artifacts, without claiming creation, correctness or source freshness. Truncated, missing or unsafe evidence fails observation while retaining the native exit status.
 
-Rust `project_validate(action="lint", adapter="rust"|"auto")` selects Runner-owned Cargo Clippy with fixed `--all-targets -- -D clippy::correctness`. It has distinct `cargo_clippy` tool/evidence identity and `lint` kind; Rust check/test and Node lint identities stay unchanged (Node lint still selects only `scripts.lint` with check evidence). Scope supports 1..8 sorted/deduplicated packages or the proven Cargo workspace through `all_packages=true`. Independent `dependency_policy: {"mode":"locked"}` adds `--locked` and changes target identity. Rust lint accepts `dependency_resolution_policy=offline`, independently combinable with `--locked`, and requires additive `project_validation_rust_clippy_offline_v1` before planning (including auto) and typed Job admission. Missing cached dependencies fail without online retry; this limits Cargo resolution, not build-script or OS network access ([#1274](https://github.com/yyjeqhc/webcodex/issues/1274)). Explicit Rust lint planning and every resolved Clippy Job admission require `project_validation_rust_clippy_v1`; auto planning keeps existing Node support and gates the resolved backend before execution. Missing Clippy returns `validation_tool_unavailable` before the validation command starts, without install, arbitrary argv, shell fallback or redispatch. Go/Python lint are unsupported. Manifest/lock/workspace provenance is revalidated at queue admission and execution; drift fails closed. One durable Job owns execution and observation. Exit zero may include warnings; nonzero, missing exit status, timeout or cancellation cannot become successful lint evidence.
+Rust `project_validate(action="lint", adapter="rust"|"auto")` selects Runner-owned Cargo Clippy with fixed `--all-targets -- -D clippy::correctness`. It has distinct `cargo_clippy` tool/evidence identity and `lint` kind; Rust check/test and Node lint identities stay unchanged (Node lint still selects only `scripts.lint` with check evidence). Scope supports 1..8 sorted/deduplicated packages or the proven Cargo workspace through `all_packages=true`. Independent `dependency_policy: {"mode":"locked"}` adds `--locked` and changes target identity. Rust lint accepts `dependency_resolution_policy=offline`, independently combinable with `--locked`, and requires additive `project_validation_rust_clippy_offline_v1` before planning (including auto) and typed Job admission. Missing cached dependencies fail without online retry; this limits Cargo resolution, not build-script or OS network access ([#1274](https://github.com/yyjeqhc/zxcz/issues/1274)). Explicit Rust lint planning and every resolved Clippy Job admission require `project_validation_rust_clippy_v1`; auto planning keeps existing Node support and gates the resolved backend before execution. Missing Clippy returns `validation_tool_unavailable` before the validation command starts, without install, arbitrary argv, shell fallback or redispatch. Go/Python lint are unsupported. Manifest/lock/workspace provenance is revalidated at queue admission and execution; drift fails closed. One durable Job owns execution and observation. Exit zero may include warnings; nonzero, missing exit status, timeout or cancellation cannot become successful lint evidence.
 
 For Rust `project_validate(action="check"|"lint"|"test")`, the optional `dependency_resolution_policy: "offline"` requests Cargo dependency resolution/fetching with Runner-owned `--offline`. It is independent of `dependency_policy: {"mode":"locked"}` and can be combined with it; omission preserves existing argv and validation identity. Runner-resolved non-Rust recipes and unsupported actions fail before execution instead of silently running online. A missing local dependency cache is an ordinary failed validation, never a reason to retry online. Offline and default executions have distinct canonical invocation and validation-target identities; durable Jobs and test evidence remain unchanged. **This does not sandbox the process**: build scripts and tests can still access the network, and `project_build` supports the same policy for Rust builds.
 
@@ -733,7 +733,7 @@ A successful Node build proves the declared script completed. It does not prove 
 
 For Rust `project_build`, optional `dependency_resolution_policy: "offline"` selects Runner-owned `cargo build --offline`, independently combinable with `--locked`. Omission preserves canonical argv and execution identity. Unsupported build backends fail before execution, missing cached dependencies cause a normal failure without online fallback, and the additive `project_dependency_resolution_offline_v1` capability is checked during planning and Job admission. The typed build, artifact observation and same-Job recovery semantics are unchanged. This is **not** an OS network sandbox and does not prevent build scripts from accessing the network.
 
-`project_build` requires the additive `project_build_v1` Runner capability at both planning and typed Job admission. Go project-build Job admission additionally requires `project_go_single_module_v1`. Explicit Python planning and every Python Job admission require additive `project_build_python_v1`, which defaults false on older Runners. Admission replans the registered project/root, recipe, manifest/lock provenance, package scope, and canonical invocation; the worker rechecks that same plan after any local queue wait, before native process execution. A stale plan fails as `not_started` and releases its Job slot rather than silently rebuilding or executing the outdated intent. Long builds keep the same durable Job and return the ordinary sparse pending continuation; pending never authorizes retry or redispatch. The closed gateway bounds WebCodex's command authority but is not an OS sandbox: Cargo/Go/Python build logic and project build scripts may still have their own filesystem or network effects. Existing lower-level execution tools remain explicit escape hatches for build forms outside this v1 contract. Python terminal success may include `build_artifacts`: at most 16 existing regular files in the default `dist/` directory (256 MiB total), with Project-relative path, size, SHA-256 and MIME from the existing artifact reader. These observations can include files from previous builds; they prove neither creation by this Job, package correctness nor source freshness. Exit zero without observed sdist and wheel outputs reports `build_artifacts_missing` with the native exit status preserved. Missing historical metadata stays unknown across recovery, and the same Job retains known observations. Symlinked/escaping/sensitive output paths fail closed. Read or export bytes through the existing artifact tools.
+`project_build` requires the additive `project_build_v1` Runner capability at both planning and typed Job admission. Go project-build Job admission additionally requires `project_go_single_module_v1`. Explicit Python planning and every Python Job admission require additive `project_build_python_v1`, which defaults false on older Runners. Admission replans the registered project/root, recipe, manifest/lock provenance, package scope, and canonical invocation; the worker rechecks that same plan after any local queue wait, before native process execution. A stale plan fails as `not_started` and releases its Job slot rather than silently rebuilding or executing the outdated intent. Long builds keep the same durable Job and return the ordinary sparse pending continuation; pending never authorizes retry or redispatch. The closed gateway bounds zxcz-runner's command authority but is not an OS sandbox: Cargo/Go/Python build logic and project build scripts may still have their own filesystem or network effects. Existing lower-level execution tools remain explicit escape hatches for build forms outside this v1 contract. Python terminal success may include `build_artifacts`: at most 16 existing regular files in the default `dist/` directory (256 MiB total), with Project-relative path, size, SHA-256 and MIME from the existing artifact reader. These observations can include files from previous builds; they prove neither creation by this Job, package correctness nor source freshness. Exit zero without observed sdist and wheel outputs reports `build_artifacts_missing` with the native exit status preserved. Missing historical metadata stays unknown across recovery, and the same Job retains known observations. Symlinked/escaping/sensitive output paths fail closed. Read or export bytes through the existing artifact tools.
 
 For `action="test"`, optional `test` selects tests and states the evidence requirement:
 
@@ -819,7 +819,7 @@ It omits redundant phase metadata, not source text, query indexes, failure evide
 read revisions, or snapshot-bound continuations.
 
 
-Long-running commands and validations use the canonical WebCodex Job lifecycle. Observe the exact Job returned by the initiating call with `observe_jobs` (or recover it with `list_jobs` when identity was genuinely lost) instead of starting another copy. Jobs are not wrapped as MCP Tasks; WebCodex does not advertise the former Connector-specific MCP Tasks extension.
+Long-running commands and validations use the canonical zxcz-runner Job lifecycle. Observe the exact Job returned by the initiating call with `observe_jobs` (or recover it with `list_jobs` when identity was genuinely lost) instead of starting another copy. Jobs are not wrapped as MCP Tasks; zxcz-runner does not advertise the former Connector-specific MCP Tasks extension.
 
 The ChatGPT/model turn and one MCP observation request do not own the Job lifetime.
 A Host-side `Thinking stopped` / `Thinking failed`, request timeout, or dropped
@@ -833,7 +833,7 @@ does not guarantee that a new model turn actually ran. See
 ## First safe prompt
 
 ```text
-Use the configured WebCodex project. Inspect README.md and summarize the
+Use the configured zxcz-runner project. Inspect README.md and summarize the
 project structure. Do not edit files or run commands.
 ```
 
@@ -905,11 +905,11 @@ Matching suggestions never authorizes or automatically retargets execution.
 
 | Code | Meaning | Action |
 | --- | --- | --- |
-| `project_not_configured` | No canonical setup exists | Run `webcodex setup` |
+| `project_not_configured` | No canonical setup exists | Run `zxcz setup` |
 | `project_credential_invalid` | Private Project Credential is missing or mismatched | Restore both matching private files or recreate the profile |
 | `project_credential_rejected` | The reachable server rejected the credential | Restore the server-matching credential |
 | `workspace_unavailable` | The configured Git workspace is unavailable | Restore the workspace, then run doctor |
-| `server_unreachable` / `agent_offline` | The project Runner/runtime is unavailable | Run `webcodex run` / `webcodex doctor` |
+| `server_unreachable` / `agent_offline` | The project Runner/runtime is unavailable | Run `zxcz run` / `zxcz doctor` |
 | `required_capability_unavailable` | The current Runner/runtime lacks a required coding capability | Upgrade all binaries |
 | `project_registry_scope_denied` | A project-scoped credential tried to expand or mutate the Project registry outside its granted visibility | Use an already-visible Project or `work_on_project(mode=worktree)` |
 
@@ -962,7 +962,7 @@ are model-visible gateway tools; review/coding catalogs still recommend them.
 
 Adaptive Stateless MCP 2026 exposes common untrusted invocation metadata only through one optional closed `_wc` envelope. Depending on the tool, the envelope may admit `record`, `ack`, `ack_ref`, `resolve`, `reply`, `context`, `control`, and `compact_execution`. These are adapter metadata only: they never become canonical ToolCall business arguments or grant authority. Legacy flat root wrappers such as `recording_session_id`, `ack_session_message_ids`, `ack_ref`, `session_message_resolution`, `window_reply`, `context_request`, and `_control` are rejected on this Stateless 2026 surface; legacy/non-stateless transports keep their existing contracts. `call_runtime_tool` carries `_wc` only on the outer gateway call; the nested target `arguments` remain canonical business arguments and reject a second `_wc`.
 
-`WEBCODEX_MCP_COMPACT_SCHEMAS` defaults to `true`. Compact `tools/list` omits
+`ZXCZ_MCP_COMPACT_SCHEMAS` defaults to `true`. Compact `tools/list` omits
 `outputSchema` and projects shorter MCP-specific tool/input descriptions for
 selection: purpose, nearby tool distinctions, and essential continuation guidance.
 Repeated `_wc` copy is shortened too. Compact discovery preserves the envelope
@@ -983,7 +983,7 @@ including Session wrappers, gateway tools, and optional App metadata/tools.
 ### ChatGPT file bridge
 
 For viewing a project PDF, call `present_pdf(project, path)` directly. It opens
-the dedicated PDF App (`ui://webcodex/pdf/v7`) with a filename, page/zoom/search
+the dedicated PDF App (`ui://zxcz/pdf/v7`) with a filename, page/zoom/search
 toolbar and a full-height continuous-scroll reading area. It does not include Work Result activity,
 change lists or collaboration. Unchanged and untracked PDFs are supported;
 Git and Workflow Sessions are not prerequisites. The Host controls its outer
@@ -1002,7 +1002,7 @@ for substantial coding progress, and `present_pdf` when the user asks to view a
 PDF. See [PDF document viewer](architecture/pdf-document-viewer.md).
 The dedicated reader keeps PDF.js as the rendering engine but uses a small host-compatible continuous-scroll shell with viewport observation and nearby-page lazy rendering; Work Result retains its compact single-page preview. Whole-file transfer keeps one absolute, size-aware deadline: at least 120 seconds and up to 15 minutes based on the bounded 512 KiB Host round trips. Each App-originated chunk call inherits the remaining document budget instead of imposing a second shorter timeout. The transport still assembles and verifies the complete pinned file before PDF.js starts rendering, so progressive first-page range loading remains a separate optimization.
 
-When the connected MCP protocol/host admits the artifact capabilities, WebCodex supports
+When the connected MCP protocol/host admits the artifact capabilities, zxcz-runner supports
 host-native file transfer in both directions without routing complete binary
 payloads through model text:
 
@@ -1049,12 +1049,12 @@ PDFs use the same underlying artifact transport and can therefore move between
 a project and a supporting ChatGPT host without a model manually carrying their
 Base64.
 
-Use [Coding Workflow](CODING_WORKFLOW.md) for the canonical `work_on_project` bootstrap, behavioral-role mental model, and validation/closeout guidance. See [Architecture](ARCHITECTURE.md) and the `webcodex` CLI for operator tooling.
+Use [Coding Workflow](CODING_WORKFLOW.md) for the canonical `work_on_project` bootstrap, behavioral-role mental model, and validation/closeout guidance. See [Architecture](ARCHITECTURE.md) and the `zxcz` CLI for operator tooling.
 
 ## Goal and Agent continuation timing diagnostics
 
-Current resources are `ui://webcodex/goal-plan/v11` (App 11.0.0) and
-`ui://webcodex/agent-continuation/v25` (App 25.0.0). Retired resource aliases are rejected.
+Current resources are `ui://zxcz/goal-plan/v11` (App 11.0.0) and
+`ui://zxcz/agent-continuation/v25` (App 25.0.0). Retired resource aliases are rejected.
 Goal Plan and Agent Continuation cards offer **Enable timing diagnostics**, off by
 default. The local View retains at most 64 timing records: scheduled versus actual
 poll delay, monotonic tool RPC start/completion/error duration, visibility and teardown.
@@ -1069,7 +1069,7 @@ storage, model message, timing authority or scheduler is introduced. Goal diagno
 optionally attach the existing bounded `app_call_id`; the MCP adapter validates and
 strips it before ToolRuntime parsing. Agent calls retain their existing correlation.
 
-Operators may separately enable `WEBCODEX_TOOL_REQUEST_TRACE=metadata` to correlate
+Operators may separately enable `ZXCZ_TOOL_REQUEST_TRACE=metadata` to correlate
 those ids with existing request start/completion records. `goal_sync_timing` records
 closed reconciliation reasons, meaningful activity age, coverage and active request
 count, and the durable observation age/remaining 75s lease margin when reached.

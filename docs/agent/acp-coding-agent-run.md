@@ -1,17 +1,17 @@
 # ACP Coding Agent Run Contract
 
 This note defines the P0 architecture baseline for running an Agent Client
-Protocol (ACP) coding agent from WebCodex. It is deliberately narrower than a
+Protocol (ACP) coding agent from zxcz-runner. It is deliberately narrower than a
 public implementation: the goal is to fix the execution, identity, lifecycle,
 configuration, permission, observation, and recovery semantics that P1 must
 preserve.
 
 The product model is a **protocol-aware detached Job**, but the product object is
-not a WebCodex Job. `CodingAgentRun` is a separate execution primitive whose
+not a zxcz-runner Job. `CodingAgentRun` is a separate execution primitive whose
 payload is ACP protocol state and structured coding-agent activity rather than a
 shell command plus stdout/stderr.
 
-This contract is based on current WebCodex V1 architecture plus real dogfood of
+This contract is based on current zxcz-runner V1 architecture plus real dogfood of
 the official `agentclientprotocol/codex-acp` adapter on 2026-08-23. The dogfood
 used `npx -y @agentclientprotocol/codex-acp`, package version **1.6.2**, without a
 global install or credential changes. Protocol details below describe that
@@ -92,8 +92,8 @@ mutation was performed.
 
 The current managed path layers durable TaskAttempt ownership over the same
 `CodingAgentRun`; it does not introduce another provider lifecycle. Use it when
-WebCodex assigns an explicit bounded task to a durable Agent. An external Codex
-that only consumes WebCodex MCP tools does not need an AgentTask, attempt, Goal,
+zxcz-runner assigns an explicit bounded task to a durable Agent. An external Codex
+that only consumes zxcz-runner MCP tools does not need an AgentTask, attempt, Goal,
 or Workflow Session; see [MCP access](../MCP.md).
 
 The Host retains the exact Task, Attempt and assignee identities from
@@ -131,7 +131,7 @@ Conversation/Participant presence and typing, generic foreign-executor binding,
 and scheduling are separate contracts.
 
 The owning implementation historically lived in `src/tool_runtime/agent_task.rs`
-and `crates/webcodex-store/src/agent_task/operations.rs` (retired in
+and `crates/zxcz-store/src/agent_task/operations.rs` (retired in
 `zxcz-runner` slimming). The historical runtime reconciliation test
 (`src/tool_runtime/tests/agent_tasks.rs`) covered a reopened database and fresh
 runtime with the original Run identity; that deterministic test is not
@@ -144,7 +144,7 @@ The intended user flow is:
 ```text
 ChatGPT / API client
   -> start_coding_agent
-  -> exact WebCodex Project + Runner + configured ACP provider
+  -> exact zxcz-runner Project + Runner + configured ACP provider
   -> CodingAgentRun R
   -> Runner-owned ACP child
   -> initialize
@@ -155,7 +155,7 @@ ChatGPT / API client
   -> correlated terminal prompt response
 ```
 
-WebCodex owns:
+zxcz-runner owns:
 
 - exact Runner and registered Project routing;
 - provider identity and stale-provider fencing;
@@ -173,7 +173,7 @@ The ACP agent owns:
 - account, organization, model, and provider policy;
 - provider-specific coding behavior.
 
-WebCodex must not turn ACP into a second implementation of WebCodex file, shell,
+zxcz-runner must not turn ACP into a second implementation of zxcz-runner file, shell,
 or patch tools. The ACP child is a delegated local coding agent, not an MCP tool
 provider and not a raw JSON-RPC endpoint exposed to remote callers.
 
@@ -193,7 +193,7 @@ ACP session S             never model authority
       v
 Codex / future ACP agent
 
-WebCodex Job J             independent process-execution primitive
+zxcz-runner Job J             independent process-execution primitive
 ```
 
 ### Workflow Session
@@ -208,8 +208,8 @@ caller/project/provider ownership on observe and cancel.
 
 ### CodingAgentRun
 
-`CodingAgentRun` is the WebCodex business identity for one admitted autonomous
-coding turn. The future public id should be opaque and WebCodex-owned, for
+`CodingAgentRun` is the zxcz-runner business identity for one admitted autonomous
+coding turn. The future public id should be opaque and zxcz-runner-owned, for
 example `wc_agent_run_*`. It is the only agent-execution identity a model needs
 to retain after successful admission.
 
@@ -233,7 +233,7 @@ P1 must not expose the ACP session id or rely on it as the product Run id.
 
 ### Job
 
-A WebCodex Job is stdout/stderr/process/exit oriented. A CodingAgentRun is
+A zxcz-runner Job is stdout/stderr/process/exit oriented. A CodingAgentRun is
 agent-message/reasoning/tool/file/terminal/usage/permission oriented. Reusing the
 Job record would either discard ACP structure or overload Job semantics with a
 second event model.
@@ -274,8 +274,8 @@ and config options.
 
 The current official adapter source maps its advertised `agent` mode to Codex
 `approvalPolicy=on-request` with a workspace-write sandbox and network access
-disabled. This is adapter/provider behavior: WebCodex did not set those values in
-the P0 no-override probes. It is the concrete reason that "no WebCodex override"
+disabled. This is adapter/provider behavior: zxcz-runner did not set those values in
+the P0 no-override probes. It is the concrete reason that "no zxcz-runner override"
 must not be documented as "identical to bare Codex CLI defaults".
 
 ### Successful no-tool turn
@@ -319,7 +319,7 @@ P0 sent `session/cancel` during an active no-tool prompt. The correlated
 `session/prompt` response completed with `stopReason=cancelled`. The same ACP
 session subsequently accepted another prompt that completed with `end_turn`.
 
-For WebCodex, cancellation therefore means cancellation of the active Run/turn.
+For zxcz-runner, cancellation therefore means cancellation of the active Run/turn.
 It must not be modeled as authority to destroy or expose the underlying ACP
 session object.
 
@@ -347,7 +347,7 @@ An invalid `session/set_config_option` id returned JSON-RPC error `-32602`
 (`Invalid params`). Setting the advertised `mode` option to the advertised
 `read-only` value succeeded and returned refreshed `configOptions`.
 
-These names and values are observations, not WebCodex enums. P1 must validate
+These names and values are observations, not zxcz-runner enums. P1 must validate
 against the exact options advertised by the selected live provider session.
 
 ### Adapter process environment
@@ -379,9 +379,9 @@ Identity lifetime is intentionally asymmetric:
 | Identifier | P0 lifetime conclusion |
 |---|---|
 | JSON-RPC request id | Connection/process-local correlation only; never recovery or authority identity. |
-| ACP `sessionId` | Provider-private. Current Codex ACP can persist/load it across adapter processes, but that is a provider capability, not a universal ACP/WebCodex guarantee. |
-| ACP provider instance id | WebCodex Runner process/provider-instance fence; replacement makes old requests stale. |
-| `wc_agent_run_*` | Future WebCodex business identity, retained independently of one HTTP/MCP request and reconciled only from authoritative Runner Run state. |
+| ACP `sessionId` | Provider-private. Current Codex ACP can persist/load it across adapter processes, but that is a provider capability, not a universal ACP/zxcz-runner guarantee. |
+| ACP provider instance id | zxcz-runner process/provider-instance fence; replacement makes old requests stale. |
+| `wc_agent_run_*` | Future zxcz-runner business identity, retained independently of one HTTP/MCP request and reconciled only from authoritative Runner Run state. |
 | Workflow `wc_sess_*` | Independent evidence/collaboration identity; optional Run provenance only. |
 
 The Runner must own the JSON-RPC id space/correlation machinery. Remote callers
@@ -432,15 +432,15 @@ notification alone is not proof that cancellation took effect.
 
 ### Permission requests
 
-`session/request_permission` is an ACP agent-to-client request, not a WebCodex
+`session/request_permission` is an ACP agent-to-client request, not a zxcz-runner
 runtime-tool permission evaluation. The client must implement it because the
 current Codex adapter can actually send it. It must never default to allow.
 
 Current `codex-acp` bridges Codex approval activity through this callback and
 fails closed when the ACP client's approval interaction fails or is cancelled.
-This reinforces the product boundary: WebCodex performs one admission decision
+This reinforces the product boundary: zxcz-runner performs one admission decision
 for the Run, then the delegated agent owns its normal internal coding policy;
-WebCodex does not rerun `PermissionEvaluator` for every ACP tool action.
+zxcz-runner does not rerun `PermissionEvaluator` for every ACP tool action.
 
 ### Error and process-exit semantics
 
@@ -450,14 +450,14 @@ process has a separate OS lifetime. Process exit is diagnostic/lifecycle input,
 not a substitute for a terminal prompt result.
 
 If the child exits after prompt dispatch without a correlated prompt response,
-WebCodex cannot infer success or failure from its exit code alone. The Run must
+zxcz-runner cannot infer success or failure from its exit code alone. The Run must
 be treated as uncertain unless exact protocol recovery proves otherwise.
 
 ## 5. Configuration semantics
 
 ### `config` omitted or `{}` means no caller run-level override
 
-P0 corrects an important earlier assumption. For WebCodex:
+P0 corrects an important earlier assumption. For zxcz-runner:
 
 ```text
 config omitted
@@ -473,11 +473,11 @@ prompt dispatch.
 It does not mean "the ACP adapter behaves exactly like a bare local Codex CLI".
 The adapter itself may have defaults. In real dogfood, `codex-acp 1.6.2`
 advertised current `mode=agent`; that mode is adapter/provider policy, not a
-WebCodex override.
+zxcz-runner override.
 
 Therefore the precise inheritance contract is:
 
-> Without Runner-global forced policy, WebCodex inherits the selected Runner-owned ACP provider's effective defaults by abstaining from caller run-level ACP config overrides. A configured global forced policy is operator-owned policy and is enforced separately.
+> Without Runner-global forced policy, zxcz-runner inherits the selected Runner-owned ACP provider's effective defaults by abstaining from caller run-level ACP config overrides. A configured global forced policy is operator-owned policy and is enforced separately.
 
 The Run should record a bounded sanitized snapshot of the effective advertised
 config ids/current values needed for diagnosis. It must not claim that those
@@ -570,7 +570,7 @@ exited 127 before `initialize` without `PATH`; explicit mapping of a Runner
 environment is unknown and macOS is unverified; this evidence alone does not
 close the reported issue. See [Runner setup](../RUNNER.md#acp-coding-agents-explicit-startup-environment) for the operator checklist.
 
-The exact executable example is operator-specific; WebCodex must not prescribe
+The exact executable example is operator-specific; zxcz-runner must not prescribe
 `npx -y` as a production default or download packages at request time.
 
 P1 should make `[acp]` startup/restart-owned, following the simpler precedent of
@@ -627,7 +627,7 @@ than add queueing/scheduling states. Do not infer ACP capacity from
 
 ## 7. Project binding and confinement truth
 
-Project binding gives WebCodex three real guarantees:
+Project binding gives zxcz-runner three real guarantees:
 
 1. the selected Run is routed to the exact Runner owning the registered Project;
 2. the Run records that exact Project identity;
@@ -639,30 +639,30 @@ That is not a filesystem sandbox.
 write only that tree. ACP itself is not a filesystem confinement mechanism.
 The selected coding agent may apply its own sandbox, OS policy, account/org
 policy, and approval mode; those controls can be stronger or weaker than
-WebCodex file-tool path rules and may evolve independently.
+zxcz-runner file-tool path rules and may evolve independently.
 
 For the current Codex adapter, the effective mode influences Codex sandbox and
-approval behavior. WebCodex may report the provider's sanitized advertised
-configuration, but it must not translate that into a claim of WebCodex Project
-isolation unless WebCodex separately enforces such isolation.
+approval behavior. zxcz-runner may report the provider's sanitized advertised
+configuration, but it must not translate that into a claim of zxcz-runner Project
+isolation unless zxcz-runner separately enforces such isolation.
 
 The P1 product description should therefore say **operator-configured delegated
-local coding agent**. It must not promise parity with WebCodex `read_files` /
+local coding agent**. It must not promise parity with zxcz-runner `read_files` /
 `edit_project_files` filesystem isolation.
 
 ## 8. Permission-request exceptional path
 
-The normal WebCodex authority decision happens once at `start_coding_agent`:
+The normal zxcz-runner authority decision happens once at `start_coding_agent`:
 
 ```text
 caller auth + exact Project + provider fence + config override policy
-  -> WebCodex start admission decision
+  -> zxcz-runner start admission decision
   -> ACP Run starts
   -> delegated agent applies its own coding policy
 ```
 
 An ACP `session/request_permission` callback is not fed back through the normal
-WebCodex `PermissionEvaluator`, because that would create a second per-action
+zxcz-runner `PermissionEvaluator`, because that would create a second per-action
 policy layer over the agent's own approval system.
 
 P1 nevertheless must implement the callback. The minimum safe behavior is:
@@ -972,7 +972,7 @@ framework or a second provider.
 ### Core / Runner protocol
 
 Add a narrow transport-neutral coding-agent protocol module (for example
-`crates/webcodex-core/src/coding_agent.rs`) with bounded typed values for:
+`crates/zxcz-core/src/coding_agent.rs`) with bounded typed values for:
 
 - sanitized ACP provider advertisement plus internal instance identity;
 - Run start intent/result plus bounded `intent_fingerprint`;
@@ -987,7 +987,7 @@ ACP JSON-RPC.
 
 ### Runner
 
-Add a focused ACP module under `crates/webcodex-runner` that:
+Add a focused ACP module under `crates/zxcz-runner` that:
 
 - parses `[acp]` / `[[acp.agents]]` startup configuration;
 - validates ids, executable/argv bounds, explicit `env_from_env`, and concurrency;
@@ -1084,12 +1084,12 @@ The ignored Runner tests pin `@agentclientprotocol/codex-acp@2.1.1`. Run them
 explicitly with existing local authentication and a working provider sandbox:
 
 ```bash
-cargo test --locked -p webcodex-runner real_codex_acp_opt_in -- --ignored --test-threads=1
+cargo test --locked -p zxcz-runner real_codex_acp_opt_in -- --ignored --test-threads=1
 ```
 
 By default `npx` resolves the pinned package. To use an existing installation,
-set `WEBCODEX_TEST_CODEX_ACP_SCRIPT` to its absolute `dist/index.js` and optionally
-`WEBCODEX_TEST_CODEX_ACP_NODE` to its Node executable. The test verifies adapter
+set `ZXCZ_TEST_CODEX_ACP_SCRIPT` to its absolute `dist/index.js` and optionally
+`ZXCZ_TEST_CODEX_ACP_NODE` to its Node executable. The test verifies adapter
 package metadata. It maps existing `PATH`, `HOME`, `CODEX_HOME`, `USER`, `SHELL`,
 uppercase/lowercase HTTP/HTTPS/ALL/NO proxy variables, and `SSL_CERT_FILE` /
 `SSL_CERT_DIR`; it does not forward `CODEX_PATH`, so this exercises the package's
@@ -1143,14 +1143,14 @@ The P0 architecture baseline is therefore:
 1. `CodingAgentRun` is a separate protocol execution primitive, not a Job alias.
 2. Workflow Session is optional evidence provenance, never Run authority.
 3. Raw ACP session ids stay Runner-private.
-4. Without Runner-global forced policy, default WebCodex config inheritance means
+4. Without Runner-global forced policy, default zxcz-runner config inheritance means
    **no ACP config override calls**; effective behavior is whatever the configured
    provider advertises. A configured forced policy is separate operator-owned
    admission policy and is enforced before prompt dispatch.
 5. Explicit config is validated against live advertised options and Runner policy
    before prompt dispatch.
 6. ACP permission callbacks are real and exceptional; never auto-allow them and
-   do not rerun WebCodex `PermissionEvaluator` per agent action.
+   do not rerun zxcz-runner `PermissionEvaluator` per agent action.
 7. Project root selects initial cwd but is not a filesystem security boundary.
 8. Observation is a bounded normalized event delta with opaque Run-bound tokens,
    not a transcript replay or raw ACP stream.
@@ -1181,7 +1181,7 @@ Runner configuration may define a provider-neutral global forced policy:
     feature_flag = true
 
 The map is empty by default. Keys and values are provider-defined live ACP
-configuration, not WebCodex model or effort enums.
+configuration, not zxcz-runner model or effort enums.
 
 This policy is admission policy, not best-effort configuration. For every new
 ACP session the Runner validates every forced key/value against that session's

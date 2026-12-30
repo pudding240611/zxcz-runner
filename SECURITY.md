@@ -1,11 +1,11 @@
 # Security Policy
 
-WebCodex is a self-hosted tool runtime for registered directories, files, and code. The Server authenticates and routes tool calls; the connected Runner executes them on the machine that owns the files. Requested file contents and command output can be returned to the online client, so local execution does not mean that all project data stays local.
+zxcz-runner is a self-hosted tool runtime for registered directories, files, and code. The Server authenticates and routes tool calls; the connected Runner executes them on the machine that owns the files. Requested file contents and command output can be returned to the online client, so local execution does not mean that all project data stays local.
 
 ## Supported Versions
 
 Security fixes are expected to target the latest stable release unless stated
-otherwise. Check [GitHub Releases](https://github.com/yyjeqhc/webcodex/releases/latest)
+otherwise. Check [GitHub Releases](https://github.com/yyjeqhc/zxcz/releases/latest)
 for that version; v0.4.6 is the published stable baseline for the current v0.5
 development transition. `main` documents development behavior and is not itself
 a published release. Installation/data compatibility is a separate contract:
@@ -13,7 +13,7 @@ see [Compatibility policy](docs/compatibility-policy.md) for upgrade sources.
 
 ## Security Model Summary
 
-- The online model can only call exposed WebCodex tools.
+- The online model can only call exposed zxcz-runner tools.
 - Projects are registered by Runners; the Server does not scan your filesystem.
 - Structured project operations enforce registered roots and path policy. Process tools run with the Runner OS account's permissions; project roots are not an operating-system sandbox.
 - Structured read, edit, validation, review, and finish tools should be the default workflow.
@@ -22,7 +22,7 @@ see [Compatibility policy](docs/compatibility-policy.md) for upgrade sources.
 
 ## What The Online Model Can Do
 
-Depending on the token, scopes, client surface, Session state, and Runner policy, the model can ask WebCodex to:
+Depending on the token, scopes, client surface, Session state, and Runner policy, the model can ask zxcz-runner to:
 
 - Discover runtime health and registered projects.
 - Read bounded project files and search project text.
@@ -34,7 +34,7 @@ Depending on the token, scopes, client surface, Session state, and Runner policy
 
 ## What The Online Model Cannot Do
 
-WebCodex does not grant the model:
+zxcz-runner does not grant the model:
 
 - Direct filesystem access outside exposed tools.
 - Automatic discovery of local repositories from the server.
@@ -123,7 +123,7 @@ Detailed PAT, shared-key, and OAuth behavior belongs in [docs/AUTH_MODEL.md](doc
 
 ## Session And Audit Evidence
 
-WebCodex records bounded task evidence for review and handoff:
+zxcz-runner records bounded task evidence for review and handoff:
 
 - session ids and tool status,
 - selected project ids,
@@ -153,10 +153,10 @@ to a client or establish that previously started Jobs have stopped.
 
 ## Reporting Vulnerabilities
 
-Please report vulnerabilities through GitHub Issues on `yyjeqhc/webcodex` or by contacting the maintainer privately through GitHub if the report contains sensitive details.
+Please report vulnerabilities through GitHub Issues on `yyjeqhc/zxcz` or by contacting the maintainer privately through GitHub if the report contains sensitive details.
 
 Do not publish real tokens, env files, complete Runner configs, private repository contents, or exploit details in public issues. Use placeholders and minimal reproduction steps.
 
 ## Known Limitations
 
-WebCodex is intended for controlled self-hosted environments. It is not a hosted SaaS, not a full identity provider, and not a replacement for normal code review, Git hygiene, endpoint hardening, or least-privilege operating-system policy.
+zxcz-runner is intended for controlled self-hosted environments. It is not a hosted SaaS, not a full identity provider, and not a replacement for normal code review, Git hygiene, endpoint hardening, or least-privilege operating-system policy.

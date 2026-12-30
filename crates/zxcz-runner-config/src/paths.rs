@@ -1,13 +1,13 @@
-//! Central Unix platform directory policy shared by `webcodex-cli` and
-//! `webcodex-runner`.
+//! Central Unix platform directory policy shared by `zxcz` and
+//! `zxcz-runner`.
 //!
 //! Both binaries agree on where per-user configuration, credentials, runner
 //! state, and logs live on Unix (Linux and macOS):
 //!
-//! - Configuration and credentials: `$XDG_CONFIG_HOME/webcodex`, else
-//!   `/etc/webcodex` for effective-root, else `$HOME/.config/webcodex`.
-//! - Runner state and logs: `$XDG_STATE_HOME/webcodex`, else
-//!   `$HOME/.local/state/webcodex`, else `$TMPDIR/webcodex`.
+//! - Configuration and credentials: `$XDG_CONFIG_HOME/zxcz-runner`, else
+//!   `/etc/zxcz-runner` for effective-root, else `$HOME/.zxcz-runner`.
+//! - Runner state and logs: `$XDG_STATE_HOME/zxcz-runner`, else
+//!   `$HOME/.local/state/zxcz-runner`, else `$TMPDIR/zxcz-runner`.
 //!
 //! Configuration lookup never falls back to the current working directory; when
 //! no usable per-user directory exists the caller gets a `Result` error.
@@ -65,11 +65,11 @@ pub fn is_effective_root() -> bool {
     std::env::var("USER").is_ok_and(|u| u == "root")
 }
 
-/// Base directory for per-user WebCodex configuration and credentials
+/// Base directory for per-user zxcz-runner configuration and credentials
 /// (client profiles, `runner.toml`, Runner project registry, token files).
 ///
-/// - Unix (root): `/etc/webcodex`
-/// - Unix (user): `$XDG_CONFIG_HOME/webcodex`, else `$HOME/.config/webcodex`.
+/// - Unix (root): `/etc/zxcz-runner`
+/// - Unix (user): `$XDG_CONFIG_HOME/zxcz-runner`, else `$HOME/.zxcz-runner`.
 ///   When `HOME` is also missing the caller gets an error (never `.`).
 pub fn default_client_config_base_dir() -> Result<PathBuf, String> {
     // An explicit XDG_CONFIG_HOME wins even for root, matching the historical
@@ -87,21 +87,21 @@ pub fn default_client_config_base_dir() -> Result<PathBuf, String> {
     Ok(home.join(".zxcz-runner"))
 }
 
-/// Base directory for per-user WebCodex state: hosted Runner state
+/// Base directory for per-user zxcz-runner state: hosted Runner state
 /// (`runner.toml`), Runner logs, checkpoints and recovery data.
 ///
-/// - Unix: `$XDG_STATE_HOME/webcodex`, else `$HOME/.local/state/webcodex`,
-///   else `$TMPDIR/webcodex` (existing behavior preserved).
+/// - Unix: `$XDG_STATE_HOME/zxcz-runner`, else `$HOME/.local/state/zxcz-runner`,
+///   else `$TMPDIR/zxcz-runner` (existing behavior preserved).
 pub fn default_client_state_base_dir() -> Result<PathBuf, String> {
     if let Some(state_home) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(state_home).join("webcodex"));
+        return Ok(PathBuf::from(state_home).join("zxcz-runner"));
     }
     if let Some(home) = home_dir() {
-        return Ok(home.join(".local/state/webcodex"));
+        return Ok(home.join(".local/state/zxcz-runner"));
     }
     // Existing Unix behavior: a volatile temp location is better than a
     // relative path for state that can be regenerated.
-    Ok(std::env::temp_dir().join("webcodex"))
+    Ok(std::env::temp_dir().join("zxcz-runner"))
 }
 
 /// The per-user home as an absolute path, for deriving systemd user service
@@ -268,7 +268,7 @@ mod tests {
 
     fn test_temp_dir(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "webcodex-runner-config-{label}-{}-{}",
+            "zxcz-runner-config-{label}-{}-{}",
             std::process::id(),
             TEST_TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -403,12 +403,12 @@ mod tests {
         let _x = EnvVarRestore::set("XDG_STATE_HOME", "/tmp/state");
         assert_eq!(
             default_client_state_base_dir().unwrap(),
-            PathBuf::from("/tmp/state/webcodex")
+            PathBuf::from("/tmp/state/zxcz-runner")
         );
         let _x2 = EnvVarRestore::remove("XDG_STATE_HOME");
         assert_eq!(
             default_client_state_base_dir().unwrap(),
-            PathBuf::from("/home/alice/.local/state/webcodex")
+            PathBuf::from("/home/alice/.local/state/zxcz-runner")
         );
     }
 
@@ -427,7 +427,7 @@ mod tests {
         let error = validate_project_path_policy(Path::new("/etc"), &[], true).unwrap_err();
         assert!(error.contains("dangerous system root"), "{error}");
 
-        validate_project_path_policy(Path::new("/tmp/webcodex-project"), &[], true)
+        validate_project_path_policy(Path::new("/tmp/zxcz-project"), &[], true)
             .expect("ordinary paths remain allowed by allow_cwd_anywhere");
 
         validate_project_path_policy(Path::new("/etc"), &[PathBuf::from("/etc")], true)
@@ -441,7 +441,7 @@ mod tests {
         let _x = EnvVarRestore::remove("XDG_STATE_HOME");
         let base = default_client_state_base_dir().unwrap();
         assert!(base.is_absolute(), "state fallback must stay absolute");
-        assert_eq!(base, std::env::temp_dir().join("webcodex"));
+        assert_eq!(base, std::env::temp_dir().join("zxcz-runner"));
     }
 
     #[test]

@@ -5,12 +5,12 @@ Environment catalog and shared Server shutdown ordering, while using their own
 OAuth-only loopback ingress and process-tree owner.
 
 A long-lived Server can own up to 16 explicitly embedded named profiles. This is
-an opt-in lifecycle adapter over `webcodex-openai-tunnel::TunnelClient`, not a
+an opt-in lifecycle adapter over `zxcz-openai-tunnel::TunnelClient`, not a
 second Tunnel wire implementation. No existing profile is migrated by upgrade.
 
 ## Configuration and ownership
 
-`WEBCODEX_TUNNEL_ENVIRONMENT` selects one absolute, private Environment directory.
+`ZXCZ_TUNNEL_ENVIRONMENT` selects one absolute, private Environment directory.
 The Server reads its `tunnel.json` once at startup. Old records without
 `host_mode` retain `standalone`; only records explicitly marked `embedded` are
 loaded. An embedded record cannot also claim an installed or started standalone
@@ -34,18 +34,18 @@ visible in Desktop.
 Each embedded profile uses the existing layout:
 
 ```
-<environment>/server/tunnels/<profile>/webcodex.env
+<environment>/server/tunnels/<profile>/zxcz.env
 <environment>/server/tunnels/<profile>/readiness.json
 ```
 
-Its private `webcodex.env` must contain exactly one non-empty value for each of
-`WEBCODEX_TUNNEL_PROFILE_ID`, `CONTROL_PLANE_TUNNEL_ID`, `CONTROL_PLANE_API_KEY`, and
-`WEBCODEX_TOKEN` (local MCP credential). The profile ID must match the record.
+Its private `zxcz.env` must contain exactly one non-empty value for each of
+`ZXCZ_TUNNEL_PROFILE_ID`, `CONTROL_PLANE_TUNNEL_ID`, `CONTROL_PLANE_API_KEY`, and
+`ZXCZ_TOKEN` (local MCP credential). The profile ID must match the record.
 The local target is derived from the actual Server listener, not from the profile
 or an arbitrary URL. Wildcard listeners map to the corresponding loopback address;
 non-loopback-only listeners are rejected for embedded use.
 
-An optional `WEBCODEX_TUNNEL_PROXY` is an explicit HTTP(S) control-plane proxy,
+An optional `ZXCZ_TUNNEL_PROXY` is an explicit HTTP(S) control-plane proxy,
 for example `http://127.0.0.1:7890`. Absence means direct control-plane access;
 ambient proxy variables are not used by embedded profiles. The local MCP hop and
 readiness probe always disable proxies, redirects and implicit request retries.
@@ -58,7 +58,7 @@ Create a Server-owned profile directly instead of creating a standalone service
 and transferring it later:
 
 ```
-webcodex environment configure-tunnel work \
+zxcz environment configure-tunnel work \
   --host embedded \
   --credentials-file /secure/work.json
 ```
@@ -68,7 +68,7 @@ adds the selected Environment to the owning Server configuration, and never
 installs or starts a standalone Tunnel service. The structured result reports
 `server_restart_required` and a `next_action`. A running Server is not hot-reloaded
 or restarted implicitly, so operators can configure several profiles and perform
-one explicit `webcodex environment restart server` afterward. If the Server is
+one explicit `zxcz environment restart server` afterward. If the Server is
 stopped or absent, configuration still succeeds and reports `start_server`.
 `--host standalone` retains the existing install/start semantics for a separate
 per-profile service.
@@ -76,8 +76,8 @@ per-profile service.
 For an existing profile, ownership transfer remains a separate explicit operation:
 
 ```
-webcodex environment tunnel-host <profile> --host embedded
-webcodex environment tunnel-host <profile> --host standalone
+zxcz environment tunnel-host <profile> --host embedded
+zxcz environment tunnel-host <profile> --host standalone
 ```
 
 Use the existing Environment selection options. Stop the previous owner cleanly
@@ -132,14 +132,14 @@ a ten-second TERM-to-KILL wrapper is not sufficient for this mode.
 
 ## Compatibility and uncertainty
 
-Standalone `webcodex-tunnel`, `webcodex server tunnel`, and `webcodex share` remain
+Standalone `zxcz-tunnel`, `zxcz server tunnel`, and `zxcz share` remain
 supported. Standalone retains standard proxy environment handling. The library's
 `new` constructor keeps that behavior; `new_with_proxy` selects an explicit policy.
 `run` now performs a ten-second graceful drain, and `run_with_drain` permits an
 explicit nonzero bound up to 120 seconds.
 
 Wire command/response schemas, status acknowledgement rules and standalone
-`ProtocolCompatible` deadline semantics are unchanged. Embedded WebCodex continues
+`ProtocolCompatible` deadline semantics are unchanged. Embedded zxcz-runner continues
 to require finite command deadlines, capped at 120 seconds. No command is locally
 replayed after possible dispatch. A response retry is not an MCP execution retry.
 The local/embedded OpenAI adapter enables durable request admission before local
@@ -174,7 +174,7 @@ The new binding permanently requires a trustworthy original enqueue timestamp
 after an operator-attested future UTC cutoff; response deadlines stay unchanged.
 Automatic restart cannot authorize this transition. Its full-intent recovery,
 configuration-update order and compatible-build rollback requirements are owned
-by the native Tunnel contract (`crates/webcodex-openai-tunnel/README.md`, removed in Phase 4).
+by the native Tunnel contract (`crates/zxcz-openai-tunnel/README.md`, removed in Phase 4).
 Unknown clock or enqueue-time trust must block the operator action, rather than
 be replaced by an empty poll or a fixed wait. No Host review is bypassed.
 
@@ -188,7 +188,7 @@ Legacy v2 markers without durable receipts still require explicit operator
 reconciliation. Missing/corrupt journals, changed bindings, live/unknown owners
 and exhausted receipt capacity fail closed. Receipts are never automatically
 evicted, and filesystem sync durability remains a prerequisite. The default
-library, standalone CLI and temporary `webcodex share` retain their
+library, standalone CLI and temporary `zxcz share` retain their
 unprotected/manual recovery behavior. Share credentials intentionally change on
 every invocation: a clean stop allows another share, while an uncertain share
 still requires explicit reconciliation. This never downgrades protected history.
@@ -197,20 +197,20 @@ still requires explicit reconciliation. This never downgrades protected history.
 
 `src/server_tunnels.rs` owned the startup snapshot,
 `autostart` selection, local readiness, task lifetime and status projection.
-`crates/webcodex-environment/src/embedded_tunnel.rs`
-and `crates/webcodex-environment/src/tunnel.rs` owned Environment
+`crates/zxcz-environment/src/embedded_tunnel.rs`
+and `crates/zxcz-environment/src/tunnel.rs` owned Environment
 profile validation, exact credential bindings, catalog bounds and ownership
 transfer. The adapter delegated Tunnel protocol behavior to
-`crates/webcodex-openai-tunnel/src/lib.rs`.
+`crates/zxcz-openai-tunnel/src/lib.rs`.
 
 ## Focused validation
 
 ```
-cargo test --locked -p webcodex-openai-tunnel
-cargo test --locked -p webcodex-environment
-cargo test --locked -p webcodex --lib tunnel
-cargo test --locked -p webcodex --lib server_shutdown
-cargo check --locked -p webcodex-cli
+cargo test --locked -p zxcz-openai-tunnel
+cargo test --locked -p zxcz-environment
+cargo test --locked -p zxcz --lib tunnel
+cargo test --locked -p zxcz --lib server_shutdown
+cargo check --locked -p zxcz
 ```
 
 Tests cover independent proxy and credential bindings, local-hop bypass, inherited

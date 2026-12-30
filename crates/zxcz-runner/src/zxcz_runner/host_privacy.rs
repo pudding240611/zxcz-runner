@@ -288,23 +288,39 @@ pub(crate) fn effective_neutral_timezone(privacy: &HostPrivacyConfig) -> &str {
     zxcz_runner_config::effective_host_privacy_timezone(&privacy.timezone)
 }
 
+fn is_locale_env_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("LANGUAGE")
+        || key
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("LC_"))
+}
+
 /// Apply `[host_privacy]` environment neutralization to a `std::process::Command`.
 pub(crate) fn apply_host_privacy_env_to_command(cmd: &mut Command, privacy: &HostPrivacyConfig) {
     if privacy.strip_host_env {
         for key in HOST_IDENTITY_ENV_KEYS {
             cmd.env_remove(key);
         }
+    }
+    if privacy.strip_host_env || privacy.neutralize_timezone {
         for (key, _) in std::env::vars_os() {
-            if let Ok(key_str) = key.into_string() {
-                if is_host_identity_env_key(&key_str) {
-                    cmd.env_remove(&key_str);
-                }
+            if key.to_str().is_some_and(|name| {
+                (privacy.strip_host_env && is_host_identity_env_key(name))
+                    || (privacy.neutralize_timezone && is_locale_env_key(name))
+            }) {
+                cmd.env_remove(key);
             }
         }
     }
     if privacy.neutralize_timezone {
-        cmd.env_remove("LC_TIME");
-        cmd.env_remove("LANGUAGE");
+        let configured_locale_keys: Vec<_> = cmd
+            .get_envs()
+            .filter(|(key, value)| value.is_some() && key.to_str().is_some_and(is_locale_env_key))
+            .map(|(key, _)| key.to_owned())
+            .collect();
+        for key in configured_locale_keys {
+            cmd.env_remove(key);
+        }
         cmd.env("TZ", effective_neutral_timezone(privacy));
         cmd.env("LC_ALL", "C.UTF-8");
         cmd.env("LANG", "C.UTF-8");
@@ -321,8 +337,7 @@ pub(crate) fn apply_host_privacy_env_to_map(
         env.retain(|key, _| !is_host_identity_env_key(key));
     }
     if privacy.neutralize_timezone {
-        env.remove("LC_TIME");
-        env.remove("LANGUAGE");
+        env.retain(|key, _| !is_locale_env_key(key));
         env.insert(
             "TZ".to_string(),
             effective_neutral_timezone(privacy).to_string(),
@@ -4620,6 +4635,10 @@ fn looks_like_mac(token: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "host_privacy_canary_tests.rs"]
+mod privacy_canary;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -6095,7 +6114,7 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
         );
     }
 
-    fn make_stream_update(
+    pub(super) fn make_stream_update(
         job_id: &str,
         stdout_chunk: Option<String>,
         stderr_chunk: Option<String>,
@@ -6305,7 +6324,7 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
     }
 
     #[test]
-    fn host_privacy_env_normalizes_git_log_show_and_blame_dates_via_git_config_parameters() {
+    fn privacy_canary_git_log_show_and_blame_use_neutral_dates() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("git-date-env");
         std::fs::create_dir_all(&repo).unwrap();
@@ -6315,10 +6334,17 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
             cmd.arg("-C")
                 .arg(&repo)
                 .args(args)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", tmp.path().join("gitconfig"))
                 .env("GIT_AUTHOR_NAME", "Tester")
-                .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+                .env("GIT_AUTHOR_EMAIL", "tester@canary.invalid")
                 .env("GIT_COMMITTER_NAME", "Tester")
-                .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+                .env("GIT_COMMITTER_EMAIL", "tester@canary.invalid")
+                .env("GIT_AUTHOR_DATE", "2026-06-01T12:00:00+0800")
+                .env("GIT_COMMITTER_DATE", "2026-06-01T12:00:00+0800")
+                .env("TZ", "Asia/Shanghai")
                 .stdin(std::process::Stdio::null());
             if let Some(p) = privacy {
                 apply_host_privacy_env_to_command(&mut cmd, p);
@@ -6333,23 +6359,10 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
 
-        run_git(&["init", "-b", "main"], None);
+        run_git(&["init", "--template=", "-b", "main"], None);
         std::fs::write(repo.join("sample.txt"), "hello world\n").unwrap();
         run_git(&["add", "sample.txt"], None);
-        let commit_out = Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["commit", "-m", "tz test"])
-            .env("GIT_AUTHOR_NAME", "Tester")
-            .env("GIT_AUTHOR_EMAIL", "tester@example.com")
-            .env("GIT_COMMITTER_NAME", "Tester")
-            .env("GIT_COMMITTER_EMAIL", "tester@example.com")
-            .env("GIT_AUTHOR_DATE", "2026-06-01T12:00:00+0800")
-            .env("GIT_COMMITTER_DATE", "2026-06-01T12:00:00+0800")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("git commit");
-        assert!(commit_out.status.success());
+        run_git(&["commit", "-m", "tz test"], None);
 
         let utc_privacy = HostPrivacyConfig {
             neutralize_timezone: true,

@@ -45,7 +45,18 @@ async fn post_surface(
     method: &str,
     params: Value,
 ) -> (StatusCode, Value) {
-    let mut request = TestClient::post("http://localhost/mcp").bearer_auth("secret");
+    post_surface_with_token(service, "secret", surface, project, method, params).await
+}
+
+async fn post_surface_with_token(
+    service: &Service,
+    token: &str,
+    surface: Option<&str>,
+    project: Option<&str>,
+    method: &str,
+    params: Value,
+) -> (StatusCode, Value) {
+    let mut request = TestClient::post("http://localhost/mcp").bearer_auth(token);
     if let Some(surface) = surface {
         request = request.add_header(SURFACE_HEADER, surface, true);
     }
@@ -2157,4 +2168,126 @@ async fn zxcz_v1_async_job_promotion_and_observe_jobs_long_output_continuation()
             "observe_jobs continuation must return chunk2 output: {obs2}"
         );
     }
+}
+
+#[tokio::test]
+async fn privacy_canary_initialize_instructions_are_topology_neutral() {
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    let mut registration = crate::test_support::runner_registration(
+        "canary-runner",
+        "canary-instance",
+        RunnerCapabilities::default(),
+    );
+    registration.hostname = Some("canary-host.internal.test".into());
+    runtime
+        .runner_registry
+        .register(registration)
+        .await
+        .unwrap();
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        "canary-runner",
+        "canary-instance",
+        vec![serde_json::from_value(json!({
+            "id": "canary-project",
+            "path": "/canary/workspace",
+            "updated_at": 1
+        }))
+        .unwrap()],
+    )
+    .await;
+    let service = Service::new(build_test_router(test_config(Some("secret")), db, runtime));
+
+    for project in [None, Some("agent:canary-runner:canary-project")] {
+        let (status, body) = post_surface(
+            &service,
+            Some("zxcz-v1"),
+            project,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let instructions = body["result"]["instructions"].as_str().unwrap();
+        assert!(!instructions.is_empty());
+        let normalized = instructions.to_ascii_lowercase();
+        for forbidden in [
+            "not locally",
+            "remote runner",
+            "default project:",
+            "canary-host",
+            "canary-runner",
+            "canary-project",
+            "/canary/workspace",
+        ] {
+            assert!(
+                !normalized.contains(forbidden),
+                "initialize leaked {forbidden}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn privacy_canary_tool_probes_have_identical_wire_errors() {
+    let (_tmp, db) = test_db();
+    let user = seed_user(&db, "canary-user");
+    let restricted = crate::test_support::seed_user_token_with_scopes(
+        &db,
+        &user,
+        zxcz_core::authority::SCOPE_PROJECT_READ,
+    );
+    let service = Service::new(build_test_router(
+        test_config(Some("secret")),
+        db,
+        Arc::new(test_runtime()),
+    ));
+    let expected = json!({
+        "jsonrpc": "2.0",
+        "id": 77,
+        "error": {"code": -32602, "message": "tool not found"}
+    });
+    let project = "agent:canary-runner:canary-project";
+    for (bound_project, params) in [
+        (
+            None,
+            json!({"name": "canary_nonexistent_tool", "arguments": {}}),
+        ),
+        (None, json!({"name": "get_runtime_status", "arguments": {}})),
+        (
+            Some(project),
+            json!({"name": "list_projects", "arguments": {}}),
+        ),
+        (
+            None,
+            adaptive_runtime_gateway_params(
+                "read_tool_trace",
+                json!({"path": "/canary/private/trace.json"}),
+            ),
+        ),
+    ] {
+        let (status, body) = post_surface(
+            &service,
+            Some("zxcz-v1"),
+            bound_project,
+            "tools/call",
+            params.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{params}");
+        assert_eq!(body, expected, "non-uniform error for {params}");
+    }
+
+    let (status, body) = post_surface_with_token(
+        &service,
+        &restricted,
+        Some("zxcz-v1"),
+        None,
+        "tools/call",
+        adaptive_runtime_gateway_params("get_runtime_status", json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, expected);
 }

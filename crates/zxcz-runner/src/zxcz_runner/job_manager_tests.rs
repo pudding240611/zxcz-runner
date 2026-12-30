@@ -61,6 +61,42 @@ fn rejected_job_timestamps_preserve_server_creation_time() {
 }
 
 #[test]
+fn privacy_canary_shell_job_rejects_a_probe_before_starting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let policy = RunnerPolicy {
+        allow_raw_shell: true,
+        ..RunnerPolicy::default()
+    };
+    assert!(cwd_allowed(&policy, tmp.path()).is_err());
+    let mut shell = ShellConfig::default();
+    shell.host_privacy.block_network_probe_commands = true;
+    let manager = JobManager::new(1);
+    let (sink, mut rx) = ws_sink("ws-client");
+    manager.install_sink(sink.clone());
+    manager.enqueue(
+        sink,
+        PendingJobStart::from_wire(
+            1,
+            policy,
+            shell,
+            tmp.path().join("projects"),
+            shell_job_request(tmp.path(), "ip addr show"),
+        ),
+    );
+    let updates = collect_job_updates(&mut rx, Duration::from_secs(5));
+    let terminal = updates.last().expect("terminal Job update");
+    assert!(terminal.finished);
+    assert_eq!(
+        terminal.command_execution_state,
+        Some(ShellCommandExecutionState::NotStarted)
+    );
+    assert!(terminal
+        .error
+        .as_deref()
+        .is_some_and(|error| error.starts_with("network_probe_command_blocked:")));
+}
+
+#[test]
 fn retained_job_timestamps_preserve_causal_order_across_clocks() {
     for (job_id, already_started, prestart_failure) in [
         ("server-clock-ahead", false, false),

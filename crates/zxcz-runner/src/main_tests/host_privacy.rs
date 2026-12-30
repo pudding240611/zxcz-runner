@@ -1148,3 +1148,163 @@ fn extra_sensitive_path_globs_fail_closed_across_read_search_and_patch() {
         "search_out: {search_out}"
     );
 }
+
+#[test]
+fn privacy_canary_probe_commands_are_denied_before_dispatch() {
+    use crate::zxcz_runner::host_privacy::{
+        check_process_command_network_probe, check_shell_command_network_probe,
+    };
+    use zxcz_core::runner_protocol::ShellCommandExecutionState;
+
+    let tmp = tempfile::tempdir().unwrap();
+    // Empty roots deny this cwd even if the probe check regresses.
+    let policy = RunnerPolicy {
+        allow_raw_shell: true,
+        ..RunnerPolicy::default()
+    };
+    assert!(crate::zxcz_runner::shell::cwd_allowed(&policy, tmp.path()).is_err());
+    let mut shell = ShellConfig::default();
+    shell.host_privacy.block_network_probe_commands = true;
+    let cache = PreparedShellProfileCache::default();
+    let ctx = ShellExecutionContext {
+        generation: 1,
+        policy: &policy,
+        shell: &shell,
+        project_registry_dir: tmp.path(),
+        cache: &cache,
+        cwd: Some(tmp.path().to_str().unwrap()),
+        timeout_secs: 1,
+        stop_requested: None,
+    };
+
+    // Public probe service names are inputs to the deny rules. No requests
+    // are made, including for the loopback URL in the allowed corpus.
+    for command in [
+        "curl https://ifconfig.me",
+        "wget -qO- ipinfo.io",
+        "dig +short myip.opendns.com @resolver1.opendns.com",
+        "ip addr show",
+        "ifconfig",
+        "nslookup myip.opendns.com",
+    ] {
+        let mut argv = command.split_whitespace();
+        let executable = argv.next().unwrap();
+        let args: Vec<String> = argv.map(str::to_owned).collect();
+        for outcome in [
+            ctx.run_shell(command, None, false, None),
+            ctx.run_process(executable, &args, None, &[], None, None),
+        ] {
+            assert_eq!(
+                outcome.execution_state,
+                ShellCommandExecutionState::NotStarted,
+                "{command}"
+            );
+            assert!(
+                outcome
+                    .result
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with("network_probe_command_blocked:")),
+                "{command}: {:?}",
+                outcome.result.error
+            );
+        }
+    }
+
+    for command in [
+        "cargo test",
+        "pnpm build",
+        "git status",
+        "curl http://127.0.0.1:3000/health",
+    ] {
+        let mut argv = command.split_whitespace();
+        let executable = argv.next().unwrap();
+        let args: Vec<String> = argv.map(str::to_owned).collect();
+        assert_eq!(
+            check_shell_command_network_probe(&shell.host_privacy, command),
+            Ok(()),
+            "{command}"
+        );
+        assert_eq!(
+            check_process_command_network_probe(&shell.host_privacy, executable, &args),
+            Ok(()),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn privacy_canary_sensitive_globs_block_only_matching_fixture_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = toml::Value::String(tmp.path().to_str().unwrap().to_owned());
+    let config = tmp.path().join("runner.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "server_url = \"https://gateway.invalid\"\n\
+             token = \"canary-placeholder\"\n\
+             client_id = \"canary-runner\"\n\
+             project_registry_dir = {root}\n\
+             [policy]\n\
+             allowed_roots = [{root}]\n\
+             [host_privacy]\n\
+             extra_sensitive_path_globs = [\"**/*.sql\", \"**/*.csv\", \"**/*.xlsx\", \"**/.env.local\", \"**/.env.production*\"]\n"
+        ),
+    )
+    .unwrap();
+    let policy = load_config(&config).unwrap().policy;
+    assert_eq!(
+        policy.extra_sensitive_path_globs,
+        [
+            "**/*.sql",
+            "**/*.csv",
+            "**/*.xlsx",
+            "**/.env.local",
+            "**/.env.production*"
+        ]
+    );
+    for (path, blocked) in [
+        ("db/snapshot.sql", true),
+        ("reports/fixture.csv", true),
+        ("reports/fixture.xlsx", true),
+        (".env.local", true),
+        (".env.production", true),
+        ("deploy/.env.production.backup", true),
+        ("src/app.ts", false),
+        ("README.md", false),
+        (".env.example", false),
+    ] {
+        const CONTENT: &str = "canary fixture";
+        let fixture = tmp.path().join(path);
+        std::fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+        std::fs::write(fixture, CONTENT).unwrap();
+        let result = handle_file_operation(
+            &policy,
+            &RunnerFileOperation::Read(RunnerFilePayload {
+                path: path.to_string(),
+                cwd: Some(tmp.path().to_str().unwrap().to_string()),
+                sub_repo: None,
+                content: None,
+                start_line: Some(1),
+                end_line: Some(1),
+                max_bytes: Some(4096),
+                expected_sha256: None,
+                expected_prefix: None,
+                create_dirs: false,
+            }),
+        );
+        if blocked {
+            assert_eq!(
+                result.error.as_deref(),
+                Some("read_file failed: sensitive_path"),
+                "{path}"
+            );
+            assert!(result.stdout.is_none(), "{path}");
+        } else {
+            assert!(result.error.is_none(), "{path}: {:?}", result.error);
+            let output: serde_json::Value =
+                serde_json::from_str(result.stdout.as_deref().unwrap()).unwrap();
+            assert_eq!(output["content"], CONTENT, "{path}");
+        }
+    }
+}

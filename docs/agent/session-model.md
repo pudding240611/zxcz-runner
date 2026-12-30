@@ -49,7 +49,7 @@ live Window activity and tool dispatch. The first present supported source wins:
 |---|---|---|
 | 1 | `params._meta["openai/session"]` | Preserve the existing ChatGPT v1 hash and historical trimming; the trimmed value must contain 1–256 printable ASCII bytes without spaces. |
 | 2 | `params._meta.threadId` | Exact 1–256 printable ASCII bytes without spaces or trimming; scoped to the verified authentication identity below. |
-| 3 | `X-zxcz-runner-Client-Window` | Exactly one header matching ASCII `[A-Za-z0-9._:-]{1,256}`, without trimming; scoped as below. |
+| 3 | `X-Zxcz-Client-Window` (legacy fallback: `X-WebCodex-Client-Window`) | Exactly one header per name matching ASCII `[A-Za-z0-9._:-]{1,256}`, without trimming; scoped as below. When both headers are supplied, `X-Zxcz-Client-Window` takes precedence (and both are still validated). |
 | 4 | Legacy `Mcp-Session-Id` | Legacy protocol only, using the existing format validation and v1 transport hash. This is not an issued-session registry check. |
 | 5 | No supported source | No Window affinity; ordinary tools remain available under their normal authority. |
 

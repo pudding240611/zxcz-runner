@@ -82,7 +82,7 @@ normal system sudo authorization.
 | --- | --- | --- |
 | `zxcz tokens create` | Server/admin side: issue a personal API token (PAT) | Needs server bootstrap/admin auth. |
 | `zxcz runner-tokens create` | Server/admin side: issue a Runner transport token | Needs server bootstrap/admin auth. |
-| `zxcz runner init` | Configure `runner.toml` with the Server URL and Runner token | Canonical Runner onboarding entry (`--server-url`, `--token-file` / `--token`, `--allowed-root`). |
+| `zxcz runner init` | Configure `runner.toml` with the Server URL and Runner token | Canonical Runner onboarding entry (`--server-url`, `--client-id`, `--owner`, `--token-file` / `--token`, `--allowed-root`). |
 | `zxcz project register --config PATH <PROJECT>` | Add a project to an existing Runner | Persists that Runner's project configuration without requiring the Server to be online; follow the command output if an already-running Runner needs a reload. |
 | `zxcz logout <server-url> [--user USER|--all]` | Remove this device's credentials for a Server | With one saved user, the user is selected automatically; with multiple users, specify `--user USER` or `--all`. |
 
@@ -264,8 +264,11 @@ Full everyday use: first start a regular Server (see [Deployment](DEPLOYMENT.md)
 
 ```bash
 zxcz runner init --server-url https://your-server.example \
+  --client-id workstation \
+  --owner alice \
   --token-file /private/path/runner-token \
-  --allowed-root "$HOME/git"
+  --allowed-root "$HOME/git" \
+  --output ~/.config/zxcz-runner/runner.toml
 zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
 zxcz runner run --config ~/.config/zxcz-runner/runner.toml
 ```

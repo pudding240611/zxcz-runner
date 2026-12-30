@@ -1726,6 +1726,24 @@ where
     Ok(None)
 }
 
+fn resolve_default_server_env_file<F>(cwd: &Path, mut env_lookup: F) -> Result<PathBuf, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let mut candidates = vec![cwd.join("zxcz.env")];
+    if let Some(home) = env_lookup("HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(home).join(".zxcz-server/zxcz.env"));
+    }
+    candidates.extend([
+        PathBuf::from("/opt/zxcz/zxcz.env"),
+        PathBuf::from("/etc/zxcz/zxcz.env"),
+    ]);
+    if let Some(existing) = candidates.into_iter().find(|path| path.exists()) {
+        return Ok(existing);
+    }
+    Ok(default_server_paths()?.env_file)
+}
+
 fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
     parse_server_status_with_env(args, |key| std::env::var_os(key))
 }
@@ -1733,6 +1751,18 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
 fn parse_server_status_with_env<F>(
     args: &[String],
     env_lookup: F,
+) -> Result<ServerStatusOptions, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    parse_server_status_with_env_and_cwd(args, env_lookup, &cwd)
+}
+
+fn parse_server_status_with_env_and_cwd<F>(
+    args: &[String],
+    mut env_lookup: F,
+    cwd: &Path,
 ) -> Result<ServerStatusOptions, String>
 where
     F: FnMut(&str) -> Option<OsString>,
@@ -1773,11 +1803,11 @@ where
         }
     }
     if !opts.env_file_explicit {
-        if let Some(env_file) = resolve_env_file_from_env(env_lookup)? {
+        if let Some(env_file) = resolve_env_file_from_env(&mut env_lookup)? {
             opts.env_file = Some(env_file);
             opts.env_file_explicit = true;
         } else {
-            opts.env_file = Some(default_server_paths()?.env_file);
+            opts.env_file = Some(resolve_default_server_env_file(cwd, &mut env_lookup)?);
         }
     }
     opts.server_http.validate()?;

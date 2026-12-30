@@ -2,12 +2,12 @@
 
 ## Evidence and scope (2026-09-28)
 
-The original caller-visible fleet contained 138 Projects, including 53 on special.
+The original caller-visible fleet contained 138 Projects, including 53 on `<runner-host>`.
 These are authorized inventory counts, not a global database count. Work was done
-in `/root/git/zxcz-review` on `refactor/tool-surface-categories`, starting at
+in `/opt/zxcz` on `refactor/tool-surface-categories`, starting at
 `ec0716c9246de502cb16b35610fd1c178c89a442`. No live deployment or service was changed.
 
-A read-only SQLite aggregation on sf `/var/lib/zxcz/zxcz.db`,
+A read-only SQLite aggregation on `<server-host>` `/var/lib/zxcz/zxcz.db`,
 `action_events`, ended at 2026-09-28 13:21:14 UTC:
 
 | Window | All ActionAudit events | get_work_result_state | Share |

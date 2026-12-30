@@ -243,8 +243,11 @@ zxcz-runner 把 bootstrap 管理、账号接入、runtime API 访问与 Runner �
 
 ```bash
 zxcz runner init --server-url https://your-server.example \
+  --client-id workstation \
+  --owner alice \
   --token-file /private/path/runner-token \
-  --allowed-root "$HOME/git"
+  --allowed-root "$HOME/git" \
+  --output ~/.config/zxcz-runner/runner.toml
 zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
 zxcz runner run --config ~/.config/zxcz-runner/runner.toml
 ```

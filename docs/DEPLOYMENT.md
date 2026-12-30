@@ -62,13 +62,13 @@ zxcz server run --env-file $envFile
 Pass the same `--env-file` explicitly when starting the foreground Server; do not rely on a managed-service default. For a local same-machine enrollment, open another PowerShell window and issue a Runner transport token (and a user PAT with `zxcz tokens create` when needed):
 
 ```powershell
-zxcz runner-tokens create --server-url http://127.0.0.1:8080 --env-file $envFile --name workstation
+zxcz runner-tokens create --server-url http://127.0.0.1:8080 --token-file $adminTokenFile --username alice --client-id workstation --name workstation
 ```
 
 Then, on the Windows machine that owns the repositories, initialize `runner.toml` with that Runner token, register a project, and run the Runner in the foreground:
 
 ```powershell
-zxcz runner init --server-url http://127.0.0.1:8080 --token-file $runnerTokenFile --allowed-root C:\src
+zxcz runner init --server-url http://127.0.0.1:8080 --client-id workstation --owner alice --token-file $runnerTokenFile --allowed-root C:\src --output $runnerConfig
 zxcz project register --config $runnerConfig C:\src\my-repo
 zxcz runner run --config $runnerConfig
 ```
@@ -307,11 +307,14 @@ First, issue a user PAT and a Runner transport token on the Server/admin side:
 ```bash
 zxcz tokens create \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz/zxcz.env \
+  --token-file /private/path/admin-token \
+  --username alice \
   --name workstation-pat
 zxcz runner-tokens create \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz/zxcz.env \
+  --token-file /private/path/admin-token \
+  --username alice \
+  --client-id workstation \
   --name workstation-runner
 ```
 
@@ -321,8 +324,11 @@ project commands (do not use `sudo`):
 ```bash
 zxcz runner init \
   --server-url https://your-domain.example \
+  --client-id workstation \
+  --owner alice \
   --token-file /private/path/runner-token \
-  --allowed-root "$HOME/git"
+  --allowed-root "$HOME/git" \
+  --output ~/.config/zxcz-runner/runner.toml
 zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
 zxcz runner install --scope user \
   --config ~/.config/zxcz-runner/runner.toml
@@ -399,11 +405,10 @@ Bootstrap is recoverable rather than all-or-nothing. It validates the strict
 HTTPS origin, Compose/source assets, host port, and Docker/Compose availability
 before creating an administrator secret. It then advances the private
 `.zxcz-bootstrap.receipt` through `AssetsPrepared`, `SecretCommitted`,
-`ContainerStarted`, `ServerHealthy`, and `PairingReady`. The receipt contains
+`ContainerStarted`, and `ServerHealthy`. The receipt contains
 hashes and state, not the administrator token. `.env` is written through a 0600
 temporary file, synced, and atomically renamed. Success is printed only after
-the Compose healthcheck and `/healthz` readiness verification succeed; a
-short-lived pairing code is created only after that readiness barrier.
+the Compose healthcheck and `/healthz` readiness verification succeed.
 
 If an install is interrupted or a startup/health check fails, keep `.env` and use
 `./deploy/docker/bootstrap.sh` in that same directory:
@@ -431,9 +436,9 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 The default binding is `127.0.0.1:8080`. Put an HTTPS reverse proxy in front;
-the bootstrap has already verified the local Server and created the first
-short-lived pairing code. Use that code to enroll the machines that hold your
-repositories.
+once bootstrap reaches `ServerHealthy`, issue user and Runner tokens on the
+Server (`zxcz tokens create` / `zxcz runner-tokens create`) and enroll the
+machines that hold your repositories with `zxcz runner init`.
 
 ### Host-gateway isolation (Docker isolated bridge)
 

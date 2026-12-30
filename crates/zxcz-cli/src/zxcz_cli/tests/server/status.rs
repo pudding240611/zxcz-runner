@@ -447,3 +447,16 @@ fn server_status_env_file_rejects_blank_env_var_unless_cli_flag_given() {
     );
     assert!(explicit.env_file_explicit);
 }
+
+#[test]
+fn server_status_default_env_search_prefers_cwd_zxcz_env_and_resolves_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd_env = dir.path().join("zxcz.env");
+    std::fs::write(&cwd_env, "ZXCZ_ADDR=127.0.0.1:19876\nZXCZ_TOKEN=tok\n").unwrap();
+
+    let opts = parse_server_status_with_env_and_cwd(&[], |_| None, dir.path()).unwrap();
+    assert_eq!(opts.env_file, Some(cwd_env));
+    assert!(!opts.env_file_explicit);
+    let url = zxcz_cli::server::derive_server_status_url(&opts).unwrap();
+    assert_eq!(url, "http://127.0.0.1:19876");
+}

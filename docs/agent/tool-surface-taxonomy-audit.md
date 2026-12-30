@@ -5,11 +5,11 @@
 
 ## Scope and evidence
 
-Workspace: special `/root/git/zxcz-review`, baseline
+Workspace: `<runner-host>` `/opt/zxcz`, baseline
 `c70f35d4d5a166b8a596f4e9ff4b71e22e715b41`. No deployed process,
 Runner configuration, database, permissions, or execution lifetime was changed.
 
-Source: sf `/var/lib/zxcz/zxcz.db`, `action_events`, opened with SQLite
+Source: `<server-host>` `/var/lib/zxcz/zxcz.db`, `action_events`, opened with SQLite
 `mode=ro` and `PRAGMA query_only=ON`. The snapshot contains 271,429 `toolsCall`
 events from 2026-07-31 02:40:28 UTC through 2026-09-28 11:18:31 UTC.
 The recent window is the seven days ending at that snapshot, not seven calendar days.

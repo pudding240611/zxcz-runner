@@ -77,8 +77,11 @@ zxcz disconnect
 
 ```bash
 zxcz runner init --server-url https://zxcz.example \
+  --client-id workstation \
+  --owner alice \
   --token-file /private/path/runner-token \
-  --allowed-root "$HOME/git"
+  --allowed-root "$HOME/git" \
+  --output ~/.config/zxcz-runner/runner.toml
 zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
 zxcz runner install --scope user \
   --config ~/.config/zxcz-runner/runner.toml

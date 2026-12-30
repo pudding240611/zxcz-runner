@@ -53,13 +53,13 @@ zxcz server run --env-file $envFile
 启动前台 Server 时继续显式传入同一个 `--env-file`，不要依赖受管 service 的默认行为。如果先做同一台机器上的本地接入，再打开一个 PowerShell 窗口签发 Runner 传输令牌（需要用户 PAT 时同时运行 `zxcz tokens create`）：
 
 ```powershell
-zxcz runner-tokens create --server-url http://127.0.0.1:8080 --env-file $envFile --name workstation
+zxcz runner-tokens create --server-url http://127.0.0.1:8080 --token-file $adminTokenFile --username alice --client-id workstation --name workstation
 ```
 
 然后在持有仓库的 Windows 机器上用该 Runner 令牌初始化 `runner.toml`、注册项目并以前台方式运行 Runner：
 
 ```powershell
-zxcz runner init --server-url http://127.0.0.1:8080 --token-file $runnerTokenFile --allowed-root C:\src
+zxcz runner init --server-url http://127.0.0.1:8080 --client-id workstation --owner alice --token-file $runnerTokenFile --allowed-root C:\src --output $runnerConfig
 zxcz project register --config $runnerConfig C:\src\my-repo
 zxcz runner run --config $runnerConfig
 ```
@@ -267,11 +267,14 @@ named Cloudflare Tunnel 也是有效入口。同一 hostname 必须承载普通 
 ```bash
 zxcz tokens create \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz/zxcz.env \
+  --token-file /private/path/admin-token \
+  --username alice \
   --name workstation-pat
 zxcz runner-tokens create \
   --server-url https://your-domain.example \
-  --env-file /etc/zxcz/zxcz.env \
+  --token-file /private/path/admin-token \
+  --username alice \
+  --client-id workstation \
   --name workstation-runner
 ```
 
@@ -280,8 +283,11 @@ zxcz runner-tokens create \
 ```bash
 zxcz runner init \
   --server-url https://your-domain.example \
+  --client-id workstation \
+  --owner alice \
   --token-file /private/path/runner-token \
-  --allowed-root "$HOME/git"
+  --allowed-root "$HOME/git" \
+  --output ~/.config/zxcz-runner/runner.toml
 zxcz project register --config ~/.config/zxcz-runner/runner.toml "$HOME/git/my-repo"
 zxcz runner install --scope user \
   --config ~/.config/zxcz-runner/runner.toml
@@ -351,9 +357,9 @@ cd zxcz-runner
 bootstrap 是可恢复事务，而不是一次性脚本。它会在创建 administrator secret 之前完成
 严格 HTTPS origin、Compose/source asset、主机端口与 Docker/Compose 可用性 preflight；
 随后通过私有 `.zxcz-bootstrap.receipt` 依次记录 `AssetsPrepared`、
-`SecretCommitted`、`ContainerStarted`、`ServerHealthy`、`PairingReady`。receipt 只保存
+`SecretCommitted`、`ContainerStarted`、`ServerHealthy`。receipt 只保存
 hash 与阶段，不保存 administrator token。`.env` 通过 0600 临时文件写入、sync 后原子 rename。
-只有 Compose healthcheck 与 `/healthz` readiness 都验证通过后才打印成功，并在这个 readiness barrier 之后创建第一枚短期 pairing code。
+只有 Compose healthcheck 与 `/healthz` readiness 都验证通过后才打印成功。
 
 安装被中断，或 startup/health check 失败时，不要删除 `.env`；在同一目录继续使用
 `./deploy/docker/bootstrap.sh`：
@@ -376,8 +382,9 @@ check 失败就重新生成 token。`rollback` 在 secret 已提交后会回到 
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
-默认绑定 `127.0.0.1:8080`。在前面配置 HTTPS 反向代理；bootstrap 已经验证本地 Server
-并创建第一枚短期 pairing code，使用该 code 接入持有仓库的机器。
+默认绑定 `127.0.0.1:8080`。在前面配置 HTTPS 反向代理；bootstrap 达到
+`ServerHealthy` 后，在 Server 侧签发用户与 Runner 令牌（`zxcz tokens create` /
+`zxcz runner-tokens create`），再在持有仓库的机器上使用 `zxcz runner init` 完成接入。
 
 ### 宿主机网关隔离（Docker Isolated Bridge）
 

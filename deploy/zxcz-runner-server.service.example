@@ -2,11 +2,15 @@
 #
 # Copy to /etc/systemd/system/zxcz-runner-server.service.
 # If upgrading from a legacy webcodex-server / webcodex unit or an existing
-# user-scope Server unit, stop and disable any conflicting units in BOTH system
-# scope and the invoking user's `--user` scope first so they do not conflict on
-# the listen address:
+# user-scope Server unit, stop, disable, and remove any conflicting units in
+# BOTH system scope and the invoking user's `--user` scope first (or run
+# `zxcz server uninstall`) so they do not conflict on the listen address or
+# block `zxcz server install`:
 #   sudo systemctl disable --now webcodex-server.service webcodex-server.socket webcodex.service webcodex.socket
+#   sudo rm -f /etc/systemd/system/webcodex-server.service /etc/systemd/system/webcodex-server.socket /etc/systemd/system/webcodex.service /etc/systemd/system/webcodex.socket
 #   systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket webcodex-server.service webcodex-server.socket webcodex.service webcodex.socket
+#   rm -f ~/.config/systemd/user/zxcz-runner-server.service ~/.config/systemd/user/zxcz-runner-server.socket ~/.config/systemd/user/webcodex-server.service ~/.config/systemd/user/webcodex-server.socket ~/.config/systemd/user/webcodex.service ~/.config/systemd/user/webcodex.socket
+#   systemctl --user daemon-reload
 # Then reload and start the zxcz unit:
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now zxcz-runner-server

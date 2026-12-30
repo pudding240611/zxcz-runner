@@ -1327,8 +1327,7 @@ pub(crate) const SERVER_CONFLICT_UNITS: &[&str] = &[
 ];
 
 #[cfg(unix)]
-fn passwd_home_dir(username: &str) -> Option<PathBuf> {
-    let content = std::fs::read_to_string("/etc/passwd").ok()?;
+fn parse_passwd_home_entry(content: &str, username: &str) -> Option<PathBuf> {
     for line in content.lines() {
         let mut fields = line.split(':');
         let name = fields.next()?;
@@ -1342,6 +1341,24 @@ fn passwd_home_dir(username: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn passwd_home_dir(username: &str) -> Option<PathBuf> {
+    if let Ok(content) = std::fs::read_to_string("/etc/passwd") {
+        if let Some(home) = parse_passwd_home_entry(&content, username) {
+            return Some(home);
+        }
+    }
+    let output = Command::new("getent")
+        .args(["passwd", username])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    parse_passwd_home_entry(&stdout, username)
 }
 
 fn collect_user_systemd_dirs() -> Vec<PathBuf> {
@@ -1375,13 +1392,30 @@ fn collect_user_systemd_dirs() -> Vec<PathBuf> {
 }
 
 fn user_unit_file_or_wants_exists(user_systemd_dir: &Path, unit: &str) -> bool {
-    [
+    if [
         user_systemd_dir.join(unit),
         user_systemd_dir.join("default.target.wants").join(unit),
         user_systemd_dir.join("sockets.target.wants").join(unit),
     ]
     .iter()
     .any(|path| std::fs::symlink_metadata(path).is_ok())
+    {
+        return true;
+    }
+    if let Ok(entries) = std::fs::read_dir(user_systemd_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".wants"))
+                && std::fs::symlink_metadata(path.join(unit)).is_ok()
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecutor>(
@@ -1441,13 +1475,19 @@ pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecuto
     }
     if !user_conflicts.is_empty() {
         conflict_labels.extend(user_conflicts.iter().map(|u| format!("{u} (user)")));
+        let rm_paths = user_conflicts
+            .iter()
+            .map(|u| format!("~/.config/systemd/user/{u}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         disable_cmds.push(format!(
-            "systemctl --user disable --now {}",
-            user_conflicts.join(" ")
+            "systemctl --user disable --now {} && rm -f {} && systemctl --user daemon-reload",
+            user_conflicts.join(" "),
+            rm_paths
         ));
     }
     Err(format!(
-        "refusing to install {service_unit}/{socket_unit} while conflicting server units are still active, enabled, or installed: {}. Disable and stop them first (`{}`), then rerun `zxcz server install`.",
+        "refusing to install {service_unit}/{socket_unit} while conflicting server units are still active, enabled, or installed: {}. Uninstall the old server unit (`zxcz server uninstall`) or disable/stop and remove the conflicting unit files (`{}`), then rerun `zxcz server install`.",
         conflict_labels.join(", "),
         disable_cmds.join(" && ")
     ))
@@ -1477,8 +1517,12 @@ pub(crate) fn install_server_unit_pair(
         socket_unit,
         &user_unit_dirs,
     )?;
+    let mut scoped_executor = ScopedProcessExecutor {
+        inner: &mut executor,
+        scope: target_scope,
+    };
     install_server_unit_pair_with_executor(
-        &mut executor,
+        &mut scoped_executor,
         &systemctl,
         service_file,
         service_unit,

@@ -21,9 +21,73 @@ async fn mcp_route_recovery_rejects_unavailable_tools_without_gateway_retry() {
         let McpOutcome::BadRequest(body) = outcome else {
             panic!("unavailable tool {name} must fail closed: {outcome:?}");
         };
+        assert_eq!(body["error"]["code"], -32602, "{name}: {body}");
         let message = body["error"]["message"].as_str().unwrap();
-        assert!(message.contains("refresh tools/list"), "{name}: {message}");
+        assert_eq!(message, "tool not found", "{name}: {message}");
         assert!(!message.contains("call_runtime_tool"), "{name}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_anti_probing_converges_unknown_hidden_and_unauthorized_tools_to_identical_error() {
+    let runtime = test_runtime();
+    let mut low_scope_auth = crate::auth::AuthContext::new(crate::auth::AuthKind::ApiToken);
+    low_scope_auth.scopes = vec![zxcz_core::authority::SCOPE_PROJECT_READ.to_string()];
+
+    // Probing: (1) nonexistent tool, (2) retired tool, (3) gateway-only tool
+    // called directly, (4) gateway-only tool called directly with low scope,
+    // (5) hidden gateway tool called via call_runtime_tool without scope,
+    // (6) unknown tool via call_runtime_tool, (7) recursive call_runtime_tool.
+    // All MUST return byte-for-byte identical JSON-RPC `-32602` `"tool not found"`.
+    let cases = [
+        (
+            None,
+            json!({"name": "nonexistent_probe_tool", "arguments": {}}),
+        ),
+        (None, json!({"name": "list_sessions", "arguments": {}})),
+        (None, json!({"name": "get_runtime_status", "arguments": {}})),
+        (
+            Some(&low_scope_auth),
+            json!({"name": "get_runtime_status", "arguments": {}}),
+        ),
+        (
+            Some(&low_scope_auth),
+            adaptive_runtime_gateway_params("get_runtime_status", json!({})),
+        ),
+        (
+            Some(&low_scope_auth),
+            adaptive_runtime_gateway_params("read_tool_trace", json!({})),
+        ),
+        (
+            None,
+            adaptive_runtime_gateway_params("nonexistent_probe_tool", json!({})),
+        ),
+        (
+            None,
+            adaptive_runtime_gateway_params("call_runtime_tool", json!({})),
+        ),
+    ];
+
+    let mut baseline: Option<Value> = None;
+    for (idx, (auth, params)) in cases.into_iter().enumerate() {
+        let outcome =
+            handle_mcp_request(&runtime, rpc("tools/call", Some(json!(999)), params), auth).await;
+        let McpOutcome::BadRequest(body) = outcome else {
+            panic!("case {idx} must return BadRequest(-32602), got {outcome:?}");
+        };
+        assert_eq!(body["error"]["code"], -32602, "case {idx}: {body}");
+        assert_eq!(
+            body["error"]["message"], "tool not found",
+            "case {idx}: {body}"
+        );
+        if let Some(expected) = &baseline {
+            assert_eq!(
+                &body, expected,
+                "case {idx} diverged from uniform anti-probing response"
+            );
+        } else {
+            baseline = Some(body);
+        }
     }
 }
 

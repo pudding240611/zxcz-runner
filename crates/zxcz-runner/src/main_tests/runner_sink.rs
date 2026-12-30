@@ -65,7 +65,7 @@ fn sink_send_job_update_sends_job_update_envelope() {
             format_mutation: None,
             build_artifacts: None,
             activity: None,
-            finished: false,
+            finished: true,
         };
         sink.send_job_update(&body).unwrap();
         let env = rx.try_recv().expect("envelope was sent");

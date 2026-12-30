@@ -62,16 +62,9 @@ impl ManagedChild {
         // namespace isolation is requested.
         command.process_group(0);
         #[cfg(target_os = "linux")]
-        let cgroup = if options.linux_namespace.is_some() {
-            options
-                .linux_cgroup_limits
-                .and_then(crate::LinuxCgroupV2::try_create_for_job)
-        } else {
-            // Never attach cgroups v2 hard caps without mount namespace
-            // read-only /sys/fs/cgroup isolation, otherwise a same-UID job
-            // could tamper with its own delegated limits.
-            None
-        };
+        let cgroup = options
+            .linux_cgroup_limits
+            .and_then(crate::LinuxCgroupV2::try_create_for_job);
         #[cfg(not(target_os = "linux"))]
         let cgroup: Option<crate::LinuxCgroupV2> = None;
 
@@ -989,5 +982,24 @@ mod pgid_pinning_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_with_cgroup_limits_succeeds_without_linux_namespace() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("echo cgroup-no-ns")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let options =
+            SpawnOptions::new().with_linux_cgroup_limits(crate::LinuxCgroupLimits::default());
+        assert!(options.linux_namespace.is_none());
+        assert!(options.linux_cgroup_limits.is_some());
+        let mut child =
+            ManagedChild::spawn_with_options(&mut cmd, options).expect("spawn with cgroup limits");
+        let status = child.wait().expect("wait child");
+        assert!(status.success());
     }
 }

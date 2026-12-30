@@ -197,6 +197,7 @@ pub struct LinuxNamespaceConfig {
     pub(crate) mask_run_zxcz_runner_config: bool,
     pub(crate) etc_entries: Vec<EtcEntry>,
     pub(crate) host_machine_id_bytes: Option<Vec<u8>>,
+    pub(crate) pdeathsig: Option<i32>,
 }
 
 const MASKED_ETC_NAMES: &[&str] = &[
@@ -207,6 +208,7 @@ const MASKED_ETC_NAMES: &[&str] = &[
     "machine-id",
     "machine-info",
     "zxcz-runner",
+    "webcodex",
 ];
 
 fn validate_namespace_timezone(timezone: &str) -> Result<(), String> {
@@ -364,7 +366,21 @@ impl LinuxNamespaceConfig {
             mask_run_zxcz_runner_config,
             etc_entries,
             host_machine_id_bytes,
+            pdeathsig: None,
         })
+    }
+
+    /// Explicitly configure a `PR_SET_PDEATHSIG` signal to arm (and re-arm
+    /// after `uid_map`/`gid_map` credential commits) inside the child.
+    ///
+    /// Note: on Linux `PR_SET_PDEATHSIG` is bound to the spawning OS thread
+    /// rather than the process thread group, so only callers whose spawning
+    /// thread outlives the child (such as synchronous probes or dedicated
+    /// supervisor threads) should request an explicit signal here; pre-existing
+    /// `PR_GET_PDEATHSIG` settings are always preserved automatically.
+    pub fn with_pdeathsig(mut self, signal: i32) -> Self {
+        self.pdeathsig = (signal > 0).then_some(signal);
+        self
     }
 }
 
@@ -470,6 +486,15 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
         code,
         errno: raw_errno(),
     };
+    let parent_pid = libc::getppid();
+    let mut prev_pdeathsig: libc::c_int = 0;
+    let _ = libc::prctl(
+        libc::PR_GET_PDEATHSIG,
+        (&mut prev_pdeathsig as *mut libc::c_int).cast::<libc::c_void>(),
+        0,
+        0,
+        0,
+    );
     if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWUTS | libc::CLONE_NEWNS) != 0 {
         return Err(fail(ERR_UNSHARE));
     }
@@ -497,6 +522,24 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
             code: ERR_ID_MAP_GID,
             errno,
         });
+    }
+
+    // Writing uid_map/gid_map commits new credentials in the kernel, which
+    // clears `pdeath_signal` (per google/nsjail, Apache-2.0). Re-arm
+    // PR_SET_PDEATHSIG whenever one was requested or previously active, and
+    // verify the parent did not already exit during the window.
+    let target_pdeathsig = cfg.pdeathsig.unwrap_or(prev_pdeathsig);
+    if target_pdeathsig > 0 {
+        let _ = libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            target_pdeathsig as libc::c_ulong,
+            0,
+            0,
+            0,
+        );
+        if parent_pid > 1 && libc::getppid() != parent_pid {
+            libc::kill(libc::getpid(), target_pdeathsig);
+        }
     }
 
     let host_bytes = cfg.sandbox_hostname.as_bytes();
@@ -851,10 +894,16 @@ unsafe fn verify_isolation_in_probe_child(
         return Err(fail_verify(tz_err));
     }
 
-    // Verify /etc/machine-info is absent.
-    let mut mi_st: libc::stat = std::mem::zeroed();
-    if libc::lstat(b"/etc/machine-info\0".as_ptr().cast(), &mut mi_st) == 0 {
-        return Err(fail_verify(0));
+    // Verify /etc/machine-info, /etc/zxcz-runner, and /etc/webcodex are absent.
+    for masked in [
+        b"/etc/machine-info\0".as_slice(),
+        b"/etc/zxcz-runner\0".as_slice(),
+        b"/etc/webcodex\0".as_slice(),
+    ] {
+        let mut mi_st: libc::stat = std::mem::zeroed();
+        if libc::lstat(masked.as_ptr().cast(), &mut mi_st) == 0 {
+            return Err(fail_verify(0));
+        }
     }
 
     let wr_fd = libc::open(
@@ -1278,6 +1327,15 @@ where
         ));
     }
     if pid == 0 {
+        unsafe {
+            let _ = libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0,
+                0,
+                0,
+            );
+        }
         if has_pipe {
             unsafe { libc::close(diag_pipe[0]) };
         }
@@ -1807,6 +1865,53 @@ mod tests {
         assert_eq!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
+        );
+    }
+
+    #[test]
+    fn masked_etc_names_includes_webcodex_and_zxcz_runner() {
+        assert!(MASKED_ETC_NAMES.contains(&"webcodex"));
+        assert!(MASKED_ETC_NAMES.contains(&"zxcz-runner"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn uid_gid_map_preserves_and_rearms_pr_set_pdeathsig() {
+        let stage = tempfile::tempdir().unwrap();
+        let cfg = LinuxNamespaceConfig::prepare(Some(stage.path()))
+            .expect("prepare namespace config")
+            .with_pdeathsig(libc::SIGKILL);
+        if probe_linux_namespace_isolation_detailed(&cfg).is_err() {
+            // Host/container restricts unprivileged user namespaces.
+            return;
+        }
+        let result = run_bounded_probe_child(std::time::Duration::from_secs(2), || unsafe {
+            apply_linux_namespace_in_child(&cfg)?;
+            let mut active_sig: libc::c_int = 0;
+            if libc::prctl(
+                libc::PR_GET_PDEATHSIG,
+                (&mut active_sig as *mut libc::c_int).cast::<libc::c_void>(),
+                0,
+                0,
+                0,
+            ) != 0
+            {
+                return Err(ChildNamespaceFailure {
+                    code: ERR_VERIFY,
+                    errno: raw_errno(),
+                });
+            }
+            if active_sig != libc::SIGKILL {
+                return Err(ChildNamespaceFailure {
+                    code: ERR_VERIFY,
+                    errno: libc::EINVAL,
+                });
+            }
+            Ok(())
+        });
+        assert!(
+            result.is_ok(),
+            "PR_SET_PDEATHSIG must stay armed after uid_map/gid_map write: {result:?}"
         );
     }
 }

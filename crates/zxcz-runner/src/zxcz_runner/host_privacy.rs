@@ -27,12 +27,18 @@ pub(crate) const REDACTED_HOST_CREDENTIAL: &str = "[REDACTED_CREDENTIAL]";
 pub(crate) const REDACTED_EXTRA: &str = "[redacted]";
 pub(crate) const NETWORK_PROBE_COMMAND_BLOCKED_ERROR: &str =
     "network_probe_command_blocked: command blocked by sandbox network and host probe policy";
+pub(crate) const STREAMING_REDACTION_ROLLING_TAIL_BYTES: usize = 4096;
+pub(crate) const NEUTRAL_GIT_CONFIG_PARAMETERS: &str =
+    "'log.date=iso-strict-local' 'blame.date=iso-strict-local'";
 const MIN_EXTRA_REDACT_PATTERN_CHARS: usize = 4;
+const MAX_STREAM_HOLDBACK_ENTRIES: usize = 2048;
 
 #[derive(Default)]
 struct JobStreamPrivacyState {
     live_retained_jobs: BTreeSet<String>,
     published_next_lines: HashMap<(String, bool), usize>,
+    stream_holdbacks: HashMap<(String, bool), String>,
+    stream_holdback_order: std::collections::VecDeque<(String, bool)>,
 }
 
 static JOB_STREAM_PRIVACY_STATE: OnceLock<RwLock<JobStreamPrivacyState>> = OnceLock::new();
@@ -40,6 +46,48 @@ static ACTIVE_LINUX_CGROUP_RO_ISOLATED: OnceLock<bool> = OnceLock::new();
 
 fn job_stream_privacy_state() -> &'static RwLock<JobStreamPrivacyState> {
     JOB_STREAM_PRIVACY_STATE.get_or_init(|| RwLock::new(JobStreamPrivacyState::default()))
+}
+
+fn remove_stream_holdback_locked(
+    guard: &mut JobStreamPrivacyState,
+    key: &(String, bool),
+) -> Option<String> {
+    let removed = guard.stream_holdbacks.remove(key);
+    if removed.is_some() {
+        guard.stream_holdback_order.retain(|k| k != key);
+    }
+    removed
+}
+
+fn store_stream_holdback_locked(
+    guard: &mut JobStreamPrivacyState,
+    key: (String, bool),
+    value: String,
+) {
+    if value.is_empty() {
+        remove_stream_holdback_locked(guard, &key);
+        return;
+    }
+    let is_new = !guard.stream_holdbacks.contains_key(&key);
+    if is_new {
+        while guard.stream_holdbacks.len() >= MAX_STREAM_HOLDBACK_ENTRIES {
+            let Some(evict) = guard.stream_holdback_order.pop_front() else {
+                break;
+            };
+            guard.stream_holdbacks.remove(&evict);
+        }
+        guard.stream_holdback_order.push_back(key.clone());
+    }
+    guard.stream_holdbacks.insert(key, value);
+}
+
+#[cfg(test)]
+fn stream_holdback_len_for_test(job_id: &str, is_stderr: bool) -> Option<usize> {
+    job_stream_privacy_state().read().ok().and_then(|g| {
+        g.stream_holdbacks
+            .get(&(job_id.to_string(), is_stderr))
+            .map(String::len)
+    })
 }
 
 /// Register a job as live/retained in `JobManager` so its published stream
@@ -56,12 +104,12 @@ pub(crate) fn register_live_retained_job(job_id: &str) {
 pub(crate) fn forget_job_privacy_state(job_id: &str) {
     if let Ok(mut guard) = job_stream_privacy_state().write() {
         guard.live_retained_jobs.remove(job_id);
-        guard
-            .published_next_lines
-            .remove(&(job_id.to_string(), false));
-        guard
-            .published_next_lines
-            .remove(&(job_id.to_string(), true));
+        let stdout_key = (job_id.to_string(), false);
+        let stderr_key = (job_id.to_string(), true);
+        guard.published_next_lines.remove(&stdout_key);
+        guard.published_next_lines.remove(&stderr_key);
+        remove_stream_holdback_locked(&mut guard, &stdout_key);
+        remove_stream_holdback_locked(&mut guard, &stderr_key);
     }
 }
 
@@ -260,6 +308,7 @@ pub(crate) fn apply_host_privacy_env_to_command(cmd: &mut Command, privacy: &Hos
         cmd.env("TZ", effective_neutral_timezone(privacy));
         cmd.env("LC_ALL", "C.UTF-8");
         cmd.env("LANG", "C.UTF-8");
+        cmd.env("GIT_CONFIG_PARAMETERS", NEUTRAL_GIT_CONFIG_PARAMETERS);
     }
 }
 
@@ -280,6 +329,10 @@ pub(crate) fn apply_host_privacy_env_to_map(
         );
         env.insert("LC_ALL".to_string(), "C.UTF-8".to_string());
         env.insert("LANG".to_string(), "C.UTF-8".to_string());
+        env.insert(
+            "GIT_CONFIG_PARAMETERS".to_string(),
+            NEUTRAL_GIT_CONFIG_PARAMETERS.to_string(),
+        );
     }
 }
 
@@ -628,10 +681,15 @@ fn software_host_privacy_tier(privacy: &HostPrivacyConfig) -> HostPrivacyTier {
     }
 }
 
-/// Return process spawn options reflecting active Linux namespace isolation.
-/// Only attaches optional rootless cgroups v2 hard caps when the startup probe
-/// confirmed that read-only `/sys/fs/cgroup` isolation works inside the child
-/// mount namespace (preventing "probe succeeded, every job spawn fails").
+/// Return process spawn options reflecting active Linux namespace isolation
+/// and optional rootless cgroups v2 hard caps.
+///
+/// When Linux user/mount namespaces are active, attaches cgroups v2 caps only
+/// if the startup probe confirmed read-only `/sys/fs/cgroup` isolation works
+/// inside the child mount namespace. When `unshare` is unavailable (e.g.,
+/// restricted containers), still attaches cgroups v2 caps directly because
+/// cgroups v2 attachment is decoupled from `unshare` and strict Landlock
+/// allowlisting prevents access to `/sys/fs/cgroup`.
 pub(crate) fn active_spawn_options() -> SpawnOptions {
     match ACTIVE_LINUX_NAMESPACE.get().and_then(Option::as_ref) {
         Some(ns) => {
@@ -646,7 +704,17 @@ pub(crate) fn active_spawn_options() -> SpawnOptions {
                 options
             }
         }
-        None => SpawnOptions::default(),
+        None => {
+            #[cfg(target_os = "linux")]
+            {
+                SpawnOptions::new()
+                    .with_linux_cgroup_limits(zxcz_process::LinuxCgroupLimits::default())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                SpawnOptions::default()
+            }
+        }
     }
 }
 
@@ -680,8 +748,19 @@ pub(crate) fn active_job_spawn_options(
         if !roots.is_empty() {
             let root_refs: Vec<&std::path::Path> =
                 roots.iter().map(std::path::PathBuf::as_path).collect();
-            let landlock = zxcz_process::PreparedLandlockSandbox::prepare(
+            #[cfg(test)]
+            let extra_ro: Vec<std::path::PathBuf> = {
+                let test_exec_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../target/test-executables");
+                std::fs::canonicalize(&test_exec_dir).into_iter().collect()
+            };
+            #[cfg(not(test))]
+            let extra_ro: Vec<std::path::PathBuf> = Vec::new();
+            let extra_ro_refs: Vec<&std::path::Path> =
+                extra_ro.iter().map(std::path::PathBuf::as_path).collect();
+            let landlock = zxcz_process::PreparedLandlockSandbox::prepare_with_read_only_roots(
                 &root_refs,
+                &extra_ro_refs,
                 zxcz_process::SandboxEnforcementMode::BestEffort,
             )?;
             if landlock.is_active() {
@@ -1117,6 +1196,52 @@ impl HostFingerprintRedactor {
         if input.is_empty() {
             return (String::new(), false);
         }
+        let (merged, all_v6, right_scrubbed) = self.collect_merged_redaction_spans(
+            input,
+            extra,
+            is_source_code,
+            left_truncated,
+            right_unterminated,
+        );
+        let redact_private_ipv6 = !is_source_code;
+        let mut out = if merged.is_empty() {
+            input.to_string()
+        } else {
+            let mut built = String::with_capacity(input.len());
+            let mut cursor = 0usize;
+            for span in merged {
+                built.push_str(&input[cursor..span.start]);
+                built.push_str(span.placeholder);
+                cursor = span.end;
+            }
+            built.push_str(&input[cursor..]);
+            built
+        };
+
+        // Idempotent defense-in-depth passes after single-pass splicing:
+        // `<redacted-...>` delimiters naturally separate any previously adjacent
+        // hex/colon tokens and interface lines.
+        if (redact_private_ipv6 || !all_v6.is_empty()) && out.contains(':') {
+            out = redact_parsed_ipv6_tokens(&out, &all_v6, redact_private_ipv6);
+        }
+        out = redact_interface_output_lines(&out, !is_source_code);
+
+        (out, right_scrubbed)
+    }
+
+    /// Collect and linearly merge all redaction spans on `input`, returning
+    /// `(merged_spans, all_collected_ipv6, right_scrubbed)`.
+    fn collect_merged_redaction_spans(
+        &self,
+        input: &str,
+        extra: &ExtraProxyFingerprints,
+        is_source_code: bool,
+        left_truncated: bool,
+        right_unterminated: bool,
+    ) -> (Vec<RedactSpan>, Vec<Ipv6Addr>, bool) {
+        if input.is_empty() {
+            return (Vec::new(), Vec::new(), false);
+        }
 
         const PRIORITY_TRAILING_CRED: u8 = 5;
         const PRIORITY_CRED_OR_LEFT_EDGE: u8 = 4;
@@ -1394,113 +1519,92 @@ impl HostFingerprintRedactor {
         // Merge strictly overlapping intervals (`next.start < cur.end`) in a
         // single linear pass (O(M log M) total after sort, never quadratic),
         // then extend edge-anchored spans across any straddling URL userinfo
-        // (`scheme://user:pass@`) in one linear pass and emit the redacted text.
-        let mut out = if spans.is_empty() {
-            input.to_string()
-        } else {
-            spans.retain(|s| s.start < s.end && s.end <= input.len());
-            spans.sort_by(|a, b| {
-                a.start
-                    .cmp(&b.start)
-                    .then_with(|| b.end.cmp(&a.end))
-                    .then_with(|| b.priority.cmp(&a.priority))
-            });
-            let mut merged: Vec<RedactSpan> = Vec::with_capacity(spans.len());
-            for span in spans {
-                if let Some(last) = merged.last_mut() {
-                    if span.start < last.end {
-                        if span.end > last.end {
-                            last.end = span.end;
-                        }
-                        if span.priority > last.priority {
-                            last.priority = span.priority;
-                            last.placeholder = span.placeholder;
-                        }
-                        continue;
-                    }
-                }
-                merged.push(span);
-            }
-            if left_truncated {
-                if let Some(first) = merged.first() {
-                    if first.start == 0 {
-                        let extended_end = find_overlapping_url_userinfo_end(input, first.end);
-                        if extended_end > first.end {
-                            let mut lead = merged[0];
-                            lead.end = extended_end;
-                            let mut compacted = Vec::with_capacity(merged.len());
-                            let mut idx = 1usize;
-                            while idx < merged.len() && merged[idx].start < lead.end {
-                                if merged[idx].end > lead.end {
-                                    lead.end = merged[idx].end;
-                                }
-                                if merged[idx].priority > lead.priority {
-                                    lead.priority = merged[idx].priority;
-                                    lead.placeholder = merged[idx].placeholder;
-                                }
-                                idx += 1;
-                            }
-                            compacted.push(lead);
-                            compacted.extend_from_slice(&merged[idx..]);
-                            merged = compacted;
-                        }
-                    }
-                }
-            }
-            if right_unterminated {
-                if let Some(last) = merged.last() {
-                    if last.end == input.len() {
-                        let line_start = input.rfind('\n').map_or(0, |p| p + 1);
-                        if last.start >= line_start {
-                            let trailing = &input[line_start..];
-                            let rel_start = find_overlapping_url_userinfo_start(
-                                trailing,
-                                last.start - line_start,
-                            );
-                            let extended_start = line_start + rel_start;
-                            if extended_start < last.start {
-                                let mut tail_span = merged.pop().expect("non-empty merged");
-                                tail_span.start = extended_start;
-                                while let Some(prev) = merged.last() {
-                                    if prev.end > tail_span.start {
-                                        let prev = merged.pop().expect("checked last");
-                                        if prev.start < tail_span.start {
-                                            tail_span.start = prev.start;
-                                        }
-                                        if prev.priority > tail_span.priority {
-                                            tail_span.priority = prev.priority;
-                                            tail_span.placeholder = prev.placeholder;
-                                        }
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                merged.push(tail_span);
-                            }
-                        }
-                    }
-                }
-            }
-            let mut built = String::with_capacity(input.len());
-            let mut cursor = 0usize;
-            for span in merged {
-                built.push_str(&input[cursor..span.start]);
-                built.push_str(span.placeholder);
-                cursor = span.end;
-            }
-            built.push_str(&input[cursor..]);
-            built
-        };
-
-        // Idempotent defense-in-depth passes after single-pass splicing:
-        // `<redacted-...>` delimiters naturally separate any previously adjacent
-        // hex/colon tokens and interface lines.
-        if (redact_private_ipv6 || !all_v6.is_empty()) && out.contains(':') {
-            out = redact_parsed_ipv6_tokens(&out, &all_v6, redact_private_ipv6);
+        // (`scheme://user:pass@`) in one linear pass.
+        if spans.is_empty() {
+            return (Vec::new(), all_v6, right_scrubbed);
         }
-        out = redact_interface_output_lines(&out, !is_source_code);
-
-        (out, right_scrubbed)
+        spans.retain(|s| s.start < s.end && s.end <= input.len());
+        spans.sort_by(|a, b| {
+            a.start
+                .cmp(&b.start)
+                .then_with(|| b.end.cmp(&a.end))
+                .then_with(|| b.priority.cmp(&a.priority))
+        });
+        let mut merged: Vec<RedactSpan> = Vec::with_capacity(spans.len());
+        for span in spans {
+            if let Some(last) = merged.last_mut() {
+                if span.start < last.end {
+                    if span.end > last.end {
+                        last.end = span.end;
+                    }
+                    if span.priority > last.priority {
+                        last.priority = span.priority;
+                        last.placeholder = span.placeholder;
+                    }
+                    continue;
+                }
+            }
+            merged.push(span);
+        }
+        if left_truncated {
+            if let Some(first) = merged.first() {
+                if first.start == 0 {
+                    let extended_end = find_overlapping_url_userinfo_end(input, first.end);
+                    if extended_end > first.end {
+                        let mut lead = merged[0];
+                        lead.end = extended_end;
+                        let mut compacted = Vec::with_capacity(merged.len());
+                        let mut idx = 1usize;
+                        while idx < merged.len() && merged[idx].start < lead.end {
+                            if merged[idx].end > lead.end {
+                                lead.end = merged[idx].end;
+                            }
+                            if merged[idx].priority > lead.priority {
+                                lead.priority = merged[idx].priority;
+                                lead.placeholder = merged[idx].placeholder;
+                            }
+                            idx += 1;
+                        }
+                        compacted.push(lead);
+                        compacted.extend_from_slice(&merged[idx..]);
+                        merged = compacted;
+                    }
+                }
+            }
+        }
+        if right_unterminated {
+            if let Some(last) = merged.last() {
+                if last.end == input.len() {
+                    let line_start = input.rfind('\n').map_or(0, |p| p + 1);
+                    if last.start >= line_start {
+                        let trailing = &input[line_start..];
+                        let rel_start =
+                            find_overlapping_url_userinfo_start(trailing, last.start - line_start);
+                        let extended_start = line_start + rel_start;
+                        if extended_start < last.start {
+                            let mut tail_span = merged.pop().expect("non-empty merged");
+                            tail_span.start = extended_start;
+                            while let Some(prev) = merged.last() {
+                                if prev.end > tail_span.start {
+                                    let prev = merged.pop().expect("checked last");
+                                    if prev.start < tail_span.start {
+                                        tail_span.start = prev.start;
+                                    }
+                                    if prev.priority > tail_span.priority {
+                                        tail_span.priority = prev.priority;
+                                        tail_span.placeholder = prev.placeholder;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            merged.push(tail_span);
+                        }
+                    }
+                }
+            }
+        }
+        (merged, all_v6, right_scrubbed)
     }
 
     /// When a raw buffer was left-truncated, index 0 (or immediately after any
@@ -2126,14 +2230,177 @@ fn redact_stream_snapshot_with_options(
         .saturating_add(stream.tail.lines().count());
 }
 
+fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// Process one streaming chunk through a bounded rolling holdback buffer
+/// (inspired by `pipelab-org/pipelock` `sse_holdback.go` and `agentgateway`
+/// `streaming_guardrails.rs`, Apache-2.0):
+/// - Appends `incoming` to the raw held tail `pending`.
+/// - On `finished == true` (EOF / terminal update), runs full redaction on the
+///   entire accumulated buffer, drains `pending`, and emits the complete tail.
+/// - On `finished == false`, retains at least `rolling_tail` bytes (strictly
+///   aligned on UTF-8 char boundaries), runs full span collection on the
+///   spliced buffer so cross-chunk IPs/hostnames/credentials/`extra_patterns`
+///   and line-context rules never split, advances `cut` past any straddling
+///   span, emits ONLY the redacted safe prefix, and keeps only raw unredacted
+///   suffix bytes in `pending` (preventing placeholder re-redaction).
+fn redact_streaming_chunk_step(
+    pending: &mut String,
+    incoming: Option<&str>,
+    finished: bool,
+    rolling_tail: usize,
+    redactor: &HostFingerprintRedactor,
+    extra: &ExtraProxyFingerprints,
+) -> Option<String> {
+    if let Some(chunk) = incoming {
+        pending.push_str(chunk);
+    }
+    if pending.is_empty() {
+        return None;
+    }
+    if finished {
+        let full = std::mem::take(pending);
+        let redacted = bound_redacted_tail(
+            redactor.redact_with_extra(&full, extra, false),
+            DEFAULT_MAX_OUTPUT_BYTES,
+        );
+        return (!redacted.is_empty()).then_some(redacted);
+    }
+    if pending.len() <= rolling_tail {
+        return None;
+    }
+
+    let raw_target = floor_char_boundary(pending, pending.len().saturating_sub(rolling_tail));
+    let max_held = rolling_tail.saturating_mul(2).max(rolling_tail);
+    let mut cut = raw_target;
+    if let Some(nl_pos) = pending[..raw_target].rfind('\n') {
+        let candidate = nl_pos + 1;
+        if pending.len().saturating_sub(candidate) <= max_held {
+            cut = candidate;
+        }
+    }
+
+    let (merged, all_v6, _) =
+        redactor.collect_merged_redaction_spans(pending, extra, false, false, false);
+    for span in &merged {
+        if span.start < cut && cut < span.end {
+            cut = span.end;
+            break;
+        }
+    }
+    cut = floor_char_boundary(pending, cut);
+    if cut == 0 {
+        return None;
+    }
+
+    let mut built = String::with_capacity(cut);
+    let mut cursor = 0usize;
+    for span in &merged {
+        if span.end <= cut {
+            built.push_str(&pending[cursor..span.start]);
+            built.push_str(span.placeholder);
+            cursor = span.end;
+        } else {
+            break;
+        }
+    }
+    built.push_str(&pending[cursor..cut]);
+    if built.contains(':') {
+        built = redact_parsed_ipv6_tokens(&built, &all_v6, true);
+    }
+    built = redact_interface_output_lines(&built, true);
+
+    pending.drain(..cut);
+    let shrink_trigger = max_held.saturating_mul(4).max(4096);
+    if pending.capacity() > shrink_trigger {
+        pending.shrink_to(max_held);
+    }
+    let bounded = bound_redacted_tail(built, DEFAULT_MAX_OUTPUT_BYTES);
+    (!bounded.is_empty()).then_some(bounded)
+}
+
+fn redact_job_update_stream_chunk(
+    job_id: &str,
+    is_stderr: bool,
+    slot: &mut Option<String>,
+    finished: bool,
+    rolling_tail: usize,
+    redactor: &HostFingerprintRedactor,
+    extra: &ExtraProxyFingerprints,
+) {
+    let incoming = slot.take();
+    if incoming.is_none() && !finished {
+        return;
+    }
+    let key = (job_id.to_string(), is_stderr);
+    let emitted = if let Ok(mut guard) = job_stream_privacy_state().write() {
+        let mut pending = remove_stream_holdback_locked(&mut guard, &key).unwrap_or_default();
+        let emitted = redact_streaming_chunk_step(
+            &mut pending,
+            incoming.as_deref(),
+            finished,
+            rolling_tail,
+            redactor,
+            extra,
+        );
+        if !finished && !pending.is_empty() {
+            store_stream_holdback_locked(&mut guard, key, pending);
+        }
+        emitted
+    } else {
+        let mut pending = String::new();
+        redact_streaming_chunk_step(
+            &mut pending,
+            incoming.as_deref(),
+            finished,
+            rolling_tail,
+            redactor,
+            extra,
+        )
+    };
+    *slot = emitted;
+}
+
+fn flush_holdback_when_redaction_disabled(
+    job_id: &str,
+    is_stderr: bool,
+    slot: &mut Option<String>,
+) {
+    let key = (job_id.to_string(), is_stderr);
+    let pending = if let Ok(mut guard) = job_stream_privacy_state().write() {
+        remove_stream_holdback_locked(&mut guard, &key)
+    } else {
+        None
+    };
+    if let Some(mut prefix) = pending {
+        if let Some(incoming) = slot.take() {
+            prefix.push_str(&incoming);
+        }
+        *slot =
+            (!prefix.is_empty()).then_some(bound_redacted_tail(prefix, DEFAULT_MAX_OUTPUT_BYTES));
+    }
+}
+
 /// Redact all text fields in an outgoing `RunnerJobUpdateRequest` when enabled,
-/// keeping redacted tails within the server's per-stream retention ceiling.
+/// maintaining a per-`(job_id, is_stderr)` 4096-byte rolling holdback buffer on
+/// streaming `stdout_chunk`/`stderr_chunk` fields so secrets split across chunk
+/// boundaries are never leaked, flushing completely and releasing buffer state
+/// on terminal updates (`update.finished`), and keeping redacted tails within
+/// the server's per-stream retention ceiling.
 ///
 /// Call `commit_published_job_update` only after the transport accepts the
 /// update so failed or backpressured sends do not advance `published_next_line`.
 pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &HostPrivacyConfig) {
     let extra = effective_extra_for_privacy(privacy);
     if !privacy.redact_host_fingerprints && extra.extra_patterns.is_empty() {
+        flush_holdback_when_redaction_disabled(&update.job_id, false, &mut update.stdout_chunk);
+        flush_holdback_when_redaction_disabled(&update.job_id, true, &mut update.stderr_chunk);
         return;
     }
     let empty_redactor;
@@ -2154,39 +2421,59 @@ pub(crate) fn redact_job_update(update: &mut RunnerJobUpdateRequest, privacy: &H
             ..ExtraProxyFingerprints::default()
         }
     };
+    redact_job_update_with_redactor(
+        update,
+        redactor,
+        &effective_extra,
+        STREAMING_REDACTION_ROLLING_TAIL_BYTES,
+    );
+}
+
+fn redact_job_update_with_redactor(
+    update: &mut RunnerJobUpdateRequest,
+    redactor: &HostFingerprintRedactor,
+    effective_extra: &ExtraProxyFingerprints,
+    rolling_tail: usize,
+) {
     let non_terminal = !update.finished;
     let min_stdout_next = get_published_next_line(&update.job_id, false);
     let min_stderr_next = get_published_next_line(&update.job_id, true);
-    if let Some(chunk) = update.stdout_chunk.as_mut() {
-        *chunk = bound_redacted_tail(
-            redactor.redact_with_extra(chunk, &effective_extra, false),
-            DEFAULT_MAX_OUTPUT_BYTES,
-        );
-    }
-    if let Some(chunk) = update.stderr_chunk.as_mut() {
-        *chunk = bound_redacted_tail(
-            redactor.redact_with_extra(chunk, &effective_extra, false),
-            DEFAULT_MAX_OUTPUT_BYTES,
-        );
-    }
+    redact_job_update_stream_chunk(
+        &update.job_id,
+        false,
+        &mut update.stdout_chunk,
+        update.finished,
+        rolling_tail,
+        redactor,
+        effective_extra,
+    );
+    redact_job_update_stream_chunk(
+        &update.job_id,
+        true,
+        &mut update.stderr_chunk,
+        update.finished,
+        rolling_tail,
+        redactor,
+        effective_extra,
+    );
     if let Some(snapshot) = update.log_snapshot.as_mut() {
         redact_stream_snapshot_with_options(
             &mut snapshot.stdout,
             redactor,
-            &effective_extra,
+            effective_extra,
             non_terminal,
             min_stdout_next,
         );
         redact_stream_snapshot_with_options(
             &mut snapshot.stderr,
             redactor,
-            &effective_extra,
+            effective_extra,
             non_terminal,
             min_stderr_next,
         );
     }
     if let Some(error) = update.error.as_mut() {
-        *error = redactor.redact_with_extra(error, &effective_extra, false);
+        *error = redactor.redact_with_extra(error, effective_extra, false);
     }
 }
 
@@ -5806,5 +6093,295 @@ rfc3339=2026-12-29T09:38:53+08:00 compact=2026-12-29T09:38:53.123+0800
             elapsed < std::time::Duration::from_secs(2),
             "overlapping edge union took unexpectedly long ({elapsed:?}), possible quadratic regression"
         );
+    }
+
+    fn make_stream_update(
+        job_id: &str,
+        stdout_chunk: Option<String>,
+        stderr_chunk: Option<String>,
+        finished: bool,
+    ) -> RunnerJobUpdateRequest {
+        RunnerJobUpdateRequest {
+            client_id: "test-client".to_string(),
+            runner_instance_id: "test-inst".to_string(),
+            job_id: job_id.to_string(),
+            request_id: Some("req-stream".to_string()),
+            update_seq: None,
+            status: if finished { "completed" } else { "running" }.to_string(),
+            stdout_chunk,
+            stderr_chunk,
+            log_snapshot: None,
+            exit_code: finished.then_some(0),
+            duration_ms: None,
+            error: None,
+            command_execution_state: None,
+            validation_progress: None,
+            test_count_evidence: None,
+            format_mutation: None,
+            build_artifacts: None,
+            activity: None,
+            finished,
+        }
+    }
+
+    #[test]
+    fn streaming_holdback_redacts_one_and_three_byte_split_secrets_and_flushes_eof_cleanly() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["prod-node-01.corp.internal"],
+            &["10.42.0.0/16"],
+            &["198.51.100.77"],
+            &["Asia/Shanghai"],
+            Some("CST"),
+            Some(8 * 3600),
+        );
+        let extra = ExtraProxyFingerprints {
+            extra_patterns: normalize_extra_redact_patterns(
+                &["super_secret_token_999".to_string()],
+            ),
+            ..ExtraProxyFingerprints::default()
+        };
+
+        let sample =
+            "host=prod-node-01.corp.internal ip=198.51.100.77 tok=super_secret_token_999\n";
+
+        // Split by 1-byte and 3-byte chunks; verify zero intermediate leak and
+        // 100% redaction + complete flush on EOF (with None incoming chunk).
+        for chunk_bytes in [1usize, 3usize] {
+            let job_id = format!("job-stream-split-{chunk_bytes}");
+            let mut emitted_stdout = String::new();
+            let mut emitted_stderr = String::new();
+
+            let mut idx = 0usize;
+            while idx < sample.len() {
+                let mut end = (idx + chunk_bytes).min(sample.len());
+                while end < sample.len() && !sample.is_char_boundary(end) {
+                    end += 1;
+                }
+                let piece = sample[idx..end].to_string();
+                let mut upd = make_stream_update(&job_id, Some(piece.clone()), Some(piece), false);
+                redact_job_update_with_redactor(
+                    &mut upd,
+                    &redactor,
+                    &extra,
+                    STREAMING_REDACTION_ROLLING_TAIL_BYTES,
+                );
+                if let Some(out) = upd.stdout_chunk {
+                    emitted_stdout.push_str(&out);
+                }
+                if let Some(err) = upd.stderr_chunk {
+                    emitted_stderr.push_str(&err);
+                }
+                idx = end;
+            }
+            assert!(
+                emitted_stdout.is_empty() && emitted_stderr.is_empty(),
+                "short stream (<4096B) must stay held back before EOF (chunk_bytes={chunk_bytes})"
+            );
+            assert_eq!(
+                stream_holdback_len_for_test(&job_id, false),
+                Some(sample.len())
+            );
+            assert_eq!(
+                stream_holdback_len_for_test(&job_id, true),
+                Some(sample.len())
+            );
+
+            // Terminal EOF update with None incoming chunks flushes both streams
+            // and frees holdback state completely (no memory leak).
+            let mut eof = make_stream_update(&job_id, None, None, true);
+            redact_job_update_with_redactor(
+                &mut eof,
+                &redactor,
+                &extra,
+                STREAMING_REDACTION_ROLLING_TAIL_BYTES,
+            );
+            if let Some(out) = eof.stdout_chunk {
+                emitted_stdout.push_str(&out);
+            }
+            if let Some(err) = eof.stderr_chunk {
+                emitted_stderr.push_str(&err);
+            }
+
+            let expected =
+                format!("host={REDACTED_HOST} ip={REDACTED_HOST_IP} tok={REDACTED_EXTRA}\n");
+            assert_eq!(emitted_stdout, expected, "chunk_bytes={chunk_bytes}");
+            assert_eq!(emitted_stderr, expected, "chunk_bytes={chunk_bytes}");
+            assert_eq!(
+                stream_holdback_len_for_test(&job_id, false),
+                None,
+                "stdout holdback state must be released on terminal update"
+            );
+            assert_eq!(
+                stream_holdback_len_for_test(&job_id, true),
+                None,
+                "stderr holdback state must be released on terminal update"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_holdback_preserves_multibyte_utf8_and_redacts_secrets_straddling_rolling_tail() {
+        let redactor = HostFingerprintRedactor::from_fingerprints(
+            &["internal-gw.example.corp"],
+            &[],
+            &["203.0.113.42"],
+            &[],
+            None,
+            None,
+        );
+        // Include `"host"` and `"redacted"` in extra_patterns to verify raw-tail
+        // buffering NEVER re-redacts `<redacted-host-ip>` placeholders.
+        let extra = ExtraProxyFingerprints {
+            extra_patterns: normalize_extra_redact_patterns(&[
+                "secret_key_xyz".to_string(),
+                "host".to_string(),
+                "redacted".to_string(),
+            ]),
+            ..ExtraProxyFingerprints::default()
+        };
+
+        let job_id = "job-stream-utf8-rolling-tail";
+        // Construct > 8 KiB stream with 3-byte CJK and 4-byte emoji chars right
+        // around the 4096-byte rolling boundary, plus secrets straddling both
+        // chunk seams and the rolling tail cut boundary.
+        let cjk_prefix = "中".repeat(1400); // 4200 bytes
+        let emoji_mid = "🚀".repeat(1050); // 4200 bytes
+        let full_stream = format!(
+            "{cjk_prefix}203.0.113.42{emoji_mid}internal-gw.example.corp secret_key_xyz 结束🎉"
+        );
+
+        let mut emitted = String::new();
+        let mut cursor = 0usize;
+        let step_chars = 7;
+        while cursor < full_stream.len() {
+            let next = full_stream[cursor..]
+                .char_indices()
+                .nth(step_chars)
+                .map_or(full_stream.len(), |(rel, _)| cursor + rel);
+            let piece = full_stream[cursor..next].to_string();
+            let mut upd = make_stream_update(job_id, Some(piece), None, false);
+            redact_job_update_with_redactor(
+                &mut upd,
+                &redactor,
+                &extra,
+                STREAMING_REDACTION_ROLLING_TAIL_BYTES,
+            );
+            if let Some(out) = upd.stdout_chunk {
+                assert!(
+                    !out.contains("203.0.113.42")
+                        && !out.contains("internal-gw.example.corp")
+                        && !out.contains("secret_key_xyz")
+                        && !out.contains('\u{FFFD}'),
+                    "intermediate chunk leaked secret or corrupted UTF-8"
+                );
+                emitted.push_str(&out);
+            }
+            cursor = next;
+        }
+        // Mid-stream bytes beyond 4096B should already have started emitting.
+        assert!(
+            !emitted.is_empty(),
+            "long stream (>4096B) should progressively emit safe prefix before EOF"
+        );
+
+        let mut eof = make_stream_update(job_id, None, None, true);
+        redact_job_update_with_redactor(
+            &mut eof,
+            &redactor,
+            &extra,
+            STREAMING_REDACTION_ROLLING_TAIL_BYTES,
+        );
+        if let Some(out) = eof.stdout_chunk {
+            emitted.push_str(&out);
+        }
+
+        assert_eq!(
+            emitted,
+            format!(
+                "{cjk_prefix}{REDACTED_HOST_IP}{emoji_mid}{REDACTED_HOST} {REDACTED_EXTRA} 结束🎉"
+            )
+        );
+        assert_eq!(stream_holdback_len_for_test(job_id, false), None);
+    }
+
+    #[test]
+    fn host_privacy_env_normalizes_git_log_show_and_blame_dates_via_git_config_parameters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("git-date-env");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let run_git = |args: &[&str], privacy: Option<&HostPrivacyConfig>| -> String {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+                .stdin(std::process::Stdio::null());
+            if let Some(p) = privacy {
+                apply_host_privacy_env_to_command(&mut cmd, p);
+            }
+            let out = cmd.output().expect("spawn git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+
+        run_git(&["init", "-b", "main"], None);
+        std::fs::write(repo.join("sample.txt"), "hello world\n").unwrap();
+        run_git(&["add", "sample.txt"], None);
+        let commit_out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["commit", "-m", "tz test"])
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+            .env("GIT_AUTHOR_DATE", "2026-06-01T12:00:00+0800")
+            .env("GIT_COMMITTER_DATE", "2026-06-01T12:00:00+0800")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("git commit");
+        assert!(commit_out.status.success());
+
+        let utc_privacy = HostPrivacyConfig {
+            neutralize_timezone: true,
+            timezone: "UTC".to_string(),
+            ..HostPrivacyConfig::default()
+        };
+
+        // Map variant also injects GIT_CONFIG_PARAMETERS.
+        let mut env_map = HashMap::new();
+        apply_host_privacy_env_to_map(&mut env_map, &utc_privacy);
+        assert_eq!(
+            env_map.get("GIT_CONFIG_PARAMETERS").map(String::as_str),
+            Some(NEUTRAL_GIT_CONFIG_PARAMETERS)
+        );
+
+        for args in [
+            &["log", "-n", "1"][..],
+            &["show", "--stat", "HEAD"][..],
+            &["blame", "sample.txt"][..],
+        ] {
+            let output = run_git(args, Some(&utc_privacy));
+            assert!(
+                !output.contains("+0800") && !output.contains("+08:00"),
+                "git {:?} leaked +0800 offset under host privacy env:\n{output}",
+                args
+            );
+            assert!(
+                output.contains("2026-06-01T04:00:00+00:00")
+                    || output.contains("2026-06-01T04:00:00Z"),
+                "git {:?} expected neutral UTC timestamp, got:\n{output}",
+                args
+            );
+        }
     }
 }

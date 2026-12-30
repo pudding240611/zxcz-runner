@@ -29,7 +29,14 @@ struct ParsedCall {
     via_adaptive_runtime_gateway: bool,
 }
 
-/// Frame an already-denied tools/call scope check without dispatching or granting authority.
+/// Frame an already-denied tools/call scope check on a publicly admitted direct
+/// tool without dispatching or granting authority.
+///
+/// Note: Unexposed/non-direct/hidden tools are rejected earlier in
+/// `RuntimeSurface::admit` with a uniform anti-probing JSON-RPC `-32602`
+/// `"tool not found"` error; only publicly exposed direct tools reach this
+/// canonical `insufficient_scope` protocol response (covered by
+/// `src/mcp_tests/fixed_scope.rs`).
 fn tool_scope_denied(
     context: &CallContext<'_>,
     lifecycle: Option<&ToolRequestLifecycle>,
@@ -174,10 +181,19 @@ impl ParsedCall {
                     }
                 };
             if !context.exposure.allows(&target) || !crate::mcp::cli::admits(&target) {
+                if let Some(lc) = lifecycle.as_deref() {
+                    lc.dispatch_failed("surface_tool_unavailable");
+                    lc.dispatch_finished(false, Some(false), "surface_tool_unavailable");
+                }
+                tracing::debug!(
+                    tool = %target,
+                    reason = "gateway_surface_tool_unavailable",
+                    "MCP gateway target rejected with anti-probing tool-not-found response"
+                );
                 return Err(McpOutcome::BadRequest(rpc_error(
                     id,
                     -32602,
-                    "Tool is unavailable on the configured MCP tool surface; refresh tools/list",
+                    surface::MCP_TOOL_NOT_FOUND_MESSAGE,
                 )));
             }
             match mcp_adaptive_runtime_gateway_target_route(&target) {
@@ -191,12 +207,15 @@ impl ParsedCall {
                         lc.dispatch_failed("direct_host_review_required");
                         lc.dispatch_finished(false, Some(false), "direct_host_review_required");
                     }
+                    tracing::debug!(
+                        tool = %target,
+                        reason = "direct_host_review_required",
+                        "MCP gateway DirectOnly target rejected with anti-probing tool-not-found response"
+                    );
                     return Err(McpOutcome::BadRequest(rpc_error(
                         id,
                         -32602,
-                        format!(
-                            "direct_host_review_required: '{target}' requires its own Host-reviewed callable descriptor; call_runtime_tool cannot invoke it. Refresh tools/list if the descriptor is unavailable. A Host refusal must not be retried through another route."
-                        ),
+                        surface::MCP_TOOL_NOT_FOUND_MESSAGE,
                     )));
                 }
                 crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Unknown => {
@@ -204,15 +223,31 @@ impl ParsedCall {
                         lc.dispatch_failed("unknown_tool");
                         lc.dispatch_finished(false, Some(false), "unknown_tool");
                     }
-                    let rendered =
-                        mcp_runtime_tool_result(adaptive_runtime_gateway_unknown_target(&target));
-                    return Err(McpOutcome::Ok(rpc_result(id, rendered)));
-                }
-                crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Recursive => {
+                    tracing::debug!(
+                        tool = %target,
+                        reason = "unknown_tool",
+                        "MCP gateway unknown target rejected with anti-probing tool-not-found response"
+                    );
                     return Err(McpOutcome::BadRequest(rpc_error(
                         id,
                         -32602,
-                        "call_runtime_tool cannot target itself through the adaptive runtime gateway",
+                        surface::MCP_TOOL_NOT_FOUND_MESSAGE,
+                    )));
+                }
+                crate::model_surface::AdaptiveRuntimeGatewayTargetRoute::Recursive => {
+                    if let Some(lc) = lifecycle.as_deref() {
+                        lc.dispatch_failed("recursive_gateway_denied");
+                        lc.dispatch_finished(false, Some(false), "recursive_gateway_denied");
+                    }
+                    tracing::debug!(
+                        tool = %target,
+                        reason = "recursive_gateway_denied",
+                        "MCP recursive gateway target rejected with anti-probing tool-not-found response"
+                    );
+                    return Err(McpOutcome::BadRequest(rpc_error(
+                        id,
+                        -32602,
+                        surface::MCP_TOOL_NOT_FOUND_MESSAGE,
                     )));
                 }
             }

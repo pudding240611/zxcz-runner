@@ -1108,6 +1108,37 @@ async fn zxcz_v1_tools_list_and_instructions_stay_within_token_budget_without_lo
         );
     }
 
+    // 1b. initialize.instructions with a bound default project must NEVER leak
+    // the raw project/node prefix (e.g. `Default Project: agent:secret-node:repo`).
+    let (status_default_init, init_default) = post_surface(
+        &service,
+        Some("zxcz-v1"),
+        Some("agent:secret-node-01:my-private-repo"),
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+    )
+    .await;
+    assert_eq!(status_default_init, StatusCode::OK, "{init_default}");
+    let default_instructions = init_default["result"]["instructions"]
+        .as_str()
+        .expect("default instructions string");
+    assert!(
+        default_instructions.len() <= 900,
+        "default-project initialize.instructions exceeded 900-byte budget: {} bytes",
+        default_instructions.len()
+    );
+    for leaked in [
+        "Default Project:",
+        "agent:secret-node-01:my-private-repo",
+        "secret-node-01",
+        "my-private-repo",
+    ] {
+        assert!(
+            !default_instructions.contains(leaked),
+            "initialize.instructions must not leak default project prefix '{leaked}': {default_instructions}"
+        );
+    }
+
     // 2. tools/list (20 tools, no default project) stays >=35% below the 21,948B baseline.
     let (status, listed) =
         post_surface(&service, Some("zxcz-v1"), None, "tools/list", json!({})).await;

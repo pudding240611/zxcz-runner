@@ -27,6 +27,7 @@ pub(crate) struct ServerStatusOptions {
     pub(crate) url_explicit: bool,
     pub(crate) server_http: ServerHttpOptions,
     pub(crate) env_file: Option<PathBuf>,
+    pub(crate) env_files: Vec<PathBuf>,
     pub(crate) env_file_explicit: bool,
     pub(crate) token_file: Option<PathBuf>,
     pub(crate) service_file: PathBuf,
@@ -34,8 +35,8 @@ pub(crate) struct ServerStatusOptions {
     pub(crate) json: bool,
 }
 
-pub(crate) fn resolve_effective_env_value_with_env<F>(
-    env_file: Option<&Path>,
+pub(crate) fn resolve_effective_env_value_from_files_with_env<F>(
+    env_files: &[PathBuf],
     primary: &str,
     legacy: &str,
     mut env_lookup: F,
@@ -56,7 +57,7 @@ where
             }
             return Ok(Some((value, key.to_string())));
         }
-        if let Some(path) = env_file {
+        for path in env_files {
             if path.exists() {
                 if let Some(value) = read_env_file_value(path, key)? {
                     let value = value.trim().to_string();
@@ -69,6 +70,19 @@ where
         }
     }
     Ok(None)
+}
+
+pub(crate) fn resolve_effective_env_value_with_env<F>(
+    env_file: Option<&Path>,
+    primary: &str,
+    legacy: &str,
+    env_lookup: F,
+) -> Result<Option<(String, String)>, String>
+where
+    F: FnMut(&str) -> Option<std::ffi::OsString>,
+{
+    let files: Vec<PathBuf> = env_file.into_iter().map(Path::to_path_buf).collect();
+    resolve_effective_env_value_from_files_with_env(&files, primary, legacy, env_lookup)
 }
 
 pub(crate) fn resolve_effective_env_value(
@@ -203,7 +217,7 @@ pub(crate) fn run_server_init(opts: ServerInitOptions) -> Result<String, String>
         return serde_json::to_string_pretty(&summary).map_err(|e| e.to_string());
     }
     let mut out = String::new();
-    out.push_str("WebCodex Server configured.\n\n");
+    out.push_str("zxcz Server configured.\n\n");
     out.push_str("Data:\n");
     out.push_str(&format!("  {}\n", opts.data_dir.display()));
     out.push_str("\nNext:\n");
@@ -284,13 +298,13 @@ fn configured_socket_addr(env_file: &Path) -> Result<String, String> {
 fn preflight_server_install(opts: &ServerInstallServiceOptions) -> Result<(), String> {
     let binary = std::fs::metadata(&opts.bin).map_err(|_| {
         format!(
-            "cannot install WebCodex Server: binary {} does not exist",
+            "cannot install zxcz Server: binary {} does not exist",
             opts.bin.display()
         )
     })?;
     if !binary.is_file() {
         return Err(format!(
-            "cannot install WebCodex Server: binary {} is not a regular file",
+            "cannot install zxcz Server: binary {} is not a regular file",
             opts.bin.display()
         ));
     }
@@ -299,38 +313,38 @@ fn preflight_server_install(opts: &ServerInstallServiceOptions) -> Result<(), St
         use std::os::unix::fs::PermissionsExt;
         if binary.permissions().mode() & 0o111 == 0 {
             return Err(format!(
-                "cannot install WebCodex Server: binary {} is not executable",
+                "cannot install zxcz Server: binary {} is not executable",
                 opts.bin.display()
             ));
         }
     }
     let working = std::fs::metadata(&opts.working_directory).map_err(|_| {
         format!(
-            "cannot install WebCodex Server: WorkingDirectory {} does not exist\n\nCreate it or pass --working-directory <existing-directory>.",
+            "cannot install zxcz Server: WorkingDirectory {} does not exist\n\nCreate it or pass --working-directory <existing-directory>.",
             opts.working_directory.display()
         )
     })?;
     if !working.is_dir() {
         return Err(format!(
-            "cannot install WebCodex Server: WorkingDirectory {} is not a directory",
+            "cannot install zxcz Server: WorkingDirectory {} is not a directory",
             opts.working_directory.display()
         ));
     }
     let env = std::fs::metadata(&opts.env_file).map_err(|_| {
         format!(
-            "cannot install WebCodex Server: env file {} does not exist",
+            "cannot install zxcz Server: env file {} does not exist",
             opts.env_file.display()
         )
     })?;
     if !env.is_file() {
         return Err(format!(
-            "cannot install WebCodex Server: env file {} is not a regular file",
+            "cannot install zxcz Server: env file {} is not a regular file",
             opts.env_file.display()
         ));
     }
     std::fs::File::open(&opts.env_file).map_err(|error| {
         format!(
-            "cannot install WebCodex Server: env file {} is not readable: {error}",
+            "cannot install zxcz Server: env file {} is not readable: {error}",
             opts.env_file.display()
         )
     })?;
@@ -338,14 +352,14 @@ fn preflight_server_install(opts: &ServerInstallServiceOptions) -> Result<(), St
     if let Some(user) = &opts.user {
         if !system_user_exists(user) {
             return Err(format!(
-                "cannot install WebCodex Server: User={user} does not name a local account"
+                "cannot install zxcz Server: User={user} does not name a local account"
             ));
         }
     }
     if let Some(group) = &opts.group {
         if !system_group_exists(group) {
             return Err(format!(
-                "cannot install WebCodex Server: Group={group} does not name a local group"
+                "cannot install zxcz Server: Group={group} does not name a local group"
             ));
         }
     }
@@ -357,7 +371,7 @@ fn reject_dangerous_loader_env_file(path: &Path) -> Result<(), String> {
     {
         let content = std::fs::read_to_string(path).map_err(|error| {
             format!(
-                "cannot install WebCodex Server: env file {} is not readable: {error}",
+                "cannot install zxcz Server: env file {} is not readable: {error}",
                 path.display()
             )
         })?;
@@ -368,7 +382,7 @@ fn reject_dangerous_loader_env_file(path: &Path) -> Result<(), String> {
             if let Ok((key, _)) = parsed {
                 if zxcz_process::is_dangerous_loader_env_key(&key) {
                     return Err(format!(
-                        "cannot install WebCodex Server: env file {} line {} defines disallowed dynamic-linker variable {}",
+                        "cannot install zxcz Server: env file {} line {} defines disallowed dynamic-linker variable {}",
                         path.display(),
                         idx + 1,
                         key
@@ -481,7 +495,7 @@ fn render_systemd_unit(
 
     let mut unit = String::new();
     unit.push_str("[Unit]\n");
-    unit.push_str("Description=WebCodex Runtime\n");
+    unit.push_str("Description=zxcz Server\n");
     unit.push_str(&format!("Requires={socket_unit}\n"));
     unit.push_str(&format!("After=network-online.target {socket_unit}\n"));
     unit.push_str("Wants=network-online.target\n\n");
@@ -519,7 +533,7 @@ fn render_systemd_socket_unit(listen: &str, service_unit: &str) -> Result<String
         .map_err(|error| format!("invalid systemd ListenStream address {listen:?}: {error}"))?;
     let mut unit = String::new();
     unit.push_str("[Unit]\n");
-    unit.push_str("Description=WebCodex HTTP Socket\n\n");
+    unit.push_str("Description=zxcz HTTP Socket\n\n");
     unit.push_str("[Socket]\n");
     unit.push_str(&format!("ListenStream={listen}\n"));
     unit.push_str(&format!("Service={service_unit}\n"));
@@ -594,8 +608,13 @@ where
             return Err(format!("env file {} does not exist", path.display()));
         }
     }
-    Ok(resolve_effective_env_value_with_env(
-        opts.env_file.as_deref(),
+    let env_files: Vec<PathBuf> = if !opts.env_files.is_empty() {
+        opts.env_files.clone()
+    } else {
+        opts.env_file.iter().cloned().collect()
+    };
+    Ok(resolve_effective_env_value_from_files_with_env(
+        &env_files,
         "ZXCZ_TOKEN",
         "WEBCODEX_TOKEN",
         env_lookup,
@@ -642,8 +661,13 @@ where
             return Err(format!("env file {} does not exist", env_file.display()));
         }
     }
-    if let Some((value, source)) = resolve_effective_env_value_with_env(
-        opts.env_file.as_deref(),
+    let env_files: Vec<PathBuf> = if !opts.env_files.is_empty() {
+        opts.env_files.clone()
+    } else {
+        opts.env_file.iter().cloned().collect()
+    };
+    if let Some((value, source)) = resolve_effective_env_value_from_files_with_env(
+        &env_files,
         "ZXCZ_ADDR",
         "WEBCODEX_ADDR",
         env_lookup,
@@ -853,6 +877,7 @@ mod tests {
             url: "http://127.0.0.1:8080".to_string(),
             url_explicit: false,
             server_http: ServerHttpOptions::default(),
+            env_files: env_file.iter().cloned().collect(),
             env_file,
             env_file_explicit: false,
             token_file: None,

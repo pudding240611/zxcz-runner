@@ -98,7 +98,7 @@ Runner policy 中的 `allowed_roots` 控制项目可以在哪里注册或创建�
 ```toml
 [policy]
 allow_cwd_anywhere = false
-allowed_roots = ["/root/git"]
+allowed_roots = ["/srv/projects"]
 # 新创建的 managed worktree 可选的集中目录。
 managed_worktree_root = "/srv/zxcz-worktrees"
 ```
@@ -405,7 +405,7 @@ source .venv/bin/activate
 
 ```toml
 id = "paper-exp"
-path = "/root/git/paper-exp"
+path = "/srv/projects/paper-exp"
 shell_profile = "conda-ml"
 ```
 

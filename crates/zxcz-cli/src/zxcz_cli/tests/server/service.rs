@@ -37,7 +37,7 @@ fn install_service_generates_expected_unit_without_tokens() {
     ]))
     .unwrap();
     let unit = run_server_install_service(opts).unwrap();
-    assert!(unit.contains("[Unit]\nDescription=WebCodex Runtime\n"));
+    assert!(unit.contains("[Unit]\nDescription=zxcz Server\n"));
     assert!(!unit.contains("EnvironmentFile="));
     assert!(unit.contains(
         "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH\n"

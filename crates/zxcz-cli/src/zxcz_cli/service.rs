@@ -1426,8 +1426,31 @@ pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecuto
     socket_unit: &str,
     user_unit_dirs: &[PathBuf],
 ) -> Result<(), String> {
+    let system_unit_dirs = [PathBuf::from("/etc/systemd/system")];
+    check_legacy_server_unit_conflicts_with_dirs(
+        executor,
+        systemctl,
+        target_scope,
+        service_unit,
+        socket_unit,
+        &system_unit_dirs,
+        user_unit_dirs,
+    )
+}
+
+pub(crate) fn check_legacy_server_unit_conflicts_with_dirs<E: ProcessExecutor>(
+    executor: &mut E,
+    systemctl: &Path,
+    target_scope: ServiceScope,
+    service_unit: &str,
+    socket_unit: &str,
+    system_unit_dirs: &[PathBuf],
+    user_unit_dirs: &[PathBuf],
+) -> Result<(), String> {
     let mut system_conflicts = Vec::new();
+    let mut system_conflict_paths = Vec::new();
     let mut user_conflicts = Vec::new();
+    let mut user_conflict_paths = Vec::new();
     for scope in [ServiceScope::System, ServiceScope::User] {
         let mut scoped = ScopedProcessExecutor {
             inner: executor,
@@ -1447,6 +1470,26 @@ pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecuto
             }
         }
     }
+    // Also inspect system systemd unit/wants paths on disk so installed-but-stopped
+    // or disabled conflicting system units are never missed.
+    for dir in system_unit_dirs {
+        for unit in SERVER_CONFLICT_UNITS {
+            if target_scope == ServiceScope::System
+                && (*unit == service_unit || *unit == socket_unit)
+            {
+                continue;
+            }
+            if user_unit_file_or_wants_exists(dir, unit) {
+                if !system_conflicts.contains(unit) {
+                    system_conflicts.push(*unit);
+                }
+                let unit_path = dir.join(unit);
+                if !system_conflict_paths.contains(&unit_path) {
+                    system_conflict_paths.push(unit_path);
+                }
+            }
+        }
+    }
     // Under `sudo`, `systemctl --user` cannot reach the invoking user's D-Bus
     // session and returns `unknown`. Also inspect user systemd unit/wants paths
     // on disk so conflicting user-scope units are never missed.
@@ -1456,8 +1499,14 @@ pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecuto
             {
                 continue;
             }
-            if user_unit_file_or_wants_exists(dir, unit) && !user_conflicts.contains(unit) {
-                user_conflicts.push(*unit);
+            if user_unit_file_or_wants_exists(dir, unit) {
+                if !user_conflicts.contains(unit) {
+                    user_conflicts.push(*unit);
+                }
+                let unit_path = dir.join(unit);
+                if !user_conflict_paths.contains(&unit_path) {
+                    user_conflict_paths.push(unit_path);
+                }
             }
         }
     }
@@ -1468,18 +1517,46 @@ pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecuto
     let mut disable_cmds = Vec::new();
     if !system_conflicts.is_empty() {
         conflict_labels.extend(system_conflicts.iter().map(|u| format!("{u} (system)")));
+        let rm_paths = if !system_conflict_paths.is_empty() {
+            system_conflict_paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            system_conflicts
+                .iter()
+                .map(|u| format!("/etc/systemd/system/{u}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         disable_cmds.push(format!(
-            "sudo systemctl disable --now {}",
-            system_conflicts.join(" ")
+            "sudo systemctl disable --now {} && sudo rm -f {} && sudo systemctl daemon-reload",
+            system_conflicts.join(" "),
+            rm_paths
         ));
     }
     if !user_conflicts.is_empty() {
         conflict_labels.extend(user_conflicts.iter().map(|u| format!("{u} (user)")));
-        let rm_paths = user_conflicts
-            .iter()
-            .map(|u| format!("~/.config/systemd/user/{u}"))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let rm_paths = if !user_conflict_paths.is_empty() {
+            user_conflict_paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else if let Some(first_dir) = user_unit_dirs.first() {
+            user_conflicts
+                .iter()
+                .map(|u| first_dir.join(u).display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            user_conflicts
+                .iter()
+                .map(|u| format!("~/.config/systemd/user/{u}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         disable_cmds.push(format!(
             "systemctl --user disable --now {} && rm -f {} && systemctl --user daemon-reload",
             user_conflicts.join(" "),
@@ -1487,7 +1564,7 @@ pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecuto
         ));
     }
     Err(format!(
-        "refusing to install {service_unit}/{socket_unit} while conflicting server units are still active, enabled, or installed: {}. Uninstall the old server unit (`zxcz server uninstall`) or disable/stop and remove the conflicting unit files (`{}`), then rerun `zxcz server install`.",
+        "refusing to install {service_unit}/{socket_unit} while conflicting server units are still active, enabled, or installed: {}. Uninstall the old server unit (`zxcz server uninstall --confirm`) or disable/stop and remove the conflicting unit files (`{}`), then rerun `zxcz server install`.",
         conflict_labels.join(", "),
         disable_cmds.join(" && ")
     ))

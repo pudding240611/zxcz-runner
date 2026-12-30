@@ -418,21 +418,36 @@ pub(crate) fn default_controller_config_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --config PATH".to_string())?;
-    Ok(home.join(".config/webcodex/controller.toml"))
+    let primary = home.join(".zxcz-runner/controller.toml");
+    let legacy = home.join(".config/webcodex/controller.toml");
+    if !primary.exists() && legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(primary)
 }
 
 fn default_controller_environment_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --environment-file PATH".to_string())?;
-    Ok(home.join(".config/webcodex/controller.env"))
+    let primary = home.join(".zxcz-runner/controller.env");
+    let legacy = home.join(".config/webcodex/controller.env");
+    if !primary.exists() && legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(primary)
 }
 
 fn default_controller_service_file() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --service-file PATH".to_string())?;
-    Ok(home.join(".config/systemd/user/webcodex-controller.service"))
+    let primary = home.join(".config/systemd/user/zxcz-controller.service");
+    let legacy = home.join(".config/systemd/user/webcodex-controller.service");
+    if !primary.exists() && legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(primary)
 }
 
 fn absolute_path(path: &Path) -> Result<PathBuf, String> {
@@ -1105,12 +1120,30 @@ fn render_default_config() -> Result<String, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set".to_string())?;
+    let server_env = {
+        let primary = home.join(".zxcz-server/zxcz.env");
+        let legacy = home.join(".config/webcodex/webcodex.env");
+        if !primary.exists() && legacy.exists() {
+            legacy
+        } else {
+            primary
+        }
+    };
+    let runner_cfg = {
+        let primary = home.join(".zxcz-runner/runner.toml");
+        let legacy = home.join(".config/webcodex/runner.toml");
+        if !primary.exists() && legacy.exists() {
+            legacy
+        } else {
+            primary
+        }
+    };
     toml::to_string_pretty(&ControllerConfig {
         version: 1,
         controller: ControllerSettings::default(),
         server: ServerSettings {
             mode: ServerMode::Local,
-            env_file: Some(home.join(".config/webcodex/webcodex.env")),
+            env_file: Some(server_env),
             url: None,
             enabled: None,
             interface: None,
@@ -1120,7 +1153,7 @@ fn render_default_config() -> Result<String, String> {
         runner: RunnerSettings {
             user_token_file: None,
             enabled: true,
-            config: home.join(".config/webcodex/runner.toml"),
+            config: runner_cfg,
         },
         tunnel: None,
     })

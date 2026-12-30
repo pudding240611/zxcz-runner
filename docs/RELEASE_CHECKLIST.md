@@ -9,7 +9,7 @@ sole release and packaging workflow is
 - [ ] Target commit is on `main` (or the explicitly authorized release branch) with a clean working tree (`ZXCZ_GIT_DIRTY=false`).
 - [ ] `Cargo.toml` workspace version (`[workspace.package].version`) matches the intended SemVer release (`X.Y.Z`) for formal releases.
 - [ ] All PR gate checks (`cargo fmt --check`, `check_markdown_links.py`, `check_production_warnings.py`, focused crate tests) are green on the release commit.
-- [ ] Wire/protocol compatibility with `pudding240611/zxcz-code` (`zxcz-v1` MCP gateway, SQLite `user_version = 1001`, CLI flags, systemd units) is verified.
+- [ ] Wire/protocol compatibility with `pudding240611/zxcz-code` (`zxcz-v1` MCP gateway, SQLite `user_version = 1002`, CLI flags, systemd units) is verified.
 - [ ] No credentials, internal hostnames, private paths, or tokens appear in tracked files or release notes.
 
 ## 2. Triggering `.github/workflows/fork-runtime.yml`

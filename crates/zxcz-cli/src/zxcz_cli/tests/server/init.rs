@@ -214,7 +214,7 @@ fn server_init_writes_env_file_and_0600_permissions() {
     .unwrap();
     let output = run_server_init(opts).unwrap();
     assert!(data_dir.is_dir(), "server init must create ZXCZ_DATA");
-    assert!(output.contains("WebCodex Server configured."), "{output}");
+    assert!(output.contains("zxcz Server configured."), "{output}");
     assert!(output.contains("Data:"), "{output}");
     assert!(output.contains("Next:"), "{output}");
     let foreground = crate::zxcz_cli::shell_command(&[

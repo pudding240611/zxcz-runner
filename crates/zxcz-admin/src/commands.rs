@@ -57,17 +57,17 @@ pub fn is_admin_group(arg: &str) -> bool {
 
 pub fn usage() -> &'static str {
     "Admin commands:\n\
-      webcodex users create --server-url URL [--token TOKEN|--token-file PATH] --username USER [--display-name NAME] [--role ROLE] [--issue-credential]\n\
-      webcodex users list --server-url URL [--token TOKEN|--token-file PATH]\n\
-      webcodex tokens create --server-url URL [--token TOKEN|--token-file PATH] --username USER [--name NAME] [--scope SCOPE...]\n\
-      webcodex tokens register-hash --server-url URL --username USER --hash HASH --prefix PREFIX [--credential CRED] [--name NAME] [--scope SCOPE...]\n\
-      webcodex tokens list --server-url URL [--token TOKEN|--token-file PATH] --username USER\n\
-      webcodex tokens revoke --server-url URL [--token TOKEN|--token-file PATH] --username USER --token-id ID\n\
-      webcodex runner-tokens create --server-url URL [--token TOKEN|--token-file PATH] --username USER --client-id ID [--name NAME] [--scope SCOPE...]\n\
-      webcodex runner-tokens register-hash --server-url URL --username USER --client-id ID --hash HASH --prefix PREFIX [--credential CRED] [--name NAME] [--scope SCOPE...]\n\
-      webcodex runner-tokens list --server-url URL [--token TOKEN|--token-file PATH] --username USER\n\
-      webcodex runner-tokens revoke --server-url URL [--token TOKEN|--token-file PATH] --username USER --token-id ID\n\n\
-    Token fallback: ZXCZ_TOKEN\n\
+      zxcz users create --server-url URL [--token TOKEN|--token-file PATH] --username USER [--display-name NAME] [--role ROLE] [--issue-credential]\n\
+      zxcz users list --server-url URL [--token TOKEN|--token-file PATH]\n\
+      zxcz tokens create --server-url URL [--token TOKEN|--token-file PATH] --username USER [--name NAME] [--scope SCOPE...]\n\
+      zxcz tokens register-hash --server-url URL --username USER --hash HASH --prefix PREFIX [--credential CRED] [--name NAME] [--scope SCOPE...]\n\
+      zxcz tokens list --server-url URL [--token TOKEN|--token-file PATH] --username USER\n\
+      zxcz tokens revoke --server-url URL [--token TOKEN|--token-file PATH] --username USER --token-id ID\n\
+      zxcz runner-tokens create --server-url URL [--token TOKEN|--token-file PATH] --username USER --client-id ID [--name NAME] [--scope SCOPE...]\n\
+      zxcz runner-tokens register-hash --server-url URL --username USER --client-id ID --hash HASH --prefix PREFIX [--credential CRED] [--name NAME] [--scope SCOPE...]\n\
+      zxcz runner-tokens list --server-url URL [--token TOKEN|--token-file PATH] --username USER\n\
+      zxcz runner-tokens revoke --server-url URL [--token TOKEN|--token-file PATH] --username USER --token-id ID\n\n\
+    Token fallback: ZXCZ_TOKEN (legacy: WEBCODEX_TOKEN)\n\
     Proxy: standard HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY environment by default;\n\
            --proxy http://HOST:PORT overrides it, --no-system-proxy forces direct.\n\
     Output: JSON\n"
@@ -75,9 +75,7 @@ pub fn usage() -> &'static str {
 
 pub fn parse_admin_cli(args: &[String]) -> Result<AdminCliCommand, String> {
     if args.first().map(String::as_str) == Some("agent-tokens") {
-        return Err(
-            "webcodex agent-tokens was removed; use webcodex runner-tokens instead".to_string(),
-        );
+        return Err("zxcz agent-tokens was removed; use zxcz runner-tokens instead".to_string());
     }
     if args.len() < 2 {
         return Err(format!("missing admin subcommand\n{}", usage()));
@@ -549,18 +547,35 @@ fn resolve_token(opts: &AdminOptions, env_key: &str) -> Result<String, String> {
         require_non_empty("--token-file", &token)?;
         return Ok(token);
     }
-    let env_name = opts.token_env.as_deref().unwrap_or(env_key);
-    let token = std::env::var(env_name)
-        .map_err(|_| {
-            format!(
-                "--token, --token-file, --credential, or {} is required",
-                env_name
-            )
-        })?
-        .trim()
-        .to_string();
-    require_non_empty(env_name, &token)?;
-    Ok(token)
+    if let Some(env_name) = opts.token_env.as_deref() {
+        let token = std::env::var(env_name)
+            .map_err(|_| {
+                format!(
+                    "--token, --token-file, --credential, or {} is required",
+                    env_name
+                )
+            })?
+            .trim()
+            .to_string();
+        require_non_empty(env_name, &token)?;
+        return Ok(token);
+    }
+    let fallback_keys: &[&str] = if env_key == "ZXCZ_TOKEN" {
+        &["ZXCZ_TOKEN", "WEBCODEX_TOKEN"]
+    } else {
+        &[env_key]
+    };
+    for &key in fallback_keys {
+        if let Ok(raw) = std::env::var(key) {
+            let token = raw.trim().to_string();
+            require_non_empty(key, &token)?;
+            return Ok(token);
+        }
+    }
+    Err(format!(
+        "--token, --token-file, --credential, or {} is required",
+        env_key
+    ))
 }
 
 pub async fn run_admin_command(cmd: AdminCliCommand) -> Result<String, String> {

@@ -59,14 +59,35 @@ impl Drop for EnvGuard {
 fn admin_usage_keeps_rest_registration_commands_but_not_create_local() {
     let stdout = usage();
     assert!(!stdout.contains("create-local"));
-    assert!(stdout.contains("webcodex tokens create"));
-    assert!(stdout.contains("webcodex tokens register-hash"));
-    assert!(stdout.contains("webcodex runner-tokens create"));
-    assert!(stdout.contains("webcodex runner-tokens register-hash"));
-    assert!(!stdout.contains("webcodex agent-tokens create"));
-    assert!(!stdout.contains("webcodex agent-tokens register-hash"));
-    assert!(!stdout.contains("webcodex token register-hash"));
-    assert!(!stdout.contains("webcodex agent-token register-hash"));
+    assert!(stdout.contains("zxcz tokens create"));
+    assert!(stdout.contains("zxcz tokens register-hash"));
+    assert!(stdout.contains("zxcz runner-tokens create"));
+    assert!(stdout.contains("zxcz runner-tokens register-hash"));
+    assert!(!stdout.contains("webcodex "));
+    assert!(!stdout.contains("zxcz agent-tokens create"));
+    assert!(!stdout.contains("zxcz agent-tokens register-hash"));
+    assert!(!stdout.contains("zxcz token register-hash"));
+    assert!(!stdout.contains("zxcz agent-token register-hash"));
+}
+
+#[test]
+fn admin_token_falls_back_to_legacy_webcodex_token_and_rejects_blank() {
+    let mut guard = EnvGuard::new();
+    guard.remove("ZXCZ_TOKEN");
+    guard.set("WEBCODEX_TOKEN", "legacy-admin-secret");
+    let cmd = parse_admin_cli(&[
+        "users".to_string(),
+        "list".to_string(),
+        "--server-url".to_string(),
+        "http://127.0.0.1:8080".to_string(),
+    ])
+    .expect("parse users list");
+    let req = build_admin_request(&cmd).expect("fallback to WEBCODEX_TOKEN");
+    assert_eq!(req.token, "legacy-admin-secret");
+
+    guard.set("WEBCODEX_TOKEN", "   ");
+    let err = build_admin_request(&cmd).unwrap_err();
+    assert!(err.contains("WEBCODEX_TOKEN"), "{err}");
 }
 
 #[test]

@@ -1,6 +1,13 @@
 # Runtime tuning inventory — #984 Phase 1
 
-Source baseline: `main@6f8ed6d8` (2026-10-09). This is an ownership and semantics audit, **not** a proposed change in production defaults or authorization limits. Entries marked *candidate* need separate policy, bounds and measurement review before becoming operator overrides.
+> **Historical baseline vs. current `zxcz-runner` implementation:** The Phase 1
+> tables below were originally audited against upstream `main@6f8ed6d8`
+> (2026-10-09) as an ownership and semantics audit (not a proposal to change
+> production defaults). In the current `zxcz-runner` fork:
+> - `ZXCZ_MCP_HOST_PROFILE` only supports `direct` (`host_code_mode` and its
+>   historical 5s defaults / 55s budget are retired).
+> - `initial_job_handoff_secs` was removed in the 2026-10-26 addendum below.
+> - Desktop/Tauri and Code Mode orchestration are not part of this repository.
 
 The Phase 1 inventory and Phase 2 addendum retain their historical source facts.
 For the current decision about the unused handoff hint, see the
@@ -38,27 +45,22 @@ The following records identify representative knobs across the required runtime 
 | Coding Agent ACP run capacity | Runner `config.rs` | default 1; range 1–8 | Runner coding-agent configuration | Existing concurrency control; independent of Job capacity |
 | ACP permission timeout | Runner `config.rs` | default 5s, range 1–60s | Permission/approval handshake | Authorization-related cap: **keep distinct**, not a generic speed knob |
 | Persistent shell count | Runner `config.rs` | default 8, minimum 1 (full bound requires its validator) | Runner shell manager | Candidate only after capacity/resource audit |
-| E2a/E2c consequential child handoff | Server `tool_runtime/code_mode.rs` | fixed 5s | Internal consequential child return timing | **Internal orchestration invariant**, not Host profile knob |
-| Consequential started-child drain | Server `tool_runtime/code_mode.rs` | fixed 5000ms | Controlled post-start child drain | **Internal correctness/lifetime invariant**, not operator-exposed |
-| Effective config diagnostics | Server `tool_runtime/runtime_info.rs` + Tool Contracts schema | safe allowlisted effective fields | `get_runtime_status` + Runtime UI | Read-only observability; never credential values |
-| Desktop host deployment defaults | Desktop Tauri `state/readiness.rs` | profile/budget deployment environment | managed Server startup; applies at next managed launch | Deployment owner, not Runner tuning |
+| Effective config diagnostics | Server `src/tool_runtime/runtime_info.rs` + Tool Contracts schema | safe allowlisted effective fields | `get_runtime_status` | Read-only observability; never credential values |
 
-### Phase 1 decisions
+### Historical Phase 1 decisions (superseded where noted)
 
-1. **Preserve the JSON key** `initial_job_handoff_secs` for existing typed clients and mark it deprecated as a **legacy derived hint only**. In the Runtime UI, explicitly identify that it is unused for execution; do not drop a required field from the strict output schema without versioning.
-2. Test the *actual* timing consumers independently: structured handoff, ordinary observation and generated continuations, readiness joins. A changed legacy hint must have no effect.
-3. *(Historical Phase 1 decision; `host_code_mode` and its 5s defaults / 55s budget are now retired — current runtime only supports `direct` with 60s default budget.)* Keep Runner/Code Mode internal caps and protocol maxima unchanged.
-4. Phase 2, if independently justified, should expose no more than *two* separately bounded Server-owned tuning concepts: structured synchronous handoff ceiling and ordinary continuation wait. Host budget stays a separate existing authority. Request-local headers can only narrow deployment bounds, not raise them.
+1. *(Superseded by 2026-10-26 addendum below: `initial_job_handoff_secs` has been removed.)* Originally preserved the JSON key `initial_job_handoff_secs` as a legacy derived hint.
+2. Test the *actual* timing consumers independently: structured handoff, ordinary observation and generated continuations, readiness joins.
+3. *(Historical Phase 1 decision; `host_code_mode` and its 5s defaults / 55s budget are now retired — current runtime only supports `direct` with 60s default budget.)* Keep Runner internal caps and protocol maxima unchanged.
+4. Phase 2 exposed *two* separately bounded Server-owned startup overrides: `ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS` (structured synchronous handoff ceiling) and `ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS` (ordinary continuation wait). Host budget stays a separate existing authority. Request-local headers can only narrow deployment bounds, not raise them.
 5. Require before/after end-to-end timing, handoff rate, readiness/observe turns, Host duration and final Job outcomes before proposing different defaults. Successful HTTP/MCP return is not evidence of final Job success.
 
-## Verification pointers
+## Verification pointers (current repository)
 
 - `src/mcp_host.rs`, `src/mcp/request_policy.rs`: config/defaults and request-local policy
 - `src/tool_runtime/mcp_timing.rs`, `src/tool_runtime/return_timing.rs`, `src/tool_runtime/structured_execution.rs`: actual consumers
-- `src/tool_runtime/code_mode.rs`: separate inner orchestration caps
 - `src/tool_runtime/runtime_info.rs`, `crates/zxcz-tool-contracts/src/registry/output_schemas/discovery.rs`: deployment diagnostics wire contract
 - `crates/zxcz-runner/src/zxcz_runner/config.rs`, `crates/zxcz-runner-config/src/lib.rs`: Runner policy and defaults
-- `apps/desktop/src-tauri/src/state/readiness.rs`: Desktop-managed Server deployment values
 
 This is a **first-stage representative inventory**, not certification that every internal constant has been audited or that advanced tuning is ready to expose. Re-audit against the then-current main before Phase 2.
 

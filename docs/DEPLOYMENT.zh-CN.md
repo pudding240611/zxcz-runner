@@ -8,7 +8,7 @@
 
 Linux Runtime 软件包结构与升级说明见 [Runtime 安装指南](runtime-installation.zh-CN.md)。
 
-下文的 npm/runtime 压缩包、Docker 和平台专属操作流程作为高级兼容与历史运维参考保留，不改变统一安装流程。
+下文的 runtime 压缩包、Docker 和平台专属操作流程作为高级兼容与运维参考保留，不改变统一安装流程。
 
 ## 组件
 
@@ -20,15 +20,13 @@ Linux Runtime 软件包结构与升级说明见 [Runtime 安装指南](runtime-i
 
 ## 构建与安装
 
-已有的 runtime/CLI 发布产物仍可通过 npm 薄安装器/包装器获取：
+`.github/workflows/fork-runtime.yml` 发布的预编译 runtime 压缩包覆盖 **Linux x64**、**Linux arm64** 与 **macOS arm64**：
 
 ```bash
 # 从 https://github.com/pudding240611/zxcz-runner/releases/latest 下载对应平台压缩包
 ```
 
-支持 Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64 与 Windows arm64。Windows 支持 CLI + Runner、显式前台 Server，以及显式本机 `zxcz share --tunnel cloudflare|openai|none`。Windows x64 支持 managed Cloudflare 获取；Windows ARM64 在系统确认支持 x64 用户程序时使用相同的已验证 x64 组件。其他 ARM64 系统需要显式指定可信的兼容程序或将其加入 `PATH`。原生 OpenAI Tunnel 支持 Windows x64/arm64。旧 `server install` / `runner install` 命令不托管 Windows 服务，仍可使用下文前台流程。新的 `environment` 配置默认使用 user scope，在 Windows 上由已登录用户的计划任务托管。显式 `--scope system` 才选择 SCM 服务，并要求 OS 授权与账户配置；已有环境保留其已保存范围和所有者。user scope 不保证登录前或注销后运行。npm 包装器要求 Node.js 18 或更新。Linux x64 native artifact 以 glibc 2.17 或更新为兼容基线。
-
-从源码构建：
+Linux x64 native artifact 以 glibc 2.17 或更新为兼容基线。其他平台（如 Windows 或 macOS x64）请从源码使用 Cargo 构建：
 
 ```bash
 cargo build --release --workspace --bins
@@ -39,7 +37,7 @@ export PATH="$PWD/target/release:$PATH"
 
 ## Windows 前台 Server 与 Runner
 
-npm 包会同时安装三个 Windows 可执行文件。Windows 不需要 Linux、WSL 或 Windows Service，也可以直接以前台方式运行 Server 与 Runner；使用期间保持对应终端开启即可。
+在 Windows 上请先从源码执行 `cargo build --release --workspace --bins` 生成 `zxcz.exe`、`zxcz-server.exe`、`zxcz-runner.exe`，并将 `target\release` 加入 `PATH`。Windows 不需要 Linux、WSL 或 Windows Service，也可以直接以前台方式运行 Server 与 Runner；使用期间保持对应终端开启即可。
 
 在 Windows Server 机器上，从 PowerShell 初始化显式 env 文件并启动 Server：
 
@@ -50,9 +48,14 @@ zxcz server init --listen 127.0.0.1:8080 --data-dir $dataDir --env-file $envFile
 zxcz server run --env-file $envFile
 ```
 
-启动前台 Server 时继续显式传入同一个 `--env-file`，不要依赖受管 service 的默认行为。如果先做同一台机器上的本地接入，再打开一个 PowerShell 窗口签发 Runner 传输令牌（需要用户 PAT 时同时运行 `zxcz tokens create`）：
+启动前台 Server 时继续显式传入同一个 `--env-file`，不要依赖受管 service 的默认行为。在空库上做同一台机器的本地接入时，再打开一个 PowerShell 窗口，先创建用户再签发 Runner 传输令牌（需要用户 PAT 时同时运行 `zxcz tokens create`）：
 
 ```powershell
+$adminTokenFile = Join-Path $HOME ".config\zxcz\admin-token"   # 写入 $envFile 中的 ZXCZ_TOKEN
+$runnerTokenFile = Join-Path $HOME ".config\zxcz\runner-token" # 保存签发出的 runner token
+$runnerConfig = Join-Path $HOME ".zxcz-runner\runner.toml"
+
+zxcz users create --server-url http://127.0.0.1:8080 --token-file $adminTokenFile --username alice
 zxcz runner-tokens create --server-url http://127.0.0.1:8080 --token-file $adminTokenFile --username alice --client-id workstation --name workstation
 ```
 
@@ -152,10 +155,24 @@ WebSocket continuity，也不宣称 literal zero interruption。
 只有替换已有受管 pair 时才在 `server install` 上使用 `--overwrite`。如果当前仍是
 正在运行的 legacy direct-bind `zxcz-runner-server.service`，第一次迁移属于单独的一次 migration
 boundary：installer 会 fail closed，避免与旧进程争抢地址。先停止 legacy Server，再用
-`--overwrite` 重新安装。若同 scope 下仍存在旧版 `webcodex.service`、`webcodex.socket`、
-`webcodex-server.service` 或 `webcodex-server.socket`，请先执行
-`sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket`
-（按实际存在的单元停用并禁用），防止重启宿主机后新旧单元争抢同一监听端口；这次首次迁移本身不保证无 gap。
+`--overwrite` 重新安装。若系统或用户 scope 下仍存在旧版 `webcodex.service`、`webcodex.socket`、
+`webcodex-server.service`、`webcodex-server.socket`（含磁盘上已安装但已停用/禁用的单元文件）
+或跨 scope 的 `zxcz-runner-server.*`，请先执行 `zxcz server uninstall --confirm`，或按实际
+存在的单元停用、删除对应单元文件并重载 systemd，然后再重新执行 `zxcz server install`：
+
+```bash
+# system scope（清理已存在的旧单元文件）
+sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+sudo rm -f /etc/systemd/system/webcodex.service /etc/systemd/system/webcodex.socket /etc/systemd/system/webcodex-server.service /etc/systemd/system/webcodex-server.socket
+sudo systemctl daemon-reload
+
+# user scope（跨 scope 迁移时；若设置了 XDG_CONFIG_HOME 请替换为对应目录）
+systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/"{zxcz-runner-server,webcodex,webcodex-server}.{service,socket}
+systemctl --user daemon-reload
+```
+
+这次首次迁移本身不保证无 gap。
 
 ### 可选项目验证要求
 
@@ -262,9 +279,13 @@ named Cloudflare Tunnel 也是有效入口。同一 hostname 必须承载普通 
 
 ### 接入仓库机器
 
-先在 Server/admin 侧签发用户 PAT 与 Runner 传输令牌：
+在空库上先在 Server/admin 侧创建用户，再签发用户 PAT 与 Runner 传输令牌：
 
 ```bash
+zxcz users create \
+  --server-url https://your-domain.example \
+  --token-file /private/path/admin-token \
+  --username alice
 zxcz tokens create \
   --server-url https://your-domain.example \
   --token-file /private/path/admin-token \
@@ -383,8 +404,13 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 默认绑定 `127.0.0.1:8080`。在前面配置 HTTPS 反向代理；bootstrap 达到
-`ServerHealthy` 后，在 Server 侧签发用户与 Runner 令牌（`zxcz tokens create` /
-`zxcz runner-tokens create`），再在持有仓库的机器上使用 `zxcz runner init` 完成接入。
+`ServerHealthy` 后，在空库上先通过容器内 CLI（或宿主机 `zxcz`）创建用户，再签发用户与 Runner 令牌，然后在持有仓库的机器上使用 `zxcz runner init` 完成接入：
+
+```bash
+docker compose exec zxcz-server zxcz users create --server-url http://127.0.0.1:8080 --username alice
+docker compose exec zxcz-server zxcz tokens create --server-url http://127.0.0.1:8080 --username alice --name workstation-pat
+docker compose exec zxcz-server zxcz runner-tokens create --server-url http://127.0.0.1:8080 --username alice --client-id workstation --name workstation-runner
+```
 
 ### 宿主机网关隔离（Docker Isolated Bridge）
 
@@ -443,7 +469,7 @@ Policy 默认：`allowed_roots` 缺失或为空时默认 `$HOME`；显式 `allow
 [policy]
 allow_raw_shell = true
 allow_cwd_anywhere = false
-allowed_roots = ["/root/git"]
+allowed_roots = ["/srv/projects"]
 max_timeout_secs = 3600
 max_output_bytes = 262144
 ```

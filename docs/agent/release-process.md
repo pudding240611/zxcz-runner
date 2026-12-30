@@ -51,10 +51,18 @@ marked as a prerelease if `version` contains `-`).
 
 ## 4. Recovery and rollback
 
-- **Failed pre-publication run**: fix the underlying issue on a branch, merge
-  to `main`, and re-run `workflow_dispatch` (or push an updated commit to
-  `build/runtime` for stage builds).
+- **Failed pre-publication run**:
+  - If the workflow failed **before** pushing the Git tag, fix the underlying
+    issue on a branch, merge to `main`, and re-run `workflow_dispatch` (or push
+    an updated commit to `build/runtime` for stage builds).
+  - If the Git tag was **already pushed**, `.github/workflows/fork-runtime.yml`
+    validates that an existing tag points to the exact commit SHA being built
+    and refuses to republish a different SHA under the same tag. Either bump to
+    a new version (`X.Y.(Z+1)` or next `-stage.N`) or explicitly reclaim the
+    unpublished tag only after verifying no release assets were published.
 - **Post-publish regression**: do not mutate or delete the published tag/assets;
   ship a forward patch release (`X.Y.(Z+1)`) and roll deployed hosts back to
-  the previous known-good release archive while preserving database/config
-  backups.
+  the previous known-good release archive. When rolling back across a SQLite
+  schema `user_version` boundary (for example from `1002` back to a `1001`
+  binary), you **must** also restore the pre-migration SQLite database backup
+  because older binaries refuse newer schema versions.

@@ -183,7 +183,7 @@ fn runner_init_explicit_output_without_profile_uses_default_project_registry_dir
     assert_eq!(opts.output, PathBuf::from("/tmp/a.toml"));
     assert_eq!(
         opts.project_registry_dir,
-        PathBuf::from(DEFAULT_INIT_PROJECT_REGISTRY_DIR)
+        PathBuf::from("/tmp/project-registry")
     );
 }
 

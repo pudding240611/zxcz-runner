@@ -171,11 +171,11 @@ The normal author loop is:
 
 ```text
 edit/build Plugin
-    -> zxcz plugin check --runner special --plugin safe-delete
+    -> zxcz plugin check --runner dev-box --plugin safe-delete
     -> fix bounded Runner admission diagnostics until ready
-    -> zxcz plugin reload --runner special
-    -> zxcz plugin list --runner special --plugin safe-delete
-    -> zxcz plugin describe --runner special --plugin safe-delete --tool safe_delete
+    -> zxcz plugin reload --runner dev-box
+    -> zxcz plugin list --runner dev-box --plugin safe-delete
+    -> zxcz plugin describe --runner dev-box --plugin safe-delete --tool safe_delete
 ```
 
 `list` and `describe` mirror the existing `plugin_tool` inspection semantics and

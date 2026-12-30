@@ -460,3 +460,33 @@ fn server_status_default_env_search_prefers_cwd_zxcz_env_and_resolves_port() {
     let url = zxcz_cli::server::derive_server_status_url(&opts).unwrap();
     assert_eq!(url, "http://127.0.0.1:19876");
 }
+
+#[test]
+fn server_status_default_env_search_merges_missing_keys_across_candidate_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd_dir = dir.path().join("cwd");
+    let home_dir = dir.path().join("home");
+    std::fs::create_dir_all(&cwd_dir).unwrap();
+    std::fs::create_dir_all(home_dir.join(".zxcz-server")).unwrap();
+
+    let cwd_env = cwd_dir.join("zxcz.env");
+    let home_env = home_dir.join(".zxcz-server/zxcz.env");
+    std::fs::write(&cwd_env, "ZXCZ_TOKEN=cwd-secret-token\n").unwrap();
+    std::fs::write(
+        &home_env,
+        "ZXCZ_ADDR=127.0.0.1:19877\nZXCZ_TOKEN=home-token-should-lose\n",
+    )
+    .unwrap();
+
+    let opts = parse_server_status_with_env_and_cwd(
+        &[],
+        |key| (key == "HOME").then(|| home_dir.as_os_str().to_os_string()),
+        &cwd_dir,
+    )
+    .unwrap();
+    assert_eq!(opts.env_file, Some(cwd_env));
+    let token = zxcz_cli::server::resolve_status_token_with_env(&opts, |_| None).unwrap();
+    assert_eq!(token.as_deref(), Some("cwd-secret-token"));
+    let url = zxcz_cli::server::derive_server_status_url_with_env(&opts, |_| None).unwrap();
+    assert_eq!(url, "http://127.0.0.1:19877");
+}

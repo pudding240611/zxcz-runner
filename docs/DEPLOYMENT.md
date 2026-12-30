@@ -8,7 +8,7 @@ This guide is for **production and advanced self-hosting**: long-lived Servers, 
 
 For Linux Runtime package layout and update details, see [Runtime installation](runtime-installation.md).
 
-The npm/runtime archive, Docker, and platform-specific procedures below are retained as advanced compatibility and historical operational guidance. They do not redefine the unified installer workflow.
+The runtime archive, Docker, and platform-specific procedures below are retained as advanced compatibility and operational guidance. They do not redefine the unified installer workflow.
 
 ## Components
 
@@ -27,17 +27,13 @@ writable data directory, not a separate legacy `uploads` directory.
 
 ## Build and install
 
-For existing published runtime/CLI artifacts, the npm thin installer/wrapper remains available:
+Prebuilt runtime archives are published by `.github/workflows/fork-runtime.yml` for **Linux x64**, **Linux arm64**, and **macOS arm64**:
 
 ```bash
 # Download the platform archive from https://github.com/pudding240611/zxcz-runner/releases/latest
 ```
 
-Supported package platforms are Linux x64, Linux arm64, macOS x64, macOS arm64, Windows x64, and Windows arm64. Windows supports CLI + Runner, explicit foreground Server, and explicit local `zxcz share --tunnel cloudflare|openai|none`. Windows x64 supports managed Cloudflare acquisition; Windows ARM64 can use the same verified x64 asset when the OS reports x64 user-mode support. Other ARM64 systems require a trusted compatible explicit/PATH binary. Native OpenAI Tunnel supports Windows x64/arm64. The legacy `server install` / `runner install` commands do not manage Windows services; the foreground examples below remain available. New `environment` setups default to user scope, which uses signed-in user scheduled tasks on Windows. Explicit `--scope system` selects SCM services with OS authorization and account requirements; existing environments retain their saved scope and owner. User scope does not promise operation before login or after logout. The npm wrapper
-requires Node.js 18 or newer. The native Linux x64 artifact targets glibc 2.17
-or newer.
-
-Build from source:
+The native Linux x64 artifact targets glibc 2.17 or newer. Other platforms (such as Windows or macOS x64) are built from source using Cargo:
 
 ```bash
 cargo build --release --workspace --bins
@@ -48,7 +44,7 @@ This produces `zxcz`, `zxcz-server`, and `zxcz-runner`.
 
 ## Windows foreground Server and Runner
 
-The npm package installs all three Windows executables. Windows can run both the Server and Runner directly without Linux, WSL, or a Windows Service. Keep the foreground terminals open while the processes are in use.
+On Windows, build `zxcz.exe`, `zxcz-server.exe`, and `zxcz-runner.exe` from source with `cargo build --release --workspace --bins` and add `target\release` to `PATH`. Windows can run both the Server and Runner directly without Linux, WSL, or a Windows Service. Keep the foreground terminals open while the processes are in use.
 
 On the Windows Server machine, initialize an explicit env file and start the Server from PowerShell:
 
@@ -59,9 +55,14 @@ zxcz server init --listen 127.0.0.1:8080 --data-dir $dataDir --env-file $envFile
 zxcz server run --env-file $envFile
 ```
 
-Pass the same `--env-file` explicitly when starting the foreground Server; do not rely on a managed-service default. For a local same-machine enrollment, open another PowerShell window and issue a Runner transport token (and a user PAT with `zxcz tokens create` when needed):
+Pass the same `--env-file` explicitly when starting the foreground Server; do not rely on a managed-service default. For a local same-machine enrollment on a fresh database, open another PowerShell window, create the user first, and issue a Runner transport token (and a user PAT with `zxcz tokens create` when needed):
 
 ```powershell
+$adminTokenFile = Join-Path $HOME ".config\zxcz\admin-token"   # contains ZXCZ_TOKEN from $envFile
+$runnerTokenFile = Join-Path $HOME ".config\zxcz\runner-token" # save the issued runner token here
+$runnerConfig = Join-Path $HOME ".zxcz-runner\runner.toml"
+
+zxcz users create --server-url http://127.0.0.1:8080 --token-file $adminTokenFile --username alice
 zxcz runner-tokens create --server-url http://127.0.0.1:8080 --token-file $adminTokenFile --username alice --client-id workstation --name workstation
 ```
 
@@ -179,10 +180,25 @@ pair. Migrating an already-active legacy direct-bind `zxcz-runner-server.service
 one-time migration boundary: the installer fails closed rather than competing
 for the live address. Stop the legacy Server first, then rerun the install with
 `--overwrite`. When upgrading from legacy `webcodex.service`, `webcodex.socket`,
-`webcodex-server.service`, or `webcodex-server.socket` units in the same scope,
-stop and disable them first (`sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket`
-for any that exist) so they cannot compete for the same listen address after a
-host reboot. This boundary does not provide a gap-free first migration.
+`webcodex-server.service`, or `webcodex-server.socket` units (in either system
+or user scope, including installed-but-stopped/disabled unit files), uninstall
+the old server unit (`zxcz server uninstall --confirm`) or stop, disable, and
+remove the conflicting unit files and reload systemd before rerunning
+`zxcz server install`:
+
+```bash
+# System scope (remove any existing legacy unit files)
+sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+sudo rm -f /etc/systemd/system/webcodex.service /etc/systemd/system/webcodex.socket /etc/systemd/system/webcodex-server.service /etc/systemd/system/webcodex-server.socket
+sudo systemctl daemon-reload
+
+# User scope (if switching from a user-scope install; adjust path if XDG_CONFIG_HOME is set)
+systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/"{zxcz-runner-server,webcodex,webcodex-server}.{service,socket}
+systemctl --user daemon-reload
+```
+
+This boundary does not provide a gap-free first migration.
 
 ### Optional project validation requirements
 
@@ -302,9 +318,14 @@ zxcz does not automate reverse proxy or tunnel setup.
 
 ### Enroll a repository machine
 
-First, issue a user PAT and a Runner transport token on the Server/admin side:
+First, on a fresh database, create the user and then issue a user PAT and a
+Runner transport token on the Server/admin side:
 
 ```bash
+zxcz users create \
+  --server-url https://your-domain.example \
+  --token-file /private/path/admin-token \
+  --username alice
 zxcz tokens create \
   --server-url https://your-domain.example \
   --token-file /private/path/admin-token \
@@ -436,9 +457,15 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 The default binding is `127.0.0.1:8080`. Put an HTTPS reverse proxy in front;
-once bootstrap reaches `ServerHealthy`, issue user and Runner tokens on the
-Server (`zxcz tokens create` / `zxcz runner-tokens create`) and enroll the
-machines that hold your repositories with `zxcz runner init`.
+once bootstrap reaches `ServerHealthy`, create the user on a fresh database and
+issue user and Runner tokens via the container CLI (or host `zxcz`), then enroll
+the machines that hold your repositories with `zxcz runner init`:
+
+```bash
+docker compose exec zxcz-server zxcz users create --server-url http://127.0.0.1:8080 --username alice
+docker compose exec zxcz-server zxcz tokens create --server-url http://127.0.0.1:8080 --username alice --name workstation-pat
+docker compose exec zxcz-server zxcz runner-tokens create --server-url http://127.0.0.1:8080 --username alice --client-id workstation --name workstation-runner
+```
 
 ### Host-gateway isolation (Docker isolated bridge)
 
@@ -507,7 +534,7 @@ for example to one workspace tree:
 [policy]
 allow_raw_shell = true
 allow_cwd_anywhere = false
-allowed_roots = ["/root/git"]
+allowed_roots = ["/srv/projects"]
 max_timeout_secs = 3600
 max_output_bytes = 262144
 ```

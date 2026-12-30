@@ -119,7 +119,7 @@ or created:
 ```toml
 [policy]
 allow_cwd_anywhere = false
-allowed_roots = ["/root/git"]
+allowed_roots = ["/srv/projects"]
 # Optional central namespace for newly created managed worktrees.
 managed_worktree_root = "/srv/zxcz-worktrees"
 ```
@@ -480,7 +480,7 @@ so each project activates its own venv. A project can pin a profile:
 
 ```toml
 id = "paper-exp"
-path = "/root/git/paper-exp"
+path = "/srv/projects/paper-exp"
 shell_profile = "conda-ml"
 ```
 

@@ -1726,7 +1726,10 @@ where
     Ok(None)
 }
 
-fn resolve_default_server_env_file<F>(cwd: &Path, mut env_lookup: F) -> Result<PathBuf, String>
+fn resolve_default_server_env_files<F>(
+    cwd: &Path,
+    mut env_lookup: F,
+) -> Result<Vec<PathBuf>, String>
 where
     F: FnMut(&str) -> Option<OsString>,
 {
@@ -1738,10 +1741,14 @@ where
         PathBuf::from("/opt/zxcz/zxcz.env"),
         PathBuf::from("/etc/zxcz/zxcz.env"),
     ]);
-    if let Some(existing) = candidates.into_iter().find(|path| path.exists()) {
+    let existing: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect();
+    if !existing.is_empty() {
         return Ok(existing);
     }
-    Ok(default_server_paths()?.env_file)
+    Ok(vec![default_server_paths()?.env_file])
 }
 
 fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
@@ -1774,6 +1781,7 @@ where
         url_explicit: false,
         server_http: ServerHttpOptions::default(),
         env_file: None,
+        env_files: Vec::new(),
         env_file_explicit: false,
         token_file: None,
         service_file,
@@ -1804,11 +1812,16 @@ where
     }
     if !opts.env_file_explicit {
         if let Some(env_file) = resolve_env_file_from_env(&mut env_lookup)? {
-            opts.env_file = Some(env_file);
+            opts.env_file = Some(env_file.clone());
+            opts.env_files = vec![env_file];
             opts.env_file_explicit = true;
         } else {
-            opts.env_file = Some(resolve_default_server_env_file(cwd, &mut env_lookup)?);
+            let env_files = resolve_default_server_env_files(cwd, &mut env_lookup)?;
+            opts.env_file = env_files.first().cloned();
+            opts.env_files = env_files;
         }
+    } else if let Some(env_file) = &opts.env_file {
+        opts.env_files = vec![env_file.clone()];
     }
     opts.server_http.validate()?;
     if opts.url.trim().is_empty() {
@@ -1901,11 +1914,32 @@ fn parse_cli_runner_init(args: &[String]) -> Result<RunnerInitOptions, String> {
                 opts.project_registry_dir = client_profile_project_registry_dir(&profile)?;
             }
         } else if !project_registry_dir_explicit {
-            let default = Path::new(DEFAULT_INIT_PROJECT_REGISTRY_DIR);
-            let base = default.parent().ok_or_else(|| {
-                "default Runner project registry path has no parent directory".to_string()
-            })?;
-            opts.project_registry_dir = runner_config::paths::select_project_registry_dir(base)?;
+            let output_abs = if opts.output.is_absolute() {
+                opts.output.clone()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&opts.output))
+                    .map_err(|e| format!("failed to resolve {}: {e}", opts.output.display()))?
+            };
+            let base = if output_abs.starts_with("/etc") {
+                Path::new(DEFAULT_INIT_PROJECT_REGISTRY_DIR)
+                    .parent()
+                    .ok_or_else(|| {
+                        "default Runner project registry path has no parent directory".to_string()
+                    })?
+                    .to_path_buf()
+            } else {
+                output_abs
+                    .parent()
+                    .ok_or_else(|| {
+                        format!(
+                            "Runner config path {} has no parent directory",
+                            output_abs.display()
+                        )
+                    })?
+                    .to_path_buf()
+            };
+            opts.project_registry_dir = runner_config::paths::select_project_registry_dir(&base)?;
         }
     }
     runner_config::validate_runner_init_options(&opts)?;

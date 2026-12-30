@@ -25,7 +25,9 @@ __pycache__/
 /.env
 /.env.*
 /.zxcz-bootstrap.receipt
+/.zxcz-bootstrap.receipt.*.tmp
 /.webcodex-bootstrap.receipt
+/.webcodex-bootstrap.receipt.*.tmp
 /runner.toml
 /agent.toml
 /project-registry/

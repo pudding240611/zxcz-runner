@@ -7,6 +7,7 @@ fn validate_edit_file_path_rejects_unsafe_and_sensitive_paths() {
     assert!(validate_edit_file_path("a/b/c.txt").is_ok());
     assert!(validate_edit_file_path(".env.example").is_ok());
     assert!(validate_edit_file_path(".ENV.SAMPLE").is_ok());
+    assert!(validate_edit_file_path("docs/.bashrc.example").is_ok());
     // Empty / NUL / absolute / traversal rejected.
     assert!(validate_edit_file_path("").is_err());
     assert!(validate_edit_file_path("src\0main.rs").is_err());
@@ -28,6 +29,11 @@ fn validate_edit_file_path_rejects_unsafe_and_sensitive_paths() {
         "project-registry",
         "projects.d",
         ".git/config",
+        "nested/.git/hooks/pre-commit",
+        ".claude/settings.json",
+        ".bashrc",
+        ".zshrc",
+        ".profile",
         "target/debug/bin",
         "node_modules/pkg/index.js",
     ] {

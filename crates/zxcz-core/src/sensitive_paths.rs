@@ -6,15 +6,17 @@
 //! Runner config files, and the search paths were case-sensitive, so a file
 //! literally named `.ENV` was excluded from one surface but not another.
 //!
-//! The policy is split along the two distinct jobs those predicates were doing:
+//! The path policies serve distinct purposes:
 //!
 //! - [`is_secret_path`] — content that must not be read or written through the
 //!   tool surface at all (credentials, keys, agent configuration, Git control data).
 //! - [`is_bulk_excluded_path`] — high-volume, low-signal trees that search and
 //!   listing skip for noise and cost reasons. These are *not* secret;
 //!   `read_file` of a specific path inside them stays allowed.
+//! - [`is_protected_write_path`] — files and directories that configure
+//!   subsequent Git, shell, or agent execution.
 //!
-//! Both match on whole path components and are case-insensitive, so `.ENV` and
+//! The policies match on whole path components and are case-insensitive, so `.ENV` and
 //! `ID_RSA.PEM` cannot slip past on a case-preserving filesystem.
 
 /// Credential trees, credential files, and Git integrity-sensitive control data.
@@ -197,6 +199,29 @@ pub fn is_secret_path(path: &str) -> bool {
     })
 }
 
+/// True for protected Git hooks and configuration, shell startup files, and
+/// Claude settings. Match nested paths and descendants of protected names,
+/// including when a protected name has been created as a directory.
+pub fn is_protected_write_path(path: &str) -> bool {
+    let mut previous = String::new();
+    for component in path
+        .split(std::path::is_separator)
+        .filter(|component| !component.is_empty() && *component != ".")
+        .map(str::to_lowercase)
+    {
+        if matches!(
+            (previous.as_str(), component.as_str()),
+            (".git", "hooks" | "config")
+                | (".claude", "settings.json")
+                | (_, ".bashrc" | ".zshrc" | ".profile")
+        ) {
+            return true;
+        }
+        previous = component;
+    }
+    false
+}
+
 /// True when any component of `path` names a high-volume tree that bulk
 /// operations (search, recursive listing) skip. These are not secret — a
 /// direct `read_file` of a path inside them is still allowed.
@@ -251,6 +276,34 @@ fn path_components(path: &str) -> impl Iterator<Item = String> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_write_paths_match_complete_components() {
+        for blocked in [
+            ".git/hooks",
+            "pkg/.GIT/Hooks/pre-commit",
+            ".git/config",
+            "nested/.claude/SETTINGS.json",
+            ".bashrc",
+            ".zshrc",
+            "nested/.profile",
+        ] {
+            assert!(is_protected_write_path(blocked), "{blocked}");
+        }
+        for allowed in [
+            "src/lib.rs",
+            ".bashrc.example",
+            ".zshrc.template",
+            ".claude/settings.local.json",
+            ".git/index",
+            ".git/objects/ab/object",
+            ".git/refs/heads/main",
+        ] {
+            assert!(!is_protected_write_path(allowed), "{allowed}");
+        }
+        #[cfg(unix)]
+        assert!(!is_protected_write_path(r"notes\.profile"));
+    }
 
     #[test]
     fn secret_paths_cover_every_rule_the_four_predicates_had_between_them() {

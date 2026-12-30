@@ -56,12 +56,9 @@ pub(super) fn read_revision_rejection(
 /// Maximum decoded size for whole-payload/model-facing artifact operations.
 /// These paths aggregate content or return it as base64/JSON, so they remain at
 /// 10 MiB even though data-plane upload/export paths admit larger files.
-/// Validate a project-relative file path for the structured edit tools
-/// (`write_project_file`, `apply_text_edits`). Unlike the patch preflight
-/// path validator, this HARD-rejects sensitive path components (the task spec
-/// for these tools says "拒绝敏感路径", not "warn"). Absolute paths, `..`
-/// traversal, empty paths, NUL bytes, and sensitive components are all rejected
-/// so the helper never touches secrets, version control, or build output.
+/// Validate a project-relative path before dispatching a structured edit.
+/// Reject absolute paths, parent traversal, empty paths, NUL bytes, and
+/// paths protected by the shared structured edit policy.
 pub(crate) fn validate_edit_file_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Err("path cannot be empty".to_string());
@@ -81,10 +78,10 @@ pub(crate) fn validate_edit_file_path(path: &str) -> Result<(), String> {
     {
         return Err("path cannot contain parent traversal".to_string());
     }
-    if is_sensitive_edit_path(path) {
+    if is_sensitive_edit_path(path) || zxcz_core::sensitive_paths::is_protected_write_path(path) {
         return Err(format!(
-            "refusing sensitive path '{}': touches runner.toml, legacy agent.toml, webcodex.env, \
-             .env, project-registry, projects.d, .git, target, or node_modules",
+            "refusing sensitive path '{}': protected configuration, credentials, Git data, \
+             or excluded build and dependency trees",
             path
         ));
     }

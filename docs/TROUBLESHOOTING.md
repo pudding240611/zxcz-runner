@@ -44,7 +44,7 @@ request that never reached the Server.
 
 ### ChatGPT says developer MCP is disabled or unsupported
 
-Reports in [Issue #500](https://github.com/yyjeqhc/zxcz/issues/500) include a
+Reports in [Issue #500](https://github.com/yyjeqhc/webcodex/issues/500) include a
 conversation that had already used zxcz-runner successfully, then repeatedly received:
 
 ```text

@@ -66,15 +66,33 @@ pub(crate) fn runner_service_file_for_scope(
     scope: ServiceScope,
     profile: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let name = match profile {
-        Some(profile) => format!("webcodex-runner-{profile}.service"),
-        None => "webcodex-runner.service".to_string(),
-    };
+    if profile == Some("server") {
+        return Err(
+            "runner profile 'server' is reserved because it would collide with zxcz-runner-server.service"
+                .to_string(),
+        );
+    }
     let directory = match scope {
         ServiceScope::User => user_systemd_unit_dir()?,
         ServiceScope::System => PathBuf::from("/etc/systemd/system"),
     };
-    Ok(directory.join(name))
+    let canonical_name = match profile {
+        Some(profile) => format!("zxcz-runner-{profile}.service"),
+        None => "zxcz-runner.service".to_string(),
+    };
+    let canonical = directory.join(canonical_name);
+    if canonical.exists() {
+        return Ok(canonical);
+    }
+    let legacy_name = match profile {
+        Some(profile) => format!("webcodex-runner-{profile}.service"),
+        None => "webcodex-runner.service".to_string(),
+    };
+    let legacy = directory.join(legacy_name);
+    if legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(canonical)
 }
 
 pub(crate) fn validate_service_file_scope(

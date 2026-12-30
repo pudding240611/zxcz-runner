@@ -10,7 +10,7 @@ This note records durable findings from the September 11-12, 2026 MCP App presen
 ## October 11 restoration and acceptance boundary
 
 Issues #1018 and #1013 report missing continuation presentation entries.
-[PR #1028](https://github.com/yyjeqhc/zxcz/pull/1028) restored both Agent and
+[PR #1028](https://github.com/yyjeqhc/webcodex/pull/1028) restored both Agent and
 Job presentation tools as dedicated Direct tools, retaining the existing App
 protocol, generation fences and uncertainty
 handling. Current resources are Agent v20 and Job v2. After presenting, output a

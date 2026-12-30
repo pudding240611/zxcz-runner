@@ -38,7 +38,7 @@ Windows 可以直接运行前台 Server 和 Runner；不要因为平台是 Windo
 只有用户明确选择快速临时体验时，才把 `share` 作为主路径：
 
 ```bash
-npm install -g @yyjeqhc/zxcz
+# Download release archive from https://github.com/pudding240611/zxcz-runner/releases/latest
 cd /path/to/your/repository
 zxcz share
 ```

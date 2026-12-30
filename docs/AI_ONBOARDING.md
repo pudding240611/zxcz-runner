@@ -39,7 +39,7 @@ Do not copy systemd socket details, OAuth scopes, token taxonomy, registry paths
 Only make `share` the main path after the user explicitly chooses a quick temporary trial:
 
 ```bash
-npm install -g @yyjeqhc/zxcz
+# Download release archive from https://github.com/pudding240611/zxcz-runner/releases/latest
 cd /path/to/your/repository
 zxcz share
 ```

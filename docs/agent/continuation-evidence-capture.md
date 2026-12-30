@@ -8,9 +8,9 @@ human to create resources. Missing resources fail immediately. It does not creat
 resources, invoke tools, send messages, dispatch/retry Wakes or change readiness.
 
 This implements the evidence-collection follow-up in
-[#1284](https://github.com/yyjeqhc/zxcz/issues/1284), related to
-[#1159](https://github.com/yyjeqhc/zxcz/issues/1159) and
-[#1051](https://github.com/yyjeqhc/zxcz/issues/1051). It is not a new Host
+[#1284](https://github.com/yyjeqhc/webcodex/issues/1284), related to
+[#1159](https://github.com/yyjeqhc/webcodex/issues/1159) and
+[#1051](https://github.com/yyjeqhc/webcodex/issues/1051). It is not a new Host
 acceptance result or a replacement for the
 continuation acceptance procedure.
 

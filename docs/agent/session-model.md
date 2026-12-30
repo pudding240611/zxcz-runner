@@ -595,7 +595,7 @@ selection-metadata preference.
 
 `guidance_profile` is a request-local presentation enum. Explicit selection wins;
 when omitted on MCP, the current request's `McpHostRuntimePolicy.profile` supplies
-the default (`X-zxcz-runner-MCP-Profile`, otherwise deployment `ZXCZ_MCP_HOST_PROFILE`).
+the default (`X-Zxcz-MCP-Profile`, otherwise deployment `ZXCZ_MCP_HOST_PROFILE`).
 The MCP adapter creates an immutable runtime view; it never stores this preference
 in the Session or changes shared execution ownership. Non-MCP/internal omission
 falls back to `direct`. Available explicit values are `direct`, `host_code_mode` for

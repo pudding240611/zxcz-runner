@@ -69,7 +69,7 @@ This section supersedes the **not separately configurable** classification of th
 - `ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS` (optional integer, 1–60) controls the deployment ceiling for MCP structured-execution synchronous handoff.
 - `ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS` (optional integer, 1–100) controls ordinary MCP Job observation and generated `observe_jobs` continuation waiting.
 - Both are parsed once on Server startup, require restart, reject invalid input without echoing values, and are limited by the request's effective Host budget minus the existing return guard.
-- These explicit deployment caps are retained internally through request-local profile changes, so changing `X-zxcz-runner-MCP-Profile` cannot escape them. The request-local Host budget still can only narrow the deployment budget.
+- These explicit deployment caps are retained internally through request-local profile changes, so changing `X-Zxcz-MCP-Profile` cannot escape them. The request-local Host budget still can only narrow the deployment budget.
 - When omitted, profile defaults and prior request-local profile switching behavior remain unchanged. `wait_for_job_readiness`, API transport, Runner configuration, Job execution lifetime and internal Code Mode child controls are unchanged.
 - The legacy `initial_job_handoff_secs` projection remains present and does not become a control. Effective values appear in the existing allowlisted `get_runtime_status` deployment configuration, without disclosing environment names/contents or internal cap metadata.
 

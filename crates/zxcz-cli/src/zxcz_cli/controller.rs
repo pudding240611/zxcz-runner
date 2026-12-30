@@ -648,25 +648,28 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
 fn existing_service_conflicts(config: &ControllerConfig) -> Vec<String> {
     let mut conflicts = Vec::new();
     if config.server.is_local() {
-        let service = super::query_systemd_service_status(super::SERVER_SERVICE_UNIT);
-        let socket = super::query_systemd_socket_status(super::SERVER_SOCKET_UNIT);
-        if service.active == "active" {
-            conflicts.push(super::SERVER_SERVICE_UNIT.to_string());
+        for unit in [
+            super::SERVER_SERVICE_UNIT,
+            "webcodex-server.service",
+            "webcodex.service",
+        ] {
+            if super::query_systemd_service_status(unit).active == "active" {
+                conflicts.push(unit.to_string());
+            }
         }
-        if socket.active == "active" {
-            conflicts.push(super::SERVER_SOCKET_UNIT.to_string());
+        for unit in [super::SERVER_SOCKET_UNIT, "webcodex.socket"] {
+            if super::query_systemd_socket_status(unit).active == "active" {
+                conflicts.push(unit.to_string());
+            }
         }
     }
     if config.runner.enabled {
         for scope in [crate::ServiceScope::User, crate::ServiceScope::System] {
-            let status =
-                super::query_systemd_service_status_for_scope(scope, super::RUNNER_SERVICE_UNIT);
-            if status.active == "active" {
-                conflicts.push(format!(
-                    "{} ({})",
-                    super::RUNNER_SERVICE_UNIT,
-                    scope.as_str()
-                ));
+            for unit in [super::RUNNER_SERVICE_UNIT, "webcodex-runner.service"] {
+                let status = super::query_systemd_service_status_for_scope(scope, unit);
+                if status.active == "active" {
+                    conflicts.push(format!("{unit} ({})", scope.as_str()));
+                }
             }
         }
     }

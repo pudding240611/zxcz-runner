@@ -44,8 +44,8 @@ fn install_service_generates_expected_unit_without_tokens() {
     ));
     assert!(unit.contains("ListenStream=127.0.0.1:8080\n"));
     assert!(unit.contains("FileDescriptorName=webcodex-http\n"));
-    assert!(unit.contains("Service=webcodex.service\n"));
-    assert!(unit.contains("# /etc/systemd/system/webcodex.socket\n"));
+    assert!(unit.contains("Service=zxcz-runner-server.service\n"));
+    assert!(unit.contains("# /etc/systemd/system/zxcz-runner-server.socket\n"));
     assert!(unit.contains(&format!(
         "ExecStart=\"/usr/local/bin/webcodex-server\" \"--env-file\" \"{}\"\n",
         env_file.display()
@@ -931,7 +931,7 @@ allowed_roots = ["/srv/projects"]
     let output = rt.block_on(run_runner_status(opts)).unwrap();
     assert!(!output.contains(secret));
     let json: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(json["service"]["unit"], "webcodex-runner.service");
+    assert_eq!(json["service"]["unit"], "zxcz-runner.service");
     assert!(json["service"].get("legacy_unit").is_none());
     assert_eq!(json["service"]["active"], "unknown");
     assert_eq!(json["service"]["enabled"], "unknown");

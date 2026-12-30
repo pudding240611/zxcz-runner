@@ -526,11 +526,17 @@ fn resolve_status_token(opts: &ServerStatusOptions) -> Result<Option<String>, St
         }
     }
     for key in ["ZXCZ_TOKEN", "WEBCODEX_TOKEN"] {
-        if let Ok(token) = std::env::var(key) {
+        if let Some(raw) = std::env::var_os(key) {
+            let token = raw
+                .into_string()
+                .map_err(|_| format!("{key} is not valid UTF-8"))?;
             let token = token.trim().to_string();
-            if !token.is_empty() {
-                return Ok(Some(token));
+            if token.is_empty() {
+                return Err(format!(
+                    "{key} is set but empty; unset it or provide a non-empty token"
+                ));
             }
+            return Ok(Some(token));
         }
     }
     Ok(None)
@@ -549,13 +555,11 @@ pub(crate) fn derive_server_status_url(opts: &ServerStatusOptions) -> Result<Str
         }
         return Ok(opts.url.clone());
     }
-    let Some(value) = read_env_file_value(env_file, "ZXCZ_ADDR")? else {
+    let Some(value) = read_env_file_value_with_legacy(env_file, "ZXCZ_ADDR", "WEBCODEX_ADDR")?
+    else {
         return Ok(opts.url.clone());
     };
     let value = value.trim();
-    if value.is_empty() {
-        return Err(format!("{} defines an empty ZXCZ_ADDR", env_file.display()));
-    }
     let mut addr = value.parse::<SocketAddr>().map_err(|error| {
         format!(
             "ZXCZ_ADDR {value:?} from {} is not a fixed IP socket address: {error}",

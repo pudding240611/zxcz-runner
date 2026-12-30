@@ -31,6 +31,18 @@ pub(crate) fn resolve_existing_server_service_file() -> PathBuf {
             return path;
         }
     }
+    if let Ok(user_dir) = super::profiles::user_systemd_unit_dir() {
+        for name in [
+            SERVER_SERVICE_UNIT,
+            "webcodex-server.service",
+            "webcodex.service",
+        ] {
+            let candidate = user_dir.join(name);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
     canonical
 }
 
@@ -1334,21 +1346,38 @@ pub(crate) fn control_server_unit_pair_with_executor<E: ProcessExecutor>(
         )?;
         return Ok(());
     }
-    let plan = match control {
-        ServiceControl::Start => vec![
-            rollback_invocation(systemctl, "start", socket_unit),
-            systemctl_invocation(
-                systemctl,
-                "systemctl is-active",
-                vec![
-                    "is-active".to_string(),
-                    "--quiet".to_string(),
-                    socket_unit.to_string(),
-                ],
-                Some(socket_unit),
-            ),
-            rollback_invocation(systemctl, "start", service_unit),
-            systemctl_invocation(
+    if control == ServiceControl::Start {
+        let socket_start = rollback_invocation(systemctl, "start", socket_unit);
+        let socket_output = executor.execute(&socket_start)?;
+        if socket_output.success {
+            execute_required(
+                executor,
+                &systemctl_invocation(
+                    systemctl,
+                    "systemctl is-active",
+                    vec![
+                        "is-active".to_string(),
+                        "--quiet".to_string(),
+                        socket_unit.to_string(),
+                    ],
+                    Some(socket_unit),
+                ),
+            )?;
+        } else if !missing_unit_failure(&socket_output) {
+            return Err(format!(
+                "{} failed for {}: {}",
+                socket_start.operation,
+                socket_unit,
+                failure_detail(&socket_output)
+            ));
+        }
+        execute_required(
+            executor,
+            &rollback_invocation(systemctl, "start", service_unit),
+        )?;
+        execute_required(
+            executor,
+            &systemctl_invocation(
                 systemctl,
                 "systemctl is-active",
                 vec![
@@ -1358,7 +1387,11 @@ pub(crate) fn control_server_unit_pair_with_executor<E: ProcessExecutor>(
                 ],
                 Some(service_unit),
             ),
-        ],
+        )?;
+        return Ok(());
+    }
+    let plan = match control {
+        ServiceControl::Start => unreachable!(),
         ServiceControl::Restart => plan_control(systemctl, service_unit, ServiceControl::Restart),
         ServiceControl::Stop => unreachable!("stop is handled above"),
     };

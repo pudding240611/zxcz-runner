@@ -1,7 +1,7 @@
 # Compatibility policy for the v0.5 transition
 
 Status: development policy, checked against the published
-[v0.4.6 release](https://github.com/yyjeqhc/zxcz/releases/tag/v0.4.6) on
+[v0.4.6 release](https://github.com/yyjeqhc/webcodex/releases/tag/v0.4.6) on
 2026-10-06. v0.4.6 resolves to
 `5072608fe74b2bfa6e8f208515c04242f475582f`; the audit baseline on main was
 `25af63a90ab16582e53671e481c3d3796f50b4ce`. This document does not announce a
@@ -70,7 +70,7 @@ that short SHA or `b96a59a712ca5355ad8609cd861cd0c7acb9f99e`, retaining version,
 clean-build, official Windows target/architecture, absent Environment format,
 matching-component, owner and digest checks. Unified package transactions still
 require a source manifest published as a GitHub Release asset; a local development
-build does not satisfy that provenance requirement. See [issue #1394](https://github.com/yyjeqhc/zxcz/issues/1394).
+build does not satisfy that provenance requirement. See [issue #1394](https://github.com/yyjeqhc/webcodex/issues/1394).
 
 Runner profiles that depend on retired `agent.toml` / `projects.d` discovery or the
 `projects_dir` field are rejected before Desktop startup/import effects with
@@ -107,7 +107,7 @@ The Windows classifications and package transaction were in
 v0.5 uses the native Rust Tunnel implementation. Replacing the external client's
 execution/downloader/doctor path does not retire the stable configuration and
 service ownership that previously launched it. The external implementation was
-already removed by [#914](https://github.com/yyjeqhc/zxcz/pull/914); keeping
+already removed by [#914](https://github.com/yyjeqhc/webcodex/pull/914); keeping
 `standalone` means a separately managed native `zxcz-tunnel` lifecycle,
 not retaining the official external `tunnel-client` implementation.
 
@@ -163,9 +163,9 @@ shortcut. A dedicated save-only reconciliation flow is not implemented here.
 ## Removed unreleased compatibility
 
 The old `read_pdf_chunk` App-only tool was introduced in
-[#902](https://github.com/yyjeqhc/zxcz/pull/902) and superseded by
+[#902](https://github.com/yyjeqhc/webcodex/pull/902) and superseded by
 `read_app_artifact_chunk` in
-[#904](https://github.com/yyjeqhc/zxcz/pull/904), on unreleased main. It is absent
+[#904](https://github.com/yyjeqhc/webcodex/pull/904), on unreleased main. It is absent
 from the v0.4.6 source tag. Current PDF, DOCX and spreadsheet App code all calls
 the generic reader, so the old registry entry, parser variant, dispatch path,
 PDF-only implementation and projection branches are removed together.

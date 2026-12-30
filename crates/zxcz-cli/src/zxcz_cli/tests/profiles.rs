@@ -290,7 +290,7 @@ fn runner_status_explicit_paths_win_and_no_profile_uses_canonical_default() {
     );
     assert_eq!(
         default.service_file,
-        PathBuf::from("/etc/systemd/system/webcodex-runner.service")
+        PathBuf::from("/etc/systemd/system/zxcz-runner.service")
     );
     assert_eq!(default.user_token_file, None);
     assert_eq!(default.runner_token_file, None);
@@ -415,7 +415,7 @@ fn runner_service_scope_parsing_defaults_and_paths_are_deterministic() {
     );
     assert_eq!(
         user.service_file,
-        PathBuf::from("/tmp/alice-config/systemd/user/webcodex-runner.service")
+        PathBuf::from("/tmp/alice-config/systemd/user/zxcz-runner.service")
     );
     assert_eq!(user.working_directory, PathBuf::from("/home/alice"));
     assert!(!user.root_runner);
@@ -441,7 +441,7 @@ fn runner_service_scope_parsing_defaults_and_paths_are_deterministic() {
     assert_eq!(root.config, PathBuf::from("/etc/zxcz-runner/runner.toml"));
     assert_eq!(
         root.service_file,
-        PathBuf::from("/etc/systemd/system/webcodex-runner.service")
+        PathBuf::from("/etc/systemd/system/zxcz-runner.service")
     );
     assert!(root.root_runner);
 
@@ -490,7 +490,7 @@ fn user_scope_falls_back_to_home_and_profile_paths() {
     );
     assert_eq!(
         opts.service_file,
-        PathBuf::from("/home/bob/.config/systemd/user/webcodex-runner-work.service")
+        PathBuf::from("/home/bob/.config/systemd/user/zxcz-runner-work.service")
     );
 }
 

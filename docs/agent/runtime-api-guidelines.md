@@ -30,7 +30,7 @@ are enabled. Configuration never changes canonical authority. Discovery,
 manifests, suggested calls, resources and dispatch must agree on admission.
 See [client configuration](../MCP.md#optional-workflow-tools-per-client).
 
-`X-zxcz-runner-MCP-Surface: cli` selects canonical execution tools and text projection.
+`X-Zxcz-MCP-Surface: zxcz-v1` selects canonical execution tools and text projection.
 Use one default command entry (`run_shell`), `observe_jobs` for bounded wait/read,
 and `stop_job` for cancellation; specialized execution and navigation remain
 available by manifest/gateway. Workflow, communication, Skills, Memory and Apps

@@ -1620,7 +1620,7 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
     let defaults = default_server_paths()?;
     let mut env_file = defaults.env_file;
     let mut bin: Option<PathBuf> = None;
-    let mut service_file = PathBuf::from("/etc/systemd/system/webcodex.service");
+    let mut service_file = PathBuf::from(SERVER_SERVICE_FILE);
     let mut user = None;
     let mut group = None;
     let mut working_directory: Option<PathBuf> = None;
@@ -1708,7 +1708,7 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
         env_file: Some(default_server_paths()?.env_file),
         env_file_explicit: false,
         token_file: None,
-        service_file: PathBuf::from(SERVER_SERVICE_FILE),
+        service_file: zxcz_cli::service::resolve_existing_server_service_file(),
         json: false,
     };
     let mut iter = args.iter();

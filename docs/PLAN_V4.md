@@ -77,7 +77,7 @@
   - `plugins/` + `plugin_gateway.rs` + Runner `plugin.rs` + CLI `plugin*`。
   - `detached_job`（连同 `crates/zxcz-runner/src/zxcz_runner/transport/bootstrap.rs` 中的 `recover_detached_jobs`、`JobManager` detached 状态/停机分支、`DetachedProcessJobs` 能力、`SCOPE_JOB_DETACH` 与 `run_detached_process` 整片切除；普通 `run_shell` / `run_process` 走标准 `JobManager` 进程树，不依赖它）。
   - `workspace-checkpoints` feature 与 `checkpoints` 工具。
-  - `X-zxcz-runner-MCP-Profile: host_code_mode` 选项（`src/mcp/request_policy.rs:96`）随 `zxcz-code-mode` 一起删除。
+  - `X-Zxcz-MCP-Profile: host_code_mode` 选项（`src/mcp/request_policy.rs:96`）随 `zxcz-code-mode` 一起删除。
 - **隧道、OAuth 2.1、公网入口与 Windows 平台代码**：
   - `cloudflare_host`、`cloudflare_ingress`、`server_tunnels`、`project_entry_*`、`oauth_http/`、`public_ingress_auth/`、CLI `connect` / `oauth` / `cloudflare` / WSL2 NAT 控制器、`windows-sys` 及 Windows SCM/计划任务代码。
   - **关键必改约束（`public_ingress_auth` 解耦）**：`src/mcp.rs`（374、617 行）与 `src/auth/middleware.rs`（299 行）当前必经 `public_ingress_auth` 校验 `/mcp` 请求（无公网入口时回退至 `auth::require_mcp_request_authority` 与 `auth::middleware::require_mcp_json_request`）。删除 `public_ingress_auth` 时**必须将其直接改接至上述两个 `auth` 函数**，并保留/补齐 `Host` / `Origin` 权威性单测。
@@ -99,7 +99,7 @@
 
 唯一消费方是 `zxcz-code`，`zxcz-v1` 只在现有 `cli` 路径上增加一个表面开关：
 
-- 新增请求头值 `X-zxcz-runner-MCP-Surface: zxcz-v1`（同步允许 `X-zxcz-runner-MCP-Project` 在 `zxcz-v1` 下生效；过渡期保留 `cli` 行为完全不变）。
+- 新增请求头值 `X-Zxcz-MCP-Surface: zxcz-v1`（同步允许 `X-Zxcz-MCP-Project` 在 `zxcz-v1` 下生效；过渡期保留 `cli` 行为完全不变）。
 - 在 `src/tool_runtime/result_projection.rs` 执行破坏性稀疏化**之前**，克隆完整规范 `ToolResult`（`{ "success": bool, "output": Value, "error": string | null }`）写入 `result.structuredContent`。
 - `src/mcp/cli/text.rs` 在 `zxcz-v1` 下**保留 `result.structuredContent` 不删除**，`content[0].text` 继续复用现有紧凑文本供模型阅读（节省上下文 Token）。
 - `zxcz-v1` 的 `tools/list` 直接暴露 `list_jobs`、`fence_execution_requests`、`review_changes`、`read_workspace_changes`、`read_git_log`、`read_git_blob`（均包含 `project` 属性），消除 `call_runtime_tool` 二次包装。

@@ -728,3 +728,50 @@ fn every_runner_service_action_accepts_scope_and_service_file() {
         ServiceActionKind::Uninstall { confirm: true }
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn runner_lifecycle_commands_fall_back_to_legacy_webcodex_runner_server_service() {
+    let _guard = env_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let xdg = tmp.path().join("xdg");
+    let unit_dir = xdg.join("systemd/user");
+    std::fs::create_dir_all(&unit_dir).unwrap();
+    let _env = EnvGuard::new()
+        .set("HOME", tmp.path().to_str().unwrap())
+        .set("XDG_CONFIG_HOME", xdg.to_str().unwrap());
+
+    // Without legacy unit, --profile server is rejected for all lifecycle commands.
+    for cmd in ["start", "stop", "restart", "logs", "uninstall"] {
+        let err =
+            parse_runner_service_action(cmd, &args(&["--scope", "user", "--profile", "server"]))
+                .unwrap_err();
+        assert!(err.contains("reserved"), "{cmd}: {err}");
+    }
+
+    // When legacy webcodex-runner-server.service exists, lifecycle commands manage it,
+    // while install still rejects --profile server.
+    let legacy = unit_dir.join("webcodex-runner-server.service");
+    std::fs::write(&legacy, "[Unit]\nDescription=legacy\n").unwrap();
+    for cmd in ["start", "stop", "restart", "logs", "uninstall"] {
+        let opts =
+            parse_runner_service_action(cmd, &args(&["--scope", "user", "--profile", "server"]))
+                .unwrap();
+        assert_eq!(opts.service_file, legacy, "{cmd}");
+        assert_eq!(opts.unit, "webcodex-runner-server.service", "{cmd}");
+    }
+    let install_err = parse_runner_install_service_with_identity(
+        &args(&[
+            "--scope",
+            "user",
+            "--profile",
+            "server",
+            "--bin",
+            "/opt/zxcz/zxcz-runner",
+            "--dry-run",
+        ]),
+        false,
+    )
+    .unwrap_err();
+    assert!(install_err.contains("reserved"), "{install_err}");
+}

@@ -158,7 +158,7 @@ pub(crate) fn descriptor_toml(
     logged_in_at: &str,
 ) -> String {
     format!(
-        "# Written by `webcodex login`. The directory name is only an index;\n\
+        "# Written by `zxcz login`. The directory name is only an index;\n\
          # this file is the authoritative record of the enrollment.\n\
          server_url = {}\n\
          username = {}\n\

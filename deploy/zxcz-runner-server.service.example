@@ -1,6 +1,10 @@
 # systemd unit for the zxcz server.
 #
-# Copy to /etc/systemd/system/zxcz-runner-server.service, then:
+# Copy to /etc/systemd/system/zxcz-runner-server.service.
+# If upgrading from a legacy webcodex-server / webcodex unit or socket, stop and
+# disable the legacy units first so they do not conflict on the listen address:
+#   sudo systemctl disable --now webcodex-server.service webcodex-server.socket webcodex.service webcodex.socket 2>/dev/null || true
+# Then reload and start the zxcz unit:
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now zxcz-runner-server
 #

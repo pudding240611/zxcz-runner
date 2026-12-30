@@ -62,18 +62,20 @@ The following records identify representative knobs across the required runtime 
 
 This is a **first-stage representative inventory**, not certification that every internal constant has been audited or that advanced tuning is ready to expose. Re-audit against the then-current main before Phase 2.
 
-## Phase 2 addendum — independently bounded Server waits
+## Phase 2 addendum — independently bounded Server waits (historical archive)
 
-This section supersedes the **not separately configurable** classification of the two timing candidates in the Phase 1 historical table above. It is not a reinterpretation of its `main@6f8ed6d8` source snapshot.
+> **Historical archive note:** This addendum records the upstream WebCodex Phase 2 tuning design as historical context only. In `zxcz-runner`, `host_code_mode` and request-local `X-Zxcz-MCP-Profile` switching have been removed (`direct` is the only profile), and these notes describe the archived Phase 2 snapshot rather than active profile-switching capabilities.
 
-- `ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS` (optional integer, 1–60) controls the deployment ceiling for MCP structured-execution synchronous handoff.
-- `ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS` (optional integer, 1–100) controls ordinary MCP Job observation and generated `observe_jobs` continuation waiting.
-- Both are parsed once on Server startup, require restart, reject invalid input without echoing values, and are limited by the request's effective Host budget minus the existing return guard.
-- These explicit deployment caps are retained internally through request-local profile changes, so changing `X-Zxcz-MCP-Profile` cannot escape them. The request-local Host budget still can only narrow the deployment budget.
-- When omitted, profile defaults and prior request-local profile switching behavior remain unchanged. `wait_for_job_readiness`, API transport, Runner configuration, Job execution lifetime and internal Code Mode child controls are unchanged.
-- The legacy `initial_job_handoff_secs` projection remains present and does not become a control. Effective values appear in the existing allowlisted `get_runtime_status` deployment configuration, without disclosing environment names/contents or internal cap metadata.
+This section superseded the **not separately configurable** classification of the two timing candidates in the Phase 1 historical table above. It was not a reinterpretation of its `main@6f8ed6d8` source snapshot.
 
-These are controlled tuning **capabilities**, not evidence that an 8-second policy performs better. Collect before/after metrics and final Job outcomes separately; retain the original default values until tested.
+- `ZXCZ_MCP_HOST_SYNC_WAIT_MAX_SECS` (optional integer, 1–60) controlled the deployment ceiling for MCP structured-execution synchronous handoff.
+- `ZXCZ_MCP_HOST_CONTINUATION_WAIT_MAX_SECS` (optional integer, 1–100) controlled ordinary MCP Job observation and generated `observe_jobs` continuation waiting.
+- Both were parsed once on Server startup, required restart, rejected invalid input without echoing values, and were limited by the request's effective Host budget minus the existing return guard.
+- In that historical design, those explicit deployment caps were retained internally through request-local profile changes, so changing `X-Zxcz-MCP-Profile` could not escape them, and the request-local Host budget could only narrow the deployment budget.
+- When omitted, profile defaults and prior request-local profile switching behavior remained unchanged. `wait_for_job_readiness`, API transport, Runner configuration, Job execution lifetime and internal Code Mode child controls were unchanged.
+- At that point in history, the legacy `initial_job_handoff_secs` projection remained present and did not become a control (subsequently removed in the 2026-10-26 addendum below). Effective values appeared in the allowlisted `get_runtime_status` deployment configuration, without disclosing environment names/contents or internal cap metadata.
+
+These were recorded as controlled tuning **capabilities**, not evidence that an 8-second policy performed better.
 
 ## 2026-10-26 maintenance addendum: remove the unused handoff hint
 

@@ -1309,7 +1309,7 @@ fn parse_runner_service_action(
         .map(validate_client_profile)
         .transpose()?;
     let service_file = service_file.map(Ok).unwrap_or_else(|| {
-        zxcz_cli::profiles::runner_install_service_file_for_scope(scope, profile.as_deref())
+        zxcz_cli::profiles::runner_service_file_for_scope(scope, profile.as_deref())
     })?;
     validate_service_file_scope(scope, &service_file)?;
     zxcz_cli::profiles::validate_runner_service_file_not_server_unit(&service_file)?;

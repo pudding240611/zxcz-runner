@@ -43,7 +43,7 @@ fn input(args: &[&str]) -> Result<Input, String> {
 async fn update_command_dispatches_to_the_terminal_adapter() {
     let args = ["update", "--help"].map(str::to_owned);
     let output = run(&args).await.unwrap();
-    assert!(output.starts_with("webcodex environment update <COMMAND>"));
+    assert!(output.starts_with("zxcz environment update <COMMAND>"));
 }
 
 #[test]
@@ -390,10 +390,10 @@ async fn public_environment_entry_help_has_newlines_and_delegates_update_help() 
         return;
     };
     let help = run(&["--help".into()]).await.unwrap();
-    assert!(help.starts_with("webcodex environment <COMMAND>\n\n"));
+    assert!(help.starts_with("zxcz environment <COMMAND>\n\n"));
     assert!(!help.contains("\\n"));
     let update_help = run(&["update".into(), "--help".into()]).await.unwrap();
-    assert!(update_help.starts_with("webcodex environment update <COMMAND>\n\n"));
+    assert!(update_help.starts_with("zxcz environment update <COMMAND>\n\n"));
     assert!(update_help.contains("apply --version VERSION --yes"));
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
 }

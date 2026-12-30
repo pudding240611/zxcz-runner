@@ -34,17 +34,77 @@ pub(crate) struct ServerStatusOptions {
     pub(crate) json: bool,
 }
 
-pub(crate) fn derive_local_server_url(env_file: &Path) -> Result<String, String> {
+pub(crate) fn resolve_effective_env_value_with_env<F>(
+    env_file: Option<&Path>,
+    primary: &str,
+    legacy: &str,
+    mut env_lookup: F,
+) -> Result<Option<(String, String)>, String>
+where
+    F: FnMut(&str) -> Option<std::ffi::OsString>,
+{
+    for key in [primary, legacy] {
+        if let Some(raw) = env_lookup(key) {
+            let value = raw
+                .into_string()
+                .map_err(|_| format!("{key} is not valid UTF-8"))?;
+            let value = value.trim().to_string();
+            if value.is_empty() {
+                return Err(format!(
+                    "{key} is set but empty; unset it or provide a non-empty value"
+                ));
+            }
+            return Ok(Some((value, key.to_string())));
+        }
+        if let Some(path) = env_file {
+            if path.exists() {
+                if let Some(value) = read_env_file_value(path, key)? {
+                    let value = value.trim().to_string();
+                    if value.is_empty() {
+                        return Err(format!("{} defines an empty {key}", path.display()));
+                    }
+                    return Ok(Some((value, format!("{key} from {}", path.display()))));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn resolve_effective_env_value(
+    env_file: Option<&Path>,
+    primary: &str,
+    legacy: &str,
+) -> Result<Option<(String, String)>, String> {
+    resolve_effective_env_value_with_env(env_file, primary, legacy, |key| std::env::var_os(key))
+}
+
+pub(crate) fn derive_local_server_url_with_env<F>(
+    env_file: &Path,
+    env_lookup: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str) -> Option<std::ffi::OsString>,
+{
     if !env_file.is_file() {
         return Err(format!("env file {} does not exist", env_file.display()));
     }
-    let value = read_env_file_value(env_file, "ZXCZ_ADDR")?
-        .ok_or_else(|| format!("{} does not define ZXCZ_ADDR", env_file.display()))?;
+    let (value, source) = resolve_effective_env_value_with_env(
+        Some(env_file),
+        "ZXCZ_ADDR",
+        "WEBCODEX_ADDR",
+        env_lookup,
+    )?
+    .ok_or_else(|| {
+        format!(
+            "{} does not define ZXCZ_ADDR or WEBCODEX_ADDR",
+            env_file.display()
+        )
+    })?;
     let mut addr = value.trim().parse::<SocketAddr>().map_err(|error| {
         format!(
-            "ZXCZ_ADDR {:?} from {} is not a fixed IP socket address: {error}",
-            value.trim(),
-            env_file.display()
+            "{source} {:?} is not a fixed IP socket address: {error}",
+            value.trim()
         )
     })?;
     if addr.ip().is_unspecified() {
@@ -58,6 +118,10 @@ pub(crate) fn derive_local_server_url(env_file: &Path) -> Result<String, String>
         return Err("local Server requires a loopback ZXCZ_ADDR".to_string());
     }
     Ok(format!("http://{addr}"))
+}
+
+pub(crate) fn derive_local_server_url(env_file: &Path) -> Result<String, String> {
+    derive_local_server_url_with_env(env_file, |key| std::env::var_os(key))
 }
 
 pub(crate) fn run_server_init(opts: ServerInitOptions) -> Result<String, String> {
@@ -90,14 +154,14 @@ pub(crate) fn run_server_init(opts: ServerInitOptions) -> Result<String, String>
     let env_content = render_server_env(&opts, &token);
     super::system::write_server_secret_text_file(&opts.env_file, &env_content, opts.overwrite)?;
     let foreground_command = shell_command(&[
-        "webcodex".to_string(),
+        "zxcz".to_string(),
         "server".to_string(),
         "run".to_string(),
         "--env-file".to_string(),
         opts.env_file.to_string_lossy().into_owned(),
     ]);
     let status_command = shell_command(&[
-        "webcodex".to_string(),
+        "zxcz".to_string(),
         "server".to_string(),
         "status".to_string(),
         "--env-file".to_string(),
@@ -105,7 +169,7 @@ pub(crate) fn run_server_init(opts: ServerInitOptions) -> Result<String, String>
     ]);
     let install_command = (cfg!(target_os = "linux") && is_effective_root()).then(|| {
         shell_command(&[
-            "webcodex".to_string(),
+            "zxcz".to_string(),
             "server".to_string(),
             "install".to_string(),
             "--env-file".to_string(),
@@ -508,7 +572,13 @@ pub(crate) fn run_server_service(opts: ServiceActionOptions) -> Result<String, S
     }
 }
 
-fn resolve_status_token(opts: &ServerStatusOptions) -> Result<Option<String>, String> {
+pub(crate) fn resolve_status_token_with_env<F>(
+    opts: &ServerStatusOptions,
+    env_lookup: F,
+) -> Result<Option<String>, String>
+where
+    F: FnMut(&str) -> Option<std::ffi::OsString>,
+{
     if let Some(path) = &opts.token_file {
         let token = std::fs::read_to_string(path)
             .map_err(|e| format!("failed to read token file {}: {}", path.display(), e))?
@@ -520,31 +590,21 @@ fn resolve_status_token(opts: &ServerStatusOptions) -> Result<Option<String>, St
         return Ok(Some(token));
     }
     if let Some(path) = &opts.env_file {
-        if !path.exists() {
-            if opts.env_file_explicit {
-                return Err(format!("env file {} does not exist", path.display()));
-            }
-        } else if let Some(token) =
-            read_env_file_value_with_legacy(path, "ZXCZ_TOKEN", "WEBCODEX_TOKEN")?
-        {
-            return Ok(Some(token.trim().to_string()));
+        if !path.exists() && opts.env_file_explicit {
+            return Err(format!("env file {} does not exist", path.display()));
         }
     }
-    for key in ["ZXCZ_TOKEN", "WEBCODEX_TOKEN"] {
-        if let Some(raw) = std::env::var_os(key) {
-            let token = raw
-                .into_string()
-                .map_err(|_| format!("{key} is not valid UTF-8"))?;
-            let token = token.trim().to_string();
-            if token.is_empty() {
-                return Err(format!(
-                    "{key} is set but empty; unset it or provide a non-empty token"
-                ));
-            }
-            return Ok(Some(token));
-        }
-    }
-    Ok(None)
+    Ok(resolve_effective_env_value_with_env(
+        opts.env_file.as_deref(),
+        "ZXCZ_TOKEN",
+        "WEBCODEX_TOKEN",
+        env_lookup,
+    )?
+    .map(|(token, _)| token))
+}
+
+fn resolve_status_token(opts: &ServerStatusOptions) -> Result<Option<String>, String> {
+    resolve_status_token_with_env(opts, |key| std::env::var_os(key))
 }
 
 fn format_status_probe_url(value: &str, source: &str) -> Result<String, String> {
@@ -569,7 +629,7 @@ fn format_status_probe_url(value: &str, source: &str) -> Result<String, String> 
 
 pub(crate) fn derive_server_status_url_with_env<F>(
     opts: &ServerStatusOptions,
-    mut env_lookup: F,
+    env_lookup: F,
 ) -> Result<String, String>
 where
     F: FnMut(&str) -> Option<std::ffi::OsString>,
@@ -582,25 +642,13 @@ where
             return Err(format!("env file {} does not exist", env_file.display()));
         }
     }
-    for key in ["ZXCZ_ADDR", "WEBCODEX_ADDR"] {
-        if let Some(raw) = env_lookup(key) {
-            let value = raw
-                .into_string()
-                .map_err(|_| format!("{key} is not valid UTF-8"))?;
-            return format_status_probe_url(&value, key);
-        }
-    }
-    if let Some(env_file) = &opts.env_file {
-        if env_file.exists() {
-            if let Some(value) =
-                read_env_file_value_with_legacy(env_file, "ZXCZ_ADDR", "WEBCODEX_ADDR")?
-            {
-                return format_status_probe_url(
-                    &value,
-                    &format!("ZXCZ_ADDR from {}", env_file.display()),
-                );
-            }
-        }
+    if let Some((value, source)) = resolve_effective_env_value_with_env(
+        opts.env_file.as_deref(),
+        "ZXCZ_ADDR",
+        "WEBCODEX_ADDR",
+        env_lookup,
+    )? {
+        return format_status_probe_url(&value, &source);
     }
     Ok(opts.url.clone())
 }
@@ -701,7 +749,7 @@ pub(crate) async fn run_server_status(opts: ServerStatusOptions) -> Result<Strin
     if !http.reachable {
         if let Some(env_file) = opts.env_file.as_ref() {
             let command = shell_command(&[
-                "webcodex".to_string(),
+                "zxcz".to_string(),
                 "server".to_string(),
                 "run".to_string(),
                 "--env-file".to_string(),
@@ -709,18 +757,20 @@ pub(crate) async fn run_server_status(opts: ServerStatusOptions) -> Result<Strin
             ]);
             out.push_str(&format!("  {command}\n"));
         } else {
-            out.push_str("  Start the WebCodex Server, then run this status command again.\n");
+            out.push_str("  Start the zxcz Server, then run this status command again.\n");
         }
     } else if runners_online_count == Some(0) {
         out.push_str(
-            "  Create a one-time login code in another terminal with `webcodex pairing create`.\n",
+            "  Create a one-time login code in another terminal with `zxcz pairing create`.\n",
         );
     } else if runners_online_count.is_some_and(|count| count > 0) {
         out.push_str(
-            "  Check project readiness on the project machine with `webcodex runner status`.\n",
+            "  Check project readiness on the project machine with `zxcz runner status`.\n",
         );
     } else {
-        out.push_str("  Continue first-run setup with `webcodex pairing create`, or check an existing Runner.\n");
+        out.push_str(
+            "  Continue first-run setup with `zxcz pairing create`, or check an existing Runner.\n",
+        );
     }
     out.push_str("\nDetails:\n");
     out.push_str(&format!("  HTTP probe:            {}\n", probe_url));

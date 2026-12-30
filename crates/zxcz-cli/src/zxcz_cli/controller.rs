@@ -725,12 +725,10 @@ fn configured_server_url(config: &ControllerConfig) -> Result<String, String> {
 
 #[cfg(unix)]
 fn server_token(env_file: &Path) -> Result<Option<String>, String> {
-    if let Ok(value) = std::env::var("ZXCZ_TOKEN") {
-        if !value.trim().is_empty() {
-            return Ok(Some(value));
-        }
-    }
-    super::read_env_file_value(env_file, "ZXCZ_TOKEN")
+    Ok(
+        super::server::resolve_effective_env_value(Some(env_file), "ZXCZ_TOKEN", "WEBCODEX_TOKEN")?
+            .map(|(token, _)| token),
+    )
 }
 
 fn runner_view(path: &Path) -> Result<RunnerConfigView, String> {
@@ -1713,10 +1711,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (config, service_file, user_token_file);
-                Err(
-                    "webcodex controller tui is currently supported only on WSL/Linux/Unix"
-                        .to_string(),
-                )
+                Err("zxcz controller tui is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Init { config, overwrite } => {
@@ -1784,7 +1779,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = config;
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Install {
@@ -1871,7 +1866,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (config, service_file, service, as_json);
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Stop {
@@ -1941,7 +1936,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (socket, component);
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Logs {
@@ -1999,7 +1994,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (config, service_file, lines, follow);
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Uninstall {

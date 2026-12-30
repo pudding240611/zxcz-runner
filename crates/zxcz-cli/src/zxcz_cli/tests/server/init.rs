@@ -218,7 +218,7 @@ fn server_init_writes_env_file_and_0600_permissions() {
     assert!(output.contains("Data:"), "{output}");
     assert!(output.contains("Next:"), "{output}");
     let foreground = crate::zxcz_cli::shell_command(&[
-        "webcodex".to_string(),
+        "zxcz".to_string(),
         "server".to_string(),
         "run".to_string(),
         "--env-file".to_string(),
@@ -227,7 +227,7 @@ fn server_init_writes_env_file_and_0600_permissions() {
     assert!(output.contains(&foreground), "{output}");
     if cfg!(target_os = "linux") && is_effective_root() {
         let install = crate::zxcz_cli::shell_command(&[
-            "webcodex".to_string(),
+            "zxcz".to_string(),
             "server".to_string(),
             "install".to_string(),
             "--env-file".to_string(),
@@ -237,7 +237,7 @@ fn server_init_writes_env_file_and_0600_permissions() {
         ]);
         assert!(output.contains(&install), "{output}");
     } else {
-        assert!(!output.contains("webcodex server install"), "{output}");
+        assert!(!output.contains("zxcz server install"), "{output}");
     }
     let content = std::fs::read_to_string(&env_file).unwrap();
     assert!(content.contains("ZXCZ_ADDR=127.0.0.1:9090\n"));

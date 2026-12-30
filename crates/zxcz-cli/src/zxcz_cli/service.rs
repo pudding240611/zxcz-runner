@@ -1242,7 +1242,7 @@ pub(crate) fn install_server_unit_pair_with_executor<E: ProcessExecutor>(
         && matches!(socket_snapshot.existing_kind, ExistingUnitKind::Absent)
     {
         return Err(format!(
-            "cannot migrate an active legacy {service_unit} directly to socket activation: stop the legacy Server first, then rerun `webcodex server install --overwrite`; this one-time migration boundary is intentionally fail-closed"
+            "cannot migrate an active legacy {service_unit} directly to socket activation: stop the legacy Server first, then rerun `zxcz server install --overwrite`; this one-time migration boundary is intentionally fail-closed"
         ));
     }
 
@@ -1330,24 +1330,50 @@ pub(crate) fn check_legacy_server_unit_conflicts_with_executor<E: ProcessExecuto
     service_unit: &str,
     socket_unit: &str,
 ) -> Result<(), String> {
-    let mut conflicts = Vec::new();
-    for unit in LEGACY_SERVER_CONFLICT_UNITS {
-        if *unit == service_unit || *unit == socket_unit {
-            continue;
-        }
-        let active = query_status_output(executor, systemctl, unit, "is-active");
-        let enabled = query_status_output(executor, systemctl, unit, "is-enabled");
-        if active == "active" || enabled == "enabled" {
-            conflicts.push(*unit);
+    let mut system_conflicts = Vec::new();
+    let mut user_conflicts = Vec::new();
+    for scope in [ServiceScope::System, ServiceScope::User] {
+        let mut scoped = ScopedProcessExecutor {
+            inner: executor,
+            scope,
+        };
+        for unit in LEGACY_SERVER_CONFLICT_UNITS {
+            if *unit == service_unit || *unit == socket_unit {
+                continue;
+            }
+            let active = query_status_output(&mut scoped, systemctl, unit, "is-active");
+            let enabled = query_status_output(&mut scoped, systemctl, unit, "is-enabled");
+            if active == "active" || enabled == "enabled" {
+                match scope {
+                    ServiceScope::System => system_conflicts.push(*unit),
+                    ServiceScope::User => user_conflicts.push(*unit),
+                }
+            }
         }
     }
-    if conflicts.is_empty() {
+    if system_conflicts.is_empty() && user_conflicts.is_empty() {
         return Ok(());
     }
-    let disable_cmd = format!("sudo systemctl disable --now {}", conflicts.join(" "));
+    let mut conflict_labels = Vec::new();
+    let mut disable_cmds = Vec::new();
+    if !system_conflicts.is_empty() {
+        conflict_labels.extend(system_conflicts.iter().map(|u| format!("{u} (system)")));
+        disable_cmds.push(format!(
+            "sudo systemctl disable --now {}",
+            system_conflicts.join(" ")
+        ));
+    }
+    if !user_conflicts.is_empty() {
+        conflict_labels.extend(user_conflicts.iter().map(|u| format!("{u} (user)")));
+        disable_cmds.push(format!(
+            "systemctl --user disable --now {}",
+            user_conflicts.join(" ")
+        ));
+    }
     Err(format!(
-        "refusing to install {service_unit}/{socket_unit} while legacy server units are still active or enabled: {}. Disable and stop them first (`{disable_cmd}`), then rerun `zxcz server install`.",
-        conflicts.join(", ")
+        "refusing to install {service_unit}/{socket_unit} while legacy server units are still active or enabled: {}. Disable and stop them first (`{}`), then rerun `zxcz server install`.",
+        conflict_labels.join(", "),
+        disable_cmds.join(" && ")
     ))
 }
 
@@ -3033,6 +3059,7 @@ mod tests {
     #[test]
     fn legacy_server_unit_conflict_check_fails_closed_when_legacy_unit_enabled_or_active() {
         let mut executor = FakeExecutor::with_outputs(vec![
+            // system scope: webcodex.socket enabled, webcodex-server.service active
             status("inactive"),
             status("disabled"),
             status("inactive"),
@@ -3040,6 +3067,15 @@ mod tests {
             status("active"),
             status("disabled"),
             status("inactive"),
+            status("disabled"),
+            // user scope: webcodex-server.socket active
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+            status("active"),
             status("disabled"),
         ]);
         let error = check_legacy_server_unit_conflicts_with_executor(
@@ -3049,14 +3085,29 @@ mod tests {
             SERVER_SOCKET_UNIT,
         )
         .unwrap_err();
-        assert!(error.contains("webcodex.socket"), "{error}");
-        assert!(error.contains("webcodex-server.service"), "{error}");
-        assert!(error.contains("systemctl disable --now"), "{error}");
+        assert!(error.contains("webcodex.socket (system)"), "{error}");
+        assert!(
+            error.contains("webcodex-server.service (system)"),
+            "{error}"
+        );
+        assert!(error.contains("webcodex-server.socket (user)"), "{error}");
+        assert!(error.contains("sudo systemctl disable --now"), "{error}");
+        assert!(error.contains("systemctl --user disable --now"), "{error}");
     }
 
     #[test]
     fn legacy_server_unit_conflict_check_passes_when_all_legacy_units_inactive_and_disabled() {
         let mut executor = FakeExecutor::with_outputs(vec![
+            // system scope
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+            status("inactive"),
+            status("disabled"),
+            // user scope
             status("inactive"),
             status("disabled"),
             status("inactive"),

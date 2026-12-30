@@ -42,7 +42,7 @@ pub(super) fn initialize_payload() -> Value {
             }
         },
         "serverInfo": {
-            "name": "webcodex",
+            "name": "zxcz-runner",
             "version": env!("CARGO_PKG_VERSION")
         }
     })

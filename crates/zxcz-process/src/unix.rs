@@ -34,6 +34,8 @@ pub struct ManagedChild {
     leader_status: Option<ExitStatus>,
     // True once the direct child has actually been reaped via `waitpid`.
     leader_reaped: bool,
+    // Optional ephemeral Linux cgroups v2 leaf for this job.
+    cgroup: Option<crate::LinuxCgroupV2>,
 }
 
 impl std::fmt::Debug for ManagedChild {
@@ -60,37 +62,74 @@ impl ManagedChild {
         // namespace isolation is requested.
         command.process_group(0);
         #[cfg(target_os = "linux")]
-        if options.linux_namespace.is_some()
+        let cgroup = if options.linux_namespace.is_some() {
+            options
+                .linux_cgroup_limits
+                .and_then(crate::LinuxCgroupV2::try_create_for_job)
+        } else {
+            // Never attach cgroups v2 hard caps without mount namespace
+            // read-only /sys/fs/cgroup isolation, otherwise a same-UID job
+            // could tamper with its own delegated limits.
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let cgroup: Option<crate::LinuxCgroupV2> = None;
+
+        #[cfg(target_os = "linux")]
+        let pre_exec_consumed = std::sync::Arc::new(AtomicBool::new(false));
+        #[cfg(target_os = "linux")]
+        if cgroup.is_some()
+            || options.linux_namespace.is_some()
             || options.linux_landlock.is_some()
             || options.linux_seccomp.is_some()
         {
+            let cgroup_procs_fd = cgroup.as_ref().map(crate::LinuxCgroupV2::clone_procs_fd);
             let ns = options.linux_namespace;
             let landlock = options.linux_landlock;
             let seccomp = options.linux_seccomp;
+            let consumed_in_child = std::sync::Arc::clone(&pre_exec_consumed);
             unsafe {
                 command.pre_exec(move || {
-                    // 1. User/UTS/mount namespace isolation runs first while
-                    //    mount/unshare privileges are still available.
-                    if let Some(ref ns) = ns {
-                        crate::linux_namespace::apply_linux_namespace_in_child(ns).map_err(
-                            |failure| {
-                                let errno = if failure.errno > 0 {
-                                    failure.errno
-                                } else {
-                                    libc::EPERM
-                                };
-                                io::Error::from_raw_os_error(errno)
-                            },
-                        )?;
+                    // Refuse reuse of a previously consumed Command so stale
+                    // per-spawn cgroup/sandbox bindings can never fire twice.
+                    if consumed_in_child.swap(true, Ordering::AcqRel) {
+                        return Err(io::Error::from_raw_os_error(libc::EINVAL));
                     }
-                    // 2. Zero-allocation Landlock filesystem restriction.
+                    // 1. Move child into the ephemeral cgroups v2 leaf BEFORE
+                    //    `unshare(CLONE_NEWUSER)` and BEFORE `exec()`.
+                    if let Some(ref procs_fd) = cgroup_procs_fd {
+                        crate::LinuxCgroupV2::attach_self_in_child(procs_fd).map_err(|errno| {
+                            let errno = if errno > 0 { errno } else { libc::EPERM };
+                            io::Error::from_raw_os_error(errno)
+                        })?;
+                    }
+                    // 2. User/UTS/mount namespace isolation (including read-only
+                    //    /sys/fs/cgroup isolation) runs while mount privileges exist.
+                    //    When a cgroup leaf was attached, read-only /sys/fs/cgroup
+                    //    isolation is mandatory (fail closed on remount error).
+                    if let Some(ref ns) = ns {
+                        let require_cgroup_ro = cgroup_procs_fd.is_some();
+                        crate::linux_namespace::apply_linux_namespace_in_child_with_cgroup_policy(
+                            ns,
+                            require_cgroup_ro,
+                        )
+                        .map_err(|failure| {
+                            let errno = if failure.errno > 0 {
+                                failure.errno
+                            } else {
+                                libc::EPERM
+                            };
+                            io::Error::from_raw_os_error(errno)
+                        })?;
+                    }
+                    // 3. Zero-allocation Landlock filesystem restriction.
                     if let Some(ref landlock) = landlock {
                         landlock.apply_in_child().map_err(|errno| {
                             let errno = if errno > 0 { errno } else { libc::EPERM };
                             io::Error::from_raw_os_error(errno)
                         })?;
                     }
-                    // 3. Zero-allocation x32-hardened seccomp-bpf filter.
+                    // 4. Zero-allocation x32-hardened seccomp-bpf filter.
                     if let Some(ref seccomp) = seccomp {
                         seccomp.apply_in_child().map_err(|errno| {
                             let errno = if errno > 0 { errno } else { libc::EPERM };
@@ -103,7 +142,10 @@ impl ManagedChild {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = options;
-        let child = command.spawn()?;
+        let spawn_result = command.spawn();
+        #[cfg(target_os = "linux")]
+        pre_exec_consumed.store(true, Ordering::Release);
+        let child = spawn_result?;
         let pgid = child.id();
         Ok(Self {
             child,
@@ -112,6 +154,7 @@ impl ManagedChild {
             pgid_signal_fenced: AtomicBool::new(false),
             leader_status: None,
             leader_reaped: false,
+            cgroup,
         })
     }
 
@@ -298,22 +341,35 @@ impl ManagedChild {
         }
     }
 
-    /// Forcefully terminate the entire owned process tree via `kill(-pgid,
-    /// SIGKILL)`.
+    /// Forcefully terminate the entire owned process tree.
     ///
+    /// When an ephemeral Linux cgroups v2 leaf is attached, sends `cgroup.kill`
+    /// first and also signals the owned process group (`kill(-pgid, SIGKILL)`)
+    /// as defense-in-depth / fallback for kernels without `cgroup.kill`.
     /// `ESRCH` (group already gone) is treated as idempotent success.
     pub fn terminate_tree(&mut self) -> io::Result<()> {
-        if self.pgid_signal_fenced.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        match signal_group(self.pgid, libc::SIGKILL)? {
-            true => Ok(()),
-            false => {
-                self.pgid_signal_fenced.store(true, Ordering::Release);
-                self.tree_exited.store(true, Ordering::Release);
-                Ok(())
+        let cgroup_err = self.cgroup.as_ref().and_then(|cg| cg.kill_all().err());
+        let pgid_res = if self.pgid_signal_fenced.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            match signal_group(self.pgid, libc::SIGKILL) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    self.pgid_signal_fenced.store(true, Ordering::Release);
+                    if self.cgroup.as_ref().is_none_or(|cg| !cg.is_populated()) {
+                        self.tree_exited.store(true, Ordering::Release);
+                    }
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
+        };
+        if let Some(err) = cgroup_err {
+            if self.cgroup.as_ref().is_some_and(|cg| cg.is_populated()) {
+                return Err(err);
             }
         }
+        pgid_res
     }
 
     /// Non-blocking check whether the owned process tree has fully exited.
@@ -326,6 +382,20 @@ impl ManagedChild {
     pub fn try_tree_exit(&self) -> io::Result<bool> {
         if self.tree_exited.load(Ordering::Acquire) {
             return Ok(true);
+        }
+        if let Some(ref cg) = self.cgroup {
+            let cgroup_exited = !cg.is_populated();
+            let pgid_exited = if self.pgid_signal_fenced.load(Ordering::Acquire) {
+                true
+            } else {
+                !group_has_live_members(self.pgid)
+            };
+            let exited = cgroup_exited && pgid_exited;
+            if exited {
+                self.pgid_signal_fenced.store(true, Ordering::Release);
+                self.tree_exited.store(true, Ordering::Release);
+            }
+            return Ok(exited);
         }
         if self.pgid_signal_fenced.load(Ordering::Acquire) {
             // Leader ownership was already lost so the numeric PGID may have
@@ -343,34 +413,69 @@ impl ManagedChild {
     /// Request graceful termination of the entire owned process tree.
     ///
     /// Sends `SIGTERM` to the private process group. Returns
-    /// [`GracefulTermination::Requested`] when the signal was delivered,
-    /// [`GracefulTermination::AlreadyExited`] when the group no longer exists
-    /// (`ESRCH`), and an [`io::Error`] for any other failure. The process
-    /// group id is deliberately never exposed to callers.
+    /// [`GracefulTermination::Requested`] when the signal was delivered (or
+    /// when a descendant remains populated inside an attached cgroup),
+    /// [`GracefulTermination::AlreadyExited`] only when both PGID and any
+    /// attached cgroup confirm exit, and an [`io::Error`] for any other failure.
     pub fn request_terminate_tree(&mut self) -> io::Result<GracefulTermination> {
-        if self.pgid_signal_fenced.load(Ordering::Acquire) {
+        if self.tree_exited.load(Ordering::Acquire) {
             return Ok(GracefulTermination::AlreadyExited);
+        }
+        if self.pgid_signal_fenced.load(Ordering::Acquire) {
+            return match self.cgroup.as_ref() {
+                Some(cg) if !cg.is_populated() => {
+                    self.tree_exited.store(true, Ordering::Release);
+                    Ok(GracefulTermination::AlreadyExited)
+                }
+                Some(_) => Ok(GracefulTermination::Requested),
+                // Without a cgroup, a fenced PGID means leader ownership was
+                // lost and process-tree exit is unconfirmed: never claim
+                // AlreadyExited or set tree_exited=true; return Unsupported so
+                // callers proceed through force/confirmation checks.
+                None => Ok(GracefulTermination::Unsupported),
+            };
         }
         match signal_group(self.pgid, libc::SIGTERM)? {
             true => Ok(GracefulTermination::Requested),
             false => {
                 self.pgid_signal_fenced.store(true, Ordering::Release);
-                self.tree_exited.store(true, Ordering::Release);
-                Ok(GracefulTermination::AlreadyExited)
+                if self.cgroup.as_ref().is_none_or(|cg| !cg.is_populated()) {
+                    self.tree_exited.store(true, Ordering::Release);
+                    Ok(GracefulTermination::AlreadyExited)
+                } else {
+                    Ok(GracefulTermination::Requested)
+                }
             }
         }
     }
 
-    /// Wait until the process group contains no live processes.
-    ///
-    /// Polls with a short bounded interval until the group is gone or `timeout`
-    /// elapses. Zombie members are not considered live (see
-    /// [`group_has_live_members`]).
+    /// Explicitly terminate any lingering cgroup members and remove the
+    /// ephemeral cgroup directory, returning any `cgroup.kill` or `rmdir`
+    /// error to the caller (rather than relying silently on `Drop`).
+    pub fn cleanup_cgroup(&mut self) -> io::Result<()> {
+        if let Some(ref mut cg) = self.cgroup {
+            cg.cleanup_with_backoff()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Like [`ManagedChild::cleanup_cgroup`], strictly respecting `deadline`.
+    pub fn cleanup_cgroup_until(&mut self, deadline: Instant) -> io::Result<()> {
+        if let Some(ref mut cg) = self.cgroup {
+            cg.cleanup_with_deadline(deadline)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Wait until the process group (and any attached cgroup) contains no live
+    /// processes.
     pub fn wait_tree_exit(&self, timeout: Duration) -> io::Result<bool> {
-        if self.tree_exited.load(Ordering::Acquire) {
+        if self.try_tree_exit()? {
             return Ok(true);
         }
-        if self.pgid_signal_fenced.load(Ordering::Acquire) {
+        if self.cgroup.is_none() && self.pgid_signal_fenced.load(Ordering::Acquire) {
             return Ok(false);
         }
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
@@ -380,10 +485,11 @@ impl ManagedChild {
             )
         })?;
         loop {
-            if !group_has_live_members(self.pgid) {
-                self.pgid_signal_fenced.store(true, Ordering::Release);
-                self.tree_exited.store(true, Ordering::Release);
+            if self.try_tree_exit()? {
                 return Ok(true);
+            }
+            if self.cgroup.is_none() && self.pgid_signal_fenced.load(Ordering::Acquire) {
+                return Ok(false);
             }
             if Instant::now() >= deadline {
                 return Ok(false);
@@ -840,7 +946,11 @@ mod pgid_pinning_tests {
             managed
                 .request_terminate_tree()
                 .expect("fenced request_terminate_tree"),
-            GracefulTermination::AlreadyExited
+            GracefulTermination::Unsupported
+        );
+        assert!(
+            !managed.tree_exited.load(Ordering::Acquire),
+            "fenced request_terminate_tree without cgroup must not set tree_exited=true"
         );
         managed
             .terminate_tree()

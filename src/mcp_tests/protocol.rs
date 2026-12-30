@@ -14,7 +14,7 @@ async fn mcp_initialize_returns_protocol_and_server_info() {
             assert_eq!(value["jsonrpc"], "2.0");
             assert_eq!(value["id"], 1);
             assert_eq!(value["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
-            assert_eq!(value["result"]["serverInfo"]["name"], "webcodex");
+            assert_eq!(value["result"]["serverInfo"]["name"], "zxcz-runner");
             assert!(value["result"]["serverInfo"]["version"].is_string());
             assert_eq!(
                 value["result"]["capabilities"]["tools"]["listChanged"],

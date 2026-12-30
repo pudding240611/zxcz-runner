@@ -916,7 +916,7 @@ async fn http_mcp_initialize_success() {
     let body: Value = resp.take_json().await.unwrap();
     assert_eq!(body["jsonrpc"], "2.0");
     assert_eq!(body["id"], 1);
-    assert_eq!(body["result"]["serverInfo"]["name"], "webcodex");
+    assert_eq!(body["result"]["serverInfo"]["name"], "zxcz-runner");
     assert!(body["result"]["protocolVersion"].is_string());
     assert_eq!(
         body["result"]["capabilities"]["tools"]["listChanged"],
@@ -1203,7 +1203,7 @@ async fn http_mcp_get_discovery_returns_metadata() {
         .await;
     assert_eq!(effective_status(&resp), StatusCode::OK);
     let body: Value = resp.take_json().await.unwrap();
-    assert_eq!(body["name"], "webcodex");
+    assert_eq!(body["name"], "zxcz-runner");
     assert!(body["version"].is_string());
     assert_eq!(body["protocol"], "mcp");
     assert!(body["protocolVersion"].is_string());
@@ -1231,5 +1231,63 @@ async fn http_mcp_get_discovery_returns_metadata() {
     assert!(
         !auth_json.contains("wc_pat_user_api_token"),
         "MCP auth metadata must not regress to PAT-only placeholder: {auth_json}"
+    );
+}
+
+#[tokio::test]
+async fn http_mcp_rejects_upgrade_compressed_non_utf8_and_marks_policy_refused() {
+    let config = test_config(Some("secret"));
+    let (_tmp, db) = test_db();
+    let runtime = Arc::new(test_runtime());
+    let service = Service::new(build_test_router(config, db, runtime));
+
+    // 1. Upgrade header is rejected with 400.
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth("secret")
+        .add_header("upgrade", "websocket", true)
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::BAD_REQUEST);
+
+    // 2. Compressed request body is rejected with 415.
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth("secret")
+        .add_header("content-encoding", "gzip", true)
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // 3. Non-UTF-8 request body is rejected with 400.
+    let resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth("secret")
+        .add_header("content-type", "application/json", true)
+        .bytes(vec![0xff, 0xfe, 0xfd])
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&resp), StatusCode::BAD_REQUEST);
+
+    // 4. Inbound X-Zxcz-Policy-Refused is stripped on allowed requests, and set ONLY on policy refusal.
+    let ok_resp = TestClient::post("http://localhost/mcp")
+        .bearer_auth("secret")
+        .add_header("x-zxcz-policy-refused", "1", true)
+        .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}}))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&ok_resp), StatusCode::OK);
+    assert!(ok_resp.headers().get("x-zxcz-policy-refused").is_none());
+
+    let denied_resp = TestClient::post("http://localhost/mcp")
+        .json(&json!({"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}}))
+        .send(&service)
+        .await;
+    assert_eq!(effective_status(&denied_resp), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        denied_resp
+            .headers()
+            .get("x-zxcz-policy-refused")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
     );
 }

@@ -91,18 +91,22 @@ impl ManagedChild {
         #[cfg(target_os = "linux")]
         let pre_exec_consumed = std::sync::Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "linux")]
-        let pidfd_pair = try_create_pidfd_socketpair();
+        let needs_pre_exec = cgroup.is_some()
+            || options.linux_namespace.is_some()
+            || options.linux_landlock.is_some()
+            || seccomp.is_some();
+        #[cfg(target_os = "linux")]
+        let pidfd_pair = if needs_pre_exec {
+            try_create_pidfd_socketpair()
+        } else {
+            None
+        };
         #[cfg(target_os = "linux")]
         let pidfd_child_raw_fd = pidfd_pair
             .as_ref()
             .map(|(_, child_sock)| std::os::fd::AsRawFd::as_raw_fd(child_sock));
         #[cfg(target_os = "linux")]
-        if pidfd_child_raw_fd.is_some()
-            || cgroup.is_some()
-            || options.linux_namespace.is_some()
-            || options.linux_landlock.is_some()
-            || seccomp.is_some()
-        {
+        if needs_pre_exec {
             let cgroup_procs_fd = cgroup.as_ref().map(crate::LinuxCgroupV2::clone_procs_fd);
             let ns = options.linux_namespace;
             let landlock = options.linux_landlock;
@@ -168,7 +172,7 @@ impl ManagedChild {
         #[cfg(not(target_os = "linux"))]
         let _ = options;
         #[cfg(target_os = "linux")]
-        let (child, pgid, pidfd, pgid_signal_fenced) = {
+        let (child, pgid, pidfd, pgid_signal_fenced) = if needs_pre_exec {
             let spawn_result = command.spawn();
             pre_exec_consumed.store(true, Ordering::Release);
             let parent_sock = pidfd_pair.map(|(parent_sock, child_sock)| {
@@ -178,6 +182,17 @@ impl ManagedChild {
             let child = spawn_result?;
             let pgid = child.id();
             let (pidfd, pgid_signal_fenced) = receive_and_verify_pidfd(parent_sock.as_ref(), pgid);
+            (child, pgid, pidfd, pgid_signal_fenced)
+        } else {
+            // Keep the default `posix_spawn` fast path (preserving native Linux
+            // `ENOEXEC` behavior without `pre_exec` forcing `fork + execvp`),
+            // and verify post-spawn `pidfd_open` under `PIDFD_SPAWN_LOCK`.
+            let _spawn_guard = PIDFD_SPAWN_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let child = command.spawn()?;
+            let pgid = child.id();
+            let (pidfd, pgid_signal_fenced) = open_and_verify_post_spawn_pidfd(pgid);
             (child, pgid, pidfd, pgid_signal_fenced)
         };
         #[cfg(not(target_os = "linux"))]
@@ -1072,6 +1087,94 @@ enum PidfdSignalOutcome {
     Exited,
     Fallback,
     Error(i32),
+}
+
+/// Process-local lock serializing non-`pre_exec` Linux `command.spawn()` +
+/// `open_and_verify_post_spawn_pidfd()` so no sibling thread can reuse the same
+/// PID during verification.
+#[cfg(target_os = "linux")]
+static PIDFD_SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "linux")]
+fn sigchld_auto_reaps_children() -> bool {
+    // SAFETY: Read-only query of the current SIGCHLD disposition.
+    unsafe {
+        let mut oldact: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut oldact) != 0 {
+            return true;
+        }
+        oldact.sa_sigaction == libc::SIG_IGN || (oldact.sa_flags & libc::SA_NOCLDWAIT) != 0
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_direct_leader_pgid_ownership(pgid: u32) -> bool {
+    let Ok(raw_pid) = libc::pid_t::try_from(pgid) else {
+        return false;
+    };
+    waitid_peek_leader(pgid, false).is_ok() && unsafe { libc::getpgid(raw_pid) } == raw_pid
+}
+
+#[cfg(target_os = "linux")]
+fn waitid_peek_pidfd(fd: std::os::fd::RawFd, pgid: u32) -> bool {
+    const P_PIDFD: libc::idtype_t = 3;
+    // SAFETY: Non-destructive `WNOHANG | WNOWAIT` waitid probe on our pidfd.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            P_PIDFD,
+            fd as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc == 0 {
+        return true;
+    }
+    let errno = io::Error::last_os_error().raw_os_error();
+    if errno == Some(libc::EINVAL) {
+        // Linux 5.3 supports `pidfd_open` but added `P_PIDFD` to `waitid` in 5.4.
+        return waitid_peek_leader(pgid, false).is_ok();
+    }
+    false
+}
+
+/// Post-spawn `pidfd_open` verification for the non-`pre_exec` `posix_spawn`
+/// path. Returns `(pidfd, pgid_signal_fenced)`.
+#[cfg(target_os = "linux")]
+fn open_and_verify_post_spawn_pidfd(pgid: u32) -> (Option<std::os::fd::OwnedFd>, bool) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    if sigchld_auto_reaps_children() {
+        return (None, true);
+    }
+    let Ok(raw_pid) = libc::pid_t::try_from(pgid) else {
+        return (None, true);
+    };
+    // SAFETY: `SYS_pidfd_open` opens a close-on-exec pidfd for `raw_pid`.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0 as libc::c_uint) };
+    if fd < 0 {
+        let owned = verify_direct_leader_pgid_ownership(pgid);
+        return (None, !owned);
+    }
+    // SAFETY: `fd` is a newly created, owned file descriptor from the kernel.
+    let owned_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) };
+    match send_signal_raw_pidfd(owned_fd.as_raw_fd(), 0) {
+        PidfdSignalOutcome::Exited => (None, true),
+        PidfdSignalOutcome::Fallback | PidfdSignalOutcome::Error(_) => {
+            let owned = verify_direct_leader_pgid_ownership(pgid);
+            (None, !owned)
+        }
+        PidfdSignalOutcome::Delivered => {
+            let pidfd_owned = waitid_peek_pidfd(owned_fd.as_raw_fd(), pgid);
+            let pgid_matches = unsafe { libc::getpgid(raw_pid) } == raw_pid;
+            if pidfd_owned && pgid_matches {
+                (Some(owned_fd), false)
+            } else {
+                (None, true)
+            }
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -477,9 +477,10 @@ fn runner_version_output_includes_build_metadata() {
 
 #[test]
 fn runner_config_env_prefers_zxcz_with_legacy_zxcz_fallback() {
+    let legacy_key = zxcz_core::legacy_compat::LEGACY_ENV_RUNNER_CONFIG;
     IsolatedEnv::new()
         .remove("ZXCZ_RUNNER_CONFIG")
-        .set("ZXCZ_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .set(legacy_key, "/tmp/legacy-runner.toml")
         .run("legacy_only", || {
             let action = parse_runner_args(std::iter::empty::<&str>()).unwrap();
             match action {
@@ -492,7 +493,7 @@ fn runner_config_env_prefers_zxcz_with_legacy_zxcz_fallback() {
 
     IsolatedEnv::new()
         .set("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml")
-        .set("ZXCZ_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .set(legacy_key, "/tmp/legacy-runner.toml")
         .run("zxcz_precedence", || {
             assert_eq!(
                 parse_runner_args(std::iter::empty::<&str>()).unwrap(),
@@ -507,11 +508,11 @@ fn runner_config_env_prefers_zxcz_with_legacy_zxcz_fallback() {
 
     IsolatedEnv::new()
         .remove("ZXCZ_RUNNER_CONFIG")
-        .set("ZXCZ_RUNNER_CONFIG", "")
+        .set(legacy_key, "")
         .run("blank_legacy_rejected", || {
             assert!(parse_runner_args(std::iter::empty::<&str>())
                 .unwrap_err()
-                .contains("ZXCZ_RUNNER_CONFIG"));
+                .contains(legacy_key));
         });
 }
 

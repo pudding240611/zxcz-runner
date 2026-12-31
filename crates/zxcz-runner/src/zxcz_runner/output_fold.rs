@@ -260,8 +260,15 @@ fn is_npm_http_fetch_noise(trimmed: &str) -> bool {
     if !trimmed.starts_with("npm http fetch ") {
         return false;
     }
-    // Only fold successful 200/304 fetch chatter; preserve 4xx/5xx diagnostics.
-    trimmed.contains(" 200 ") || trimmed.contains(" 304 ")
+    // Format: "npm http fetch <METHOD> <STATUS> <URL> ..."
+    // Only fold when the HTTP status token itself is 200 or 304 so 4xx/5xx
+    // diagnostics whose URL or timing happens to contain "200" are preserved.
+    let mut parts = trimmed.split_whitespace();
+    let _npm = parts.next();
+    let _http = parts.next();
+    let _fetch = parts.next();
+    let _method = parts.next();
+    matches!(parts.next(), Some("200" | "304"))
 }
 
 fn is_foldable_noise_line(raw_line: &str, trimmed: &str) -> bool {
@@ -503,13 +510,24 @@ mod unix_store {
         Ok(owned)
     }
 
+    fn set_errno(val: libc::c_int) {
+        #[cfg(target_os = "linux")]
+        unsafe {
+            *libc::__errno_location() = val;
+        }
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+        unsafe {
+            *libc::__error() = val;
+        }
+    }
+
     fn ensure_gitignore_at(dir_fd: RawFd) -> io::Result<()> {
         let c_name = name_to_cstring(".gitignore")?;
         let ro_fd = unsafe {
             libc::openat(
                 dir_fd,
                 c_name.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
             )
         };
         if ro_fd >= 0 {
@@ -518,18 +536,19 @@ mod unix_store {
             if unsafe { libc::fstat(owned.as_raw_fd(), &mut st) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    ".command-logs/.gitignore must be a regular file",
-                ));
-            }
-            let mut existing = String::new();
-            let mut file = fs::File::from(owned);
-            let _ = file.read_to_string(&mut existing);
-            if existing.lines().any(|line| line.trim() == "*") {
-                let _ = unsafe { libc::fchmod(file.as_raw_fd(), 0o600) };
-                return Ok(());
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+                && st.st_nlink == 1
+                && st.st_uid == current_euid()
+            {
+                let mut buf = Vec::new();
+                let mut file = fs::File::from(owned);
+                let _ = std::io::Read::by_ref(&mut file)
+                    .take(64)
+                    .read_to_end(&mut buf);
+                if buf == b"*\n" || buf == b"*\r\n" {
+                    let _ = unsafe { libc::fchmod(file.as_raw_fd(), 0o600) };
+                    return Ok(());
+                }
             }
         } else {
             let err = io::Error::last_os_error();
@@ -538,11 +557,17 @@ mod unix_store {
             }
         }
 
+        // Atomically create a fresh temporary file inside `dir_fd` and replace
+        // `.gitignore` via `renameat` (never reopen `.gitignore` by name with
+        // `O_TRUNC`, which would be vulnerable to hardlink/swap TOCTOU).
+        let seq = LOG_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".gitignore.tmp.{}.{}", std::process::id(), seq);
+        let c_tmp = name_to_cstring(&tmp_name)?;
         let wr_fd = unsafe {
             libc::openat(
                 dir_fd,
-                c_name.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                c_tmp.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 0o600 as libc::c_uint,
             )
         };
@@ -555,7 +580,16 @@ mod unix_store {
         if let Err(err) = file.write_all(b"*\n").and_then(|()| file.flush()) {
             drop(file);
             unsafe {
-                libc::unlinkat(dir_fd, c_name.as_ptr(), 0);
+                libc::unlinkat(dir_fd, c_tmp.as_ptr(), 0);
+            }
+            return Err(err);
+        }
+        drop(file);
+
+        if unsafe { libc::renameat(dir_fd, c_tmp.as_ptr(), dir_fd, c_name.as_ptr()) } != 0 {
+            let err = io::Error::last_os_error();
+            unsafe {
+                libc::unlinkat(dir_fd, c_tmp.as_ptr(), 0);
             }
             return Err(err);
         }
@@ -609,8 +643,16 @@ mod unix_store {
         let mut entries: Vec<(String, CString, u64)> = Vec::new();
         let mut total_bytes = 0u64;
         loop {
+            set_errno(0);
             let entry = unsafe { libc::readdir(dirp) };
             if entry.is_null() {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error().unwrap_or(0) != 0 {
+                    unsafe {
+                        libc::closedir(dirp);
+                    }
+                    return Err(err);
+                }
                 break;
             }
             let c_name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
@@ -624,7 +666,14 @@ mod unix_store {
             if unsafe { libc::fstatat(dir_fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
                 != 0
             {
-                continue;
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ENOENT) {
+                    continue;
+                }
+                unsafe {
+                    libc::closedir(dirp);
+                }
+                return Err(err);
             }
             if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
                 continue;
@@ -676,8 +725,15 @@ mod unix_store {
         write_log_file_at(logs_fd.as_raw_fd(), file_name, payload)?;
         if let Err(err) = enforce_fifo_at(logs_fd.as_raw_fd(), limits, Some(file_name)) {
             if let Ok(c_name) = name_to_cstring(file_name) {
-                unsafe {
-                    libc::unlinkat(logs_fd.as_raw_fd(), c_name.as_ptr(), 0);
+                let rc = unsafe { libc::unlinkat(logs_fd.as_raw_fd(), c_name.as_ptr(), 0) };
+                if rc != 0 {
+                    let unlink_err = io::Error::last_os_error();
+                    if unlink_err.raw_os_error() != Some(libc::ENOENT) {
+                        tracing::warn!(
+                            error = %unlink_err,
+                            "failed to roll back newly spilled command log after FIFO enforcement error"
+                        );
+                    }
                 }
             }
             return Err(err);

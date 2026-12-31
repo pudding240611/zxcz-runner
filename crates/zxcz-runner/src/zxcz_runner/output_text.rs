@@ -159,7 +159,8 @@ pub(crate) fn normalize_shell_output_text_with_folding_and_limits(
                     ),
                 )
             };
-            let redacted_for_spill = scrub_unterminated_trailing_credential_prefix(&base_redacted);
+            let redacted_for_spill =
+                scrub_unterminated_trailing_credential_prefix(&base_redacted, raw_truncated);
             crate::zxcz_runner::output_fold::spill_redacted_command_log(
                 cwd,
                 &redacted_for_spill,
@@ -224,16 +225,61 @@ pub(crate) fn normalize_shell_output_text_with_folding_and_limits(
     )
 }
 
-/// Scrub a potentially truncated credential/proxy URL prefix on an unterminated
-/// trailing line (e.g., when a child process was killed on timeout or stop
-/// mid-line before `@host` or `\n` arrived).
-fn scrub_unterminated_trailing_credential_prefix(text: &str) -> std::borrow::Cow<'_, str> {
+/// Redact a potentially unterminated trailing line (no trailing `\n`) using
+/// `host_privacy`'s native right-boundary credential prefix scrubber (covering
+/// both URL-prefixed and bare registered proxy credential prefixes) without
+/// leaving any streaming holdback state behind.
+fn scrub_unterminated_trailing_credential_prefix(
+    text: &str,
+    raw_truncated: bool,
+) -> std::borrow::Cow<'_, str> {
     if text.is_empty() || text.ends_with('\n') {
         return std::borrow::Cow::Borrowed(text);
     }
     let tail_start = text.rfind('\n').map_or(0, |idx| idx + 1);
     let tail = &text[tail_start..];
-    let lower = tail.to_ascii_lowercase();
+    let mut privacy = crate::zxcz_runner::host_privacy::active_host_privacy_config();
+    privacy.redact_host_fingerprints = true;
+    let mut update = zxcz_core::runner_protocol::RunnerJobUpdateRequest {
+        client_id: String::new(),
+        runner_instance_id: String::new(),
+        job_id: String::new(),
+        request_id: None,
+        update_seq: None,
+        status: String::new(),
+        stdout_chunk: None,
+        stderr_chunk: None,
+        log_snapshot: Some(zxcz_core::runner_protocol::ShellJobLogSnapshot {
+            stdout: zxcz_core::runner_protocol::ShellJobStreamSnapshot {
+                tail: tail.to_string(),
+                truncated: raw_truncated && tail_start == 0,
+                ..Default::default()
+            },
+            stderr: zxcz_core::runner_protocol::ShellJobStreamSnapshot::default(),
+        }),
+        exit_code: None,
+        duration_ms: None,
+        error: None,
+        // `finished: false` instructs `host_privacy::redact_job_update` to run
+        // its native `right_unterminated = true` trailing credential prefix
+        // scrubber on `log_snapshot.stdout.tail`.
+        finished: false,
+        command_execution_state: None,
+        validation_progress: None,
+        test_count_evidence: None,
+        format_mutation: None,
+        build_artifacts: None,
+        activity: None,
+    };
+    crate::zxcz_runner::host_privacy::redact_job_update(&mut update, &privacy);
+    let scrubbed_tail = update
+        .log_snapshot
+        .map(|s| s.stdout.tail)
+        .unwrap_or_else(|| tail.to_string());
+
+    // Also scrub any unterminated URL/auth scheme prefix that has not yet
+    // reached `@host` or been registered as a full credential token.
+    let lower = scrubbed_tail.to_ascii_lowercase();
     const CREDENTIAL_PREFIX_MARKERS: &[&str] = &[
         "http://",
         "https://",
@@ -249,18 +295,26 @@ fn scrub_unterminated_trailing_credential_prefix(text: &str) -> std::borrow::Cow
         "basic ",
         "proxy=",
     ];
-    let earliest = CREDENTIAL_PREFIX_MARKERS
+    let final_tail = if let Some(rel_idx) = CREDENTIAL_PREFIX_MARKERS
         .iter()
         .filter_map(|marker| lower.find(marker))
-        .min();
-    let Some(rel_idx) = earliest else {
-        return std::borrow::Cow::Borrowed(text);
+        .min()
+    {
+        let mut s = String::with_capacity(rel_idx + 32);
+        s.push_str(&scrubbed_tail[..rel_idx]);
+        s.push_str("[REDACTED_HOST_CREDENTIAL]");
+        s
+    } else {
+        scrubbed_tail
     };
-    let cut = tail_start + rel_idx;
-    let mut scrubbed = String::with_capacity(cut + 32);
-    scrubbed.push_str(&text[..cut]);
-    scrubbed.push_str("[REDACTED_HOST_CREDENTIAL]");
-    std::borrow::Cow::Owned(scrubbed)
+
+    if final_tail == tail {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(tail_start + final_tail.len());
+    out.push_str(&text[..tail_start]);
+    out.push_str(&final_tail);
+    std::borrow::Cow::Owned(out)
 }
 
 fn normalize_output_text_with_policy(

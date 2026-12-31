@@ -720,7 +720,6 @@ fn unterminated_trailing_credential_prefix_is_scrubbed_before_disk_spill() {
         "spilled log must scrub unterminated trailing credential prefix, got tail: {}",
         &spilled[spilled.len().saturating_sub(120)..]
     );
-    assert!(spilled.contains("[REDACTED_HOST_CREDENTIAL]"));
 }
 
 #[test]
@@ -887,4 +886,174 @@ fn timeout_stderr_preserves_spilled_log_pointer_within_small_budget() {
     let rel_path = extract_spilled_log_rel_path(&stderr)
         .expect("timeout stderr must preserve spilled log pointer without truncating it away");
     assert!(temp.path().join(rel_path).exists());
+}
+
+#[test]
+fn unterminated_bare_secret_token_prefix_is_scrubbed_via_host_privacy() {
+    let _env_guard = zxcz_runner_config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _reset = HostPrivacyResetGuard::capture();
+
+    let bare_secret = "z9x8c7v6-unique-r3-proxy-secret-token";
+    let synthetic_proxy = format!("http://r3user:{bare_secret}@198.51.100.77:8080");
+    let mut shell = ShellConfig::default();
+    shell.host_privacy.redact_host_fingerprints = true;
+    shell.env.insert("HTTPS_PROXY".to_string(), synthetic_proxy);
+    zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
+
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let mut raw = String::new();
+    for i in 0..60 {
+        raw.push_str(&format!("test bare::case_{i:03} ... ok\n"));
+    }
+    // Emit ONLY the bare prefix of the registered credential (no "http://",
+    // no trailing '\n') at EOF.
+    let half_prefix = &bare_secret[..18];
+    raw.push_str("leaked tail=");
+    raw.push_str(half_prefix);
+
+    let (presented, _) = normalize_shell_output_text_with_folding_and_limits(
+        raw.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(-1),
+        CommandLogLimits::default(),
+    );
+
+    let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
+    let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
+    assert!(
+        !spilled.contains(half_prefix),
+        "spilled log must scrub bare registered credential prefix at EOF, got tail: {}",
+        &spilled[spilled.len().saturating_sub(120)..]
+    );
+}
+
+#[test]
+fn nested_git_subrepo_and_non_git_project_resolve_to_project_root() {
+    let outer = tempfile::tempdir().expect("create outer tempdir");
+    let policy = project_policy(outer.path());
+    let shell = ShellConfig::default();
+
+    // Case 1: Non-Git project under broader `allowed_roots = [outer]`.
+    let non_git_project = outer.path().join("non_git_project");
+    let non_git_sub = non_git_project.join("packages").join("foo");
+    fs::create_dir_all(&non_git_sub).expect("create non_git_sub");
+    fs::write(
+        non_git_project.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .expect("write Cargo.toml");
+
+    let cmd = r#"i=0; while [ $i -lt 60 ]; do echo "test ng::case_$i ... ok"; i=$((i+1)); done; echo "test result: ok. 60 passed; 0 failed;""#;
+    let res1 = zxcz_runner::run_shell(
+        &policy,
+        &shell,
+        Some(non_git_sub.to_str().unwrap()),
+        cmd,
+        None,
+        10,
+        None,
+    );
+    assert_eq!(res1.exit_code, Some(0));
+    let rel1 = extract_spilled_log_rel_path(res1.stdout.as_deref().unwrap()).expect("pointer");
+    assert!(!outer.path().join(COMMAND_LOGS_SUBDIR).exists());
+    let read1 = handle_file_request(
+        &project_policy(&non_git_project),
+        &file_read_request_for(&non_git_project, &rel1, 1, 10),
+    );
+    assert_eq!(read1.exit_code, Some(0), "read1 failed: {:?}", read1);
+
+    // Case 2: Outer Git project containing a nested Git subrepo.
+    let git_project = outer.path().join("git_project");
+    let nested_subrepo = git_project.join("nested_subrepo");
+    fs::create_dir_all(&nested_subrepo).expect("create nested_subrepo");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&git_project)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&nested_subrepo)
+        .status()
+        .unwrap()
+        .success());
+
+    let res2 = zxcz_runner::run_shell(
+        &policy,
+        &shell,
+        Some(nested_subrepo.to_str().unwrap()),
+        cmd,
+        None,
+        10,
+        None,
+    );
+    assert_eq!(res2.exit_code, Some(0));
+    let rel2 = extract_spilled_log_rel_path(res2.stdout.as_deref().unwrap()).expect("pointer");
+    assert!(!nested_subrepo.join(COMMAND_LOGS_SUBDIR).exists());
+    let read2 = handle_file_request(
+        &project_policy(&git_project),
+        &file_read_request_for(&git_project, &rel2, 1, 10),
+    );
+    assert_eq!(read2.exit_code, Some(0), "read2 failed: {:?}", read2);
+}
+
+#[test]
+fn gitignore_with_negation_rule_is_atomically_healed_and_keeps_git_status_clean() {
+    let project = tempfile::tempdir().expect("create project tempdir");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(project.path())
+        .status()
+        .unwrap()
+        .success());
+
+    let log_dir = project.path().join(COMMAND_LOGS_SUBDIR);
+    fs::create_dir_all(&log_dir).expect("create .command-logs");
+    fs::write(log_dir.join(".gitignore"), "*\n!*.log\n").expect("write poisoned .gitignore");
+
+    let _rel =
+        spill_redacted_command_log(project.path(), "sample log\n", CommandLogLimits::default())
+            .expect("spill log");
+    let healed = fs::read_to_string(log_dir.join(".gitignore")).expect("read healed .gitignore");
+    assert_eq!(healed, "*\n");
+
+    let git_status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(project.path())
+        .output()
+        .expect("git status");
+    assert!(git_status.status.success());
+    assert!(git_status.stdout.is_empty());
+}
+
+#[test]
+fn npm_http_fetch_404_with_200_in_url_is_not_folded() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let mut raw = String::new();
+    for i in 0..50 {
+        raw.push_str(&format!(
+            "npm http fetch GET 200 https://registry.example.test/pkg-{i} 12ms\n"
+        ));
+    }
+    raw.push_str("npm http fetch GET 404 https://registry.example.test/pkg-200 200ms\n");
+
+    let (out, _) = normalize_shell_output_text_with_folding_and_limits(
+        raw.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(1),
+        CommandLogLimits::default(),
+    );
+    assert!(out.contains("[... folded "));
+    assert!(out.contains("npm http fetch GET 404 https://registry.example.test/pkg-200 200ms"));
 }

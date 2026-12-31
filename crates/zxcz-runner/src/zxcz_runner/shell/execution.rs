@@ -79,7 +79,7 @@ pub(super) fn execute_configured_command_with_folding(
 /// Resolve the project root directory where `.command-logs/` should live so
 /// pointers returned to the model (`.command-logs/cmd-....log`) stay readable
 /// from the project root via `read_files` even when `run_shell` executes inside
-/// a subdirectory (e.g. `packages/foo`).
+/// a subdirectory (e.g. `packages/foo`) or a nested git subrepo.
 fn resolve_command_log_base_root(policy: &RunnerPolicy, cwd_path: &Path) -> PathBuf {
     let Ok(canonical_cwd) = cwd_path.canonicalize() else {
         return cwd_path.to_path_buf();
@@ -92,11 +92,21 @@ fn resolve_command_log_base_root(policy: &RunnerPolicy, cwd_path: &Path) -> Path
         })
         .filter(|root| zxcz_runner_config::paths::path_is_within(&canonical_cwd, root))
         .collect();
-    // Prefer the deepest enclosing allowed root.
+    // Prefer the deepest enclosing allowed root as the outer project boundary.
     allowed_canonical.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
 
-    // 1. Prefer the nearest ancestor containing `.git` that stays within the
-    //    allowed root boundary (or any ancestor when `allow_cwd_anywhere`).
+    // 1. Prefer the OUTERMOST ancestor containing `.git` within the allowed
+    //    boundary so nested git subrepos/submodules resolve to the enclosing
+    //    project root instead of the inner subrepo.
+    let mut outermost_git: Option<PathBuf> = None;
+    let mut outermost_manifest: Option<PathBuf> = None;
+    const PROJECT_MANIFESTS: &[&str] = &[
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "pubspec.yaml",
+    ];
     for ancestor in canonical_cwd.ancestors() {
         let within_policy = policy.allow_cwd_anywhere
             || allowed_canonical
@@ -106,15 +116,28 @@ fn resolve_command_log_base_root(policy: &RunnerPolicy, cwd_path: &Path) -> Path
             break;
         }
         if ancestor.join(".git").exists() {
-            return ancestor.to_path_buf();
+            outermost_git = Some(ancestor.to_path_buf());
+        }
+        if PROJECT_MANIFESTS
+            .iter()
+            .any(|manifest| ancestor.join(manifest).is_file())
+        {
+            outermost_manifest = Some(ancestor.to_path_buf());
         }
     }
-
-    // 2. Otherwise fall back to the deepest enclosing allowed root, if any.
-    if let Some(root) = allowed_canonical.first() {
-        return root.clone();
+    if let Some(git_root) = outermost_git {
+        return git_root;
     }
 
+    // 2. For non-Git projects under a broader `allowed_roots` parent, prefer
+    //    the outermost project manifest ancestor rather than escaping up to the
+    //    broader `allowed_roots` parent directory.
+    if let Some(manifest_root) = outermost_manifest {
+        return manifest_root;
+    }
+
+    // 3. Otherwise stay inside `cwd_path` so logs never escape above a
+    //    non-Git project root into a broader `allowed_roots` ancestor.
     cwd_path.to_path_buf()
 }
 

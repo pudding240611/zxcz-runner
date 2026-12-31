@@ -194,6 +194,13 @@ fn authorized_response(frozen: &FrozenInstallerUpgrade, request: Request) -> Res
                                 .ok_or_else(SetupDiagnostic::io)?;
                             crate::session_service::install_session_helper(&spec, dir)
                                 .map_err(crate::native::service_error)?;
+                            let helper = crate::session_service::inspect_session_helper(&spec, dir)
+                                .map_err(crate::native::service_error)?;
+                            if helper.ownership != Ownership::Owned {
+                                return Err(denied(
+                                    "Computer session helper ownership could not be verified after install",
+                                ));
+                            }
                         }
                         Ok(status)
                     }

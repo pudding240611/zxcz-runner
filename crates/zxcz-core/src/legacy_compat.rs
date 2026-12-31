@@ -109,6 +109,8 @@ pub const LEGACY_MACOS_INSTALLER_RECEIPT: &str =
     "/var/db/receipts/dev.webcodex.unified-installer.plist";
 pub const LEGACY_MACOS_LABEL_PREFIX: &str = "org.webcodex.";
 pub const LEGACY_MANAGED_BRAND_PREFIX: &str = "WebCodex";
+pub const LEGACY_COMPUTER_HELPER_ID_PREFIX: &str = "WebCodexComputer-";
+pub const LEGACY_COMPUTER_HELPER_MARKER_PREFIX: &str = "webcodex-computer-helper:v1:";
 pub const LEGACY_OFFICIAL_REPOSITORY: &str = "yyjeqhc/webcodex";
 pub const LEGACY_WINDOWS_DESKTOP_EXE: &str = "WebCodex.exe";
 pub const LEGACY_WINDOWS_MANAGED_FILES: [(&str, &str); 4] = [

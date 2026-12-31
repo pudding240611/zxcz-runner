@@ -565,4 +565,121 @@ mod tests {
             assert_eq!(err.code, "service_program", "expected {rejected} rejected");
         }
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn apply_uninstall_removes_stopped_orphaned_legacy_socket_and_rejects_transitional_states() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let unit_dir = dir.path().join("systemd-user");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        let state_file = dir.path().join("active-state");
+        let legacy_socket_name = zxcz_core::legacy_compat::LEGACY_SERVER_SOCKETS[1];
+        let legacy_service_id = zxcz_core::legacy_compat::LEGACY_SERVICE_NAME;
+        let system_socket_path = unit_dir.join(legacy_socket_name);
+        let systemctl = fake_bin.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                   *show*{legacy_socket_name}*)\n\
+                     state=$(cat '{}')\n\
+                     echo \"LoadState=loaded\"\n\
+                     echo \"ActiveState=$state\"\n\
+                     echo \"UnitFileState=disabled\"\n\
+                     echo \"FragmentPath={}\"\n\
+                     exit 0\n\
+                     ;;\n\
+                   *show*)\n\
+                     echo \"LoadState=not-found\"\n\
+                     echo \"ActiveState=inactive\"\n\
+                     echo \"UnitFileState=\"\n\
+                     echo \"FragmentPath=\"\n\
+                     exit 0\n\
+                     ;;\n\
+                   *) exit 0 ;;\n\
+                 esac\n",
+                state_file.display(),
+                system_socket_path.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let requester = crate::current_account().expect("current account");
+        let mut spec = test_spec("/usr/lib/zxcz/zxcz-runtime/zxcz-server", &requester);
+        spec.id = "zxcz".into();
+        spec.component = Component::Server;
+        spec.scope = ServiceScope::System;
+        spec.linux_socket = Some(crate::service::LinuxSocketSpec {
+            listen: "127.0.0.1:18080".into(),
+        });
+
+        let identity_hex: String = spec
+            .config_identity
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let socket_body = format!(
+            "# {} managed v1 component=server identity={identity_hex}\n\
+             [Unit]\n\
+             Description={} HTTP Socket\n\n\
+             [Socket]\n\
+             ListenStream=127.0.0.1:18080\n\
+             Service={legacy_service_id}.service\n\
+             FileDescriptorName={}\n\n\
+             [Install]\n\
+             WantedBy=sockets.target\n",
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+            zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME,
+        );
+
+        let old_systemctl = std::env::var_os("ZXCZ_TEST_SYSTEMCTL_BIN");
+        let old_unit_dir = std::env::var_os("ZXCZ_TEST_SYSTEM_UNIT_DIR");
+        let system_socket_path = unit_dir.join(legacy_socket_name);
+        std::fs::write(&system_socket_path, &socket_body).unwrap();
+
+        unsafe {
+            std::env::set_var("ZXCZ_TEST_SYSTEMCTL_BIN", &systemctl);
+            std::env::set_var("ZXCZ_TEST_SYSTEM_UNIT_DIR", &unit_dir);
+        }
+
+        for busy_state in ["active", "activating", "deactivating", "reloading"] {
+            std::fs::write(&state_file, busy_state).unwrap();
+            let err = apply(&spec, ServiceOperation::Uninstall, None, None)
+                .expect_err(&format!("expected {busy_state} to fail with busy"));
+            assert_eq!(err.code, "service_busy", "state={busy_state}");
+            assert!(
+                system_socket_path.exists(),
+                "orphan socket must remain when state={busy_state}"
+            );
+        }
+
+        for stopped_state in ["inactive", "failed"] {
+            std::fs::write(&system_socket_path, &socket_body).unwrap();
+            std::fs::write(&state_file, stopped_state).unwrap();
+            apply(&spec, ServiceOperation::Uninstall, None, None)
+                .unwrap_or_else(|e| panic!("expected {stopped_state} uninstall to succeed: {e:?}"));
+            assert!(
+                !system_socket_path.exists(),
+                "orphan socket must be removed when state={stopped_state}"
+            );
+        }
+
+        unsafe {
+            match old_systemctl {
+                Some(v) => std::env::set_var("ZXCZ_TEST_SYSTEMCTL_BIN", v),
+                None => std::env::remove_var("ZXCZ_TEST_SYSTEMCTL_BIN"),
+            }
+            match old_unit_dir {
+                Some(v) => std::env::set_var("ZXCZ_TEST_SYSTEM_UNIT_DIR", v),
+                None => std::env::remove_var("ZXCZ_TEST_SYSTEM_UNIT_DIR"),
+            }
+        }
+    }
 }

@@ -116,6 +116,8 @@ struct UpgradeJournal {
     replacement_started: bool,
     #[serde(default)]
     snapshot_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_origin: Option<(EnvironmentRecord, Vec<ServiceSpec>, Vec<ServiceSpec>)>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct DesktopBackup {
@@ -218,6 +220,7 @@ fn canonical_migration_targets(
     None
 }
 
+#[cfg(test)]
 fn desktop_installed_hash(path: &Path) -> SetupResultValue<String> {
     desktop_installed_hash_for_target(path, path)
 }
@@ -523,8 +526,10 @@ pub(crate) async fn verify_prepared_installation_for(
     if let Some(desktop) = &journal.desktop {
         if managed_desktop_target(&journal.record.request.binaries).as_ref()
             != Some(&desktop.target)
-            || desktop_installed_hash(&desktop.backup)? != desktop.sha256
-            || desktop_installed_hash(&desktop.target)? != desktop.sha256
+            || desktop_installed_hash_for_target(&desktop.backup, &desktop.target)?
+                != desktop.sha256
+            || desktop_installed_hash_for_target(&desktop.target, &desktop.target)?
+                != desktop.sha256
             || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
             || desktop_directory_modes_hash(&desktop.target)? != desktop.directory_modes_sha256
         {
@@ -1099,7 +1104,7 @@ fn parse_desktop_payload(
         ));
     }
     #[cfg(unix)]
-    if desktop_installed_hash(&path)? != expected {
+    if desktop_installed_hash_for_target(&path, &path)? != expected {
         return Err(error(
             "candidate_checksum",
             "Desktop payload tree differs from the published manifest",
@@ -1432,7 +1437,7 @@ pub async fn verify_same_installed_package(
     let desktop_target = PathBuf::from("/Applications/zxcz Desktop.app");
     verify_installed_target_path(&desktop_target)?;
     #[cfg(unix)]
-    if desktop_installed_hash(&desktop_target)? != desktop.sha256 {
+    if desktop_installed_hash_for_target(&desktop_target, &desktop_target)? != desktop.sha256 {
         return Err(error(
             "installer_not_same",
             "The installed Desktop tree differs from the published package",
@@ -1835,6 +1840,7 @@ impl NativeEnvironment {
                 rollback_from: None,
                 replacement_started: false,
                 snapshot_digest: None,
+                legacy_origin: None,
             };
             save(store, &journal)?;
             journal
@@ -1942,8 +1948,10 @@ impl NativeEnvironment {
         }
         verify_stopped(store, journal)?;
         if let Some(desktop) = &journal.desktop {
-            if desktop_installed_hash(&desktop.target)? != desktop.sha256
-                || desktop_installed_hash(&desktop.backup)? != desktop.sha256
+            if desktop_installed_hash_for_target(&desktop.target, &desktop.target)?
+                != desktop.sha256
+                || desktop_installed_hash_for_target(&desktop.backup, &desktop.target)?
+                    != desktop.sha256
                 || desktop_directory_modes_hash(&desktop.target)? != desktop.directory_modes_sha256
                 || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
             {
@@ -2112,7 +2120,8 @@ impl NativeEnvironment {
                     )
                 })?;
                 let expected = &candidate.sha256;
-                if desktop_installed_hash(&desktop.target)? != *expected {
+                if desktop_installed_hash_for_target(&desktop.target, &desktop.target)? != *expected
+                {
                     return Err(error(
                         "upgrade_installed_hash",
                         "The installed Desktop tree differs from the published candidate",
@@ -2128,6 +2137,13 @@ impl NativeEnvironment {
             }
         }
         if let Some((canonical_bins, _)) = migration {
+            if journal.legacy_origin.is_none() {
+                journal.legacy_origin = Some((
+                    journal.record.clone(),
+                    journal.services.clone(),
+                    journal.all_services.clone(),
+                ));
+            }
             journal.replacement_started = true;
             save(store, journal)?;
             let mut migrated_record = journal.record.clone();
@@ -2305,38 +2321,165 @@ impl NativeEnvironment {
         let from = journal.rollback_from.unwrap_or(journal.phase);
         journal.rollback_from = Some(from);
         journal.phase = Phase::Restoring;
+        let migration_origin = journal.legacy_origin.clone().or_else(|| {
+            canonical_migration_targets(
+                &journal.record.request.binaries,
+                journal.candidate.package_flavor,
+            )
+            .map(|_| {
+                (
+                    journal.record.clone(),
+                    journal.services.clone(),
+                    journal.all_services.clone(),
+                )
+            })
+        });
+        if let Some((ref legacy_record, ref legacy_services, ref legacy_all_services)) =
+            migration_origin
+        {
+            journal.record = legacy_record.clone();
+            journal.services = legacy_services.clone();
+            journal.all_services = legacy_all_services.clone();
+        }
         save(store, &journal)?;
         let may_have_replaced = matches!(
             from,
             Phase::SnapshotReady | Phase::Verifying | Phase::RecoveryRequired
-        ) || journal
-            .programs
-            .iter()
-            .any(|backup| digest(&backup.target).ok().as_deref() != Some(&backup.sha256));
+        ) || journal.replacement_started
+            || journal
+                .programs
+                .iter()
+                .any(|backup| digest(&backup.target).ok().as_deref() != Some(&backup.sha256));
         if may_have_replaced {
-            for component in [Component::Tunnel, Component::Runner, Component::Server] {
-                for spec in journal
-                    .services
-                    .iter()
-                    .filter(|spec| spec.component == component)
-                {
-                    crate::privilege::service_operation_spec(
-                        store,
-                        &journal.record,
-                        spec.clone(),
-                        ServiceOperation::Stop,
-                        None,
-                    )
-                    .await?;
+            if let Some((ref legacy_record, _, ref legacy_all_services)) = migration_origin {
+                if let Some((canonical_bins, _)) = canonical_migration_targets(
+                    &legacy_record.request.binaries,
+                    journal.candidate.package_flavor,
+                ) {
+                    let mut migrated_record = legacy_record.clone();
+                    migrated_record.request.binaries = canonical_bins;
+                    let migrated_all = configured_specs(store, &migrated_record)?;
+                    for component in [Component::Tunnel, Component::Runner, Component::Server] {
+                        for new_spec in migrated_all
+                            .iter()
+                            .filter(|spec| spec.component == component)
+                        {
+                            let status = ServiceManager::inspect_for_control(new_spec)
+                                .map_err(crate::native::service_error)?;
+                            if status.ownership == Ownership::Foreign {
+                                return Err(error(
+                                    "upgrade_service_foreign",
+                                    "A foreign service occupies a canonical migration target",
+                                ));
+                            }
+                            if status.ownership == Ownership::Owned && status.running != Some(false)
+                            {
+                                crate::privilege::service_operation_spec(
+                                    store,
+                                    &migrated_record,
+                                    new_spec.clone(),
+                                    ServiceOperation::Stop,
+                                    None,
+                                )
+                                .await?;
+                            }
+                            let after_stop = ServiceManager::inspect_for_control(new_spec)
+                                .map_err(crate::native::service_error)?;
+                            if after_stop.ownership != Ownership::Absent || after_stop.installed {
+                                crate::privilege::service_operation_spec(
+                                    store,
+                                    &migrated_record,
+                                    new_spec.clone(),
+                                    ServiceOperation::Uninstall,
+                                    None,
+                                )
+                                .await?;
+                                let after_uninstall = ServiceManager::inspect_for_control(new_spec)
+                                    .map_err(crate::native::service_error)?;
+                                if after_uninstall.ownership != Ownership::Absent
+                                    || after_uninstall.installed
+                                {
+                                    return Err(error(
+                                        "upgrade_service_uninstall",
+                                        "A canonical service unit remained installed during rollback",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    for component in [Component::Tunnel, Component::Runner, Component::Server] {
+                        for old_spec in legacy_all_services
+                            .iter()
+                            .filter(|spec| spec.component == component)
+                        {
+                            let status = ServiceManager::inspect_for_control(old_spec)
+                                .map_err(crate::native::service_error)?;
+                            if status.ownership == Ownership::Absent && !status.installed {
+                                continue;
+                            }
+                            if status.ownership == Ownership::Foreign
+                                || status.ownership == Ownership::Unknown
+                            {
+                                return Err(error(
+                                    "upgrade_service_ownership",
+                                    "Cannot confirm legacy service ownership during rollback",
+                                ));
+                            }
+                            if status.running != Some(false) {
+                                crate::privilege::service_operation_spec(
+                                    store,
+                                    legacy_record,
+                                    old_spec.clone(),
+                                    ServiceOperation::Stop,
+                                    None,
+                                )
+                                .await?;
+                            }
+                        }
+                    }
                 }
+            } else {
+                for component in [Component::Tunnel, Component::Runner, Component::Server] {
+                    for spec in journal
+                        .services
+                        .iter()
+                        .filter(|spec| spec.component == component)
+                    {
+                        crate::privilege::service_operation_spec(
+                            store,
+                            &journal.record,
+                            spec.clone(),
+                            ServiceOperation::Stop,
+                            None,
+                        )
+                        .await?;
+                    }
+                }
+                verify_stopped(store, &journal)?;
             }
-            verify_stopped(store, &journal)?;
             crate::privilege::restore_upgrade_programs(
                 store,
                 &journal.record,
                 &journal.operation_id,
             )
             .await?;
+            if let Some((ref legacy_record, _, ref legacy_all_services)) = migration_origin {
+                for old_spec in legacy_all_services {
+                    let status = ServiceManager::inspect_for_control(old_spec)
+                        .map_err(crate::native::service_error)?;
+                    if status.ownership == Ownership::Absent && !status.installed {
+                        crate::privilege::service_operation_spec(
+                            store,
+                            legacy_record,
+                            old_spec.clone(),
+                            ServiceOperation::Install,
+                            None,
+                        )
+                        .await?;
+                    }
+                }
+                store.save_environment(legacy_record)?;
+            }
             if journal.replacement_started {
                 if let (Some(data), Some(snapshot), Some(expected)) = (
                     &journal.data,
@@ -3000,7 +3143,10 @@ fn restore_desktop(
         }
     }
     let _ = owner;
-    if desktop_installed_hash(&backup.target).ok().as_deref() == Some(&backup.sha256)
+    if desktop_installed_hash_for_target(&backup.target, &backup.target)
+        .ok()
+        .as_deref()
+        == Some(&backup.sha256)
         && desktop_directory_modes_hash(&backup.target).ok().as_deref()
             == Some(&backup.directory_modes_sha256)
     {
@@ -3013,7 +3159,7 @@ fn restore_desktop(
             uuid::Uuid::new_v4().simple()
         ));
         desktop_tree::copy(&backup.backup, &temporary)?;
-        if desktop_installed_hash(&temporary)? != backup.sha256
+        if desktop_installed_hash_for_target(&temporary, &backup.target)? != backup.sha256
             || desktop_directory_modes_hash(&temporary)? != backup.directory_modes_sha256
         {
             return Err(error(
@@ -3407,6 +3553,7 @@ mod tests {
             rollback_from: None,
             replacement_started: false,
             snapshot_digest: None,
+            legacy_origin: None,
         }
     }
 

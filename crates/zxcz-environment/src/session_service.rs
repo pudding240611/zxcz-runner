@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 struct HelperPlan {
     id: String,
     marker: String,
+    label_prefix: &'static str,
     program: PathBuf,
     session_dir: PathBuf,
     account_identity: String,
@@ -76,9 +77,39 @@ fn plan(spec: &ServiceSpec, session_dir: &Path) -> Result<HelperPlan, ServiceErr
     }
     let digest = Sha256::digest(format!("{}:{}", spec.id, spec.config_identity).as_bytes());
     let suffix = format!("{:x}", digest);
+    let is_legacy = spec
+        .id
+        .starts_with(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX)
+        || spec
+            .id
+            .starts_with(zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
+        || spec.program.file_name().and_then(|n| n.to_str())
+            == Some(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]);
+    let (id, marker, label_prefix) = if is_legacy {
+        (
+            format!(
+                "{}{}",
+                zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_ID_PREFIX,
+                &suffix[..16]
+            ),
+            format!(
+                "{}{}",
+                zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_MARKER_PREFIX,
+                &suffix[..32]
+            ),
+            zxcz_core::legacy_compat::LEGACY_MACOS_LABEL_PREFIX,
+        )
+    } else {
+        (
+            format!("zxczComputer-{}", &suffix[..16]),
+            format!("zxcz-computer-helper:v1:{}", &suffix[..32]),
+            "org.zxcz.",
+        )
+    };
     Ok(HelperPlan {
-        id: format!("zxczComputer-{}", &suffix[..16]),
-        marker: format!("zxcz-computer-helper:v1:{}", &suffix[..32]),
+        id,
+        marker,
+        label_prefix,
         program: spec.program.clone(),
         session_dir: session_dir.to_path_buf(),
         account_identity: expected_identity.clone(),
@@ -210,7 +241,7 @@ mod platform {
         }
         Ok(home
             .join("Library/LaunchAgents")
-            .join(format!("org.zxcz.{}.plist", plan.id)))
+            .join(format!("{}{}.plist", plan.label_prefix, plan.id)))
     }
     fn validate_dir(plan: &HelperPlan) -> Result<(), ServiceError> {
         let meta = fs::symlink_metadata(&plan.session_dir).map_err(|_| {
@@ -240,7 +271,7 @@ mod platform {
                 "Computer session path is not UTF-8",
             )
         })?;
-        Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>org.zxcz.{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n", xml(&plan.id), xml(program), xml(dir), xml(&plan.marker)))
+        Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{}{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n", plan.label_prefix, xml(&plan.id), xml(program), xml(dir), xml(&plan.marker)))
     }
     pub(super) fn inspect(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
         validate_dir(plan)?;
@@ -396,7 +427,7 @@ mod platform {
         let Ok(uid) = uid(plan) else {
             return installed;
         };
-        let target = format!("gui/{uid}/org.zxcz.{}", plan.id);
+        let target = format!("gui/{uid}/{}{}", plan.label_prefix, plan.id);
         let loaded = Command::new("/bin/launchctl")
             .args(["print", &target])
             .bounded_output()
@@ -422,7 +453,7 @@ mod platform {
             return Ok(current);
         }
         let uid = uid(plan)?;
-        let label = format!("gui/{}/org.zxcz.{}", uid, plan.id);
+        let label = format!("gui/{}/{}{}", uid, plan.label_prefix, plan.id);
         let loaded = Command::new("/bin/launchctl")
             .args(["print", &label])
             .bounded_output()

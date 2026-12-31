@@ -7,6 +7,14 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::process::Command;
 
 const UNIT_DIR: &str = "/etc/systemd/system";
+
+fn system_unit_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("ZXCZ_TEST_SYSTEM_UNIT_DIR") {
+        return PathBuf::from(dir);
+    }
+    PathBuf::from(UNIT_DIR)
+}
 mod runner_policy;
 
 fn check_runner_configuration(spec: &ServiceSpec) -> Result<(), ServiceError> {
@@ -87,7 +95,7 @@ fn unit_dir_for_spec(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
     if spec.scope == ServiceScope::User {
         Ok(scope::user_account(spec)?.1.join(".config/systemd/user"))
     } else {
-        Ok(PathBuf::from(UNIT_DIR))
+        Ok(system_unit_dir())
     }
 }
 fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
@@ -104,7 +112,7 @@ fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
     (spec.id.clone(), false)
 }
 fn active_socket_id(spec: &ServiceSpec) -> (String, bool) {
-    let dir = Path::new(UNIT_DIR);
+    let dir = system_unit_dir();
     if std::fs::symlink_metadata(dir.join(format!("{}.socket", spec.id))).is_ok() {
         return (spec.id.clone(), false);
     }
@@ -125,23 +133,46 @@ fn socket_name(spec: &ServiceSpec) -> String {
     format!("{}.socket", active_socket_id(spec).0)
 }
 fn socket_path(spec: &ServiceSpec) -> PathBuf {
-    Path::new(UNIT_DIR).join(socket_name(spec))
+    system_unit_dir().join(socket_name(spec))
 }
 
 fn systemctl(spec: &ServiceSpec, args: &[&str]) -> Result<String, ServiceError> {
     if spec.scope == ServiceScope::User {
         scope::verify_current_user(spec)?;
     }
-    let binary = ["/usr/bin/systemctl", "/bin/systemctl"]
-        .iter()
-        .find(|path| Path::new(path).is_file())
-        .ok_or_else(|| {
-            ServiceError::new(
-                ServiceErrorCode::MissingPrerequisite,
-                "systemctl is unavailable",
-            )
-        })?;
-    let mut command = Command::new(binary);
+    #[cfg(test)]
+    let test_override = std::env::var_os("ZXCZ_TEST_SYSTEMCTL_BIN");
+    let binary: PathBuf = {
+        #[cfg(test)]
+        if let Some(ref bin) = test_override {
+            PathBuf::from(bin)
+        } else {
+            ["/usr/bin/systemctl", "/bin/systemctl"]
+                .iter()
+                .find(|path| Path::new(path).is_file())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    ServiceError::new(
+                        ServiceErrorCode::MissingPrerequisite,
+                        "systemctl is unavailable",
+                    )
+                })?
+        }
+        #[cfg(not(test))]
+        {
+            ["/usr/bin/systemctl", "/bin/systemctl"]
+                .iter()
+                .find(|path| Path::new(path).is_file())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    ServiceError::new(
+                        ServiceErrorCode::MissingPrerequisite,
+                        "systemctl is unavailable",
+                    )
+                })?
+        }
+    };
+    let mut command = Command::new(&binary);
     if spec.scope == ServiceScope::User {
         command.arg("--user");
     }
@@ -209,7 +240,18 @@ fn unit_status(
                     == if spec.scope == ServiceScope::User {
                         unsafe { libc::geteuid() }
                     } else {
-                        0
+                        #[cfg(test)]
+                        {
+                            if std::env::var_os("ZXCZ_TEST_SYSTEM_UNIT_DIR").is_some() {
+                                unsafe { libc::geteuid() }
+                            } else {
+                                0
+                            }
+                        }
+                        #[cfg(not(test))]
+                        {
+                            0
+                        }
                     }
                 && meta.permissions().mode() & 0o022 == 0 =>
         {

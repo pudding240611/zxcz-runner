@@ -17,6 +17,7 @@ const SCAN_ROOTS: &[&str] = &["src", "crates", "scripts", "deploy", "docs", "tes
 const WEBCODEX_ALLOWLIST: &[&str] = &[
     // Centralized read-only legacy compatibility vocabulary.
     "crates/zxcz-core/src/legacy_compat.rs",
+    "crates/zxcz-admin/src/legacy_compat.rs",
     // Security masking / Landlock tests covering legacy `/etc/webcodex`.
     "crates/zxcz-process/src/linux_namespace.rs",
     "crates/zxcz-process/src/linux_sandbox.rs",

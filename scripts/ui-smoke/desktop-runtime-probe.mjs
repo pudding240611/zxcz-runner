@@ -13,9 +13,9 @@ fs.mkdirSync(output, { recursive: true });
 const fixture = await startFixtureServer();
 const report = { fixture: true, nativeBackend: false, checks: [], errors: [] };
 const binaries = [
-  { name: 'webcodex', present: true, startup_check: 'failed', error_code: 'webcodex_command_failed', diagnostics: { exit_code: -1073741790, io_kind: null } },
-  { name: 'webcodex-server', present: false, startup_check: 'not_checked', error_code: 'binary_missing', diagnostics: null },
-  { name: 'webcodex-runner', present: null, startup_check: 'not_checked', error_code: 'runtime_file_unreadable', diagnostics: { exit_code: null, io_kind: 'PermissionDenied' } },
+  { name: 'zxcz', present: true, startup_check: 'failed', error_code: 'zxcz_command_failed', diagnostics: { exit_code: -1073741790, io_kind: null } },
+  { name: 'zxcz-server', present: false, startup_check: 'not_checked', error_code: 'binary_missing', diagnostics: null },
+  { name: 'zxcz-runner', present: null, startup_check: 'not_checked', error_code: 'runtime_file_unreadable', diagnostics: { exit_code: null, io_kind: 'PermissionDenied' } },
 ].map(binary => ({ ...binary, metadata: null, sha256: null }));
 let browser;
 try {
@@ -29,11 +29,11 @@ try {
     await page.route('**/desktop-shim.js', async route => {
       const response = await route.fetch(); let source = await response.text();
       assert(source.includes('const diagnostic='));
-      source = source.replace('const diagnostic=', `Object.assign(runtime.selected, ${JSON.stringify({ binaries, compatibility: 'unknown', error_code: 'webcodex_command_failed' })}); runtime.candidate=structuredClone(runtime.selected); const diagnostic=`);
+      source = source.replace('const diagnostic=', `Object.assign(runtime.selected, ${JSON.stringify({ binaries, compatibility: 'unknown', error_code: 'zxcz_command_failed' })}); runtime.candidate=structuredClone(runtime.selected); const diagnostic=`);
       await route.fulfill({ response, body: source });
     });
     await page.goto(fixture.url + '/desktop/');
-    await page.locator('[data-webcodex-action="navigate-settings"]').click();
+    await page.locator('[data-zxcz-action="navigate-settings"]').click();
     await page.locator('#desktop-settings-locale').selectOption(locale);
     await page.locator('#settings-tab-runtime').click();
     const current = page.locator('.runtime-binary-list').first();

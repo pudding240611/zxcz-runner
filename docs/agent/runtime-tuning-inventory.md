@@ -66,7 +66,7 @@ This is a **first-stage representative inventory**, not certification that every
 
 ## Phase 2 addendum — independently bounded Server waits (historical archive)
 
-> **Historical archive note:** This addendum records the upstream WebCodex Phase 2 tuning design as historical context only. In `zxcz-runner`, `host_code_mode` and request-local `X-Zxcz-MCP-Profile` switching have been removed (`direct` is the only profile), and these notes describe the archived Phase 2 snapshot rather than active profile-switching capabilities.
+> **Historical archive note:** This addendum records the upstream zxcz Phase 2 tuning design as historical context only. In `zxcz-runner`, `host_code_mode` and request-local `X-Zxcz-MCP-Profile` switching have been removed (`direct` is the only profile), and these notes describe the archived Phase 2 snapshot rather than active profile-switching capabilities.
 
 This section superseded the **not separately configurable** classification of the two timing candidates in the Phase 1 historical table above. It was not a reinterpretation of its `main@6f8ed6d8` source snapshot.
 

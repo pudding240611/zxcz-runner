@@ -65,7 +65,7 @@ class Smoke:
         self.url = f"http://127.0.0.1:{self.port}"
         self.bootstrap = secrets.token_urlsafe(32)
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("WEBCODEX_", "GIT_"))}
+                    if not k.startswith(("ZXCZ_", "GIT_"))}
         self.env.update({"XDG_CONFIG_HOME": str(root / "config"),
                          "XDG_DATA_HOME": str(root / "xdg-data"),
                          "XDG_STATE_HOME": str(root / "state"), "RUST_LOG": "warn",
@@ -110,10 +110,10 @@ class Smoke:
         raise AssertionError("temporary Server/Runner readiness deadline exceeded")
 
     def start_server(self) -> None:
-        env = self.env | {"WEBCODEX_ADDR": f"127.0.0.1:{self.port}",
-                          "WEBCODEX_DATA": str(self.root / "data"),
-                          "WEBCODEX_TOKEN": self.bootstrap}
-        self.server = self.launch("webcodex-server", [], env)
+        env = self.env | {"ZXCZ_ADDR": f"127.0.0.1:{self.port}",
+                          "ZXCZ_DATA": str(self.root / "data"),
+                          "ZXCZ_TOKEN": self.bootstrap}
+        self.server = self.launch("zxcz-server", [], env)
         self.wait_ready()
 
     def pat(self, username: str, scopes: list[str]) -> str:
@@ -217,7 +217,7 @@ class Smoke:
         runner_config = self.root / "runner.toml"
         runner_config.write_text("\n".join(config) + "\n")
         runner_config.chmod(0o600)
-        self.runner = self.launch("webcodex-runner", ["--config", str(runner_config)],
+        self.runner = self.launch("zxcz-runner", ["--config", str(runner_config)],
                                   self.env | {"CONTINUITY_API_KEY": "local-fixture-credential"})
         project = "agent:continuity-runner:continuity"
         self.wait_ready(project, first)
@@ -321,9 +321,9 @@ def main() -> None:
     args = parser.parse_args()
     check(sys.version_info >= (3, 10), "Python 3.10+ is required")
     check(shutil.which("git") is not None, "git is required")
-    for binary in ["webcodex-server", "webcodex-runner"]:
+    for binary in ["zxcz-server", "zxcz-runner"]:
         check((args.bin_dir / binary).is_file(), "build dogfood Server/Runner binaries first")
-    with tempfile.TemporaryDirectory(prefix="webcodex-continuity-e2e-") as root:
+    with tempfile.TemporaryDirectory(prefix="zxcz-continuity-e2e-") as root:
         smoke = Smoke(args.bin_dir.resolve(), Path(root))
         try:
             smoke.run()

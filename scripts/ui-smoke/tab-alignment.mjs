@@ -103,8 +103,8 @@ async function run(context) {
   let denied = true;
   try {
     await page.addInitScript(({ theme }) => {
-      localStorage.setItem('webcodex.runtime.appearance.v1', theme);
-      localStorage.setItem('webcodex.runtime.v2.view.v1', 'runtime');
+      localStorage.setItem('zxcz.runtime.appearance.v1', theme);
+      localStorage.setItem('zxcz.runtime.v2.view.v1', 'runtime');
       window.__fixtureCopied = [];
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { window.__fixtureCopied.push(value); } } });
     }, context);

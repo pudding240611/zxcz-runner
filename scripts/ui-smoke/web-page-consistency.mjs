@@ -32,8 +32,8 @@ async function makePage(width, theme, height = 1000) {
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => report.errors.push({ width, theme, error: error.message }));
   await page.addInitScript(theme => {
-    localStorage.setItem('webcodex.runtime.appearance.v1', theme);
-    localStorage.setItem('webcodex.admin.appearance.v1', theme);
+    localStorage.setItem('zxcz.runtime.appearance.v1', theme);
+    localStorage.setItem('zxcz.admin.appearance.v1', theme);
   }, theme);
   await page.route('**/api/runtime-console/communication/**', route => {
     const name = route.request().url().split('/communication/')[1];
@@ -254,7 +254,7 @@ async function stateScenario(width, theme, state) {
       }
     } else if (state.startsWith('agents-')) {
       const mode = state.slice(7);
-      await page.addInitScript(() => localStorage.setItem('webcodex.runtime.v2.view.v1', 'runtime'));
+      await page.addInitScript(() => localStorage.setItem('zxcz.runtime.v2.view.v1', 'runtime'));
       await page.route('**/api/runtime-console/communication/agents', async route => {
         if (mode === 'loading') await pending;
         return mode === 'failure' ? route.fulfill({ status: 500, json: { error: 'fixture-unavailable' } }) : route.fulfill({ json: { agents: [], returned: 0, total: 0, truncated: false } });
@@ -272,7 +272,7 @@ async function stateScenario(width, theme, state) {
         check(await page.getByText('No durable Agents are visible.', { exact: true }).count() === 0, 'Failed Agent inventory does not claim empty', { state, width, theme });
       }
     } else {
-      await page.addInitScript(() => localStorage.setItem('webcodex.runtime.v2.view.v1', 'projects'));
+      await page.addInitScript(() => localStorage.setItem('zxcz.runtime.v2.view.v1', 'projects'));
       await page.route('**/api/runtime-console/projects', route => route.fulfill({ json: { projects: [], total: 0, truncated: false } }));
       await page.goto(fixture.url + '/runtime/');
       await page.getByRole('button', { name: 'Add Project', exact: true }).waitFor();

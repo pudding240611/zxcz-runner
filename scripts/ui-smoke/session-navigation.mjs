@@ -29,7 +29,7 @@ try {
       await route.fulfill({ json: data });
     });
     await page.addInitScript(() => {
-      if (!localStorage.getItem('webcodex.runtime.v2.view.v1')) localStorage.setItem('webcodex.runtime.v2.view.v1', 'projects');
+      if (!localStorage.getItem('zxcz.runtime.v2.view.v1')) localStorage.setItem('zxcz.runtime.v2.view.v1', 'projects');
     });
     await page.goto(fixture.url + '/runtime/');
     await page.getByRole('button', { name: /Fixture workspace review/ }).click();

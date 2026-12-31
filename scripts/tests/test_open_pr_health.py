@@ -53,11 +53,11 @@ class MultiPrBatchHealthTests(unittest.TestCase):
             calls.append((args, kwargs))
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(FIXTURE), stderr="")
 
-        got = load_open_prs("yyjeqhc/webcodex", 50, runner=fake_run)
+        got = load_open_prs("pudding240611/zxcz-runner", 50, runner=fake_run)
         self.assertEqual(got, FIXTURE)
         self.assertEqual(len(calls), 1)
         argv, kwargs = calls[0]
-        self.assertEqual(argv[:5], ["gh", "pr", "list", "--repo", "yyjeqhc/webcodex"])
+        self.assertEqual(argv[:5], ["gh", "pr", "list", "--repo", "pudding240611/zxcz-runner"])
         self.assertEqual(argv[5:], [
             "--state", "open", "--limit", "50", "--json",
             "number,title,mergeStateStatus,statusCheckRollup",

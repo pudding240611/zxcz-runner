@@ -12,8 +12,8 @@ hash="$matches"
 [[ "$hash" != *[!A-Fa-f0-9]* ]] && [ "${#hash}" -eq 40 ]
 # CI pins this independently of the P12, so replacing the secret certificate
 # cannot silently create a new release/TCC identity.
-if [ -n "${WEBCODEX_MACOS_CERTIFICATE_SHA1:-}" ]; then
-  [ "$(printf '%s' "$hash" | tr A-F a-f)" = "$(printf '%s' "$WEBCODEX_MACOS_CERTIFICATE_SHA1" | tr A-F a-f)" ]
+if [ -n "${ZXCZ_MACOS_CERTIFICATE_SHA1:-}" ]; then
+  [ "$(printf '%s' "$hash" | tr A-F a-f)" = "$(printf '%s' "$ZXCZ_MACOS_CERTIFICATE_SHA1" | tr A-F a-f)" ]
 fi
 requirement="anchor H\"$hash\" and identifier \"$identifier\""
 codesign --force --sign "$hash" --identifier "$identifier" \

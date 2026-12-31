@@ -17,7 +17,7 @@ try {
       for (const language of ['en', 'zh-CN']) {
         const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' });
         page.on('pageerror', error => errors.push(error.message));
-        await page.addInitScript(theme => localStorage.setItem('webcodex.runtime.appearance.v1', theme), theme);
+        await page.addInitScript(theme => localStorage.setItem('zxcz.runtime.appearance.v1', theme), theme);
         // The fixture normally initializes English; replace that one preference for Chinese checks.
         await page.route('**/runtime/', async route => {
           const response = await route.fetch();

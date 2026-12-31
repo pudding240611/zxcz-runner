@@ -40,7 +40,7 @@ try {
       page.on('pageerror', error => report.errors.push(error.message));
       page.on('console', message => { if (message.type() === 'error') report.errors.push(message.text()); });
       await page.goto(fixture.url + '/desktop/');
-      await page.locator('[data-webcodex-page="home"]').waitFor();
+      await page.locator('[data-zxcz-page="home"]').waitFor();
       await page.waitForFunction(expected => document.documentElement.dataset.theme === expected, theme);
       if (width <= 768) {
         assert.equal(await page.locator('.sidebar-preferences').isVisible(), false, 'compact navigation keeps preferences in Settings');
@@ -48,16 +48,16 @@ try {
       }
       // The shim supplies an English default on load. Change through the real UI
       // for Chinese coverage, including narrow labels and native form controls.
-      await page.locator('[data-webcodex-action="navigate-settings"]').click();
+      await page.locator('[data-zxcz-action="navigate-settings"]').click();
       if (width === 1280 || width === 390) await page.locator('#desktop-settings-locale').selectOption('zh-CN');
-      await page.locator('[data-webcodex-action="navigate-home"]').click();
+      await page.locator('[data-zxcz-action="navigate-home"]').click();
       assert.equal(await page.locator('.readiness-banner').count(), 0, 'healthy Home avoids duplicate readiness facts');
       for (const client of ['ChatGPT', 'Gemini']) assert(await page.locator('.dashboard-shortcuts').getByRole('button', {name:new RegExp(client)}).isVisible());
       assert.equal(await page.locator('.dashboard-activity-link, .workspace-project-table').count(), 0, 'Home leaves inventories to Projects and Activity');
       await bounded(page, `Home ${width} ${theme}`);
       await capture(page, `home-${width}-${theme}`);
 
-      await page.locator('[data-webcodex-action="navigate-settings"]').click();
+      await page.locator('[data-zxcz-action="navigate-settings"]').click();
       for (const section of ['general', 'access', 'network', 'runtime', 'diagnostics', 'about']) {
         const tab = page.locator(`#settings-tab-${section}`);
         await tab.click();
@@ -65,7 +65,7 @@ try {
         assert(await page.locator(`#desktop-settings-${section}`).isVisible());
         assert.equal(await page.locator('.settings-content > div:visible').count(), 1);
         if (section === 'access') await page.locator('.settings-path-list code').first().waitFor();
-        if (section === 'runtime') await page.locator('[data-webcodex-panel="runtime"] .runtime-facts').first().waitFor();
+        if (section === 'runtime') await page.locator('[data-zxcz-panel="runtime"] .runtime-facts').first().waitFor();
         if (section === 'diagnostics') await page.locator('#desktop-trace-mode').waitFor();
         await bounded(page, `Settings ${section} ${width} ${theme}`);
         await capture(page, `settings-${section}-${width}-${theme}`);
@@ -99,8 +99,8 @@ try {
       report.checks.push(`Readable controls and preserved drafts ${width} ${theme}`);
 
       for (const destination of ['projects', 'activity', 'connection', 'console', 'extensions']) {
-        await page.locator(`[data-webcodex-action="navigate-${destination}"]`).click();
-        await page.locator(`[data-webcodex-page="${destination}"]`).waitFor();
+        await page.locator(`[data-zxcz-action="navigate-${destination}"]`).click();
+        await page.locator(`[data-zxcz-page="${destination}"]`).waitFor();
         await bounded(page, `${destination} ${width} ${theme}`);
         if (destination === 'console') {
           await page.locator('.console-account').waitFor();
@@ -174,7 +174,7 @@ try {
   const page = await context.newPage();
   page.on('pageerror', error => report.errors.push(error.message));
   await page.goto(fixture.url + '/desktop/');
-  await page.locator('[data-webcodex-action="navigate-settings"]').click();
+  await page.locator('[data-zxcz-action="navigate-settings"]').click();
   for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'de-DE', 'fr-FR', 'ja-JP', 'ko-KR']) {
     await page.locator('#settings-tab-general').click();
     await page.locator('#desktop-settings-locale').selectOption(locale);
@@ -182,18 +182,18 @@ try {
       await page.locator(`#settings-tab-${section}`).click();
       await bounded(page, `Localized Settings ${locale} ${section}`);
     }
-    await page.locator('[data-webcodex-action="navigate-extensions"]').click();
+    await page.locator('[data-zxcz-action="navigate-extensions"]').click();
     for (const category of ['codingAgents', 'sshResources', 'mcpProviders', 'nativePlugins', 'skills', 'instructions']) {
       await page.locator(`#extension-tab-${category}`).click();
       assert(await page.locator('.extension-category-heading p').isVisible());
       await bounded(page, `Localized Extensions ${locale} ${category}`);
       if (locale === 'zh-TW') await capture(page, `extensions-${category}-zh-TW`);
     }
-    await page.locator('[data-webcodex-action="navigate-console"]').click();
+    await page.locator('[data-zxcz-action="navigate-console"]').click();
     await page.locator('.console-account').waitFor();
     await bounded(page, `Localized Console ${locale}`);
     if (locale === 'zh-TW') await capture(page, 'console-zh-TW');
-    await page.locator('[data-webcodex-action="navigate-settings"]').click();
+    await page.locator('[data-zxcz-action="navigate-settings"]').click();
   }
   await context.close();
   // Installed environments expose OS-managed service controls, while program
@@ -218,13 +218,13 @@ try {
       await route.fulfill({ response, body: source });
     });
     await page.goto(fixture.url + '/desktop/');
-    await page.locator('[data-webcodex-action="navigate-settings"]').click();
+    await page.locator('[data-zxcz-action="navigate-settings"]').click();
     await page.locator('#desktop-settings-locale').selectOption('zh-CN');
     await page.locator('#settings-tab-runtime').click();
     await page.locator('.runtime-build-details').waitFor();
     assert.equal(await page.locator('.service-status-row button').count(), 6);
-    assert.equal(await page.locator('[data-webcodex-panel="runtime"]').getByRole('button', { name: '选择 Runtime 文件夹…' }).count(), 0);
-    assert(await page.locator('[data-webcodex-panel="runtime"]').getByRole('button', { name: '关于与更新' }).isVisible());
+    assert.equal(await page.locator('[data-zxcz-panel="runtime"]').getByRole('button', { name: '选择 Runtime 文件夹…' }).count(), 0);
+    assert(await page.locator('[data-zxcz-panel="runtime"]').getByRole('button', { name: '关于与更新' }).isVisible());
     await bounded(page, `Installed service settings ${width}`);
     await capture(page, `installed-runtime-${width}`);
     await page.locator('#settings-tab-diagnostics').click();
@@ -233,7 +233,7 @@ try {
     assert(await page.getByRole('button', { name: '恢复 Server 用户凭据' }).isVisible());
     await bounded(page, `Installed diagnostics ${width}`);
     await capture(page, `installed-diagnostics-${width}`);
-    await page.locator('[data-webcodex-action="navigate-console"]').click();
+    await page.locator('[data-zxcz-action="navigate-console"]').click();
     await page.getByRole('button', { name: '复制 Runtime Console 凭据' }).waitFor();
     await bounded(page, `Installed Console login ${width}`);
     await capture(page, `installed-console-${width}`);
@@ -243,7 +243,7 @@ try {
     assert.equal(await page.evaluate(() => window.__fixtureCalls.some(call => call.cmd === 'copy_runtime_console_credential')), false);
     await page.keyboard.press('Escape');
     await confirmation.waitFor({ state: 'hidden' });
-    await page.locator('[data-webcodex-action="navigate-extensions"]').click();
+    await page.locator('[data-zxcz-action="navigate-extensions"]').click();
     await page.locator('#extension-tab-nativePlugins').click();
     await page.locator('.native-plugin-row').first().waitFor();
     assert.equal(await page.locator('.native-plugin-row').count(), 2);

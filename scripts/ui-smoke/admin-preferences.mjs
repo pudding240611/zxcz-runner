@@ -9,8 +9,8 @@ fs.mkdirSync(output, { recursive: true });
 const fixture = await startFixtureServer();
 const browser = await chromium.launch({ headless: true });
 const report = { fixture: true, nativeBackend: false, language: 'en', checks: [], errors: [], limitations: ['Chromium fixture renderer only; no live backend or native WebView.'] };
-const appearanceKey = 'webcodex.admin.appearance.v1';
-const accentKey = 'webcodex.ui.accent.v1';
+const appearanceKey = 'zxcz.admin.appearance.v1';
+const accentKey = 'zxcz.ui.accent.v1';
 const presets = [['Blue', '#2563eb'], ['Indigo', '#4f46e5'], ['Teal', '#0f766e'], ['Violet', '#7c3aed'], ['Orange', '#c2410c']];
 
 async function unlock(page) {

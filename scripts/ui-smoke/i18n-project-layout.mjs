@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { startFixtureServer } from './server.mjs';
 
 // Production renderers, isolated observations: no native backend or live service.
-const output = process.env.WEBCODEX_UI_OUTPUT ? path.resolve(process.env.WEBCODEX_UI_OUTPUT)
+const output = process.env.ZXCZ_UI_OUTPUT ? path.resolve(process.env.ZXCZ_UI_OUTPUT)
   : path.resolve(import.meta.dirname, '../../artifacts/desktop-clarity/i18n-project-layout');
 fs.mkdirSync(output, { recursive: true });
 const fixture = await startFixtureServer();
@@ -48,10 +48,10 @@ try {
   for (const locale of locales) for (const width of [1280, 1024, 768, 390]) for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width, height: 960 }, colorScheme: theme, reducedMotion: 'reduce' });
     await context.addInitScript(({ locale, theme }) => {
-      localStorage.setItem('webcodex.desktop.locale', locale);
-      localStorage.setItem('webcodex.desktop.appearance.v1', theme);
-      localStorage.setItem('webcodex.runtime.v2.view.v1', 'projects');
-      localStorage.setItem('webcodex.runtime.appearance.v1', theme);
+      localStorage.setItem('zxcz.desktop.locale', locale);
+      localStorage.setItem('zxcz.desktop.appearance.v1', theme);
+      localStorage.setItem('zxcz.runtime.v2.view.v1', 'projects');
+      localStorage.setItem('zxcz.runtime.appearance.v1', theme);
     }, { locale, theme });
     const page = await context.newPage();
     page.on('pageerror', error => report.errors.push(error.message));
@@ -62,7 +62,7 @@ try {
     });
     await page.route('**/desktop-shim.js', async route => {
       const response = await route.fetch(); let source = await response.text();
-      source = source.replace("localStorage.setItem('webcodex.desktop.locale','en-US');", `localStorage.setItem('webcodex.desktop.locale',${JSON.stringify(locale)});`);
+      source = source.replace("localStorage.setItem('zxcz.desktop.locale','en-US');", `localStorage.setItem('zxcz.desktop.locale',${JSON.stringify(locale)});`);
       source = source.replace('switch(cmd){', `switch(cmd){
         case 'desktop_shell_restore_only': return true;
         case 'desktop_shell_bootstrap_complete': case 'set_desktop_locale': return null;
@@ -75,7 +75,7 @@ try {
     });
     await page.goto(fixture.url + '/desktop/');
     await page.waitForFunction(({ locale, theme }) => document.documentElement.lang === locale && document.documentElement.dataset.theme === theme, { locale, theme });
-    await page.locator('[data-webcodex-action="navigate-projects"]').click();
+    await page.locator('[data-zxcz-action="navigate-projects"]').click();
     await page.locator('.project-access-help').waitFor();
     await page.locator('.runner-device').first().waitFor();
     assert.equal(await page.locator('.error-card').count(), 0, 'the fixture must not mask layout with a startup error');
@@ -95,8 +95,8 @@ try {
     assert.equal(await page.locator('.project-selection-actions .mantine-Button-root').count(), 2);
     await bounded(page, `desktop selection ${locale} ${width} ${theme}`);
     for (const destination of ['activity', 'settings', 'extensions']) {
-      await page.locator(`[data-webcodex-action="navigate-${destination}"]`).click();
-      await page.locator(`[data-webcodex-page="${destination}"]`).waitFor();
+      await page.locator(`[data-zxcz-action="navigate-${destination}"]`).click();
+      await page.locator(`[data-zxcz-page="${destination}"]`).waitFor();
       await bounded(page, `desktop ${destination} ${locale} ${width} ${theme}`);
     }
     const effects = await page.evaluate(() => window.__fixtureCalls.filter(call => /^(prepare_project|save_|update_|start_|stop_|restart_|remove_|unregister_|register_|authorize_|environment_service_action)/.test(call.cmd)));
@@ -105,7 +105,7 @@ try {
     await page.route('**/runtime/', async route => {
       const response = await route.fetch();
       const language = locale === 'en-US' ? 'en' : locale;
-      await route.fulfill({ response, body: (await response.text()).replace('"webcodex.runtime.language.v1","en"', `"webcodex.runtime.language.v1",${JSON.stringify(language)}`) });
+      await route.fulfill({ response, body: (await response.text()).replace('"zxcz.runtime.language.v1","en"', `"zxcz.runtime.language.v1",${JSON.stringify(language)}`) });
     });
     await page.route('**/api/runtime-console/projects', async route => {
       const response = await route.fetch(); const data = await response.json();

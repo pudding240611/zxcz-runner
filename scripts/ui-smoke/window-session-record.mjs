@@ -115,8 +115,8 @@ try {
       await route.fulfill({ json: data });
     });
     await page.addInitScript(() => {
-      localStorage.setItem('webcodex.runtime.v2.view.v1', 'work');
-      localStorage.setItem('webcodex.runtime.appearance.v1', 'light');
+      localStorage.setItem('zxcz.runtime.v2.view.v1', 'work');
+      localStorage.setItem('zxcz.runtime.appearance.v1', 'light');
     });
     await page.goto(fixture.url + '/runtime/');
     await page.getByTestId('work-window-row-' + targetKey).waitFor();

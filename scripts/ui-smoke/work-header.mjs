@@ -15,7 +15,7 @@ try {
       const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' });
       page.on('pageerror', error => errors.push(error.message));
       await page.addInitScript(theme => {
-        localStorage.setItem('webcodex.runtime.appearance.v1', theme);
+        localStorage.setItem('zxcz.runtime.appearance.v1', theme);
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
           writeText: async value => { window.__copied = value; },
         } });

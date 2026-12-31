@@ -26,7 +26,7 @@ try {
  for(const width of [768,1180,1440,1920]) {
   await page.setViewportSize({width,height:900});
   await page.goto(fixture.url+'/desktop/');
-  await page.locator('[data-webcodex-action="navigate-activity"]').click();
+  await page.locator('[data-zxcz-action="navigate-activity"]').click();
   await page.locator('#activity-tab-sessions').click();
   await page.locator('.workspace-session-row').first().waitFor();
   const metrics=await page.evaluate(()=>{
@@ -42,7 +42,7 @@ try {
  for(const width of [390,1180]) {
   await page.setViewportSize({width,height:900});
   await page.goto(fixture.url+'/desktop/');
-  await page.locator('[data-webcodex-action="navigate-extensions"]').click();
+  await page.locator('[data-zxcz-action="navigate-extensions"]').click();
   await page.getByRole('button',{name:'Add Coding Agent',exact:true}).click();
   const dialog=page.getByRole('dialog');await dialog.waitFor();
   const bounds=await dialog.evaluate(element=>{

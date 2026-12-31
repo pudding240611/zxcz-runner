@@ -27,7 +27,7 @@ try {
           await route.fulfill({ response, json: data });
         });
       }
-      await page.addInitScript(theme => localStorage.setItem('webcodex.runtime.appearance.v1', theme), theme);
+      await page.addInitScript(theme => localStorage.setItem('zxcz.runtime.appearance.v1', theme), theme);
       await page.goto(fixture.url + '/runtime/');
       await page.getByRole('searchbox', { name: 'Search Sessions' }).waitFor();
       await page.locator('.tool-cluster[open]').first().waitFor();

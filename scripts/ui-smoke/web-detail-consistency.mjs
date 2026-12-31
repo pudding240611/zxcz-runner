@@ -47,7 +47,7 @@ try {
   for (const width of [1440, 1280, 1024, 768, 390, 1920]) for (const theme of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' });
     page.on('pageerror', e => report.errors.push(e.message));
-    await page.addInitScript(theme => localStorage.setItem('webcodex.runtime.appearance.v1', theme), theme);
+    await page.addInitScript(theme => localStorage.setItem('zxcz.runtime.appearance.v1', theme), theme);
     let messageFailure = false;
     await page.route('**/api/runtime-console/workflow-session-messages', route => route.fulfill(messageFailure
       ? { status: 503, json: {} } : { json: { session_id: 'wc_sess_fixture470_active', messages: [{ message_id: 'fixture-question', kind: 'question', status: 'open', message: 'Review the layout and spacing.', created_at: Math.floor(Date.now() / 1000), requires_ack: true }] } }));

@@ -23,19 +23,19 @@ if [ "$1" = -d ]; then
 fi
 ''')
             codesign.chmod(0o755)
-            requirement = 'designated => identifier "dev.webcodex.runner" and certificate root = H"' + 'b' * 40 + '"'
+            requirement = 'designated => identifier "dev.zxcz.runner" and certificate root = H"' + 'b' * 40 + '"'
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
-                       WEBCODEX_MACOS_CERTIFICATE_SHA1="b" * 40)
+                       ZXCZ_MACOS_CERTIFICATE_SHA1="b" * 40)
             for actual, pin, success in (
                 (requirement, "b" * 40, True),
                 (requirement + ' and cdhash H"abc"', "b" * 40, False),
-                (requirement.replace("dev.webcodex.runner", "foreign"), "b" * 40, False),
+                (requirement.replace("dev.zxcz.runner", "foreign"), "b" * 40, False),
                 (requirement.replace("b" * 40, "a" * 40), "b" * 40, False),
                 (requirement, "c" * 40, False),
             ):
                 with self.subTest(actual=actual, pin=pin):
-                    env.update(FIXTURE_REQUIREMENT=actual, WEBCODEX_MACOS_CERTIFICATE_SHA1=pin)
+                    env.update(FIXTURE_REQUIREMENT=actual, ZXCZ_MACOS_CERTIFICATE_SHA1=pin)
                     result = subprocess.run(["bash", str(ROOT / "scripts/macos_sign_self_signed.sh"),
-                                             str(root / "binary"), "dev.webcodex.runner", "Fixture"],
+                                             str(root / "binary"), "dev.zxcz.runner", "Fixture"],
                                             env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
                     self.assertEqual(result.returncode == 0, success, result.stderr)

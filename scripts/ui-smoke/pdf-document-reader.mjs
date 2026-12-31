@@ -24,7 +24,7 @@ await once(server, 'listening');
 let browser;
 try {
   browser = await chromium.launch({ headless: true,
-    ...(process.env.WEBCODEX_SMOKE_BROWSER ? { executablePath: process.env.WEBCODEX_SMOKE_BROWSER } : {}) });
+    ...(process.env.ZXCZ_SMOKE_BROWSER ? { executablePath: process.env.ZXCZ_SMOKE_BROWSER } : {}) });
   report.browser = browser.version();
 
   async function mount(name, { width = 800, theme = 'light', hold = false, changed = false, dpr = 1 } = {}) {
@@ -99,7 +99,7 @@ try {
             reply(message.id, { tool_result: { structuredContent: { success: true, output: { artifact_chunk: {
               project: args.project, path: args.path, sha256: args.sha256, bytes_total: bytes.length,
               byte_offset: args.byte_offset, next_byte_offset: next === bytes.length ? null : next, complete: next === bytes.length,
-            } } }, _meta: { 'webcodex/artifactChunk': { content_base64: encoded } } } });
+            } } }, _meta: { 'zxcz/artifactChunk': { content_base64: encoded } } } });
           };
           fixture.hold ? fixture.held.push(finish) : finish();
         }

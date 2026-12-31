@@ -11,7 +11,7 @@ fs.mkdirSync(output,{recursive:true});
 const report={fixture:true,nativeBackend:false,checks:[],failures:[],errors:[],geometry:[],screenshots:[],nativeCalls:[],surfaces:[],limitations:['Native OS file picker and permission admission effects are replaced by an isolated invoke shim.','Destructive confirmation, authorization, credential issuance/copy, process and service final actions are never submitted.','Busy/loading/error variants are not implied by idle-dialog coverage.']};
 const fixture=await startFixtureServer();let browser;let current='setup';
 const check=(ok,label,detail)=>{(ok?report.checks:report.failures).push(ok?`${current}: ${label}`:{surface:current,label,detail});};
-const nav=async(p,id)=>{await p.locator(`[data-webcodex-action="navigate-${id}"]`).click();await p.locator(`[data-webcodex-page="${id}"]`).waitFor();};
+const nav=async(p,id)=>{await p.locator(`[data-zxcz-action="navigate-${id}"]`).click();await p.locator(`[data-zxcz-page="${id}"]`).waitFor();};
 const tab=async(p,group,id)=>{await p.locator(`#${group}-tab-${id}`).click();};
 const button=(p,re)=>p.getByRole('button',{name:re}).first();
 const ext=async(p,id)=>{await nav(p,'extensions');await tab(p,'extension',id);};
@@ -53,17 +53,17 @@ const cases=[
  ['computer-permissions-welcome',async()=>{}],
 ];
 report.inventory=cases.map(([id])=>id);
-async function theme(p,value){await p.evaluate(value=>{localStorage.setItem('webcodex.desktop.appearance.v1',value);window.dispatchEvent(new CustomEvent('webcodex:appearance-change',{detail:value}));},value);await p.waitForTimeout(80);}
+async function theme(p,value){await p.evaluate(value=>{localStorage.setItem('zxcz.desktop.appearance.v1',value);window.dispatchEvent(new CustomEvent('zxcz:appearance-change',{detail:value}));},value);await p.waitForTimeout(80);}
 async function geometry(p){return p.locator('[role="dialog"]:visible,dialog[open]').last().evaluate(el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);const h=el.querySelector('.workspace-dialog-header,h2');const hr=h?.getBoundingClientRect();const b=el.querySelector('.workspace-dialog-body')||el;const bs=getComputedStyle(b);return {x:r.x,y:r.y,width:r.width,height:r.height,client:el.clientWidth,scroll:el.scrollWidth,viewport:[innerWidth,innerHeight],padding:bs.padding,header:hr&&{x:hr.x,y:hr.y,width:hr.width,height:hr.height,padding:getComputedStyle(h).padding},background:s.backgroundColor,focused:el.contains(document.activeElement)};});}
 try{
- browser=await chromium.launch({headless:true,...(process.env.WEBCODEX_SMOKE_BROWSER?{executablePath:process.env.WEBCODEX_SMOKE_BROWSER}:{})});
+ browser=await chromium.launch({headless:true,...(process.env.ZXCZ_SMOKE_BROWSER?{executablePath:process.env.ZXCZ_SMOKE_BROWSER}:{})});
  for(const locale of (process.env.DIALOG_LOCALES||'en-US,zh-CN').split(','))for(const [id,open] of cases){
   if(process.env.DIALOG_FILTER&&!id.includes(process.env.DIALOG_FILTER))continue;
   current=`${id}-${locale}`;const context=await browser.newContext({viewport:{width:1440,height:960},reducedMotion:'reduce'});await context.addInitScript(()=>document.addEventListener('click',event=>{if(!document.querySelector('[role=dialog],dialog[open]')){const button=event.target.closest('button');if(button)window.__fixtureDialogRoot=button;}},true));const p=await context.newPage();p.setDefaultTimeout(2200);
   p.on('pageerror',e=>{console.error(current,e.message);report.errors.push({surface:current,message:e.message});});
   await p.route('**/desktop-shim.js',async route=>{const response=await route.fetch();let body=dialogFixture(await response.text(),locale);if(id==='project-add-device'||id.startsWith('connection-cloudflare-'))body=body.replace('state.workspace_runner=',"state.persistent_environment='fixture-env';state.workspace_runner=");await route.fulfill({response,body});});
   try{
-   await p.goto(fixture.url+'/desktop/'+(id==='computer-permissions-welcome'?'?permissions=1':''));await p.locator('[data-webcodex-page="home"]').waitFor();
+   await p.goto(fixture.url+'/desktop/'+(id==='computer-permissions-welcome'?'?permissions=1':''));await p.locator('[data-zxcz-page="home"]').waitFor();
    await open(p);const dialog=p.locator('[role="dialog"]:visible,dialog[open]').last();await dialog.waitFor();await p.waitForTimeout(120);
    report.surfaces.push({id,locale,state:'mounted',automaticOpener:id==='computer-permissions-welcome',title:await dialog.locator('h2').first().textContent().catch(()=>null)});
    check(await dialog.evaluate(el=>el.contains(document.activeElement)),'focus inside dialog on open');await p.keyboard.press('Tab');check(await dialog.evaluate(el=>el.contains(document.activeElement)),'Tab keeps focus inside modal');await p.keyboard.press('Shift+Tab');check(await dialog.evaluate(el=>el.contains(document.activeElement)),'Shift+Tab keeps focus inside modal');

@@ -7,7 +7,7 @@ fail() {
 }
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  echo "usage: $0 <webcodex-runner> <code-signing-identity|-> [adhoc|self-signed|developer-id]" >&2
+  echo "usage: $0 <zxcz-runner> <code-signing-identity|-> [adhoc|self-signed|developer-id]" >&2
   exit 2
 fi
 [ "$(uname -s)" = Darwin ] || fail "this helper is macOS-only"
@@ -27,7 +27,7 @@ esac
 }
 [ -n "$identity" ] || fail "Runner signing identity is empty"
 
-tmp_plist="$(mktemp "${TMPDIR:-/tmp}/webcodex-runner-info.XXXXXX")"
+tmp_plist="$(mktemp "${TMPDIR:-/tmp}/zxcz-runner-info.XXXXXX")"
 cleanup() { rm -f "$tmp_plist"; }
 trap cleanup EXIT INT TERM
 
@@ -46,8 +46,8 @@ sys.stdout.buffer.write(out[: end + len(b"</plist>")])
 ' > "$tmp_plist"
 
 identifier="$(plutil -extract CFBundleIdentifier raw -o - "$tmp_plist" 2>/dev/null || true)"
-[ "$identifier" = "dev.webcodex.runner" ] || {
-  fail "Runner embedded identifier is not dev.webcodex.runner"
+[ "$identifier" = "dev.zxcz.runner" ] || {
+  fail "Runner embedded identifier is not dev.zxcz.runner"
 }
 for key in NSScreenCaptureUsageDescription NSAccessibilityUsageDescription; do
   value="$(plutil -extract "$key" raw -o - "$tmp_plist" 2>/dev/null || true)"
@@ -55,23 +55,23 @@ for key in NSScreenCaptureUsageDescription NSAccessibilityUsageDescription; do
 done
 
 if [ "$mode" = self-signed ]; then
-  bash "$(dirname "$0")/macos_sign_self_signed.sh" "$runner" dev.webcodex.runner "$identity"
+  bash "$(dirname "$0")/macos_sign_self_signed.sh" "$runner" dev.zxcz.runner "$identity"
 elif [ "$identity" = "-" ]; then
-  codesign --force --sign - --identifier dev.webcodex.runner "$runner"
+  codesign --force --sign - --identifier dev.zxcz.runner "$runner"
 else
-  codesign --force --options runtime --timestamp --sign "$identity" --identifier dev.webcodex.runner "$runner"
+  codesign --force --options runtime --timestamp --sign "$identity" --identifier dev.zxcz.runner "$runner"
 fi
 
 codesign --verify --strict --verbose=2 "$runner"
 details="$(codesign -d --verbose=4 "$runner" 2>&1)"
-printf '%s\n' "$details" | grep -Fxq 'Identifier=dev.webcodex.runner' || {
-  fail "signed Runner did not retain dev.webcodex.runner"
+printf '%s\n' "$details" | grep -Fxq 'Identifier=dev.zxcz.runner' || {
+  fail "signed Runner did not retain dev.zxcz.runner"
 }
 requirement="$(codesign -d -r- "$runner" 2>&1)"
 
 if [ "$mode" = developer-id ]; then
   case "$requirement" in
-    *'identifier "dev.webcodex.runner"'*) ;;
+    *'identifier "dev.zxcz.runner"'*) ;;
     *) fail "formal Runner designated requirement lost its stable identifier" ;;
   esac
   printf '%s\n' "$details" | grep -q '^Authority=Developer ID Application:' || {

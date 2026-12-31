@@ -48,7 +48,7 @@ try {
           if (thread) frame.contentWindow.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: {} } }, '*');
           frame.contentWindow.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: {
             structuredContent: { success: true, output: { work_result: window.fixtureState } },
-            ...(thread ? { _meta: { 'webcodex/workResultThread': { session_id: state.session_id } } } : {}),
+            ...(thread ? { _meta: { 'zxcz/workResultThread': { session_id: state.session_id } } } : {}),
           } }, '*');
         } else if (request.method === 'tools/call') {
           if (request.params.name === 'get_work_result_state') {

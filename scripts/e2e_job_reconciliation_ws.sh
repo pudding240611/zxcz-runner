@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # ============================================================================
-# WebCodex — active Job reconciliation across a Server restart E2E
+# zxcz — active Job reconciliation across a Server restart E2E
 #
 # Real-process harness for the async Job recovery phase 1 acceptance:
 #   Scenario A — a running Job survives a Server restart.
-#     1. Boots a real `webcodex-server` and a real WebSocket `webcodex-runner`.
+#     1. Boots a real `zxcz-server` and a real WebSocket `zxcz-runner`.
 #     2. Waits for the runner online and the `job_state_reconciliation`
 #        capability.
 #     3. Starts a long-running job with deterministic marker output.
@@ -207,15 +207,15 @@ fi
 
 # Build once so restarts reuse the same binaries.
 CARGO_PROFILE="${E2E_CARGO_PROFILE:-dogfood}"
-log "building webcodex + webcodex-runner ($CARGO_PROFILE profile)"
-"$CARGO_BIN" build --locked --quiet --profile "$CARGO_PROFILE" -p webcodex -p webcodex-runner --bins
+log "building zxcz + zxcz-runner ($CARGO_PROFILE profile)"
+"$CARGO_BIN" build --locked --quiet --profile "$CARGO_PROFILE" -p zxcz -p zxcz-runner --bins
 PROFILE_DIR="$CARGO_PROFILE"
 if [ "$CARGO_PROFILE" = "dev" ]; then PROFILE_DIR=debug; fi
-SERVER_BIN="$PROJECT_DIR/target/$PROFILE_DIR/webcodex-server"
-RUNNER_BIN="$PROJECT_DIR/target/$PROFILE_DIR/webcodex-runner"
+SERVER_BIN="$PROJECT_DIR/target/$PROFILE_DIR/zxcz-server"
+RUNNER_BIN="$PROJECT_DIR/target/$PROFILE_DIR/zxcz-runner"
 
 PORT="${E2E_PORT:-$(find_free_port)}"
-TMP_ROOT="$(mktemp -d -t webcodex-jobrecon-e2e-XXXXXX)"
+TMP_ROOT="$(mktemp -d -t zxcz-jobrecon-e2e-XXXXXX)"
 COOKIE_JAR="$TMP_ROOT/cookies.txt"
 : >"$COOKIE_JAR"
 DATA_DIR="$TMP_ROOT/data"
@@ -292,9 +292,9 @@ max_output_bytes = 262144
 EOF
 
 start_server() {
-    WEBCODEX_ADDR="127.0.0.1:${PORT}" \
-    WEBCODEX_DATA="$DATA_DIR" \
-    WEBCODEX_TOKEN="$TOKEN" \
+    ZXCZ_ADDR="127.0.0.1:${PORT}" \
+    ZXCZ_DATA="$DATA_DIR" \
+    ZXCZ_TOKEN="$TOKEN" \
     RUST_LOG="info" \
     "$SERVER_BIN" >>"$SERVER_LOG" 2>&1 &
     SERVER_PID=$!

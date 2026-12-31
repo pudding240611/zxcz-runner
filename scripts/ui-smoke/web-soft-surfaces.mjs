@@ -49,8 +49,8 @@ try {
       const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' });
       page.on('pageerror', error => report.errors.push(error.message));
       await page.addInitScript(theme => {
-        localStorage.setItem('webcodex.runtime.appearance.v1', theme);
-        localStorage.setItem('webcodex.admin.appearance.v1', theme);
+        localStorage.setItem('zxcz.runtime.appearance.v1', theme);
+        localStorage.setItem('zxcz.admin.appearance.v1', theme);
       }, theme);
       await page.goto(fixture.url + '/runtime/');
       await page.getByTestId('work-window-row-' + '4700'.repeat(16)).waitFor();
@@ -115,7 +115,7 @@ try {
       await page.getByRole('button', { name: 'Accent color', exact: true }).click();
       await page.getByRole('button', { name: 'Violet', exact: true }).click();
       await page.keyboard.press('Escape');
-      assert.equal(await page.evaluate(() => localStorage.getItem('webcodex.ui.accent.v1')), '#7c3aed');
+      assert.equal(await page.evaluate(() => localStorage.getItem('zxcz.ui.accent.v1')), '#7c3aed');
       await inspect(page, 'admin', theme, width);
       await page.getByRole('button', { name: 'Lock', exact: true }).click();
       await page.getByRole('heading', { name: 'Administrator access', exact: true }).waitFor();
@@ -133,7 +133,7 @@ try {
   // The shared foundation must retain its previous Desktop material and palette.
   const desktop = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   await desktop.goto(fixture.url + '/desktop/');
-  await desktop.locator('[data-webcodex-page="home"]').waitFor();
+  await desktop.locator('[data-zxcz-page="home"]').waitFor();
   const desktopStyle = await desktop.evaluate(() => ({
     renderer: document.documentElement.dataset.uiRenderer,
     background: getComputedStyle(document.documentElement).getPropertyValue('--ui-background').trim(),

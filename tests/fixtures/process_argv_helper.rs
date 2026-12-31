@@ -1,5 +1,5 @@
 //! Standalone test fixture compiled with `rustc` by structured-process tests.
-//! It has no WebCodex dependencies and never invokes a shell.
+//! It has no zxcz dependencies and never invokes a shell.
 
 use std::io::Read;
 use std::time::Duration;
@@ -171,7 +171,7 @@ fn record_atomic_start_marker(marker_dir: &str, nonce: &str) {
 }
 
 fn main() {
-    if let Ok(path) = std::env::var("WEBCODEX_TEST_CAPTURE_GO_MODULE_ENV") {
+    if let Ok(path) = std::env::var("ZXCZ_TEST_CAPTURE_GO_MODULE_ENV") {
         let gowork = std::env::var("GOWORK").unwrap_or_else(|_| "<unset>".to_string());
         let go111module =
             std::env::var("GO111MODULE").unwrap_or_else(|_| "<unset>".to_string());
@@ -181,7 +181,7 @@ fn main() {
             format!("GOWORK={gowork}\nGO111MODULE={go111module}\nARGV={argv}\n"),
         )
         .unwrap();
-        if std::env::var("WEBCODEX_TEST_GO_JSON_PASS").as_deref() == Ok("1") {
+        if std::env::var("ZXCZ_TEST_GO_JSON_PASS").as_deref() == Ok("1") {
             println!(r#"{{"Action":"start","Package":"example.test/demo"}}"#);
             println!(
                 r#"{{"Action":"pass","Package":"example.test/demo","Test":"TestPass"}}"#

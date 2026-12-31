@@ -47,7 +47,7 @@ export async function startFixtureServer() {
       if (extension === '.html') {
         let html = bytes.toString().replace('<title>', '<title>[ISOLATED FIXTURE] ');
         if (desktop) html = html.replace(/<script type="module"[^>]*src="([^"]+)"[^>]*><\/script>/, (_, src) => `<script src="/desktop-shim.js"></script><script type="module">await window.__fixtureReady;await import(${JSON.stringify(src)});</script>`);
-        else html = html.replace('<head>', '<head><script>sessionStorage.setItem("webcodex.runtime.credential.v1","fixture-only-not-a-secret");localStorage.setItem("webcodex.runtime.language.v1","en");</script>');
+        else html = html.replace('<head>', '<head><script>sessionStorage.setItem("zxcz.runtime.credential.v1","fixture-only-not-a-secret");localStorage.setItem("zxcz.runtime.language.v1","en");</script>');
         bytes = html;
       }
       send(200, bytes, type);

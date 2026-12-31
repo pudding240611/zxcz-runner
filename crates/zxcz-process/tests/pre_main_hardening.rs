@@ -45,7 +45,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         // SAFETY: `PR_GET_DUMPABLE` queries the process dumpable flag.
-        let dumpable = unsafe {
+        let get_dumpable = || unsafe {
             libc::prctl(
                 libc::PR_GET_DUMPABLE,
                 0 as libc::c_ulong,
@@ -54,7 +54,71 @@ fn main() {
                 0 as libc::c_ulong,
             )
         };
-        assert_eq!(dumpable, 0, "PR_GET_DUMPABLE must be 0 on Linux");
+        assert_eq!(get_dumpable(), 0, "PR_GET_DUMPABLE must be 0 on Linux");
+
+        // Verify that Linux user namespace probe + child spawn succeed while
+        // the parent remains hardened (`PR_SET_DUMPABLE=0`), never failing
+        // with `uid_map EACCES(13)`.
+        let tmp = tempfile::tempdir().expect("create temp dir for namespace stage");
+        let stage_etc = tmp.path().join("etc-stage");
+        std::fs::create_dir(&stage_etc).expect("create etc-stage dir");
+        let cfg = zxcz_process::LinuxNamespaceConfig::prepare(Some(&stage_etc))
+            .expect("prepare LinuxNamespaceConfig");
+
+        match zxcz_process::probe_linux_namespace_isolation_detailed(&cfg) {
+            Ok(()) => {
+                assert_eq!(
+                    get_dumpable(),
+                    0,
+                    "parent PR_GET_DUMPABLE must remain 0 after namespace probe"
+                );
+                let mut cmd = std::process::Command::new("sh");
+                cmd.arg("-c")
+                    .arg("uname -n")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                let options = zxcz_process::SpawnOptions::new()
+                    .with_linux_namespace(std::sync::Arc::new(cfg));
+                let mut child = zxcz_process::ManagedChild::spawn_with_options(&mut cmd, options)
+                    .expect("spawn isolated child under PR_SET_DUMPABLE=0");
+                let mut stdout = String::new();
+                use std::io::Read;
+                child
+                    .child_mut()
+                    .stdout
+                    .take()
+                    .expect("child stdout")
+                    .read_to_string(&mut stdout)
+                    .expect("read child stdout");
+                let status = child.wait().expect("wait isolated child");
+                assert!(status.success(), "isolated child failed: {status:?}");
+                assert_eq!(
+                    stdout.trim(),
+                    zxcz_process::SANDBOX_HOSTNAME,
+                    "child must run inside isolated UTS namespace"
+                );
+                assert_eq!(
+                    get_dumpable(),
+                    0,
+                    "parent PR_GET_DUMPABLE must remain 0 after isolated child spawn"
+                );
+            }
+            Err(err) => {
+                assert!(
+                    !(err.reason
+                        == zxcz_process::LinuxNamespaceUnavailableReason::IdMapUnavailable
+                        && err.raw_errno == Some(libc::EACCES)),
+                    "PR_SET_DUMPABLE=0 must not cause uid_map/gid_map EACCES(13): {}",
+                    err.diagnostic_summary()
+                );
+                assert_eq!(
+                    get_dumpable(),
+                    0,
+                    "parent PR_GET_DUMPABLE must remain 0 when probe is unavailable"
+                );
+            }
+        }
     }
 }
 

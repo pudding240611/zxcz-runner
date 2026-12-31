@@ -504,30 +504,76 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
         return Err(fail(ERR_UNSHARE));
     }
 
-    // Write /proc/self/setgroups = "deny" before writing gid_map (required for
-    // unprivileged user namespaces on Linux >= 3.19). Ignore ENOENT on older kernels.
-    let setgroups_path = b"/proc/self/setgroups\0".as_ptr().cast::<libc::c_char>();
-    let sg_fd = libc::open(setgroups_path, libc::O_WRONLY | libc::O_CLOEXEC);
-    if sg_fd >= 0 {
-        let deny = b"deny";
-        let _ = libc::write(sg_fd, deny.as_ptr().cast(), deny.len());
-        libc::close(sg_fd);
-    }
+    // Hardened processes set `PR_SET_DUMPABLE=0` at startup (`pre_main_hardening`),
+    // which causes Linux to own `/proc/self/{setgroups,uid_map,gid_map}` as
+    // `root:root` (0644) and reject non-root writes with `EACCES`.
+    // Temporarily enable `PR_SET_DUMPABLE=1` inside this forked child for the
+    // minimal ID-map write window, then immediately restore `PR_SET_DUMPABLE=0`
+    // on both success and error paths so neither the parent nor the child leaks
+    // `dumpable == 1`.
+    let prev_dumpable = libc::prctl(
+        libc::PR_GET_DUMPABLE,
+        0 as libc::c_ulong,
+        0 as libc::c_ulong,
+        0 as libc::c_ulong,
+        0 as libc::c_ulong,
+    );
+    let temporarily_enabled_dumpable = if prev_dumpable == 0 {
+        if libc::prctl(
+            libc::PR_SET_DUMPABLE,
+            1 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        ) != 0
+        {
+            return Err(fail(ERR_ID_MAP_UID));
+        }
+        true
+    } else {
+        false
+    };
 
-    let uid_map_path = b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>();
-    if let Err(errno) = write_proc_file_raw(uid_map_path, &cfg.uid_map) {
-        return Err(ChildNamespaceFailure {
-            code: ERR_ID_MAP_UID,
-            errno,
-        });
+    let map_result = (|| -> Result<(), ChildNamespaceFailure> {
+        // Write /proc/self/setgroups = "deny" before writing gid_map (required for
+        // unprivileged user namespaces on Linux >= 3.19). Ignore ENOENT on older kernels.
+        let setgroups_path = b"/proc/self/setgroups\0".as_ptr().cast::<libc::c_char>();
+        let sg_fd = libc::open(setgroups_path, libc::O_WRONLY | libc::O_CLOEXEC);
+        if sg_fd >= 0 {
+            let deny = b"deny";
+            let _ = libc::write(sg_fd, deny.as_ptr().cast(), deny.len());
+            libc::close(sg_fd);
+        }
+
+        let uid_map_path = b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>();
+        if let Err(errno) = write_proc_file_raw(uid_map_path, &cfg.uid_map) {
+            return Err(ChildNamespaceFailure {
+                code: ERR_ID_MAP_UID,
+                errno,
+            });
+        }
+        let gid_map_path = b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>();
+        if let Err(errno) = write_proc_file_raw(gid_map_path, &cfg.gid_map) {
+            return Err(ChildNamespaceFailure {
+                code: ERR_ID_MAP_GID,
+                errno,
+            });
+        }
+        Ok(())
+    })();
+
+    if temporarily_enabled_dumpable
+        && libc::prctl(
+            libc::PR_SET_DUMPABLE,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        ) != 0
+    {
+        return Err(map_result.err().unwrap_or_else(|| fail(ERR_ID_MAP_UID)));
     }
-    let gid_map_path = b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>();
-    if let Err(errno) = write_proc_file_raw(gid_map_path, &cfg.gid_map) {
-        return Err(ChildNamespaceFailure {
-            code: ERR_ID_MAP_GID,
-            errno,
-        });
-    }
+    map_result?;
 
     // Writing uid_map/gid_map commits new credentials in the kernel, which
     // clears `pdeath_signal` (per google/nsjail, Apache-2.0). Re-arm
@@ -1961,6 +2007,51 @@ mod tests {
         assert!(
             result.is_ok(),
             "PR_SET_PDEATHSIG must stay armed after uid_map/gid_map write: {result:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn uid_gid_map_succeeds_under_pr_set_dumpable_zero_and_restores_dumpable() {
+        let stage = tempfile::tempdir().unwrap();
+        let cfg = LinuxNamespaceConfig::prepare(Some(stage.path())).expect("prepare namespace cfg");
+        if probe_linux_namespace_isolation_detailed(&cfg).is_err() {
+            // Host/container restricts unprivileged user namespaces.
+            return;
+        }
+        let result = run_bounded_probe_child(std::time::Duration::from_secs(2), || unsafe {
+            if libc::prctl(
+                libc::PR_SET_DUMPABLE,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            ) != 0
+            {
+                return Err(ChildNamespaceFailure {
+                    code: ERR_VERIFY,
+                    errno: raw_errno(),
+                });
+            }
+            apply_linux_namespace_in_child(&cfg)?;
+            let dumpable = libc::prctl(
+                libc::PR_GET_DUMPABLE,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            );
+            if dumpable != 0 {
+                return Err(ChildNamespaceFailure {
+                    code: ERR_VERIFY,
+                    errno: libc::EINVAL,
+                });
+            }
+            Ok(())
+        });
+        assert!(
+            result.is_ok(),
+            "user namespace uid_map/gid_map must succeed with PR_SET_DUMPABLE=0 and restore dumpable=0: {result:?}"
         );
     }
 }

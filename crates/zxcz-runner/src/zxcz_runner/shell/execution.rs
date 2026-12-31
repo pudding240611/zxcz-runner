@@ -29,11 +29,36 @@ pub(super) fn execute_configured_command(
     spawn_error_prefix: &str,
     on_started: Option<&dyn Fn()>,
 ) -> ShellCommandResult {
-    // Only synchronous `run_shell` invocations use shell-oriented folding and
-    // reversible `.command-logs/` spilling; `run_script` and `run_process` keep
-    // exact unfiltered presentation without writing log files.
-    let enable_shell_output_folding = spawn_error_prefix == "failed to spawn command"
-        || spawn_error_prefix.starts_with("failed to spawn shell profile ");
+    let enable_shell_output_folding = on_started.is_none()
+        && (spawn_error_prefix == "failed to spawn command"
+            || spawn_error_prefix.starts_with("failed to spawn shell profile "));
+    execute_configured_command_with_folding(
+        policy,
+        cmd,
+        cwd_path,
+        stdin,
+        timeout_secs,
+        stop_requested,
+        start,
+        spawn_error_prefix,
+        on_started,
+        enable_shell_output_folding,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_configured_command_with_folding(
+    policy: &RunnerPolicy,
+    cmd: Command,
+    cwd_path: &Path,
+    stdin: Option<&str>,
+    timeout_secs: u64,
+    stop_requested: Option<&AtomicBool>,
+    start: Instant,
+    spawn_error_prefix: &str,
+    on_started: Option<&dyn Fn()>,
+    enable_shell_output_folding: bool,
+) -> ShellCommandResult {
     execute_configured_command_impl(
         policy,
         cmd,
@@ -49,6 +74,48 @@ pub(super) fn execute_configured_command(
         None,
         enable_shell_output_folding,
     )
+}
+
+/// Resolve the project root directory where `.command-logs/` should live so
+/// pointers returned to the model (`.command-logs/cmd-....log`) stay readable
+/// from the project root via `read_files` even when `run_shell` executes inside
+/// a subdirectory (e.g. `packages/foo`).
+fn resolve_command_log_base_root(policy: &RunnerPolicy, cwd_path: &Path) -> PathBuf {
+    let Ok(canonical_cwd) = cwd_path.canonicalize() else {
+        return cwd_path.to_path_buf();
+    };
+    let mut allowed_canonical: Vec<PathBuf> = policy
+        .allowed_roots
+        .iter()
+        .filter_map(|root| {
+            zxcz_runner_config::paths::canonicalize_project_candidate(root, &canonical_cwd)
+        })
+        .filter(|root| zxcz_runner_config::paths::path_is_within(&canonical_cwd, root))
+        .collect();
+    // Prefer the deepest enclosing allowed root.
+    allowed_canonical.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+
+    // 1. Prefer the nearest ancestor containing `.git` that stays within the
+    //    allowed root boundary (or any ancestor when `allow_cwd_anywhere`).
+    for ancestor in canonical_cwd.ancestors() {
+        let within_policy = policy.allow_cwd_anywhere
+            || allowed_canonical
+                .iter()
+                .any(|root| zxcz_runner_config::paths::path_is_within(ancestor, root));
+        if !within_policy {
+            break;
+        }
+        if ancestor.join(".git").exists() {
+            return ancestor.to_path_buf();
+        }
+    }
+
+    // 2. Otherwise fall back to the deepest enclosing allowed root, if any.
+    if let Some(root) = allowed_canonical.first() {
+        return root.clone();
+    }
+
+    cwd_path.to_path_buf()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -233,10 +300,15 @@ fn execute_configured_command_impl(
                 Ok((_status, stdout, stderr)) => {
                     let stdout_total_bytes = stdout.total_bytes;
                     let stderr_total_bytes = stderr.total_bytes;
+                    let log_base_root = resolve_command_log_base_root(policy, cwd_path);
+                    let stop_note = "job stopped by request";
+                    let stderr_budget = policy
+                        .max_output_bytes
+                        .saturating_sub(stop_note.len().saturating_add(1));
                     let (stdout, stdout_truncated) = if enable_shell_output_folding {
                         stdout.normalize_shell_output_with_truncation(
                             policy.max_output_bytes,
-                            cwd_path,
+                            &log_base_root,
                             Some(-1),
                         )
                     } else {
@@ -244,18 +316,15 @@ fn execute_configured_command_impl(
                     };
                     let (mut stderr, mut stderr_truncated) = if enable_shell_output_folding {
                         stderr.normalize_shell_output_with_truncation(
-                            policy.max_output_bytes,
-                            cwd_path,
+                            stderr_budget,
+                            &log_base_root,
                             Some(-1),
                         )
                     } else {
                         stderr.normalize_with_truncation(policy.max_output_bytes)
                     };
-                    stderr_truncated |= append_bounded_text(
-                        &mut stderr,
-                        "job stopped by request",
-                        policy.max_output_bytes,
-                    );
+                    stderr_truncated |=
+                        append_bounded_text(&mut stderr, stop_note, policy.max_output_bytes);
                     ShellCommandResult::completed(CommandResult {
                         exit_code: Some(-1),
                         stdout: Some(stdout),
@@ -288,10 +357,18 @@ fn execute_configured_command_impl(
                         Ok((_status, stdout, stderr)) => {
                             let stdout_total_bytes = stdout.total_bytes;
                             let stderr_total_bytes = stderr.total_bytes;
+                            let log_base_root = resolve_command_log_base_root(policy, cwd_path);
+                            let timeout_note = format!(
+                                "command timed out after {} seconds",
+                                deadline.saturating_duration_since(start).as_secs_f64()
+                            );
+                            let stderr_budget = policy
+                                .max_output_bytes
+                                .saturating_sub(timeout_note.len().saturating_add(1));
                             let (stdout, stdout_truncated) = if enable_shell_output_folding {
                                 stdout.normalize_shell_output_with_truncation(
                                     policy.max_output_bytes,
-                                    cwd_path,
+                                    &log_base_root,
                                     Some(-1),
                                 )
                             } else {
@@ -300,8 +377,8 @@ fn execute_configured_command_impl(
                             let (mut stderr, mut stderr_truncated) = if enable_shell_output_folding
                             {
                                 stderr.normalize_shell_output_with_truncation(
-                                    policy.max_output_bytes,
-                                    cwd_path,
+                                    stderr_budget,
+                                    &log_base_root,
                                     Some(-1),
                                 )
                             } else {
@@ -309,10 +386,7 @@ fn execute_configured_command_impl(
                             };
                             stderr_truncated |= append_bounded_text(
                                 &mut stderr,
-                                &format!(
-                                    "command timed out after {} seconds",
-                                    deadline.saturating_duration_since(start).as_secs_f64()
-                                ),
+                                &timeout_note,
                                 policy.max_output_bytes,
                             );
                             ShellCommandResult::timed_out(CommandResult {
@@ -434,10 +508,11 @@ fn execute_configured_command_impl(
             } else {
                 status.code().unwrap_or(-1)
             };
+            let log_base_root = resolve_command_log_base_root(policy, cwd_path);
             let (stdout, stdout_truncated) = if enable_shell_output_folding && !output_bounded {
                 stdout.normalize_shell_output_with_truncation(
                     policy.max_output_bytes,
-                    cwd_path,
+                    &log_base_root,
                     Some(final_exit_code),
                 )
             } else {
@@ -446,7 +521,7 @@ fn execute_configured_command_impl(
             let (stderr, stderr_truncated) = if enable_shell_output_folding && !output_bounded {
                 stderr.normalize_shell_output_with_truncation(
                     policy.max_output_bytes,
-                    cwd_path,
+                    &log_base_root,
                     Some(final_exit_code),
                 )
             } else {

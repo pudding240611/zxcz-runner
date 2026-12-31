@@ -9,12 +9,15 @@
 //! - Failure blocks, diagnostics, stack traces, and summary lines are always
 //!   preserved verbatim.
 //! - Logs spill only into a validated, process-owned `.command-logs/` directory
-//!   inside the command's `cwd` (readable via existing project-confined
-//!   `read_files` without introducing any new tool or exposing host paths).
+//!   at the project root (using Unix `dirfd` / `openat` / `fstat` / `fchmod` /
+//!   `unlinkat` to prevent TOCTOU races), keeping the path readable via
+//!   existing project-confined `read_files` without adding any new tool.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -243,11 +246,22 @@ fn is_signal_line(trimmed: &str) -> bool {
         "Summary [",
         "Ran all test suites",
         "Finished ",
+        "All tests passed!",
+        "Some tests failed.",
+        "No tests ran",
     ];
     if trimmed.starts_with("---- ") && trimmed.ends_with(" ----") {
         return true;
     }
     SIGNAL_NEEDLES.iter().any(|needle| trimmed.contains(needle))
+}
+
+fn is_npm_http_fetch_noise(trimmed: &str) -> bool {
+    if !trimmed.starts_with("npm http fetch ") {
+        return false;
+    }
+    // Only fold successful 200/304 fetch chatter; preserve 4xx/5xx diagnostics.
+    trimmed.contains(" 200 ") || trimmed.contains(" 304 ")
 }
 
 fn is_foldable_noise_line(raw_line: &str, trimmed: &str) -> bool {
@@ -257,7 +271,7 @@ fn is_foldable_noise_line(raw_line: &str, trimmed: &str) -> bool {
 
     // Flutter test progress lines may contain '\r' frame redraws on a single
     // line; only fold when EVERY non-empty carriage-return frame is a clean
-    // Flutter progress frame without failure counts or error keywords.
+    // Flutter progress frame without failure counts, summaries, or errors.
     if raw_line.contains('\r') {
         return is_flutter_progress_line(raw_line);
     }
@@ -282,6 +296,9 @@ fn is_foldable_noise_line(raw_line: &str, trimmed: &str) -> bool {
     }
 
     // 3. cargo build / pnpm / npm progress & repetitive build lines
+    if is_npm_http_fetch_noise(trimmed) {
+        return true;
+    }
     const BUILD_PROGRESS_PREFIXES: &[&str] = &[
         "Compiling ",
         "Checking ",
@@ -293,7 +310,6 @@ fn is_foldable_noise_line(raw_line: &str, trimmed: &str) -> bool {
         "Fetching ",
         "Progress: resolved ",
         "Packages: +",
-        "npm http fetch ",
         "Resolving packages...",
     ];
     if BUILD_PROGRESS_PREFIXES
@@ -334,7 +350,7 @@ fn is_flutter_progress_line(raw_line: &str) -> bool {
 }
 
 fn is_flutter_progress_frame(trimmed: &str) -> bool {
-    if contains_error_or_warning_keyword(trimmed) {
+    if contains_error_or_warning_keyword(trimmed) || is_signal_line(trimmed) {
         return false;
     }
     let bytes = trimmed.as_bytes();
@@ -351,9 +367,6 @@ fn is_flutter_progress_frame(trimmed: &str) -> bool {
     if !time_prefix {
         return false;
     }
-    // Must have at least one pass-count digit after '+', followed by ':' or
-    // space (e.g. "+12:" or "+12 ~1:"), and MUST NOT contain a failure count
-    // like " -1".
     let rest = &trimmed[7..];
     let digit_count = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digit_count == 0 {
@@ -362,14 +375,16 @@ fn is_flutter_progress_frame(trimmed: &str) -> bool {
     !trimmed.contains(" -")
 }
 
-/// Persist the already-redacted command output under `<cwd_path>/.command-logs/`
+/// Persist the already-redacted command output under `<base_root>/.command-logs/`
 /// with `0700` directory permissions, `0600` file permissions, symlink and
-/// ownership checks on Unix, a `.gitignore` file to keep `git status` clean,
-/// and serialized FIFO file-count / total-byte eviction.
+/// ownership checks (using `dirfd` / `openat` / `fstat` / `fchmod` / `unlinkat`
+/// on Unix to prevent TOCTOU races), a self-healing `.gitignore` file to keep
+/// `git status` clean, and serialized FIFO file-count / total-byte eviction
+/// with rollback on eviction failure.
 ///
 /// Returns the controlled project-relative path (`.command-logs/cmd-...log`).
 pub(crate) fn spill_redacted_command_log(
-    cwd_path: &Path,
+    base_root: &Path,
     redacted_full: &str,
     limits: CommandLogLimits,
 ) -> io::Result<String> {
@@ -382,11 +397,6 @@ pub(crate) fn spill_redacted_command_log(
 
     let _guard = COMMAND_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-    validate_owned_real_dir(cwd_path)?;
-    let log_dir = cwd_path.join(COMMAND_LOGS_SUBDIR);
-    ensure_private_owned_dir(&log_dir)?;
-    ensure_private_gitignore(&log_dir)?;
-
     let now_nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -398,119 +408,404 @@ pub(crate) fn spill_redacted_command_log(
     let seq = LOG_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let file_name = format!("cmd-{ts_nanos:020}-{seq:08}-{pid}.log");
-    let path = log_dir.join(&file_name);
 
-    let mut file = open_private_log_file(&path)?;
-    if let Err(err) = file
-        .write_all(redacted_full.as_bytes())
-        .and_then(|()| file.flush())
+    #[cfg(unix)]
     {
-        drop(file);
-        let _ = fs::remove_file(&path);
-        return Err(err);
+        unix_store::spill_unix_locked(base_root, &file_name, redacted_full.as_bytes(), limits)?;
     }
-    drop(file);
 
-    enforce_fifo_log_limits_locked(&log_dir, limits, Some(&path))?;
+    #[cfg(not(unix))]
+    {
+        non_unix_store::spill_non_unix_locked(
+            base_root,
+            &file_name,
+            redacted_full.as_bytes(),
+            limits,
+        )?;
+    }
+
     Ok(format!("{COMMAND_LOGS_SUBDIR}/{file_name}"))
 }
 
 #[cfg(unix)]
-fn current_euid() -> u32 {
-    unsafe { libc::geteuid() }
-}
+mod unix_store {
+    use super::*;
+    use std::ffi::CStr;
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-fn validate_owned_real_dir(dir: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "target directory must be a real non-symlink directory",
-        ));
+    fn current_euid() -> u32 {
+        unsafe { libc::geteuid() }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != current_euid() {
+
+    fn path_to_cstring(path: &Path) -> io::Result<CString> {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL"))
+    }
+
+    fn name_to_cstring(name: &str) -> io::Result<CString> {
+        CString::new(name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "name contains interior NUL"))
+    }
+
+    fn open_owned_dir_fd(path: &Path) -> io::Result<OwnedFd> {
+        let c_path = path_to_cstring(path)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::open(c_path.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        validate_dir_fd(owned.as_raw_fd())?;
+        Ok(owned)
+    }
+
+    fn validate_dir_fd(fd: RawFd) -> io::Result<()> {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
             return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "target directory is not owned by current runner user",
+                io::ErrorKind::InvalidInput,
+                "target is not a directory",
             ));
         }
-    }
-    Ok(())
-}
-
-fn ensure_private_owned_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(dir) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
-    }
-
-    validate_owned_real_dir(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = fs::symlink_metadata(dir)?;
-        if (meta.permissions().mode() & 0o777) != 0o700 {
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        if st.st_uid != current_euid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "directory is not owned by current runner user",
+            ));
         }
+        Ok(())
     }
-    Ok(())
-}
 
-fn ensure_private_gitignore(log_dir: &Path) -> io::Result<()> {
-    let gitignore = log_dir.join(".gitignore");
-    match fs::symlink_metadata(&gitignore) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    fn open_or_create_logs_dir_fd(base_fd: RawFd) -> io::Result<OwnedFd> {
+        let sub = name_to_cstring(COMMAND_LOGS_SUBDIR)?;
+        let mk = unsafe { libc::mkdirat(base_fd, sub.as_ptr(), 0o700) };
+        if mk != 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EEXIST) {
+                return Err(err);
+            }
+        }
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(base_fd, sub.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        validate_dir_fd(owned.as_raw_fd())?;
+        if unsafe { libc::fchmod(owned.as_raw_fd(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(owned)
+    }
+
+    fn ensure_gitignore_at(dir_fd: RawFd) -> io::Result<()> {
+        let c_name = name_to_cstring(".gitignore")?;
+        let ro_fd = unsafe {
+            libc::openat(
+                dir_fd,
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if ro_fd >= 0 {
+            let owned = unsafe { OwnedFd::from_raw_fd(ro_fd) };
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(owned.as_raw_fd(), &mut st) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     ".command-logs/.gitignore must be a regular file",
                 ));
             }
-            return Ok(());
+            let mut existing = String::new();
+            let mut file = fs::File::from(owned);
+            let _ = file.read_to_string(&mut existing);
+            if existing.lines().any(|line| line.trim() == "*") {
+                let _ = unsafe { libc::fchmod(file.as_raw_fd(), 0o600) };
+                return Ok(());
+            }
+        } else {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ENOENT) {
+                return Err(err);
+            }
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
+
+        let wr_fd = unsafe {
+            libc::openat(
+                dir_fd,
+                c_name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if wr_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(wr_fd) };
+        let _ = unsafe { libc::fchmod(owned.as_raw_fd(), 0o600) };
+        let mut file = fs::File::from(owned);
+        if let Err(err) = file.write_all(b"*\n").and_then(|()| file.flush()) {
+            drop(file);
+            unsafe {
+                libc::unlinkat(dir_fd, c_name.as_ptr(), 0);
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
-    let mut file = open_private_log_file(&gitignore)?;
-    if let Err(err) = file.write_all(b"*\n").and_then(|()| file.flush()) {
+    fn write_log_file_at(dir_fd: RawFd, file_name: &str, payload: &[u8]) -> io::Result<()> {
+        let c_name = name_to_cstring(file_name)?;
+        let fd = unsafe {
+            libc::openat(
+                dir_fd,
+                c_name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        let _ = unsafe { libc::fchmod(owned.as_raw_fd(), 0o600) };
+        let mut file = fs::File::from(owned);
+        if let Err(err) = file.write_all(payload).and_then(|()| file.flush()) {
+            drop(file);
+            unsafe {
+                libc::unlinkat(dir_fd, c_name.as_ptr(), 0);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn enforce_fifo_at(
+        dir_fd: RawFd,
+        limits: CommandLogLimits,
+        protected_name: Option<&str>,
+    ) -> io::Result<()> {
+        let dup_fd = unsafe { libc::fcntl(dir_fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let dirp = unsafe { libc::fdopendir(dup_fd) };
+        if dirp.is_null() {
+            let err = io::Error::last_os_error();
+            unsafe {
+                libc::close(dup_fd);
+            }
+            return Err(err);
+        }
+
+        let mut entries: Vec<(String, CString, u64)> = Vec::new();
+        let mut total_bytes = 0u64;
+        loop {
+            let entry = unsafe { libc::readdir(dirp) };
+            if entry.is_null() {
+                break;
+            }
+            let c_name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let Ok(name_str) = c_name.to_str() else {
+                continue;
+            };
+            if name_str == "." || name_str == ".." || !name_str.ends_with(".log") {
+                continue;
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatat(dir_fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+                != 0
+            {
+                continue;
+            }
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                continue;
+            }
+            let len = st.st_size.max(0) as u64;
+            total_bytes = total_bytes.saturating_add(len);
+            entries.push((name_str.to_string(), c_name.to_owned(), len));
+        }
+        unsafe {
+            libc::closedir(dirp);
+        }
+
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut file_count = entries.len();
+        for (name, c_name, len) in entries {
+            if file_count <= limits.max_files && total_bytes <= limits.max_total_bytes {
+                break;
+            }
+            if protected_name.is_some_and(|keep| keep == name)
+                && limits.max_files >= 1
+                && len <= limits.max_total_bytes
+            {
+                continue;
+            }
+            if unsafe { libc::unlinkat(dir_fd, c_name.as_ptr(), 0) } == 0 {
+                file_count = file_count.saturating_sub(1);
+                total_bytes = total_bytes.saturating_sub(len);
+            }
+        }
+
+        if file_count > limits.max_files || total_bytes > limits.max_total_bytes {
+            return Err(io::Error::other(
+                "failed to satisfy command log FIFO retention limits",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn spill_unix_locked(
+        base_root: &Path,
+        file_name: &str,
+        payload: &[u8],
+        limits: CommandLogLimits,
+    ) -> io::Result<()> {
+        let base_fd = open_owned_dir_fd(base_root)?;
+        let logs_fd = open_or_create_logs_dir_fd(base_fd.as_raw_fd())?;
+        ensure_gitignore_at(logs_fd.as_raw_fd())?;
+        write_log_file_at(logs_fd.as_raw_fd(), file_name, payload)?;
+        if let Err(err) = enforce_fifo_at(logs_fd.as_raw_fd(), limits, Some(file_name)) {
+            if let Ok(c_name) = name_to_cstring(file_name) {
+                unsafe {
+                    libc::unlinkat(logs_fd.as_raw_fd(), c_name.as_ptr(), 0);
+                }
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn enforce_fifo_dir_path(
+        log_dir: &Path,
+        limits: CommandLogLimits,
+        protected_name: Option<&str>,
+    ) -> io::Result<()> {
+        let fd = open_owned_dir_fd(log_dir)?;
+        enforce_fifo_at(fd.as_raw_fd(), limits, protected_name)
+    }
+}
+
+#[cfg(not(unix))]
+mod non_unix_store {
+    use super::*;
+    use std::fs::{DirBuilder, OpenOptions};
+    use std::path::PathBuf;
+
+    pub(super) fn spill_non_unix_locked(
+        base_root: &Path,
+        file_name: &str,
+        payload: &[u8],
+        limits: CommandLogLimits,
+    ) -> io::Result<()> {
+        let base_meta = fs::symlink_metadata(base_root)?;
+        if base_meta.file_type().is_symlink() || !base_meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "base_root must be a real directory",
+            ));
+        }
+        let log_dir = base_root.join(COMMAND_LOGS_SUBDIR);
+        match DirBuilder::new().create(&log_dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        let dir_meta = fs::symlink_metadata(&log_dir)?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                ".command-logs must be a real directory",
+            ));
+        }
+        let gitignore = log_dir.join(".gitignore");
+        let needs_write = match fs::read_to_string(&gitignore) {
+            Ok(existing) => !existing.lines().any(|line| line.trim() == "*"),
+            Err(_) => true,
+        };
+        if needs_write {
+            fs::write(&gitignore, b"*\n")?;
+        }
+        let path = log_dir.join(file_name);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        if let Err(err) = file.write_all(payload).and_then(|()| file.flush()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(err);
+        }
         drop(file);
-        let _ = fs::remove_file(&gitignore);
-        return Err(err);
+        if let Err(err) = enforce_fifo_non_unix(&log_dir, limits, Some(file_name)) {
+            let _ = fs::remove_file(&path);
+            return Err(err);
+        }
+        Ok(())
     }
-    Ok(())
+
+    pub(super) fn enforce_fifo_non_unix(
+        log_dir: &Path,
+        limits: CommandLogLimits,
+        protected_name: Option<&str>,
+    ) -> io::Result<()> {
+        let mut entries: Vec<(String, PathBuf, u64)> = Vec::new();
+        let mut total_bytes = 0u64;
+        for entry in fs::read_dir(log_dir)? {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("log") {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let len = meta.len();
+            total_bytes = total_bytes.saturating_add(len);
+            let name = entry.file_name().to_string_lossy().into_owned();
+            entries.push((name, path, len));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut file_count = entries.len();
+        for (name, path, len) in entries {
+            if file_count <= limits.max_files && total_bytes <= limits.max_total_bytes {
+                break;
+            }
+            if protected_name.is_some_and(|keep| keep == name)
+                && limits.max_files >= 1
+                && len <= limits.max_total_bytes
+            {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                file_count = file_count.saturating_sub(1);
+                total_bytes = total_bytes.saturating_sub(len);
+            }
+        }
+        if file_count > limits.max_files || total_bytes > limits.max_total_bytes {
+            return Err(io::Error::other(
+                "failed to satisfy command log FIFO retention limits",
+            ));
+        }
+        Ok(())
+    }
 }
 
-fn open_private_log_file(path: &Path) -> io::Result<fs::File> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = opts.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(file)
-}
-
-/// Remove oldest `.log` files in `log_dir` until both `max_files` and
-/// `max_total_bytes` are satisfied. Non-`.log` entries (such as `.gitignore`)
-/// are ignored.
 #[cfg(test)]
 pub(crate) fn enforce_fifo_log_limits(
     log_dir: &Path,
@@ -518,59 +813,17 @@ pub(crate) fn enforce_fifo_log_limits(
     protected_path: Option<&Path>,
 ) -> io::Result<()> {
     let _guard = COMMAND_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    enforce_fifo_log_limits_locked(log_dir, limits, protected_path)
-}
-
-fn enforce_fifo_log_limits_locked(
-    log_dir: &Path,
-    limits: CommandLogLimits,
-    protected_path: Option<&Path>,
-) -> io::Result<()> {
-    let mut entries: Vec<(String, PathBuf, u64)> = Vec::new();
-    let mut total_bytes = 0u64;
-
-    for entry in fs::read_dir(log_dir)? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("log") {
-            continue;
-        }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            continue;
-        }
-        let len = meta.len();
-        total_bytes = total_bytes.saturating_add(len);
-        let sort_key = entry.file_name().to_string_lossy().into_owned();
-        entries.push((sort_key, path, len));
+    let protected_name = protected_path
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str());
+    #[cfg(unix)]
+    {
+        unix_store::enforce_fifo_dir_path(log_dir, limits, protected_name)
     }
-
-    // Filenames are prefixed with monotonic zero-padded nanosecond timestamps
-    // and process-wide sequence numbers, so lexicographical order is exact FIFO.
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut file_count = entries.len();
-    for (_, path, len) in entries {
-        if file_count <= limits.max_files && total_bytes <= limits.max_total_bytes {
-            break;
-        }
-        if protected_path.is_some_and(|keep| keep == path)
-            && limits.max_files >= 1
-            && len <= limits.max_total_bytes
-        {
-            continue;
-        }
-        if fs::remove_file(&path).is_ok() {
-            file_count = file_count.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(len);
-        }
+    #[cfg(not(unix))]
+    {
+        non_unix_store::enforce_fifo_non_unix(log_dir, limits, protected_name)
     }
-
-    Ok(())
 }
 
 /// Conservative upper bound on the length of a single-line log pointer so we

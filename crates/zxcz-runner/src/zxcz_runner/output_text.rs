@@ -146,8 +146,10 @@ pub(crate) fn normalize_shell_output_text_with_folding_and_limits(
     let spilled_rel_path = if needs_spill && can_fit_pointer {
         cwd_path.and_then(|cwd| {
             // Security invariant: disk log payload is ALWAYS redacted via
-            // host_privacy even when runtime_redaction_enabled() is false.
-            let redacted_for_spill = if runtime_redaction {
+            // host_privacy (including right-boundary unterminated credential
+            // prefix scrubbing when the stream does not end with a newline),
+            // even when runtime_redaction_enabled() is false.
+            let base_redacted = if runtime_redaction {
                 std::borrow::Cow::Borrowed(presented_source.as_str())
             } else {
                 std::borrow::Cow::Owned(
@@ -157,6 +159,7 @@ pub(crate) fn normalize_shell_output_text_with_folding_and_limits(
                     ),
                 )
             };
+            let redacted_for_spill = scrub_unterminated_trailing_credential_prefix(&base_redacted);
             crate::zxcz_runner::output_fold::spill_redacted_command_log(
                 cwd,
                 &redacted_for_spill,
@@ -219,6 +222,45 @@ pub(crate) fn normalize_shell_output_text_with_folding_and_limits(
         bound_presented_text(&fold.text, max_output_bytes, raw_truncated),
         final_truncated,
     )
+}
+
+/// Scrub a potentially truncated credential/proxy URL prefix on an unterminated
+/// trailing line (e.g., when a child process was killed on timeout or stop
+/// mid-line before `@host` or `\n` arrived).
+fn scrub_unterminated_trailing_credential_prefix(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.is_empty() || text.ends_with('\n') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let tail_start = text.rfind('\n').map_or(0, |idx| idx + 1);
+    let tail = &text[tail_start..];
+    let lower = tail.to_ascii_lowercase();
+    const CREDENTIAL_PREFIX_MARKERS: &[&str] = &[
+        "http://",
+        "https://",
+        "socks5h://",
+        "socks5://",
+        "socks4://",
+        "socks://",
+        "ws://",
+        "wss://",
+        "ftp://",
+        "authorization:",
+        "bearer ",
+        "basic ",
+        "proxy=",
+    ];
+    let earliest = CREDENTIAL_PREFIX_MARKERS
+        .iter()
+        .filter_map(|marker| lower.find(marker))
+        .min();
+    let Some(rel_idx) = earliest else {
+        return std::borrow::Cow::Borrowed(text);
+    };
+    let cut = tail_start + rel_idx;
+    let mut scrubbed = String::with_capacity(cut + 32);
+    scrubbed.push_str(&text[..cut]);
+    scrubbed.push_str("[REDACTED_HOST_CREDENTIAL]");
+    std::borrow::Cow::Owned(scrubbed)
 }
 
 fn normalize_output_text_with_policy(

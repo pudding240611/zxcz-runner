@@ -68,14 +68,25 @@ fn file_read_request_for(
     }
 }
 
-struct HostPrivacyResetGuard;
+struct HostPrivacyResetGuard {
+    previous: zxcz_runner_config::HostPrivacyConfig,
+}
+
+impl HostPrivacyResetGuard {
+    fn capture() -> Self {
+        Self {
+            previous: zxcz_runner::host_privacy::active_host_privacy_config(),
+        }
+    }
+}
 
 impl Drop for HostPrivacyResetGuard {
     fn drop(&mut self) {
-        let default_shell = ShellConfig::default();
+        let mut restore_shell = ShellConfig::default();
+        restore_shell.host_privacy = self.previous.clone();
         zxcz_runner::host_privacy::sync_active_host_privacy(
-            &default_shell.host_privacy,
-            &default_shell,
+            &restore_shell.host_privacy,
+            &restore_shell,
         );
     }
 }
@@ -274,7 +285,7 @@ fn host_privacy_redaction_runs_unconditionally_for_spilled_logs() {
     let _env_guard = zxcz_runner_config::TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let _reset = HostPrivacyResetGuard;
+    let _reset = HostPrivacyResetGuard::capture();
 
     let synthetic_secret_proxy = "http://tester:s3cr3t-canary-token@198.51.100.42:8080";
     let mut raw = String::new();
@@ -673,4 +684,207 @@ fn shared_non_shell_normalizer_does_not_fold_or_spill_logs() {
         presented, raw,
         "shared normalizer for run_process/run_script must pass through verbatim"
     );
+}
+
+#[test]
+fn unterminated_trailing_credential_prefix_is_scrubbed_before_disk_spill() {
+    let _env_guard = zxcz_runner_config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _reset = HostPrivacyResetGuard::capture();
+
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let mut raw = String::new();
+    for i in 0..60 {
+        raw.push_str(&format!("test auth::case_{i:03} ... ok\n"));
+    }
+    // Unterminated trailing line (no trailing '\n') carrying a partial proxy
+    // credential prefix cut off before '@host'.
+    raw.push_str("connecting via http://tester:s3cr3t-half-cut-token");
+
+    let (presented, _) = normalize_shell_output_text_with_folding_and_limits(
+        raw.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(-1),
+        CommandLogLimits::default(),
+    );
+
+    let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
+    let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
+    assert!(
+        !spilled.contains("s3cr3t-half-cut-token"),
+        "spilled log must scrub unterminated trailing credential prefix, got tail: {}",
+        &spilled[spilled.len().saturating_sub(120)..]
+    );
+    assert!(spilled.contains("[REDACTED_HOST_CREDENTIAL]"));
+}
+
+#[test]
+fn subdir_cwd_shell_spills_to_project_root_and_reads_via_project_root_file_read() {
+    let project = tempfile::tempdir().expect("create project tempdir");
+    let git_init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(project.path())
+        .status()
+        .expect("git init");
+    assert!(git_init.success());
+
+    let subdir = project.path().join("packages").join("foo");
+    fs::create_dir_all(&subdir).expect("create subdir");
+
+    let policy = project_policy(project.path());
+    let shell = ShellConfig::default();
+
+    let cmd = r#"i=0; while [ $i -lt 80 ]; do echo "test sub::case_$i ... ok"; i=$((i+1)); done; echo "test result: ok. 80 passed; 0 failed;""#;
+    let result = zxcz_runner::run_shell(
+        &policy,
+        &shell,
+        Some(subdir.to_str().unwrap()),
+        cmd,
+        None,
+        10,
+        None,
+    );
+
+    assert_eq!(result.exit_code, Some(0));
+    let stdout = result.stdout.expect("stdout present");
+    let rel_path = extract_spilled_log_rel_path(&stdout).expect("log pointer expected");
+    assert!(rel_path.starts_with(&format!("{COMMAND_LOGS_SUBDIR}/cmd-")));
+    assert!(
+        !subdir.join(COMMAND_LOGS_SUBDIR).exists(),
+        "subdirectory must not get its own .command-logs when enclosed by project root"
+    );
+
+    // Read the spilled log using the PROJECT ROOT as the `file_read` base.
+    let read_res = handle_file_request(
+        &policy,
+        &file_read_request_for(project.path(), &rel_path, 1, 20),
+    );
+    assert_eq!(
+        read_res.exit_code,
+        Some(0),
+        "project-root file_read must succeed for {rel_path}: {:?}",
+        read_res
+    );
+    let read_json: serde_json::Value =
+        serde_json::from_str(read_res.stdout.as_deref().expect("json stdout"))
+            .expect("parse file_read json");
+    assert!(read_json["content"]
+        .as_str()
+        .unwrap()
+        .contains("test sub::case_0 ... ok"));
+
+    let git_status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(project.path())
+        .output()
+        .expect("git status");
+    assert!(git_status.status.success());
+    assert!(git_status.stdout.is_empty());
+}
+
+#[test]
+fn gitignore_self_heals_when_empty_or_missing_wildcard() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let log_dir = temp.path().join(COMMAND_LOGS_SUBDIR);
+    fs::create_dir_all(&log_dir).expect("create .command-logs");
+    fs::write(log_dir.join(".gitignore"), "# empty\n").expect("write incomplete .gitignore");
+
+    let _rel = spill_redacted_command_log(temp.path(), "sample log\n", CommandLogLimits::default())
+        .expect("spill log");
+    let gitignore = fs::read_to_string(log_dir.join(".gitignore")).expect("read .gitignore");
+    assert!(
+        gitignore.lines().any(|line| line.trim() == "*"),
+        "expected .gitignore to self-heal with '*', got: {gitignore:?}"
+    );
+}
+
+#[test]
+fn npm_http_fetch_4xx_5xx_and_flutter_summary_lines_are_preserved() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+
+    let mut npm_raw = String::new();
+    for i in 0..50 {
+        npm_raw.push_str(&format!(
+            "npm http fetch GET 200 https://registry.example.test/pkg-{i} 12ms\n"
+        ));
+    }
+    npm_raw.push_str("npm http fetch GET 404 https://registry.example.test/missing-pkg 18ms\n");
+    npm_raw.push_str("npm http fetch GET 503 https://registry.example.test/down-pkg 25ms\n");
+
+    let (npm_out, _) = normalize_shell_output_text_with_folding_and_limits(
+        npm_raw.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(1),
+        CommandLogLimits::default(),
+    );
+    assert!(npm_out.contains("[... folded "));
+    assert!(npm_out.contains("npm http fetch GET 404"));
+    assert!(npm_out.contains("npm http fetch GET 503"));
+
+    let mut flutter_raw = String::new();
+    for i in 0..50 {
+        flutter_raw.push_str(&format!("00:01 +{i}: test/case_{i}.dart\n"));
+    }
+    flutter_raw.push_str("00:02 +50: All tests passed!\n");
+
+    let (flutter_out, _) = normalize_shell_output_text_with_folding_and_limits(
+        flutter_raw.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(0),
+        CommandLogLimits::default(),
+    );
+    assert!(flutter_out.contains("[... folded "));
+    assert!(
+        flutter_out.contains("00:02 +50: All tests passed!"),
+        "Flutter final summary must be preserved, got: {flutter_out}"
+    );
+}
+
+#[test]
+fn timeout_stderr_preserves_spilled_log_pointer_within_small_budget() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let mut policy = project_policy(temp.path());
+    policy.max_output_bytes = 420;
+    let shell = ShellConfig::default();
+
+    // Emit 80 noisy lines to stderr, then sleep past the 1s timeout.
+    let cmd = r#"i=0; while [ $i -lt 80 ]; do echo "test slow::case_$i ... ok" 1>&2; i=$((i+1)); done; sleep 5"#;
+    let result = zxcz_runner::run_shell(
+        &policy,
+        &shell,
+        Some(temp.path().to_str().unwrap()),
+        cmd,
+        None,
+        1,
+        None,
+    );
+
+    assert_eq!(result.exit_code, Some(-1));
+    let stderr = result.stderr.expect("stderr present");
+    assert!(
+        stderr.len() <= policy.max_output_bytes,
+        "stderr len {} exceeded budget {}",
+        stderr.len(),
+        policy.max_output_bytes
+    );
+    assert!(
+        stderr.contains("command timed out after"),
+        "timeout diagnostic must be present, got: {stderr}"
+    );
+    let rel_path = extract_spilled_log_rel_path(&stderr)
+        .expect("timeout stderr must preserve spilled log pointer without truncating it away");
+    assert!(temp.path().join(rel_path).exists());
 }

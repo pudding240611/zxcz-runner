@@ -1,13 +1,15 @@
 use super::*;
+use crate::zxcz_runner::file_dispatch::handle_file_request;
 use crate::zxcz_runner::output_fold::{
-    enforce_fifo_log_limits, spill_redacted_command_log, CommandLogLimits,
+    enforce_fifo_log_limits, spill_redacted_command_log, CommandLogLimits, COMMAND_LOGS_SUBDIR,
 };
 use crate::zxcz_runner::output_text::{
-    normalize_captured_output_text_with_log_dir, CapturedOutputEncoding, FullStreamUtf8Validity,
-    LeadingBom, OutputTextSource,
+    normalize_captured_output_text_with_truncation,
+    normalize_shell_output_text_with_folding_and_limits, CapturedOutputEncoding,
+    FullStreamUtf8Validity, LeadingBom, OutputTextSource,
 };
 use std::fs;
-use std::path::PathBuf;
+use std::process::Command;
 
 fn valid_utf8_encoding() -> CapturedOutputEncoding {
     CapturedOutputEncoding {
@@ -16,18 +18,71 @@ fn valid_utf8_encoding() -> CapturedOutputEncoding {
     }
 }
 
-fn extract_spilled_log_path(output: &str) -> Option<PathBuf> {
-    let marker = "full redacted log (";
-    let line = output.lines().find(|l| l.contains(marker))?;
+fn extract_spilled_log_rel_path(output: &str) -> Option<String> {
+    let line = output.lines().find(|l| {
+        l.contains("full redacted log (") || l.contains("retained redacted tail log (")
+    })?;
     let (_, after_colon) = line.rsplit_once("): ")?;
     let path_str = after_colon.strip_suffix(']')?;
-    Some(PathBuf::from(path_str))
+    Some(path_str.to_string())
+}
+
+fn file_read_request_for(
+    cwd: &Path,
+    rel_path: &str,
+    start_line: usize,
+    end_line: usize,
+) -> RunnerRequest {
+    RunnerRequest {
+        sub_repo: None,
+        computer_control_epoch: None,
+        login: false,
+        shell: None,
+        request_id: "req-output-fold-read".to_string(),
+        client_id: "agent-1".to_string(),
+        kind: "file_read".to_string(),
+        job_id: None,
+        cwd: Some(cwd.to_string_lossy().to_string()),
+        path: Some(rel_path.to_string()),
+        content: None,
+        max_bytes: Some(16 * 1024),
+        expected_sha256: None,
+        expected_prefix: None,
+        start_line: Some(start_line),
+        end_line: Some(end_line),
+        create_dirs: false,
+        command: String::new(),
+        process: None,
+        script: None,
+        stdin: None,
+        timeout_secs: 30,
+        requested_by: "tester".to_string(),
+        created_at: 0,
+        validation: None,
+        lsp: None,
+        job_context: None,
+        mcp_gateway: None,
+        plugin_gateway: None,
+        coding_agent: None,
+        persistent_shell: None,
+    }
+}
+
+struct HostPrivacyResetGuard;
+
+impl Drop for HostPrivacyResetGuard {
+    fn drop(&mut self) {
+        let default_shell = ShellConfig::default();
+        zxcz_runner::host_privacy::sync_active_host_privacy(
+            &default_shell.host_privacy,
+            &default_shell,
+        );
+    }
 }
 
 #[test]
 fn cargo_test_folds_200_passing_lines_and_preserves_failure_and_full_log() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let log_dir = temp.path().join("command-logs");
 
     let mut raw = String::new();
     raw.push_str("running 201 tests\n");
@@ -47,13 +102,14 @@ fn cargo_test_folds_200_passing_lines_and_preserves_failure_and_full_log() {
     raw.push_str("    suite::broken_case\n\n");
     raw.push_str("test result: FAILED. 200 passed; 1 failed; 0 ignored; 0 measured\n");
 
-    let (presented, truncated) = normalize_captured_output_text_with_log_dir(
+    let (presented, truncated) = normalize_shell_output_text_with_folding_and_limits(
         raw.as_bytes(),
         false,
         64 * 1024,
         OutputTextSource::LocalProcess,
         valid_utf8_encoding(),
-        Some(log_dir.as_path()),
+        Some(temp.path()),
+        Some(101),
         CommandLogLimits::default(),
     );
 
@@ -71,10 +127,18 @@ fn cargo_test_folds_200_passing_lines_and_preserves_failure_and_full_log() {
     assert!(presented.contains("stack backtrace:"));
     assert!(presented.contains("test result: FAILED. 200 passed; 1 failed;"));
 
-    let log_path = extract_spilled_log_path(&presented)
+    let rel_path = extract_spilled_log_rel_path(&presented)
         .expect("folded output must include full redacted log pointer");
-    assert!(log_path.starts_with(&log_dir));
-    let full_log = fs::read_to_string(&log_path).expect("read spilled full log");
+    assert!(
+        rel_path.starts_with(&format!("{COMMAND_LOGS_SUBDIR}/cmd-")),
+        "pointer must be a controlled project-relative path, got: {rel_path}"
+    );
+    assert!(
+        !presented.contains(&temp.path().to_string_lossy().to_string()),
+        "pointer must not leak host absolute temp path"
+    );
+
+    let full_log = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled full log");
     assert!(full_log.contains("test suite::case_000 ... ok"));
     assert!(full_log.contains("test suite::case_199 ... ok"));
     assert!(full_log.contains("test suite::broken_case ... FAILED"));
@@ -83,7 +147,6 @@ fn cargo_test_folds_200_passing_lines_and_preserves_failure_and_full_log() {
 #[test]
 fn vitest_folds_150_passing_lines_and_keeps_summary() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let log_dir = temp.path().join("command-logs");
 
     let mut raw = String::new();
     raw.push_str(" RUN  v2.1.0 /workspace/demo\n");
@@ -93,13 +156,14 @@ fn vitest_folds_150_passing_lines_and_keeps_summary() {
     raw.push_str("\n Test Files  150 passed (150)\n");
     raw.push_str("      Tests  450 passed (450)\n");
 
-    let (presented, truncated) = normalize_captured_output_text_with_log_dir(
+    let (presented, truncated) = normalize_shell_output_text_with_folding_and_limits(
         raw.as_bytes(),
         false,
         64 * 1024,
         OutputTextSource::LocalProcess,
         valid_utf8_encoding(),
-        Some(log_dir.as_path()),
+        Some(temp.path()),
+        Some(0),
         CommandLogLimits::default(),
     );
 
@@ -108,65 +172,111 @@ fn vitest_folds_150_passing_lines_and_keeps_summary() {
     assert!(presented.contains("[... folded "));
     assert!(presented.contains("Test Files  150 passed (150)"));
     assert!(presented.contains("Tests  450 passed (450)"));
-    assert!(extract_spilled_log_path(&presented).is_some());
+    assert!(extract_spilled_log_rel_path(&presented).is_some());
+}
+
+#[test]
+fn flutter_cr_progress_folds_safely_while_arbitrary_cr_and_errors_are_preserved() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+
+    // Clean Flutter carriage-return progress frames fold, while failure lines
+    // with "-1" and npm ERR! lines containing '\r' are never folded.
+    let mut raw = String::new();
+    for i in 0..60 {
+        raw.push_str(&format!(
+            "00:01 +{i}: loading test/a.dart\r00:01 +{next}: test/case_{i}.dart\n",
+            next = i + 1
+        ));
+    }
+    raw.push_str("00:02 +60 -1: test/broken.dart [E]\n");
+    raw.push_str("progress\rnpm ERR! code E401\n");
+
+    let (presented, truncated) = normalize_shell_output_text_with_folding_and_limits(
+        raw.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(1),
+        CommandLogLimits::default(),
+    );
+
+    assert!(!truncated);
+    assert!(presented.contains("[... folded "));
+    assert!(presented.contains("00:02 +60 -1: test/broken.dart [E]"));
+    assert!(presented.contains("npm ERR! code E401"));
+
+    // Arbitrary unknown command with '\r' redraws must NOT be folded.
+    let mut unknown_cr = String::new();
+    for i in 0..60 {
+        unknown_cr.push_str(&format!("custom step {i}\rdetail {i}\n"));
+    }
+    let (presented_unknown, _) = normalize_shell_output_text_with_folding_and_limits(
+        unknown_cr.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(0),
+        CommandLogLimits::default(),
+    );
+    assert_eq!(presented_unknown, unknown_cr);
 }
 
 #[test]
 fn ordinary_and_short_outputs_pass_through_byte_for_byte() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let log_dir = temp.path().join("command-logs");
 
     let short_output = "file_a.rs\nfile_b.rs\nCargo.toml\n";
-    let (presented_short, truncated_short) = normalize_captured_output_text_with_log_dir(
+    let (presented_short, truncated_short) = normalize_shell_output_text_with_folding_and_limits(
         short_output.as_bytes(),
         false,
         64 * 1024,
         OutputTextSource::LocalProcess,
         valid_utf8_encoding(),
-        Some(log_dir.as_path()),
+        Some(temp.path()),
+        Some(0),
         CommandLogLimits::default(),
     );
     assert!(!truncated_short);
     assert_eq!(presented_short, short_output);
     assert!(
-        !log_dir.exists(),
-        "unfolded short output must not spill logs"
+        !temp.path().join(COMMAND_LOGS_SUBDIR).exists(),
+        "unfolded short output must not create .command-logs"
     );
 
     let mut git_diff = String::new();
     for i in 0..80 {
         git_diff.push_str(&format!("+let line_{i} = {i};\n"));
     }
-    let (presented_diff, truncated_diff) = normalize_captured_output_text_with_log_dir(
+    let (presented_diff, truncated_diff) = normalize_shell_output_text_with_folding_and_limits(
         git_diff.as_bytes(),
         false,
         64 * 1024,
         OutputTextSource::LocalProcess,
         valid_utf8_encoding(),
-        Some(log_dir.as_path()),
+        Some(temp.path()),
+        Some(0),
         CommandLogLimits::default(),
     );
     assert!(!truncated_diff);
     assert_eq!(presented_diff, git_diff);
-    assert!(!log_dir.exists(), "unrecognized output must not spill logs");
+    assert!(
+        !temp.path().join(COMMAND_LOGS_SUBDIR).exists(),
+        "unrecognized output must not create .command-logs"
+    );
 }
 
 #[test]
-fn host_privacy_redaction_runs_before_folding_and_log_spill() {
-    let temp = tempfile::tempdir().expect("create tempdir");
-    let log_dir = temp.path().join("command-logs");
+fn host_privacy_redaction_runs_unconditionally_for_spilled_logs() {
+    let _env_guard = zxcz_runner_config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _reset = HostPrivacyResetGuard;
 
-    // Register a synthetic RFC 5737 proxy/secret fingerprint in ShellConfig
-    // and activate host privacy redaction.
     let synthetic_secret_proxy = "http://tester:s3cr3t-canary-token@198.51.100.42:8080";
-    let mut shell = ShellConfig::default();
-    shell.host_privacy.redact_host_fingerprints = true;
-    shell.env.insert(
-        "HTTPS_PROXY".to_string(),
-        synthetic_secret_proxy.to_string(),
-    );
-    zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
-
     let mut raw = String::new();
     raw.push_str("running 60 tests\n");
     for i in 0..60 {
@@ -177,39 +287,133 @@ fn host_privacy_redaction_runs_before_folding_and_log_spill() {
     ));
     raw.push_str("test result: FAILED. 60 passed; 1 failed;\n");
 
-    let (presented, _) = normalize_captured_output_text_with_log_dir(
+    // Case 1: runtime redaction enabled -> both presented summary and disk log redacted.
+    {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let mut shell = ShellConfig::default();
+        shell.host_privacy.redact_host_fingerprints = true;
+        shell.env.insert(
+            "HTTPS_PROXY".to_string(),
+            synthetic_secret_proxy.to_string(),
+        );
+        zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
+
+        let (presented, _) = normalize_shell_output_text_with_folding_and_limits(
+            raw.as_bytes(),
+            false,
+            64 * 1024,
+            OutputTextSource::LocalProcess,
+            valid_utf8_encoding(),
+            Some(temp.path()),
+            Some(101),
+            CommandLogLimits::default(),
+        );
+        assert!(
+            !presented.contains("s3cr3t-canary-token"),
+            "folded summary must not leak raw secret fingerprint"
+        );
+        let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
+        let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
+        assert!(
+            !spilled.contains("s3cr3t-canary-token"),
+            "spilled full log must be redacted before writing to disk"
+        );
+    }
+
+    // Case 2: runtime redaction disabled -> disk log STILL unconditionally redacted.
+    {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let mut shell = ShellConfig::default();
+        shell.host_privacy.redact_host_fingerprints = false;
+        shell.env.insert(
+            "HTTPS_PROXY".to_string(),
+            synthetic_secret_proxy.to_string(),
+        );
+        zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
+        assert!(!zxcz_runner::host_privacy::runtime_redaction_enabled());
+
+        let (presented, _) = normalize_shell_output_text_with_folding_and_limits(
+            raw.as_bytes(),
+            false,
+            64 * 1024,
+            OutputTextSource::LocalProcess,
+            valid_utf8_encoding(),
+            Some(temp.path()),
+            Some(101),
+            CommandLogLimits::default(),
+        );
+        let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
+        let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
+        assert!(
+            !spilled.contains("s3cr3t-canary-token"),
+            "spilled log must remain redacted even when runtime_redaction_enabled() is false"
+        );
+    }
+}
+
+#[test]
+fn raw_truncated_output_labels_retained_tail_and_reserves_pointer_budget() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+
+    let mut raw = String::new();
+    for i in 0..80 {
+        raw.push_str(&format!("test tail::case_{i:03} ... ok\n"));
+    }
+    raw.push_str("test result: ok. 80 passed; 0 failed;\n");
+
+    let tight_budget = 260;
+    let (presented, truncated) = normalize_shell_output_text_with_folding_and_limits(
         raw.as_bytes(),
-        false,
-        64 * 1024,
+        true,
+        tight_budget,
         OutputTextSource::LocalProcess,
         valid_utf8_encoding(),
-        Some(log_dir.as_path()),
+        Some(temp.path()),
+        Some(0),
         CommandLogLimits::default(),
     );
 
-    // Restore default host privacy state after capturing.
-    let default_shell = ShellConfig::default();
-    zxcz_runner::host_privacy::sync_active_host_privacy(
-        &default_shell.host_privacy,
-        &default_shell,
+    assert!(truncated);
+    assert!(
+        presented.len() <= tight_budget,
+        "output length {} must stay within budget {}",
+        presented.len(),
+        tight_budget
     );
+    assert!(
+        presented.contains("retained redacted tail log ("),
+        "raw-truncated spill must honestly say 'retained redacted tail log', got: {presented}"
+    );
+    assert!(
+        !presented.contains("full redacted log ("),
+        "raw-truncated spill must not falsely claim 'full redacted log'"
+    );
+    let rel_path = extract_spilled_log_rel_path(&presented).expect("pointer must remain intact");
+    assert!(temp.path().join(rel_path).exists());
 
-    assert!(
-        !presented.contains("s3cr3t-canary-token"),
-        "folded summary must not leak raw secret fingerprint"
+    // When budget is too tiny to fit a pointer, do not write an orphan log file.
+    let tiny_temp = tempfile::tempdir().expect("create tiny tempdir");
+    let (tiny_presented, tiny_truncated) = normalize_shell_output_text_with_folding_and_limits(
+        raw.as_bytes(),
+        true,
+        60,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(tiny_temp.path()),
+        Some(0),
+        CommandLogLimits::default(),
     );
-    let log_path = extract_spilled_log_path(&presented).expect("log path expected");
-    let spilled = fs::read_to_string(&log_path).expect("read spilled log");
+    assert!(tiny_truncated);
+    assert!(tiny_presented.len() <= 60);
     assert!(
-        !spilled.contains("s3cr3t-canary-token"),
-        "spilled full log must be redacted before writing to disk"
+        !tiny_temp.path().join(COMMAND_LOGS_SUBDIR).exists(),
+        "must not spill orphan log file when pointer cannot fit in max_output_bytes"
     );
 }
 
 #[test]
-fn command_log_store_enforces_fifo_limits_and_private_permissions() {
+fn command_log_store_enforces_fifo_limits_private_permissions_and_single_file_cap() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let log_dir = temp.path().join("command-logs");
     let limits = CommandLogLimits {
         max_files: 3,
         max_total_bytes: 2048,
@@ -218,16 +422,23 @@ fn command_log_store_enforces_fifo_limits_and_private_permissions() {
     let mut created = Vec::new();
     for i in 0..5 {
         let payload = format!("log entry {i}\n").repeat(10);
-        let path =
-            spill_redacted_command_log(&log_dir, &payload, limits).expect("spill command log");
-        created.push(path);
+        let rel =
+            spill_redacted_command_log(temp.path(), &payload, limits).expect("spill command log");
+        created.push(temp.path().join(rel));
     }
 
-    let remaining: Vec<PathBuf> = fs::read_dir(&log_dir)
+    let log_dir = temp.path().join(COMMAND_LOGS_SUBDIR);
+    let remaining_logs: Vec<PathBuf> = fs::read_dir(&log_dir)
         .expect("read log_dir")
         .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("log"))
         .collect();
-    assert_eq!(remaining.len(), 3, "FIFO file cap should retain newest 3");
+    assert_eq!(
+        remaining_logs.len(),
+        3,
+        "FIFO file cap should retain newest 3 .log files"
+    );
+    assert!(log_dir.join(".gitignore").exists());
     assert!(!created[0].exists(), "oldest file should be evicted");
     assert!(!created[1].exists(), "second oldest file should be evicted");
     assert!(created[2].exists());
@@ -238,14 +449,34 @@ fn command_log_store_enforces_fifo_limits_and_private_permissions() {
     {
         use std::os::unix::fs::PermissionsExt;
         let dir_mode = fs::metadata(&log_dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700, "command-logs directory must be 0700");
-        for path in &remaining {
+        assert_eq!(dir_mode, 0o700, ".command-logs directory must be 0700");
+        let gitignore_mode = fs::metadata(log_dir.join(".gitignore"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(gitignore_mode, 0o600, ".gitignore must be 0600");
+        for path in &remaining_logs {
             let file_mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(file_mode, 0o600, "spilled log file must be 0600");
         }
     }
 
-    // Verify byte-cap eviction as well.
+    // Single payload larger than max_total_bytes must be rejected without exceeding cap.
+    let oversized_err = spill_redacted_command_log(
+        temp.path(),
+        &"x".repeat(300),
+        CommandLogLimits {
+            max_files: 5,
+            max_total_bytes: 200,
+        },
+    );
+    assert!(
+        oversized_err.is_err(),
+        "oversized single payload must not be spilled"
+    );
+
+    // Byte-cap eviction must strictly enforce total_bytes <= max_total_bytes.
     let tight_limits = CommandLogLimits {
         max_files: 10,
         max_total_bytes: 150,
@@ -254,14 +485,19 @@ fn command_log_store_enforces_fifo_limits_and_private_permissions() {
     let total_bytes: u64 = fs::read_dir(&log_dir)
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter_map(|e| e.metadata().ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("log"))
+        .filter_map(|p| fs::metadata(p).ok())
         .map(|m| m.len())
         .sum();
-    assert!(total_bytes <= 150 || fs::read_dir(&log_dir).unwrap().count() == 1);
+    assert!(
+        total_bytes <= 150,
+        "retained .log bytes ({total_bytes}) must stay <= 150"
+    );
 }
 
 #[test]
-fn unwritable_log_dir_degrades_gracefully_without_failing() {
+fn unwritable_or_symlink_log_dir_degrades_gracefully_without_failing() {
     let temp = tempfile::tempdir().expect("create tempdir");
     let blocking_file = temp.path().join("not-a-directory");
     fs::write(&blocking_file, b"blocker").expect("write blocking file");
@@ -272,13 +508,14 @@ fn unwritable_log_dir_degrades_gracefully_without_failing() {
     }
     raw.push_str("test result: ok. 80 passed; 0 failed;\n");
 
-    let (presented, truncated) = normalize_captured_output_text_with_log_dir(
+    let (presented, truncated) = normalize_shell_output_text_with_folding_and_limits(
         raw.as_bytes(),
         false,
         64 * 1024,
         OutputTextSource::LocalProcess,
         valid_utf8_encoding(),
         Some(blocking_file.as_path()),
+        Some(0),
         CommandLogLimits::default(),
     );
 
@@ -287,15 +524,50 @@ fn unwritable_log_dir_degrades_gracefully_without_failing() {
     assert!(presented.contains("[output folded:"));
     assert!(!presented.contains("full redacted log"));
     assert!(presented.contains("test result: ok. 80 passed; 0 failed;"));
+
+    #[cfg(unix)]
+    {
+        let sym_temp = tempfile::tempdir().expect("create tempdir");
+        let outside = tempfile::tempdir().expect("create outside tempdir");
+        std::os::unix::fs::symlink(outside.path(), sym_temp.path().join(COMMAND_LOGS_SUBDIR))
+            .expect("create symlink");
+        let (sym_presented, _) = normalize_shell_output_text_with_folding_and_limits(
+            raw.as_bytes(),
+            false,
+            64 * 1024,
+            OutputTextSource::LocalProcess,
+            valid_utf8_encoding(),
+            Some(sym_temp.path()),
+            Some(0),
+            CommandLogLimits::default(),
+        );
+        assert!(sym_presented.contains("[output folded:"));
+        assert!(
+            !sym_presented.contains("full redacted log"),
+            "symlink .command-logs must be refused and degrade gracefully"
+        );
+        assert_eq!(
+            fs::read_dir(outside.path()).unwrap().count(),
+            0,
+            "must never write through symlink .command-logs"
+        );
+    }
 }
 
 #[test]
-fn real_shell_execution_folds_noisy_test_output_and_preserves_exit_code() {
+fn real_shell_e2e_folds_spills_reads_via_file_read_and_keeps_git_status_clean() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let policy = RunnerPolicy {
-        allow_cwd_anywhere: true,
-        ..RunnerPolicy::default()
-    };
+
+    // Initialize a real git repository to verify `.command-logs/.gitignore`
+    // keeps `git status --porcelain` completely clean.
+    let git_init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(temp.path())
+        .status()
+        .expect("git init");
+    assert!(git_init.success());
+
+    let policy = project_policy(temp.path());
     let shell = ShellConfig::default();
 
     let cmd = r#"i=0; while [ $i -lt 120 ]; do echo "test e2e::case_$i ... ok"; i=$((i+1)); done; echo "test e2e::boom ... FAILED"; echo "test result: FAILED. 120 passed; 1 failed;"; exit 1"#;
@@ -314,4 +586,91 @@ fn real_shell_execution_folds_noisy_test_output_and_preserves_exit_code() {
     assert!(stdout.contains("[... folded "));
     assert!(stdout.contains("test e2e::boom ... FAILED"));
     assert!(stdout.contains("test result: FAILED. 120 passed; 1 failed;"));
+
+    let rel_path = extract_spilled_log_rel_path(&stdout)
+        .expect("shell output must include relative .command-logs pointer");
+    assert!(rel_path.starts_with(&format!("{COMMAND_LOGS_SUBDIR}/cmd-")));
+
+    // Read back the spilled redacted log via the production confined file_read
+    // handler with line offsets.
+    let read_res = handle_file_request(
+        &policy,
+        &file_read_request_for(temp.path(), &rel_path, 1, 25),
+    );
+    assert_eq!(
+        read_res.exit_code,
+        Some(0),
+        "file_read failed for {rel_path}: {:?}",
+        read_res
+    );
+    let read_json: serde_json::Value =
+        serde_json::from_str(read_res.stdout.as_deref().expect("json stdout"))
+            .expect("parse file_read json");
+    let content = read_json["content"].as_str().expect("content string");
+    assert!(content.contains("test e2e::case_0 ... ok"));
+    assert!(content.contains("test e2e::case_24 ... ok"));
+
+    // Verify git status remains clean because `.command-logs/.gitignore` ignores `*`.
+    let git_status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(temp.path())
+        .output()
+        .expect("git status");
+    assert!(git_status.status.success());
+    assert!(
+        git_status.stdout.is_empty(),
+        "git status should stay clean, got: {}",
+        String::from_utf8_lossy(&git_status.stdout)
+    );
+}
+
+#[test]
+fn real_shell_ordinary_commands_pass_through_without_spilling_logs() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    fs::write(temp.path().join("alpha.txt"), "hello\n").unwrap();
+    fs::write(temp.path().join("beta.txt"), "world\n").unwrap();
+
+    let policy = project_policy(temp.path());
+    let shell = ShellConfig::default();
+
+    let ls_res = zxcz_runner::run_shell(
+        &policy,
+        &shell,
+        Some(temp.path().to_str().unwrap()),
+        "ls -1",
+        None,
+        10,
+        None,
+    );
+    assert_eq!(ls_res.exit_code, Some(0));
+    let ls_out = ls_res.stdout.expect("ls stdout");
+    assert!(ls_out.contains("alpha.txt"));
+    assert!(ls_out.contains("beta.txt"));
+    assert!(!ls_out.contains("[... folded "));
+    assert!(
+        !temp.path().join(COMMAND_LOGS_SUBDIR).exists(),
+        "ordinary ls command must not create .command-logs"
+    );
+}
+
+#[test]
+fn shared_non_shell_normalizer_does_not_fold_or_spill_logs() {
+    let mut raw = String::new();
+    for i in 0..80 {
+        raw.push_str(&format!("test proc::case_{i:03} ... ok\n"));
+    }
+    raw.push_str("test result: ok. 80 passed; 0 failed;\n");
+
+    let (presented, truncated) = normalize_captured_output_text_with_truncation(
+        raw.as_bytes(),
+        false,
+        64 * 1024,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+    );
+    assert!(!truncated);
+    assert_eq!(
+        presented, raw,
+        "shared normalizer for run_process/run_script must pass through verbatim"
+    );
 }

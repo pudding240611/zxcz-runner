@@ -63,74 +63,160 @@ pub(crate) fn normalize_captured_output_text_with_truncation(
     raw_truncated: bool,
     max_output_bytes: usize,
     source: OutputTextSource,
-    encoding: CapturedOutputEncoding,
-) -> (String, bool) {
-    let default_dir = crate::zxcz_runner::output_fold::default_command_logs_dir();
-    normalize_captured_output_text_with_log_dir(
-        bytes,
-        raw_truncated,
-        max_output_bytes,
-        source,
-        encoding,
-        Some(default_dir.as_path()),
-        crate::zxcz_runner::output_fold::CommandLogLimits::default(),
-    )
-}
-
-pub(crate) fn normalize_captured_output_text_with_log_dir(
-    bytes: &[u8],
-    raw_truncated: bool,
-    max_output_bytes: usize,
-    source: OutputTextSource,
     _encoding: CapturedOutputEncoding,
-    log_dir: Option<&std::path::Path>,
-    log_limits: crate::zxcz_runner::output_fold::CommandLogLimits,
 ) -> (String, bool) {
     let mut decoded = match source.policy() {
         DecodePolicy::Utf8Lossy => String::from_utf8_lossy(bytes).into_owned(),
     };
-    // Security invariant: host_privacy redaction MUST run before folding and
-    // before spilling any full log to disk.
     if crate::zxcz_runner::host_privacy::runtime_redaction_enabled() {
         decoded = crate::zxcz_runner::host_privacy::redact_command_output_with_truncation(
             &decoded,
             raw_truncated,
         );
     }
+    let presentation_truncated = decoded.len() > max_output_bytes;
+    (
+        bound_presented_text(&decoded, max_output_bytes, raw_truncated),
+        raw_truncated || presentation_truncated,
+    )
+}
 
-    let fold = crate::zxcz_runner::output_fold::fold_command_output(&decoded);
+/// Shell-only presentation normalizer with deterministic high-noise folding and
+/// reversible redacted log spilling into `<cwd_path>/.command-logs/`.
+pub(crate) fn normalize_shell_output_text_with_folding(
+    bytes: &[u8],
+    raw_truncated: bool,
+    max_output_bytes: usize,
+    source: OutputTextSource,
+    encoding: CapturedOutputEncoding,
+    cwd_path: Option<&std::path::Path>,
+    exit_code: Option<i32>,
+) -> (String, bool) {
+    normalize_shell_output_text_with_folding_and_limits(
+        bytes,
+        raw_truncated,
+        max_output_bytes,
+        source,
+        encoding,
+        cwd_path,
+        exit_code,
+        crate::zxcz_runner::output_fold::CommandLogLimits::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn normalize_shell_output_text_with_folding_and_limits(
+    bytes: &[u8],
+    raw_truncated: bool,
+    max_output_bytes: usize,
+    source: OutputTextSource,
+    _encoding: CapturedOutputEncoding,
+    cwd_path: Option<&std::path::Path>,
+    exit_code: Option<i32>,
+    log_limits: crate::zxcz_runner::output_fold::CommandLogLimits,
+) -> (String, bool) {
+    let decoded = match source.policy() {
+        DecodePolicy::Utf8Lossy => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    let runtime_redaction = crate::zxcz_runner::host_privacy::runtime_redaction_enabled();
+    let presented_source = if runtime_redaction {
+        crate::zxcz_runner::host_privacy::redact_command_output_with_truncation(
+            &decoded,
+            raw_truncated,
+        )
+    } else {
+        decoded.clone()
+    };
+
+    let fold = crate::zxcz_runner::output_fold::fold_command_output(&presented_source, exit_code);
     let presentation_truncated = fold.text.len() > max_output_bytes;
     let needs_spill = fold.did_fold || raw_truncated || presentation_truncated;
 
-    let spilled_path = if needs_spill {
-        log_dir.and_then(|dir| {
-            crate::zxcz_runner::output_fold::spill_redacted_command_log(dir, &decoded, log_limits)
-                .ok()
+    // Reserve enough room for the pointer line before spilling so we never
+    // write an orphan log file whose pointer would be truncated away.
+    const MIN_BODY_RESERVE_BYTES: usize = 32;
+    let est_pointer_bytes = crate::zxcz_runner::output_fold::estimated_max_pointer_bytes(
+        fold.folded_lines,
+        fold.total_lines,
+        raw_truncated,
+    );
+    let can_fit_pointer =
+        max_output_bytes >= est_pointer_bytes.saturating_add(MIN_BODY_RESERVE_BYTES);
+
+    let spilled_rel_path = if needs_spill && can_fit_pointer {
+        cwd_path.and_then(|cwd| {
+            // Security invariant: disk log payload is ALWAYS redacted via
+            // host_privacy even when runtime_redaction_enabled() is false.
+            let redacted_for_spill = if runtime_redaction {
+                std::borrow::Cow::Borrowed(presented_source.as_str())
+            } else {
+                std::borrow::Cow::Owned(
+                    crate::zxcz_runner::host_privacy::redact_command_output_with_truncation(
+                        &decoded,
+                        raw_truncated,
+                    ),
+                )
+            };
+            crate::zxcz_runner::output_fold::spill_redacted_command_log(
+                cwd,
+                &redacted_for_spill,
+                log_limits,
+            )
+            .ok()
         })
     } else {
         None
     };
 
-    let mut presented = fold.text;
-    if let Some(pointer) = crate::zxcz_runner::output_fold::format_log_pointer(
+    let pointer_opt = crate::zxcz_runner::output_fold::format_log_pointer(
         fold.folded_lines,
         fold.total_lines,
-        spilled_path.as_deref(),
-    ) {
-        // Only append the pointer when the budget has enough room so tiny
-        // byte-budget callers do not lose the actual command output tail.
-        if max_output_bytes >= pointer.len().saturating_add(64) {
-            if !presented.is_empty() && !presented.ends_with('\n') {
-                presented.push('\n');
+        raw_truncated,
+        spilled_rel_path.as_deref(),
+    );
+
+    if let Some(pointer) = pointer_opt {
+        let mut suffix = String::with_capacity(pointer.len() + 2);
+        suffix.push('\n');
+        suffix.push_str(&pointer);
+        suffix.push('\n');
+        if max_output_bytes >= suffix.len().saturating_add(MIN_BODY_RESERVE_BYTES) {
+            let needs_leading_newline = !fold.text.is_empty() && !fold.text.ends_with('\n');
+            let pointer_block = if needs_leading_newline {
+                suffix.as_str()
+            } else {
+                &suffix[1..]
+            };
+            let body_budget = max_output_bytes.saturating_sub(pointer_block.len());
+            let body_truncated = fold.text.len() > body_budget;
+            let mut bounded_body =
+                bound_presented_text(&fold.text, body_budget, raw_truncated || body_truncated);
+            if !bounded_body.is_empty() && !bounded_body.ends_with('\n') {
+                // Re-budget by 1 byte if needed so the pointer always starts on
+                // its own line without exceeding `max_output_bytes`.
+                let sep_budget = max_output_bytes.saturating_sub(suffix.len());
+                bounded_body = bound_presented_text(
+                    &fold.text,
+                    sep_budget,
+                    raw_truncated || fold.text.len() > sep_budget,
+                );
+                if !bounded_body.is_empty() && !bounded_body.ends_with('\n') {
+                    bounded_body.push('\n');
+                }
+                bounded_body.push_str(&pointer);
+                bounded_body.push('\n');
+            } else {
+                bounded_body.push_str(&pointer);
+                bounded_body.push('\n');
             }
-            presented.push_str(&pointer);
-            presented.push('\n');
+            debug_assert!(bounded_body.len() <= max_output_bytes);
+            return (bounded_body, raw_truncated || body_truncated);
         }
     }
 
-    let final_truncated = raw_truncated || presented.len() > max_output_bytes;
+    let final_truncated = raw_truncated || fold.text.len() > max_output_bytes;
     (
-        bound_presented_text(&presented, max_output_bytes, raw_truncated),
+        bound_presented_text(&fold.text, max_output_bytes, raw_truncated),
         final_truncated,
     )
 }

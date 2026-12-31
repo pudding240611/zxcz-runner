@@ -29,6 +29,11 @@ pub(super) fn execute_configured_command(
     spawn_error_prefix: &str,
     on_started: Option<&dyn Fn()>,
 ) -> ShellCommandResult {
+    // Only synchronous `run_shell` invocations use shell-oriented folding and
+    // reversible `.command-logs/` spilling; `run_script` and `run_process` keep
+    // exact unfiltered presentation without writing log files.
+    let enable_shell_output_folding = spawn_error_prefix == "failed to spawn command"
+        || spawn_error_prefix.starts_with("failed to spawn shell profile ");
     execute_configured_command_impl(
         policy,
         cmd,
@@ -42,6 +47,7 @@ pub(super) fn execute_configured_command(
         None,
         false,
         None,
+        enable_shell_output_folding,
     )
 }
 
@@ -72,6 +78,7 @@ pub(super) fn execute_configured_command_with_output(
         None,
         exact_utf8,
         deadline,
+        false,
     )
 }
 
@@ -89,6 +96,7 @@ fn execute_configured_command_impl(
     prefix: Option<super::drains::StdoutPrefixLimit>,
     exact_utf8: bool,
     deadline: Option<Instant>,
+    enable_shell_output_folding: bool,
 ) -> ShellCommandResult {
     // Preserve fractional phase budgets and count preparation against both the
     // local policy limit and the original multi-phase operation deadline.
@@ -225,10 +233,24 @@ fn execute_configured_command_impl(
                 Ok((_status, stdout, stderr)) => {
                     let stdout_total_bytes = stdout.total_bytes;
                     let stderr_total_bytes = stderr.total_bytes;
-                    let (stdout, stdout_truncated) =
-                        stdout.normalize_with_truncation(policy.max_output_bytes);
-                    let (mut stderr, mut stderr_truncated) =
-                        stderr.normalize_with_truncation(policy.max_output_bytes);
+                    let (stdout, stdout_truncated) = if enable_shell_output_folding {
+                        stdout.normalize_shell_output_with_truncation(
+                            policy.max_output_bytes,
+                            cwd_path,
+                            Some(-1),
+                        )
+                    } else {
+                        stdout.normalize_with_truncation(policy.max_output_bytes)
+                    };
+                    let (mut stderr, mut stderr_truncated) = if enable_shell_output_folding {
+                        stderr.normalize_shell_output_with_truncation(
+                            policy.max_output_bytes,
+                            cwd_path,
+                            Some(-1),
+                        )
+                    } else {
+                        stderr.normalize_with_truncation(policy.max_output_bytes)
+                    };
                     stderr_truncated |= append_bounded_text(
                         &mut stderr,
                         "job stopped by request",
@@ -266,10 +288,25 @@ fn execute_configured_command_impl(
                         Ok((_status, stdout, stderr)) => {
                             let stdout_total_bytes = stdout.total_bytes;
                             let stderr_total_bytes = stderr.total_bytes;
-                            let (stdout, stdout_truncated) =
-                                stdout.normalize_with_truncation(policy.max_output_bytes);
-                            let (mut stderr, mut stderr_truncated) =
-                                stderr.normalize_with_truncation(policy.max_output_bytes);
+                            let (stdout, stdout_truncated) = if enable_shell_output_folding {
+                                stdout.normalize_shell_output_with_truncation(
+                                    policy.max_output_bytes,
+                                    cwd_path,
+                                    Some(-1),
+                                )
+                            } else {
+                                stdout.normalize_with_truncation(policy.max_output_bytes)
+                            };
+                            let (mut stderr, mut stderr_truncated) = if enable_shell_output_folding
+                            {
+                                stderr.normalize_shell_output_with_truncation(
+                                    policy.max_output_bytes,
+                                    cwd_path,
+                                    Some(-1),
+                                )
+                            } else {
+                                stderr.normalize_with_truncation(policy.max_output_bytes)
+                            };
                             stderr_truncated |= append_bounded_text(
                                 &mut stderr,
                                 &format!(
@@ -385,10 +422,6 @@ fn execute_configured_command_impl(
             }
             let stdout_total_bytes = stdout.total_bytes;
             let stderr_total_bytes = stderr.total_bytes;
-            let (stdout, stdout_truncated) =
-                stdout.normalize_with_truncation(policy.max_output_bytes);
-            let (stderr, stderr_truncated) =
-                stderr.normalize_with_truncation(policy.max_output_bytes);
             // A search prefix limit is the native equivalent of successful
             // head/SIGPIPE termination. Cleanup failure still fails closed.
             let output_bounded =
@@ -396,12 +429,31 @@ fn execute_configured_command_impl(
             // rg can complete with a genuine search error while the drain is
             // reaching its cap. Do not turn that known failure into success.
             let output_bounded = output_bounded && status.code() != Some(2);
+            let final_exit_code = if output_bounded {
+                0
+            } else {
+                status.code().unwrap_or(-1)
+            };
+            let (stdout, stdout_truncated) = if enable_shell_output_folding && !output_bounded {
+                stdout.normalize_shell_output_with_truncation(
+                    policy.max_output_bytes,
+                    cwd_path,
+                    Some(final_exit_code),
+                )
+            } else {
+                stdout.normalize_with_truncation(policy.max_output_bytes)
+            };
+            let (stderr, stderr_truncated) = if enable_shell_output_folding && !output_bounded {
+                stderr.normalize_shell_output_with_truncation(
+                    policy.max_output_bytes,
+                    cwd_path,
+                    Some(final_exit_code),
+                )
+            } else {
+                stderr.normalize_with_truncation(policy.max_output_bytes)
+            };
             ShellCommandResult::completed(CommandResult {
-                exit_code: Some(if output_bounded {
-                    0
-                } else {
-                    status.code().unwrap_or(-1)
-                }),
+                exit_code: Some(final_exit_code),
                 stdout: Some(stdout),
                 stderr: Some(if output_bounded {
                     String::new()

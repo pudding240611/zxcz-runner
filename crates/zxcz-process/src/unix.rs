@@ -41,6 +41,11 @@ pub struct ManagedChild {
     // exit was confirmed, or leader ownership was lost/reaped (e.g. `ECHILD`)
     // so the kernel may recycle `pgid` to an unrelated process group.
     pgid_signal_fenced: AtomicBool,
+    // Sticky once the owned process group is confirmed to contain no live
+    // members while leader ownership was still held.
+    pgid_drained: AtomicBool,
+    // Whether this handle assumes exclusive reaping ownership of the direct child.
+    exclusive_reap: bool,
     // Non-destructively observed exit status of the direct child via
     // `waitid(P_PID, ..., WEXITED | WNOWAIT)` while descendants may still be
     // draining.
@@ -250,6 +255,8 @@ impl ManagedChild {
             pgid,
             tree_exited: AtomicBool::new(false),
             pgid_signal_fenced: AtomicBool::new(pgid_signal_fenced),
+            pgid_drained: AtomicBool::new(false),
+            exclusive_reap,
             leader_status: None,
             leader_reaped: false,
             cgroup,
@@ -361,11 +368,12 @@ impl ManagedChild {
             target_os = "ios"
         )))]
         {
-            self.pgid_signal_fenced.store(true, Ordering::Release);
-            let status = self.child.wait()?;
-            self.leader_status = Some(status);
-            self.leader_reaped = true;
-            return Ok(status);
+            loop {
+                if let Some(status) = self.reap_try_wait_locked()? {
+                    return Ok(status);
+                }
+                std::thread::sleep(TREE_POLL);
+            }
         }
         #[cfg(any(
             target_os = "linux",
@@ -398,6 +406,8 @@ impl ManagedChild {
                 if let Some(reaped) = self.reap_leader_after_tree_exit()? {
                     return Ok(reaped);
                 }
+            } else if !self.exclusive_reap && self.cgroup.is_none() {
+                let _ = self.reap_try_wait_locked();
             }
             Ok(status)
         }
@@ -420,13 +430,7 @@ impl ManagedChild {
             target_os = "ios"
         )))]
         {
-            self.pgid_signal_fenced.store(true, Ordering::Release);
-            let status = self.child.try_wait()?;
-            if let Some(s) = status {
-                self.leader_status = Some(s);
-                self.leader_reaped = true;
-            }
-            return Ok(status);
+            return self.reap_try_wait_locked();
         }
         #[cfg(any(
             target_os = "linux",
@@ -454,6 +458,8 @@ impl ManagedChild {
                 if let Some(reaped) = self.reap_leader_after_tree_exit()? {
                     return Ok(Some(reaped));
                 }
+            } else if !self.exclusive_reap && self.cgroup.is_none() {
+                let _ = self.reap_try_wait_locked();
             }
             Ok(Some(status))
         }
@@ -552,6 +558,7 @@ impl ManagedChild {
                 match signal_group(self.pgid, libc::SIGKILL) {
                     Ok(true) => Ok(()),
                     Ok(false) => {
+                        self.pgid_drained.store(true, Ordering::Release);
                         self.pgid_signal_fenced.store(true, Ordering::Release);
                         if self.cgroup.as_ref().is_none_or(|cg| !cg.is_populated()) {
                             self.tree_exited.store(true, Ordering::Release);
@@ -618,7 +625,7 @@ impl ManagedChild {
         if let Some(ref cg) = self.cgroup {
             let cgroup_exited = !cg.is_populated();
             let pgid_exited = if !self.confirm_or_fence_pgid_ownership() {
-                true
+                self.pgid_drained.load(Ordering::Acquire)
             } else {
                 #[cfg(test)]
                 if let Some(hook) = self
@@ -632,6 +639,9 @@ impl ManagedChild {
                 let group_exited = !group_has_live_members(self.pgid);
                 if !self.confirm_or_fence_pgid_ownership() {
                     return Ok(false);
+                }
+                if group_exited {
+                    self.pgid_drained.store(true, Ordering::Release);
                 }
                 group_exited
             };
@@ -661,6 +671,7 @@ impl ManagedChild {
             return Ok(false);
         }
         if exited {
+            self.pgid_drained.store(true, Ordering::Release);
             self.pgid_signal_fenced.store(true, Ordering::Release);
             self.tree_exited.store(true, Ordering::Release);
         }
@@ -683,17 +694,17 @@ impl ManagedChild {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !self.confirm_or_fence_pgid_ownership() {
             return match self.cgroup.as_ref() {
-                Some(cg) if !cg.is_populated() => {
+                Some(cg) if !cg.is_populated() && self.pgid_drained.load(Ordering::Acquire) => {
                     self.tree_exited.store(true, Ordering::Release);
                     Ok(GracefulTermination::AlreadyExited)
                 }
-                Some(_) => Ok(GracefulTermination::Requested),
-                // Without a cgroup, a fenced PGID means process-group signaling
-                // is unavailable. On Linux, if the direct child leader is still
-                // unreaped, we can still deliver a single race-free SIGTERM via
-                // pidfd_send_signal without ever claiming AlreadyExited or
-                // setting tree_exited=true (descendants remain unconfirmed).
-                None => {
+                Some(cg) if cg.is_populated() => Ok(GracefulTermination::Requested),
+                // Without confirmed PGID drain (or without a cgroup), a fenced
+                // PGID means process-group signaling is unavailable. On Linux,
+                // if the direct child leader is still unreaped, we can still
+                // deliver a single race-free SIGTERM via pidfd_send_signal
+                // without ever claiming AlreadyExited or setting tree_exited=true.
+                _ => {
                     #[cfg(target_os = "linux")]
                     if !self.leader_reaped
                         && self.signal_leader_pidfd(libc::SIGTERM) == PidfdSignalOutcome::Delivered
@@ -707,6 +718,7 @@ impl ManagedChild {
         match signal_group(self.pgid, libc::SIGTERM)? {
             true => Ok(GracefulTermination::Requested),
             false => {
+                self.pgid_drained.store(true, Ordering::Release);
                 self.pgid_signal_fenced.store(true, Ordering::Release);
                 if self.cgroup.as_ref().is_none_or(|cg| !cg.is_populated()) {
                     self.tree_exited.store(true, Ordering::Release);
@@ -878,7 +890,7 @@ fn defer_darwin_direct_child_reap(pid: u32) -> bool {
         return false;
     };
     std::thread::Builder::new()
-        .name("webcodex-child-reaper".to_string())
+        .name("zxcz-child-reaper".to_string())
         .spawn(move || {
             // Once the exact process-group probe has proven the tree has no
             // executable member, only direct-child zombie hygiene remains.
@@ -890,7 +902,10 @@ fn defer_darwin_direct_child_reap(pid: u32) -> bool {
             };
             loop {
                 let mut status = 0;
-                let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                let waited = {
+                    let _w = REAP_SIGNAL_LOCK.write().unwrap_or_else(|p| p.into_inner());
+                    unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) }
+                };
                 if waited == pid {
                     return;
                 }
@@ -1971,5 +1986,30 @@ mod linux_pidfd_tests {
             let _ = child.child_mut().kill();
             let _ = child.wait();
         }
+    }
+
+    #[test]
+    fn non_exclusive_reap_wait_reaps_direct_child_zombie_without_marking_tree_exited() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("exit 0")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = ManagedChild::spawn_with_options(
+            &mut cmd,
+            SpawnOptions::new().with_exclusive_reap(false),
+        )
+        .expect("spawn non-exclusive short child");
+        let status = child.wait().expect("wait non-exclusive child");
+        assert!(status.success());
+        assert!(
+            child.leader_reaped,
+            "non-exclusive wait() must reap direct child zombie without waiting for Drop"
+        );
+        assert!(
+            !child.tree_exited.load(Ordering::Acquire),
+            "non-exclusive wait() without cgroup must keep tree_exited=false"
+        );
     }
 }

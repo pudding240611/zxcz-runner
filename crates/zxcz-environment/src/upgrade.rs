@@ -2364,7 +2364,7 @@ impl NativeEnvironment {
                             .iter()
                             .filter(|spec| spec.component == component)
                         {
-                            let status = ServiceManager::inspect_for_control(new_spec)
+                            let status = ServiceManager::inspect_exact_brand_for_control(new_spec)
                                 .map_err(crate::native::service_error)?;
                             if status.ownership == Ownership::Foreign {
                                 return Err(error(
@@ -2383,8 +2383,9 @@ impl NativeEnvironment {
                                 )
                                 .await?;
                             }
-                            let after_stop = ServiceManager::inspect_for_control(new_spec)
-                                .map_err(crate::native::service_error)?;
+                            let after_stop =
+                                ServiceManager::inspect_exact_brand_for_control(new_spec)
+                                    .map_err(crate::native::service_error)?;
                             if after_stop.ownership != Ownership::Absent || after_stop.installed {
                                 crate::privilege::service_operation_spec(
                                     store,
@@ -2394,8 +2395,9 @@ impl NativeEnvironment {
                                     None,
                                 )
                                 .await?;
-                                let after_uninstall = ServiceManager::inspect_for_control(new_spec)
-                                    .map_err(crate::native::service_error)?;
+                                let after_uninstall =
+                                    ServiceManager::inspect_exact_brand_for_control(new_spec)
+                                        .map_err(crate::native::service_error)?;
                                 if after_uninstall.ownership != Ownership::Absent
                                     || after_uninstall.installed
                                 {

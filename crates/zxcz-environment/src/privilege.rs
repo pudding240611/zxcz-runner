@@ -372,10 +372,19 @@ fn verify_requester(file: &std::fs::File, request: &ServiceRequest) -> SetupResu
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    if !matches!(
+    let is_canonical = matches!(
         name,
         "zxcz" | "zxcz.exe" | "zxcz-server" | "zxcz-server.exe" | "zxcz-runner" | "zxcz-runner.exe"
-    ) {
+    );
+    let is_allowed_legacy = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES.contains(&name)
+        && (request.operation != ServiceOperation::Install
+            || matches!(
+                request.spec.program.parent(),
+                Some(p)
+                    if p == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR)
+                        || p == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+            ));
+    if !is_canonical && !is_allowed_legacy {
         return Err(SetupDiagnostic::new(
             "service_program",
             "The service must use an installed zxcz runtime",
@@ -639,19 +648,16 @@ mod tests {
             zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME,
         );
 
-        let old_systemctl = std::env::var_os("ZXCZ_TEST_SYSTEMCTL_BIN");
-        let old_unit_dir = std::env::var_os("ZXCZ_TEST_SYSTEM_UNIT_DIR");
-        let system_socket_path = unit_dir.join(legacy_socket_name);
+        let _guard = crate::service::set_test_systemd_overrides(
+            Some(systemctl.clone()),
+            Some(unit_dir.clone()),
+        );
         std::fs::write(&system_socket_path, &socket_body).unwrap();
-
-        unsafe {
-            std::env::set_var("ZXCZ_TEST_SYSTEMCTL_BIN", &systemctl);
-            std::env::set_var("ZXCZ_TEST_SYSTEM_UNIT_DIR", &unit_dir);
-        }
 
         for busy_state in ["active", "activating", "deactivating", "reloading"] {
             std::fs::write(&state_file, busy_state).unwrap();
-            let err = apply(&spec, ServiceOperation::Uninstall, None, None)
+            let err = ServiceManager::uninstall(&spec)
+                .map_err(service_error)
                 .expect_err(&format!("expected {busy_state} to fail with busy"));
             assert_eq!(err.code, "service_busy", "state={busy_state}");
             assert!(
@@ -663,23 +669,13 @@ mod tests {
         for stopped_state in ["inactive", "failed"] {
             std::fs::write(&system_socket_path, &socket_body).unwrap();
             std::fs::write(&state_file, stopped_state).unwrap();
-            apply(&spec, ServiceOperation::Uninstall, None, None)
+            ServiceManager::uninstall(&spec)
+                .map_err(service_error)
                 .unwrap_or_else(|e| panic!("expected {stopped_state} uninstall to succeed: {e:?}"));
             assert!(
                 !system_socket_path.exists(),
                 "orphan socket must be removed when state={stopped_state}"
             );
-        }
-
-        unsafe {
-            match old_systemctl {
-                Some(v) => std::env::set_var("ZXCZ_TEST_SYSTEMCTL_BIN", v),
-                None => std::env::remove_var("ZXCZ_TEST_SYSTEMCTL_BIN"),
-            }
-            match old_unit_dir {
-                Some(v) => std::env::set_var("ZXCZ_TEST_SYSTEM_UNIT_DIR", v),
-                None => std::env::remove_var("ZXCZ_TEST_SYSTEM_UNIT_DIR"),
-            }
         }
     }
 }

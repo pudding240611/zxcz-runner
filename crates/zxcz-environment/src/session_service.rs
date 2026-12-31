@@ -75,16 +75,21 @@ fn plan(spec: &ServiceSpec, session_dir: &Path) -> Result<HelperPlan, ServiceErr
             "Computer session directory is not a real directory",
         ));
     }
-    let digest = Sha256::digest(format!("{}:{}", spec.id, spec.config_identity).as_bytes());
+    let is_legacy = crate::service::is_legacy_service_spec(spec);
+    let effective_id = if is_legacy {
+        #[cfg(unix)]
+        {
+            crate::service::legacy_service_id(&spec.id)
+        }
+        #[cfg(not(unix))]
+        {
+            spec.id.clone()
+        }
+    } else {
+        spec.id.clone()
+    };
+    let digest = Sha256::digest(format!("{effective_id}:{}", spec.config_identity).as_bytes());
     let suffix = format!("{:x}", digest);
-    let is_legacy = spec
-        .id
-        .starts_with(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX)
-        || spec
-            .id
-            .starts_with(zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
-        || spec.program.file_name().and_then(|n| n.to_str())
-            == Some(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]);
     let (id, marker, label_prefix) = if is_legacy {
         (
             format!(

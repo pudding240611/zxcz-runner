@@ -8,10 +8,54 @@ use std::process::Command;
 
 const UNIT_DIR: &str = "/etc/systemd/system";
 
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct TestSystemdOverrides {
+    systemctl_bin: Option<PathBuf>,
+    system_unit_dir: Option<PathBuf>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SYSTEMD_OVERRIDES: std::cell::RefCell<TestSystemdOverrides> =
+        std::cell::RefCell::new(TestSystemdOverrides::default());
+}
+
+#[cfg(test)]
+pub(crate) struct TestSystemdGuard {
+    prev: TestSystemdOverrides,
+}
+
+#[cfg(test)]
+impl Drop for TestSystemdGuard {
+    fn drop(&mut self) {
+        TEST_SYSTEMD_OVERRIDES.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.prev);
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_systemd_overrides(
+    systemctl_bin: Option<PathBuf>,
+    system_unit_dir: Option<PathBuf>,
+) -> TestSystemdGuard {
+    let prev = TEST_SYSTEMD_OVERRIDES.with(|cell| {
+        std::mem::replace(
+            &mut *cell.borrow_mut(),
+            TestSystemdOverrides {
+                systemctl_bin,
+                system_unit_dir,
+            },
+        )
+    });
+    TestSystemdGuard { prev }
+}
+
 fn system_unit_dir() -> PathBuf {
     #[cfg(test)]
-    if let Some(dir) = std::env::var_os("ZXCZ_TEST_SYSTEM_UNIT_DIR") {
-        return PathBuf::from(dir);
+    if let Some(dir) = TEST_SYSTEMD_OVERRIDES.with(|cell| cell.borrow().system_unit_dir.clone()) {
+        return dir;
     }
     PathBuf::from(UNIT_DIR)
 }
@@ -99,6 +143,9 @@ fn unit_dir_for_spec(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
     }
 }
 fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
+    if super::is_legacy_service_spec(spec) {
+        return (legacy_service_id(&spec.id), true);
+    }
     let Ok(dir) = unit_dir_for_spec(spec) else {
         return (spec.id.clone(), false);
     };
@@ -112,6 +159,9 @@ fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
     (spec.id.clone(), false)
 }
 fn active_socket_id(spec: &ServiceSpec) -> (String, bool) {
+    if super::is_legacy_service_spec(spec) {
+        return (legacy_service_id(&spec.id), true);
+    }
     let dir = system_unit_dir();
     if std::fs::symlink_metadata(dir.join(format!("{}.socket", spec.id))).is_ok() {
         return (spec.id.clone(), false);
@@ -122,6 +172,22 @@ fn active_socket_id(spec: &ServiceSpec) -> (String, bool) {
         return (legacy, true);
     }
     (spec.id.clone(), false)
+}
+
+pub(super) fn inspect_exact_brand(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+    if super::is_legacy_service_spec(spec) {
+        return inspect(spec);
+    }
+    let dir = unit_dir_for_spec(spec)?;
+    let unit_n = format!("{}.service", spec.id);
+    let unit_p = dir.join(&unit_n);
+    let has_service = std::fs::symlink_metadata(&unit_p).is_ok();
+    let has_socket = spec.linux_socket.is_some()
+        && std::fs::symlink_metadata(system_unit_dir().join(format!("{}.socket", spec.id))).is_ok();
+    if !has_service && !has_socket {
+        return Ok(ServiceStatus::absent(&unit_n));
+    }
+    inspect(spec)
 }
 pub(super) fn unit_name(spec: &ServiceSpec) -> String {
     format!("{}.service", active_service_id(spec).0)
@@ -141,11 +207,11 @@ fn systemctl(spec: &ServiceSpec, args: &[&str]) -> Result<String, ServiceError> 
         scope::verify_current_user(spec)?;
     }
     #[cfg(test)]
-    let test_override = std::env::var_os("ZXCZ_TEST_SYSTEMCTL_BIN");
+    let test_override = TEST_SYSTEMD_OVERRIDES.with(|cell| cell.borrow().systemctl_bin.clone());
     let binary: PathBuf = {
         #[cfg(test)]
-        if let Some(ref bin) = test_override {
-            PathBuf::from(bin)
+        if let Some(bin) = test_override {
+            bin
         } else {
             ["/usr/bin/systemctl", "/bin/systemctl"]
                 .iter()
@@ -242,7 +308,9 @@ fn unit_status(
                     } else {
                         #[cfg(test)]
                         {
-                            if std::env::var_os("ZXCZ_TEST_SYSTEM_UNIT_DIR").is_some() {
+                            if TEST_SYSTEMD_OVERRIDES
+                                .with(|cell| cell.borrow().system_unit_dir.is_some())
+                            {
                                 unsafe { libc::geteuid() }
                             } else {
                                 0

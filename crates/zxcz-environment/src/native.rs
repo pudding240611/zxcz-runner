@@ -2181,10 +2181,34 @@ pub fn service_spec(
     }
     let account = &record.request.account;
     let scope = record.request.service_scope;
-    let id = match component {
-        Component::Server => "zxcz".into(),
-        Component::Runner => format!("zxcz-runner-{}", account.identity),
-        Component::Tunnel => "zxcz-tunnel".into(),
+    let is_legacy_bins = [
+        &record.request.binaries.cli,
+        &record.request.binaries.runner,
+    ]
+    .iter()
+    .any(|path| {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES.contains(&name))
+    });
+    let id = if is_legacy_bins {
+        match component {
+            Component::Server => zxcz_core::legacy_compat::LEGACY_SERVICE_NAME.into(),
+            Component::Runner => format!(
+                "{}{}",
+                zxcz_core::legacy_compat::LEGACY_RUNNER_UNIT_PREFIX,
+                account.identity
+            ),
+            Component::Tunnel => {
+                format!("{}-tunnel", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
+            }
+        }
+    } else {
+        match component {
+            Component::Server => "zxcz".into(),
+            Component::Runner => format!("zxcz-runner-{}", account.identity),
+            Component::Tunnel => "zxcz-tunnel".into(),
+        }
     };
     let account = ServiceAccount::SystemUser {
         name: account.name.clone(),

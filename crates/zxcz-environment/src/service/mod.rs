@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::set_test_systemd_overrides;
 mod log;
 mod scope;
 pub use scope::ServiceScope;
@@ -253,6 +255,24 @@ impl ServiceManager {
     /// Fresh service checks for lifecycle decisions.
     pub(crate) fn inspect_for_control(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         Self::inspect(spec)
+    }
+
+    pub(crate) fn inspect_exact_brand_for_control(
+        spec: &ServiceSpec,
+    ) -> Result<ServiceStatus, ServiceError> {
+        validate_spec(spec)?;
+        #[cfg(target_os = "linux")]
+        {
+            linux::inspect_exact_brand(spec)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos::inspect_exact_brand(spec)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            Self::inspect_for_control(spec)
+        }
     }
 
     /// Observe the owner and its live action PID.
@@ -656,12 +676,26 @@ fn legacy_ownership_marker(spec: &ServiceSpec) -> String {
 }
 
 #[cfg(unix)]
-fn legacy_service_id(id: &str) -> String {
+pub(crate) fn legacy_service_id(id: &str) -> String {
     if let Some(rest) = id.strip_prefix("zxcz") {
         format!("{}{rest}", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
     } else {
         id.to_owned()
     }
+}
+
+pub(crate) fn is_legacy_service_spec(spec: &ServiceSpec) -> bool {
+    let legacy_tunnel = format!("{}-tunnel", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME);
+    spec.id == zxcz_core::legacy_compat::LEGACY_SERVICE_NAME
+        || spec
+            .id
+            .starts_with(zxcz_core::legacy_compat::LEGACY_RUNNER_UNIT_PREFIX)
+        || spec.id == legacy_tunnel
+        || spec
+            .program
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES.contains(&name))
 }
 
 #[cfg(unix)]

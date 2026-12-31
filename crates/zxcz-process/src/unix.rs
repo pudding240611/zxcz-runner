@@ -446,15 +446,22 @@ impl ManagedChild {
                     Ok(GracefulTermination::AlreadyExited)
                 }
                 Some(_) => Ok(GracefulTermination::Requested),
-                // Without a cgroup, a fenced PGID means leader ownership was
-                // lost and process-tree exit is unconfirmed: never claim
-                // AlreadyExited or set tree_exited=true; return Unsupported so
-                // callers proceed through force/confirmation checks.
-                None => Ok(GracefulTermination::Unsupported),
+                // Without a cgroup, a fenced PGID means process-group signaling
+                // is unavailable. On Linux, if the direct child leader is still
+                // unreaped, we can still deliver a single race-free SIGTERM via
+                // pidfd_send_signal without ever claiming AlreadyExited or
+                // setting tree_exited=true (descendants remain unconfirmed).
+                None => {
+                    #[cfg(target_os = "linux")]
+                    if !self.leader_reaped
+                        && self.signal_leader_pidfd(libc::SIGTERM) == PidfdSignalOutcome::Delivered
+                    {
+                        return Ok(GracefulTermination::Requested);
+                    }
+                    Ok(GracefulTermination::Unsupported)
+                }
             };
         }
-        #[cfg(target_os = "linux")]
-        let _ = self.signal_leader_pidfd(libc::SIGTERM);
         match signal_group(self.pgid, libc::SIGTERM)? {
             true => Ok(GracefulTermination::Requested),
             false => {
@@ -1157,5 +1164,69 @@ mod linux_pidfd_tests {
         // After reaping, the pidfd permanently reports Exited (ESRCH) even if
         // the kernel reuses the numeric PID.
         assert_eq!(child.signal_leader_pidfd(0), PidfdSignalOutcome::Exited);
+    }
+
+    #[test]
+    fn request_terminate_tree_delivers_single_sigterm_and_handles_fenced_pgid_pidfd() {
+        // Spawn a shell that traps SIGTERM, counts how many SIGTERMs it
+        // receives over a short window, prints the count, and exits cleanly.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(
+                "count=0; trap 'count=$((count+1))' TERM; echo ready; \
+                 i=0; while [ $i -lt 50 ] && [ $count -eq 0 ]; do sleep 0.02; i=$((i+1)); done; \
+                 sleep 0.1; echo count=$count",
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn sigterm counter");
+        let mut stdout = child.child_mut().stdout.take().expect("piped stdout");
+        let mut ready_buf = [0u8; 6];
+        std::io::Read::read_exact(&mut stdout, &mut ready_buf).expect("read ready");
+        assert_eq!(&ready_buf, b"ready\n");
+
+        // Unfenced PGID: request_terminate_tree sends a single SIGTERM via process group.
+        assert_eq!(
+            child
+                .request_terminate_tree()
+                .expect("request_terminate_tree"),
+            GracefulTermination::Requested
+        );
+        let status = child.wait().expect("wait sigterm counter");
+        assert!(status.success());
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut rest).expect("read count");
+        assert_eq!(
+            rest.trim(),
+            "count=1",
+            "request_terminate_tree must deliver exactly one SIGTERM to the leader"
+        );
+
+        // Fenced PGID without cgroup: when leader is unreaped and pidfd is available,
+        // request_terminate_tree delivers SIGTERM via pidfd and returns Requested
+        // without marking tree_exited=true.
+        let mut cmd2 = Command::new("/bin/sh");
+        cmd2.arg("-c")
+            .arg("sleep 30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child2 = ManagedChild::spawn(&mut cmd2).expect("spawn fenced child");
+        child2.pgid_signal_fenced.store(true, Ordering::Release);
+        let res = child2
+            .request_terminate_tree()
+            .expect("fenced request_terminate_tree");
+        if child2.has_pidfd() {
+            assert_eq!(res, GracefulTermination::Requested);
+        } else {
+            assert_eq!(res, GracefulTermination::Unsupported);
+        }
+        assert!(
+            !child2.tree_exited.load(Ordering::Acquire),
+            "fenced PGID without cgroup must never mark tree_exited=true"
+        );
+        child2.terminate_tree().expect("terminate fenced child");
+        let _ = child2.wait();
     }
 }

@@ -111,8 +111,8 @@ size-budget checks. The Python preflight validates contributor structure and
 bounds directly, without parsing Rust tests or fixing editorial wording.
 
 ```sh
-cargo test --locked -p zxcz --lib context_projection
-cargo test --locked -p zxcz --lib guidance_registry
-cargo test --locked -p zxcz --lib builtin_coding_workflow
-cargo test --locked -p zxcz --lib startup_brief
+cargo test --locked -p zxcz-server --lib context_projection
+cargo test --locked -p zxcz-server --lib guidance_registry
+cargo test --locked -p zxcz-server --lib builtin_coding_workflow
+cargo test --locked -p zxcz-server --lib startup_brief
 ```

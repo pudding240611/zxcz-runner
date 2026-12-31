@@ -238,7 +238,7 @@ require_command "$CLAUDE_BIN"
 
 cd "$ROOT"
 if [ "${ZXCZ_E2E_SKIP_BUILD:-0}" != "1" ]; then
-    "$CARGO_BIN" build --quiet -p zxcz -p zxcz-runner --bins
+    "$CARGO_BIN" build --quiet -p zxcz-server -p zxcz-runner --bins
 fi
 
 TMP_ROOT="$(mktemp -d -t zxcz-claude-provider-e2e-XXXXXX)"

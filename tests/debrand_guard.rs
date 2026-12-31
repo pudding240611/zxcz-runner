@@ -9,7 +9,24 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SCAN_ROOTS: &[&str] = &["src", "crates", "scripts", "deploy", "docs", "tests"];
+const SCAN_ROOTS: &[&str] = &[
+    "src", "crates", "scripts", "deploy", "docs", "tests", ".github",
+];
+
+const ROOT_TEXT_FILES: &[&str] = &[
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "Cargo.toml",
+    "Dockerfile",
+    "README.md",
+    "SECURITY.md",
+    ".dockerignore",
+];
+
+const BINARY_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz", "tar", "woff", "woff2", "ttf",
+    "otf", "bin", "wasm", "docx", "pyc",
+];
 
 /// Exact repository-relative paths allowed to reference legacy `webcodex`
 /// names for zero-downtime in-place upgrade compatibility, security masking
@@ -18,12 +35,14 @@ const WEBCODEX_ALLOWLIST: &[&str] = &[
     // Centralized read-only legacy compatibility vocabulary.
     "crates/zxcz-core/src/legacy_compat.rs",
     "crates/zxcz-admin/src/legacy_compat.rs",
-    // Security masking / Landlock / env-scrubbing / sensitive-path tests.
+    // Security masking / Landlock / env-scrubbing / sensitive-path tests & rules.
     "crates/zxcz-core/src/server_environment.rs",
     "crates/zxcz-core/src/sensitive_paths.rs",
     "crates/zxcz-process/src/linux_namespace.rs",
     "crates/zxcz-process/src/linux_sandbox.rs",
     "crates/zxcz-runner/src/zxcz_runner/shell/desktop_mcp_env_tests.rs",
+    "scripts/release_check.sh",
+    ".dockerignore",
     // Legacy config / DB / env / MCP-header / systemd / token compatibility tests.
     "src/config.rs",
     "src/mcp_tests/zxcz_v1.rs",
@@ -36,23 +55,42 @@ const WEBCODEX_ALLOWLIST: &[&str] = &[
     "crates/zxcz-cli/src/zxcz_cli/service.rs",
     "crates/zxcz-cli/src/zxcz_cli/tests/profiles.rs",
     "crates/zxcz-cli/src/zxcz_cli/tests/server/service.rs",
-    // Legacy Docker bootstrap migration support & test.
+    // Legacy Docker bootstrap, systemd unit migration & historical upgrade E2E.
     "deploy/docker/bootstrap.sh",
+    "deploy/zxcz-runner-server.service.example",
     "scripts/tests/test_server_docker_bootstrap.py",
-    // Fork provenance and compatibility policy documentation.
+    "scripts/e2e_session_upgrade.py",
+    // Fork provenance, deployment migration, and compatibility policy documentation.
+    "AGENTS.md",
+    "README.md",
+    "docs/DEPLOYMENT.md",
+    "docs/DEPLOYMENT.zh-CN.md",
     "docs/zxcz-code-fork.md",
     "docs/compatibility-policy.md",
     // This guard test itself.
     "tests/debrand_guard.rs",
 ];
 
+fn is_binary_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            BINARY_EXTENSIONS
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(ext))
+        })
+}
+
 fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries = fs::read_dir(root)
+        .unwrap_or_else(|e| panic!("failed to read directory {}: {e}", root.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("dir entry error in {}: {e}", root.display()));
         let path = entry.path();
         if path.is_dir() {
+            if path.file_name().is_some_and(|n| n == "__pycache__") {
+                continue;
+            }
             collect_files(&path, out);
         } else if path.is_file() {
             out.push(path);
@@ -65,38 +103,45 @@ fn zero_forbidden_brand_leakage_across_repository() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let allowlist: BTreeSet<&str> = WEBCODEX_ALLOWLIST.iter().copied().collect();
 
+    let mut files = Vec::new();
+    for root_rel in SCAN_ROOTS {
+        let root_abs = manifest_dir.join(root_rel);
+        if root_abs.exists() {
+            collect_files(&root_abs, &mut files);
+        }
+    }
+    for root_file in ROOT_TEXT_FILES {
+        let path = manifest_dir.join(root_file);
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+
     let mut webcodex_violations = Vec::new();
     let mut t3_violations = Vec::new();
 
-    for root_rel in SCAN_ROOTS {
-        let root_abs = manifest_dir.join(root_rel);
-        if !root_abs.exists() {
+    for file in files {
+        if is_binary_file(&file) {
             continue;
         }
-        let mut files = Vec::new();
-        collect_files(&root_abs, &mut files);
-        files.sort();
+        let rel = file
+            .strip_prefix(&manifest_dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let content = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("failed to read UTF-8 source file {rel}: {e}"));
+        let lower = content.to_ascii_lowercase();
 
-        for file in files {
-            let rel = file
-                .strip_prefix(&manifest_dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            let Ok(content) = fs::read_to_string(&file) else {
-                continue;
-            };
-            let lower = content.to_ascii_lowercase();
+        if rel != "tests/debrand_guard.rs"
+            && (lower.contains("t3code") || lower.contains("t3-code"))
+        {
+            t3_violations.push(rel.clone());
+        }
 
-            if rel != "tests/debrand_guard.rs"
-                && (lower.contains("t3code") || lower.contains("t3-code"))
-            {
-                t3_violations.push(rel.clone());
-            }
-
-            if lower.contains("webcodex") && !allowlist.contains(rel.as_str()) {
-                webcodex_violations.push(rel);
-            }
+        if lower.contains("webcodex") && !allowlist.contains(rel.as_str()) {
+            webcodex_violations.push(rel);
         }
     }
 

@@ -217,7 +217,7 @@ for command in awk curl git mv python3 tail "$CARGO_BIN"; do require_command "$c
 cd "$ROOT"
 REPO_STATUS_BEFORE="$(git status --short)"
 if [ "${ZXCZ_E2E_SKIP_BUILD:-0}" != "1" ]; then
-    "$CARGO_BIN" build --profile dogfood --quiet -p zxcz -p zxcz-runner --bins
+    "$CARGO_BIN" build --profile dogfood --quiet -p zxcz-server -p zxcz-runner --bins
 fi
 [ -x target/dogfood/zxcz-server ] && [ -x target/dogfood/zxcz-runner ] \
     || fail "dogfood server/agent binaries are unavailable"

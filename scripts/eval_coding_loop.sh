@@ -1081,7 +1081,7 @@ EOF
     if [ -n "$SERVER_BIN" ]; then
         server_command=("$SERVER_BIN")
     else
-        server_command=("$CARGO_BIN" run --quiet -p zxcz --bin zxcz-server)
+        server_command=("$CARGO_BIN" run --quiet -p zxcz-server --bin zxcz-server)
     fi
     ZXCZ_ADDR="127.0.0.1:${PORT}" \
     ZXCZ_DATA="$DATA_DIR" \

@@ -135,7 +135,7 @@ fi
 
 log "building Server and Runner binaries"
 "$CARGO_BIN" build --quiet \
-    -p zxcz --bin zxcz-server \
+    -p zxcz-server --bin zxcz-server \
     -p zxcz-runner --bin zxcz-runner
 
 PORT="$(free_port)"

@@ -2437,7 +2437,7 @@ pub(crate) fn bootstrap_token(store: &EnvironmentStore) -> SetupResultValue<Secr
     })
 }
 /// Resolve the user token path for read-only access, preferring canonical
-/// `zxcz-user-token` and falling back to legacy `webcodex-user-token` if
+/// `zxcz-user-token` and falling back to the legacy user token file if
 /// present on an upgraded installation.
 pub(crate) fn user_token_path_for_read(root: &Path) -> PathBuf {
     let canonical = root.join("zxcz-user-token");
@@ -2452,7 +2452,7 @@ pub(crate) fn user_token_path_for_read(root: &Path) -> PathBuf {
 }
 
 /// Resolve the server env file path for read-only access, preferring canonical
-/// `server/zxcz.env` and falling back to legacy `server/webcodex.env` if
+/// `server/zxcz.env` and falling back to the legacy server env file if
 /// present on an upgraded installation.
 pub(crate) fn server_env_path_for_read(root: &Path) -> PathBuf {
     let canonical = root.join("server/zxcz.env");

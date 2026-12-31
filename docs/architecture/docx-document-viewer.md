@@ -68,7 +68,7 @@ real renderer; a local browser Host smoke verifies bridge transfer and controls.
 npm --prefix frontend run build:docx
 npm --prefix frontend run test:docx
 node frontend/scripts/build-docx.mjs --check
-cargo test --locked -p zxcz --lib docx
+cargo test --locked -p zxcz-server --lib docx
 # With scripts/ui-smoke dependencies and a local browser installed:
 node scripts/ui-smoke/docx.mjs
 ```

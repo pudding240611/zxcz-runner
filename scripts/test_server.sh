@@ -28,4 +28,4 @@ if [[ -z "${RUST_TEST_THREADS:-}" ]]; then
 fi
 
 printf 'zxcz server tests: RUST_TEST_THREADS=%s\n' "$RUST_TEST_THREADS" >&2
-exec "$cargo_bin" test --locked -p zxcz "$@"
+exec "$cargo_bin" test --locked -p zxcz-server "$@"

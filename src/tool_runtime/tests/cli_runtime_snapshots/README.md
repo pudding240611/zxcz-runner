@@ -25,8 +25,8 @@ lane below also requires Bash and the separately built Server/Runner binaries.
 Run and explicitly refresh with:
 
 ```bash
-cargo test --locked -p zxcz --lib cli_runtime_ -- --nocapture
-ZXCZ_UPDATE_CLI_SNAPSHOTS=1 cargo test --locked -p zxcz --lib cli_runtime_ -- --nocapture
+cargo test --locked -p zxcz-server --lib cli_runtime_ -- --nocapture
+ZXCZ_UPDATE_CLI_SNAPSHOTS=1 cargo test --locked -p zxcz-server --lib cli_runtime_ -- --nocapture
 ```
 
 Review refreshed snapshots before committing. Each observation reports its raw

@@ -32,9 +32,9 @@ fi
 #   1. workspace boundary check
 #   2. cargo fmt --all -- --check
 #   3. cargo check --workspace --all-targets
-#   4. cargo test -p zxcz --lib metadata -- --nocapture
-#   5. cargo test -p zxcz --lib schema -- --nocapture
-#   6. cargo test -p zxcz --lib mcp -- --nocapture
+#   4. cargo test -p zxcz-server --lib metadata -- --nocapture
+#   5. cargo test -p zxcz-server --lib schema -- --nocapture
+#   6. cargo test -p zxcz-server --lib mcp -- --nocapture
 #   7. bash syntax checks for scripts/*.sh
 #   8. release verification tooling self-tests
 #   9. static: test harnesses use current runtime contracts
@@ -137,8 +137,8 @@ fi
 # ----------------------------------------------------------------------------
 # Stage 4: focused metadata tests
 # ----------------------------------------------------------------------------
-stage_start "cargo test -p zxcz --lib metadata -- --nocapture"
-if cargo test -p zxcz --lib metadata -- --nocapture; then
+stage_start "cargo test -p zxcz-server --lib metadata -- --nocapture"
+if cargo test -p zxcz-server --lib metadata -- --nocapture; then
     ok "metadata tests"
 else
     die "metadata tests"
@@ -147,8 +147,8 @@ fi
 # ----------------------------------------------------------------------------
 # Stage 5: focused schema tests
 # ----------------------------------------------------------------------------
-stage_start "cargo test -p zxcz --lib schema -- --nocapture"
-if cargo test -p zxcz --lib schema -- --nocapture; then
+stage_start "cargo test -p zxcz-server --lib schema -- --nocapture"
+if cargo test -p zxcz-server --lib schema -- --nocapture; then
     ok "schema tests"
 else
     die "schema tests"
@@ -159,8 +159,8 @@ fi
 # ----------------------------------------------------------------------------
 # Stage 6: focused MCP tests
 # ----------------------------------------------------------------------------
-stage_start "cargo test -p zxcz --lib mcp -- --nocapture"
-if cargo test -p zxcz --lib mcp -- --nocapture; then
+stage_start "cargo test -p zxcz-server --lib mcp -- --nocapture"
+if cargo test -p zxcz-server --lib mcp -- --nocapture; then
     ok "mcp tests"
 else
     die "mcp tests"
@@ -291,6 +291,7 @@ SENSITIVE_PATTERNS=(
     'runner.toml'
     'agent.toml'
     'zxcz.env'
+    'webcodex.env'
     '.env'
     'project-registry'
     'projects.d'

@@ -179,8 +179,8 @@ Use `--overwrite` on `server install` only when replacing an existing managed
 pair. Migrating an already-active legacy direct-bind `zxcz-runner-server.service` is a
 one-time migration boundary: the installer fails closed rather than competing
 for the live address. Stop the legacy Server first, then rerun the install with
-`--overwrite`. When upgrading from legacy `zxcz-runner-server.service`, `zxcz-runner-server.socket`,
-`zxcz-server.service`, or `zxcz-server.socket` units (in either system
+`--overwrite`. When upgrading from legacy `webcodex.service`, `webcodex.socket`,
+`webcodex-server.service`, or `webcodex-server.socket` units (in either system
 or user scope, including installed-but-stopped/disabled unit files), uninstall
 the old server unit (`zxcz server uninstall --confirm`) or stop, disable, and
 remove the conflicting unit files and reload systemd before rerunning
@@ -188,13 +188,13 @@ remove the conflicting unit files and reload systemd before rerunning
 
 ```bash
 # System scope (remove any existing legacy unit files)
-sudo systemctl disable --now zxcz-runner-server.service zxcz-runner-server.socket zxcz-server.service zxcz-server.socket
-sudo rm -f /etc/systemd/system/zxcz-runner-server.service /etc/systemd/system/zxcz-runner-server.socket /etc/systemd/system/zxcz-server.service /etc/systemd/system/zxcz-server.socket
+sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+sudo rm -f /etc/systemd/system/webcodex.service /etc/systemd/system/webcodex.socket /etc/systemd/system/webcodex-server.service /etc/systemd/system/webcodex-server.socket
 sudo systemctl daemon-reload
 
 # User scope (if switching from a user-scope install; adjust path if XDG_CONFIG_HOME is set)
-systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket zxcz-runner-server.service zxcz-runner-server.socket zxcz-server.service zxcz-server.socket
-rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/"{zxcz-runner-server,zxcz,zxcz-server}.{service,socket}
+systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/"{zxcz-runner-server,webcodex,webcodex-server}.{service,socket}
 systemctl --user daemon-reload
 ```
 

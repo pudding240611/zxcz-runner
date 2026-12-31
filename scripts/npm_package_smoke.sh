@@ -41,11 +41,11 @@ fi
 if [[ -z "$BIN_DIR" ]]; then
     case "$PROFILE" in
         release)
-            CARGO_ARGS=(build --release -p zxcz-cli --bin zxcz -p zxcz --bin zxcz-server -p zxcz-runner --bin zxcz-runner)
+            CARGO_ARGS=(build --release -p zxcz-cli --bin zxcz -p zxcz-server --bin zxcz-server -p zxcz-runner --bin zxcz-runner)
             BIN_DIR="$ROOT/target/release"
             ;;
         debug)
-            CARGO_ARGS=(build -p zxcz-cli --bin zxcz -p zxcz --bin zxcz-server -p zxcz-runner --bin zxcz-runner)
+            CARGO_ARGS=(build -p zxcz-cli --bin zxcz -p zxcz-server --bin zxcz-server -p zxcz-runner --bin zxcz-runner)
             BIN_DIR="$ROOT/target/debug"
             ;;
         *)

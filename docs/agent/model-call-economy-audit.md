@@ -126,8 +126,8 @@ structure. No production telemetry was added.
 Reproduce aggregate and attribution with:
 
 ```sh
-cargo test -p zxcz --lib mcp_tools_list_stateless_serialized_size_budget -- --nocapture
-cargo test -p zxcz --lib runtime_status_serialization_budget -- --nocapture
+cargo test -p zxcz-server --lib mcp_tools_list_stateless_serialized_size_budget -- --nocapture
+cargo test -p zxcz-server --lib runtime_status_serialization_budget -- --nocapture
 ```
 
 ## Validation
@@ -139,8 +139,8 @@ cargo test -p zxcz --lib runtime_status_serialization_budget -- --nocapture
   all updated runtime_info, exact manifest/gateway, direct-rank, OAuth scope,
   output projection and MCP App presentation regressions.
 - `cargo test -p zxcz-tool-contracts`: 239 passed, no failures.
-- `cargo test --lib -p zxcz`: 2,980 passed, no failures, 3 existing ignored tests.
-- `cargo check --all-targets --all-features -p zxcz -p zxcz-tool-contracts -p zxcz-runner-registry`:
+- `cargo test --lib -p zxcz-server`: 2,980 passed, no failures, 3 existing ignored tests.
+- `cargo check --all-targets --all-features -p zxcz-server -p zxcz-tool-contracts -p zxcz-runner-registry`:
   passed; existing unused `ObservedRunnerRequest.login` test-field warning remains.
 
 Review found and fixed one integration gap: legacy Job App failure projection

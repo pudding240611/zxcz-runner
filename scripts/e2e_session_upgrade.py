@@ -52,7 +52,7 @@ def oauth_client(smoke, owner):
 
 def run(smoke, released, candidate):
     project = "agent:upgrade-runner:fixture"
-    smoke.env.update({"ZXCZ_OAUTH2_ENABLED": "true", "ZXCZ_OAUTH2_ISSUER": smoke.url})
+    smoke.env.update({"WEBCODEX_OAUTH2_ENABLED": "true", "WEBCODEX_OAUTH2_ISSUER": smoke.url})
     smoke.start_server()
     check(smoke.post("/api/users/create", {"username": "owner"}, smoke.bootstrap)["success"],
           "could not create test owner")
@@ -88,7 +88,7 @@ def run(smoke, released, candidate):
 
     def runner(*, enabled=True):
         nonlocal last_instance
-        smoke.runner = smoke.launch("zxcz-runner", ["--config", str(config)], smoke.env)
+        smoke.runner = smoke.launch("webcodex-runner", ["--config", str(config)], smoke.env)
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             check(smoke.runner.poll() is None, "temporary Runner exited")
@@ -180,7 +180,7 @@ def run(smoke, released, candidate):
     def binding(session_id):
         # Observe the committed field without mutating the fixture or invoking a live tool.
         canonical = smoke.root / "data" / "zxcz.db"
-        legacy = smoke.root / "data" / "zxcz.db"
+        legacy = smoke.root / "data" / "webcodex.db"
         database = canonical if canonical.exists() and canonical.stat().st_size > 0 else (legacy if legacy.exists() else canonical)
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
             row, = db.execute("SELECT state_json FROM workflow_sessions WHERE session_id=?", (session_id,))
@@ -310,7 +310,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + version, type=Path, required=True, help="Server/Runner bin directory")
     args = parser.parse_args()
     for intermediate in (args.v051.resolve(), None):
-        with tempfile.TemporaryDirectory(prefix="zxcz-upgrade-") as root:
+        with tempfile.TemporaryDirectory(prefix="webcodex-upgrade-") as root:
             fixture = Smoke(args.v050.resolve(), Path(root))
             try:
                 run(fixture, intermediate, args.candidate.resolve())

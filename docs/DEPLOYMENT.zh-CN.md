@@ -155,20 +155,20 @@ WebSocket continuity，也不宣称 literal zero interruption。
 只有替换已有受管 pair 时才在 `server install` 上使用 `--overwrite`。如果当前仍是
 正在运行的 legacy direct-bind `zxcz-runner-server.service`，第一次迁移属于单独的一次 migration
 boundary：installer 会 fail closed，避免与旧进程争抢地址。先停止 legacy Server，再用
-`--overwrite` 重新安装。若系统或用户 scope 下仍存在旧版 `zxcz-runner-server.service`、`zxcz-runner-server.socket`、
-`zxcz-server.service`、`zxcz-server.socket`（含磁盘上已安装但已停用/禁用的单元文件）
+`--overwrite` 重新安装。若系统或用户 scope 下仍存在旧版 `webcodex.service`、`webcodex.socket`、
+`webcodex-server.service`、`webcodex-server.socket`（含磁盘上已安装但已停用/禁用的单元文件）
 或跨 scope 的 `zxcz-runner-server.*`，请先执行 `zxcz server uninstall --confirm`，或按实际
 存在的单元停用、删除对应单元文件并重载 systemd，然后再重新执行 `zxcz server install`：
 
 ```bash
 # system scope（清理已存在的旧单元文件）
-sudo systemctl disable --now zxcz-runner-server.service zxcz-runner-server.socket zxcz-server.service zxcz-server.socket
-sudo rm -f /etc/systemd/system/zxcz-runner-server.service /etc/systemd/system/zxcz-runner-server.socket /etc/systemd/system/zxcz-server.service /etc/systemd/system/zxcz-server.socket
+sudo systemctl disable --now webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+sudo rm -f /etc/systemd/system/webcodex.service /etc/systemd/system/webcodex.socket /etc/systemd/system/webcodex-server.service /etc/systemd/system/webcodex-server.socket
 sudo systemctl daemon-reload
 
 # user scope（跨 scope 迁移时；若设置了 XDG_CONFIG_HOME 请替换为对应目录）
-systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket zxcz-runner-server.service zxcz-runner-server.socket zxcz-server.service zxcz-server.socket
-rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/"{zxcz-runner-server,zxcz,zxcz-server}.{service,socket}
+systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket webcodex.service webcodex.socket webcodex-server.service webcodex-server.socket
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/"{zxcz-runner-server,webcodex,webcodex-server}.{service,socket}
 systemctl --user daemon-reload
 ```
 

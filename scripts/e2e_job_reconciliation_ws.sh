@@ -208,7 +208,7 @@ fi
 # Build once so restarts reuse the same binaries.
 CARGO_PROFILE="${E2E_CARGO_PROFILE:-dogfood}"
 log "building zxcz + zxcz-runner ($CARGO_PROFILE profile)"
-"$CARGO_BIN" build --locked --quiet --profile "$CARGO_PROFILE" -p zxcz -p zxcz-runner --bins
+"$CARGO_BIN" build --locked --quiet --profile "$CARGO_PROFILE" -p zxcz-server -p zxcz-runner --bins
 PROFILE_DIR="$CARGO_PROFILE"
 if [ "$CARGO_PROFILE" = "dev" ]; then PROFILE_DIR=debug; fi
 SERVER_BIN="$PROJECT_DIR/target/$PROFILE_DIR/zxcz-server"

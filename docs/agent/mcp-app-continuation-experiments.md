@@ -393,7 +393,7 @@ Focused validation passed: 113 App tests, 25 runtime/MCP continuation tests,
 11 Store communication tests, nine continuation contract/parser/privacy tests,
 and four tool-definition invariants. The six no-Window runtime wrappers have
 only test callers and are now compiled only in tests; production dispatch keeps
-the canonical ClientWindow sideband. `cargo check --locked -p zxcz --lib`,
+the canonical ClientWindow sideband. `cargo check --locked -p zxcz-server --lib`,
 affected Rust formatting, and diff whitespace checks also passed.
 
 No deployment or production Host test was performed during this review. Real

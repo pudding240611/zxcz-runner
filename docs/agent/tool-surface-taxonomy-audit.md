@@ -145,9 +145,9 @@ Reproduction commands:
 
 ```sh
 cargo fmt --all --check
-cargo test -p zxcz --lib
+cargo test -p zxcz-server --lib
 cargo test -p zxcz-tool-contracts --all-features --lib
-cargo test -p zxcz --lib mcp_tools_list_stateless_serialized_size_budget -- --nocapture
+cargo test -p zxcz-server --lib mcp_tools_list_stateless_serialized_size_budget -- --nocapture
 ```
 
 No live process was restarted or deployment changed to obtain these measurements.

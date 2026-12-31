@@ -63,7 +63,7 @@ Run these maintained checks from the repository root:
 
 ```sh
 node --test frontend/test/work-result-pdf.test.mjs src/mcp_tests/work_result_app.test.mjs
-cargo test --locked -p zxcz --lib work_result_pdf
-cargo test --locked -p zxcz --lib work_result_content_pages
-cargo test --locked -p zxcz --lib mcp::tests::work_result_app
+cargo test --locked -p zxcz-server --lib work_result_pdf
+cargo test --locked -p zxcz-server --lib work_result_content_pages
+cargo test --locked -p zxcz-server --lib mcp::tests::work_result_app
 ```

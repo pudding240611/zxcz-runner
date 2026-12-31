@@ -163,7 +163,7 @@ fi
 
 # Build once so restarts are fast and both restarts run the same binaries.
 log "building zxcz + zxcz-runner (release of the current tree, debug profile)"
-"$CARGO_BIN" build --quiet -p zxcz -p zxcz-runner --bins
+"$CARGO_BIN" build --quiet -p zxcz-server -p zxcz-runner --bins
 SERVER_BIN="$PROJECT_DIR/target/debug/zxcz-server"
 RUNNER_BIN="$PROJECT_DIR/target/debug/zxcz-runner"
 

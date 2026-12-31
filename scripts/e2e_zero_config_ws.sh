@@ -412,12 +412,12 @@ if [ -n "$SERVER_BIN" ]; then
     RUST_LOG="info" \
     "$SERVER_BIN" >"$SERVER_LOG" 2>&1 &
 else
-    log "starting server (cargo run -p zxcz --bin zxcz-server)"
+    log "starting server (cargo run -p zxcz-server --bin zxcz-server)"
     ZXCZ_ADDR="127.0.0.1:${PORT}" \
     ZXCZ_DATA="$DATA_DIR" \
     ZXCZ_TOKEN="$TOKEN" \
     RUST_LOG="info" \
-    "$CARGO_BIN" run --quiet -p zxcz --bin zxcz-server >"$SERVER_LOG" 2>&1 &
+    "$CARGO_BIN" run --quiet -p zxcz-server --bin zxcz-server >"$SERVER_LOG" 2>&1 &
 fi
 SERVER_PID=$!
 

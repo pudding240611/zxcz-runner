@@ -197,7 +197,7 @@ initial development distribution.
 cargo test --locked -p zxcz-browser
 cargo test --locked -p zxcz-computer browser_handoff
 cargo test --locked -p zxcz-tool-contracts browser
-cargo test --locked -p zxcz --lib browser
+cargo test --locked -p zxcz-server --lib browser
 node --test extensions/browser-bridge/worker.test.cjs
 ```
 

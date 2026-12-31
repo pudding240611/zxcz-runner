@@ -140,7 +140,7 @@ fn dispatch_request_internal_search_uses_posix_runtime_not_configured_shell_pars
     let pdir = project_registry_dir(&cfg).unwrap();
     let hot = runtime_config(&cfg);
     let (sink, mut rx) = ws_sink("ws-client");
-    let marker = r#"{"webcodex_search":{"backend":"grep","feature_unavailable":false}}"#;
+    let marker = r#"{"zxcz_search":{"backend":"grep","feature_unavailable":false}}"#;
     let request = RunnerRequest {
         sub_repo: None,
         computer_control_epoch: None,
@@ -188,7 +188,7 @@ fn dispatch_request_internal_search_uses_posix_runtime_not_configured_shell_pars
                 .stdout
                 .as_deref()
                 .unwrap_or_default()
-                .contains("webcodex_search"));
+                .contains("zxcz_search"));
             assert_eq!(
                 payload.command_execution_state,
                 Some(ShellCommandExecutionState::Completed)
@@ -339,7 +339,7 @@ fn dispatch_request_structured_process_uses_typed_argv_and_never_shell_fallback(
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let compile = std::process::Command::new(rustc)
         .arg("--edition=2021")
-        .arg("--crate-name=webcodex_process_argv_helper")
+        .arg("--crate-name=zxcz_process_argv_helper")
         .arg(fixture)
         .arg("-o")
         .arg(&helper)

@@ -22,7 +22,7 @@ fn process_argv_helper() -> PathBuf {
             let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
             let result = Command::new(rustc)
                 .arg("--edition=2021")
-                .arg("--crate-name=webcodex_process_argv_helper")
+                .arg("--crate-name=zxcz_process_argv_helper")
                 .arg(source)
                 .arg("-o")
                 .arg(&output)
@@ -143,10 +143,7 @@ fn process_preparation_fence_controls_effects_and_start_notification() {
             &["fixture-argument".into()],
             None,
             &[
-                (
-                    "WEBCODEX_TEST_CAPTURE_GO_MODULE_ENV",
-                    marker.to_str().unwrap(),
-                ),
+                ("ZXCZ_TEST_CAPTURE_GO_MODULE_ENV", marker.to_str().unwrap()),
                 ("GOWORK", "off"),
                 ("GO111MODULE", "on"),
             ],
@@ -1057,12 +1054,12 @@ fn structured_bash_script_preserves_content_and_literal_argument_boundaries() {
     ];
     let script = format!(
         r#"printf '%s' "$0" > '{}'
-literal=$(cat <<'WEBCODEX_LITERAL'
+literal=$(cat <<'ZXCZ_LITERAL'
 quotes: "'" $()
 semicolons: ;;; pipes: |||
 backslashes: C:\one\two\\
 Unicode: 雪だるま☃
-WEBCODEX_LITERAL
+ZXCZ_LITERAL
 )
 printf '%s\n' "$literal"
 for value in "$@"; do
@@ -1734,7 +1731,7 @@ fn explicit_bash_login_reads_isolated_profile() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
         temp.path().join(".bash_profile"),
-        "export WEBCODEX_LOGIN_FIXTURE=loaded\n",
+        "export ZXCZ_LOGIN_FIXTURE=loaded\n",
     )
     .unwrap();
     let mut shell = ShellConfig::default();
@@ -1748,7 +1745,7 @@ fn explicit_bash_login_reads_isolated_profile() {
             None,
             ExecutionShell::Bash,
             login,
-            "printf '%s' \"${WEBCODEX_LOGIN_FIXTURE:-absent}\"; shopt -q login_shell",
+            "printf '%s' \"${ZXCZ_LOGIN_FIXTURE:-absent}\"; shopt -q login_shell",
         )
         .unwrap();
         let output = command
@@ -1852,9 +1849,9 @@ fn execution_environment_inherits_path_filters_credentials_and_honors_overrides(
     crate::tests::IsolatedEnv::new()
         .set("PATH", path)
         .set("ZXCZ_TOKEN", "test-secret")
-        .set("WEBCODEX_TEST_PATH_MARKER", &marker)
+        .set("ZXCZ_TEST_PATH_MARKER", &marker)
         .run("inherited", || {
-            let marker = PathBuf::from(std::env::var_os("WEBCODEX_TEST_PATH_MARKER").unwrap());
+            let marker = PathBuf::from(std::env::var_os("ZXCZ_TEST_PATH_MARKER").unwrap());
             let shell = ShellConfig::default();
             let env = base_shell_env(&shell, &ShellProfileConfig::default()).unwrap();
             assert_eq!(
@@ -1915,14 +1912,14 @@ fn isolated_environment_is_explicit_and_does_not_inherit_user_path() {
 fn default_shell_preserves_non_unicode_environment_without_panicking() {
     use std::os::unix::ffi::OsStringExt;
     crate::tests::IsolatedEnv::new().set(
-        "WEBCODEX_OPAQUE_TOOLCHAIN_ENV",
+        "ZXCZ_OPAQUE_TOOLCHAIN_ENV",
         OsString::from_vec(vec![0xff]),
     ).run("inherited", || {
     let shell = ShellConfig::default();
     configured_process_command(&shell, None, "true", &[], None).unwrap();
     let snapshot = base_shell_env(&shell, &ShellProfileConfig::default()).unwrap();
     assert!(
-        !snapshot.contains_key("WEBCODEX_OPAQUE_TOOLCHAIN_ENV"),
+        !snapshot.contains_key("ZXCZ_OPAQUE_TOOLCHAIN_ENV"),
         "String-backed prepared environments must ignore inherited values they cannot represent instead of panicking"
     );
     PreparedExecutionEnvironment::prepare(

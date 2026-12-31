@@ -27,7 +27,7 @@ pub(crate) fn executable_tempdir() -> tempfile::TempDir {
         .join("test-executables");
     std::fs::create_dir_all(&root).expect("create executable test temp root");
     tempfile::Builder::new()
-        .prefix("webcodex-exec-")
+        .prefix("zxcz-exec-")
         .tempdir_in(root)
         .expect("create executable test temp dir")
 }

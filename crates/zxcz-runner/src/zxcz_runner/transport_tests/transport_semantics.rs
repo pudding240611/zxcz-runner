@@ -316,7 +316,7 @@ fn auto_log_lines_are_concise_and_redacted() {
 fn registered_log_includes_actual_transport_without_url_query_or_token() {
     let token = "DO_NOT_LEAK_THIS_TOKEN";
     let mut cfg = test_runner_config(format!(
-        "https://webcodex.example.test/agent/path?token={}",
+        "https://zxcz.example.test/agent/path?token={}",
         token
     ));
     cfg.token = token.to_string();
@@ -325,7 +325,7 @@ fn registered_log_includes_actual_transport_without_url_query_or_token() {
     let line = registered_log_line(&cfg, TRANSPORT_POLLING, 11);
     assert!(line.contains("client_id=oe"), "{line}");
     assert!(
-        line.contains("server=https://webcodex.example.test"),
+        line.contains("server=https://zxcz.example.test"),
         "{line}"
     );
     assert!(line.contains("preferred_transport=auto"), "{line}");

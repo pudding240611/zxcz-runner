@@ -401,9 +401,7 @@ fn snapshot(name: &str, body: &Value, root: &Path, job: Option<&str>) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/tool_runtime/tests/cli_runtime_snapshots")
         .join(format!("{name}.txt"));
-    if std::env::var_os("WEBCODEX_UPDATE_CLI_SNAPSHOTS").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
-    {
+    if std::env::var_os("ZXCZ_UPDATE_CLI_SNAPSHOTS").as_deref() == Some(std::ffi::OsStr::new("1")) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &normalized).unwrap();
     }

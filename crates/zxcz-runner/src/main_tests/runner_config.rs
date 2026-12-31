@@ -476,10 +476,10 @@ fn runner_version_output_includes_build_metadata() {
 }
 
 #[test]
-fn runner_config_env_prefers_zxcz_with_legacy_webcodex_fallback() {
+fn runner_config_env_prefers_zxcz_with_legacy_zxcz_fallback() {
     IsolatedEnv::new()
         .remove("ZXCZ_RUNNER_CONFIG")
-        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
         .run("legacy_only", || {
             let action = parse_runner_args(std::iter::empty::<&str>()).unwrap();
             match action {
@@ -492,7 +492,7 @@ fn runner_config_env_prefers_zxcz_with_legacy_webcodex_fallback() {
 
     IsolatedEnv::new()
         .set("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml")
-        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
         .run("zxcz_precedence", || {
             assert_eq!(
                 parse_runner_args(std::iter::empty::<&str>()).unwrap(),
@@ -507,11 +507,11 @@ fn runner_config_env_prefers_zxcz_with_legacy_webcodex_fallback() {
 
     IsolatedEnv::new()
         .remove("ZXCZ_RUNNER_CONFIG")
-        .set("WEBCODEX_RUNNER_CONFIG", "")
+        .set("ZXCZ_RUNNER_CONFIG", "")
         .run("blank_legacy_rejected", || {
             assert!(parse_runner_args(std::iter::empty::<&str>())
                 .unwrap_err()
-                .contains("WEBCODEX_RUNNER_CONFIG"));
+                .contains("ZXCZ_RUNNER_CONFIG"));
         });
 }
 
@@ -550,7 +550,7 @@ fn runner_parent_liveness_is_explicit_opt_in() {
 fn runner_cli_config_env_uses_only_canonical_name() {
     IsolatedEnv::new()
         .set("ZXCZ_RUNNER_CONFIG", "/tmp/runner.toml")
-        .set("WEBCODEX_AGENT_CONFIG", "/tmp/agent.toml")
+        .set("ZXCZ_AGENT_CONFIG", "/tmp/agent.toml")
         .run("canonical-only", || {
             assert_eq!(
                 parse_runner_args(std::iter::empty::<&str>()).unwrap(),
@@ -572,7 +572,7 @@ fn runner_profile_config_resolution_uses_only_runner_toml() {
         .set("APPDATA", tmp.path())
         .set("USERPROFILE", tmp.path())
         .remove("ZXCZ_RUNNER_CONFIG")
-        .set("WEBCODEX_AGENT_CONFIG", "/tmp/ignored-agent.toml")
+        .set("ZXCZ_AGENT_CONFIG", "/tmp/ignored-agent.toml")
         .run("canonical-only", || {
             let profile_dir = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap())
                 .join("zxcz-runner/clients/special");
@@ -933,8 +933,8 @@ export SECRET={}
 fn runner_project_toml_parse_sorts_hook_names() {
     let project = parse_runner_project_toml(
         r#"
-id = "webcodex"
-path = "/root/git/webcodex"
+id = "zxcz"
+path = "/root/git/zxcz"
 kind = "rust"
 shell_profile = "rust"
 
@@ -945,9 +945,9 @@ doctor = ["git status --short"]
     )
     .unwrap();
     let summary = runner_project_summary(&project, 123456, false);
-    assert_eq!(summary.id, "webcodex");
-    assert_eq!(summary.name.as_deref(), Some("webcodex"));
-    assert_eq!(summary.path, "/root/git/webcodex");
+    assert_eq!(summary.id, "zxcz");
+    assert_eq!(summary.name.as_deref(), Some("zxcz"));
+    assert_eq!(summary.path, "/root/git/zxcz");
     assert_eq!(summary.kind.as_deref(), Some("rust"));
     assert_eq!(summary.registration_source.as_deref(), Some("explicit"));
     assert_eq!(summary.hooks, vec!["doctor", "precommit"]);
@@ -961,7 +961,7 @@ fn runner_project_toml_rejects_invalid_id() {
     let err = parse_runner_project_toml(
         r#"
 id = "bad id"
-path = "/tmp/webcodex"
+path = "/tmp/zxcz"
 "#,
     )
     .unwrap_err();
@@ -973,7 +973,7 @@ fn runner_project_toml_hints_when_server_projects_format_is_used() {
     let err = parse_runner_project_toml(
         r#"
 [projects.smoke]
-path = "/root/webcodex-smoke"
+path = "/root/zxcz-smoke"
 "#,
     )
     .unwrap_err();
@@ -992,7 +992,7 @@ fn runner_project_toml_rejects_invalid_shell_profile() {
     let err = parse_runner_project_toml(
         r#"
 id = "demo"
-path = "/tmp/webcodex"
+path = "/tmp/zxcz"
 shell_profile = "../rust"
 "#,
     )

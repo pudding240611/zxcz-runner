@@ -407,7 +407,7 @@ fn purge_stale_auth_rows_removes_dead_material_keeps_live() {
 #[test]
 fn api_key_records_round_trip_and_revoked_keys_are_ignored() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let user = UserRecord {
         id: "user-1".to_string(),
         username: "alice".to_string(),
@@ -483,7 +483,7 @@ fn api_key_records_round_trip_and_revoked_keys_are_ignored() {
 #[test]
 fn list_users_returns_all_users_ordered_by_username() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let now = chrono::Utc::now().timestamp();
     for (uname, role) in [("carol", "user"), ("alice", "admin"), ("bob", "user")] {
         db.create_user(&UserRecord {
@@ -510,7 +510,7 @@ fn list_users_returns_all_users_ordered_by_username() {
 #[test]
 fn set_user_disabled_marks_user_and_blocks_token_lookup_path() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let now = chrono::Utc::now().timestamp();
     db.create_user(&UserRecord {
         id: "u-1".to_string(),
@@ -545,7 +545,7 @@ fn set_user_disabled_marks_user_and_blocks_token_lookup_path() {
 fn phase2_token_lifecycle_hash_revoked_expired_disabled_last_used() {
     use sha2::{Digest, Sha256};
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let now = chrono::Utc::now().timestamp();
 
     // Create user.
@@ -647,7 +647,7 @@ fn phase2_token_lifecycle_hash_revoked_expired_disabled_last_used() {
 #[test]
 fn api_key_default_user_kind_is_distinct_from_agent_tokens() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let now = chrono::Utc::now().timestamp();
     db.create_user(&UserRecord {
         id: "u-1".to_string(),
@@ -688,7 +688,7 @@ fn api_key_default_user_kind_is_distinct_from_agent_tokens() {
 fn phase3_agent_token_stored_with_kind_and_allowed_client_id() {
     use sha2::{Digest, Sha256};
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let now = chrono::Utc::now().timestamp();
     db.create_user(&UserRecord {
         id: "u-1".to_string(),
@@ -763,7 +763,7 @@ fn phase3_agent_token_stored_with_kind_and_allowed_client_id() {
 #[test]
 fn phase3_agent_token_revoked_expired_disabled_checks_apply() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let now = chrono::Utc::now().timestamp();
     db.create_user(&UserRecord {
         id: "u-1".to_string(),
@@ -822,7 +822,7 @@ fn phase3_agent_token_revoked_expired_disabled_checks_apply() {
 #[test]
 fn phase3_list_agent_tokens_returns_only_kind_agent() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::open(&tmp.path().join("webcodex.db")).unwrap();
+    let db = Database::open(&tmp.path().join("zxcz.db")).unwrap();
     let now = chrono::Utc::now().timestamp();
     db.create_user(&UserRecord {
         id: "u-1".to_string(),

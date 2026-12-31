@@ -5,7 +5,7 @@
 __pycache__/
 *.pyc
 
-# Root runtime data directories (WEBCODEX_DATA defaults to ./data).
+# Root runtime data directories (ZXCZ_DATA defaults to ./data).
 # Keep local variants/backups protected without hiding data*.rs or nested source.
 # Custom data paths outside these directories belong in .git/info/exclude.
 /data*/
@@ -21,7 +21,7 @@ __pycache__/
 
 # Local sensitive deployment config — NEVER commit these.
 # They contain real server URLs, tokens, and host paths. If a token was ever
-# committed or exposed, rotate WEBCODEX_TOKEN immediately.
+# committed or exposed, rotate ZXCZ_TOKEN immediately.
 /.env
 /.env.*
 /.zxcz-bootstrap.receipt

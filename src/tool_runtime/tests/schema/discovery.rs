@@ -1878,7 +1878,7 @@ async fn tool_manifest_exact_tool_fails_closed_for_unknown_or_mixed_filters() {
         .dispatch(ToolCall::ToolManifest {
             query: None,
             limit: None,
-            tool_name: Some("not_a_real_webcodex_tool".to_string()),
+            tool_name: Some("not_a_real_zxcz_tool".to_string()),
             category: None,
             intent: None,
             include_recommended_flows: false,

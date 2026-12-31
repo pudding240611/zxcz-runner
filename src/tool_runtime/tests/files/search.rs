@@ -406,7 +406,7 @@ fn search_project_text_grep_files_with_matches_scopes_and_bounds() {
 
 #[test]
 fn search_project_text_grep_output_contract_handles_crlf_and_multiple_records() {
-    let marker = "{\"webcodex_search\":{\"backend\":\"grep\",\"feature_unavailable\":false}}\r\n";
+    let marker = "{\"zxcz_search\":{\"backend\":\"grep\",\"feature_unavailable\":false}}\r\n";
     let raw_path = if cfg!(windows) {
         "src\\foo.rs"
     } else {
@@ -702,10 +702,10 @@ fn parse_search_project_text_output_accepts_leading_canonical_marker_and_reports
     let stdout = concat!(
         "\n",
         " \r\n",
-        "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
+        "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
         "src/a.rs:1:needle one\n",
         "src/b.rs:2:needle two\n",
-        "{\"webcodex_search\":{\"backend\":\"grep\"}}\n",
+        "{\"zxcz_search\":{\"backend\":\"grep\"}}\n",
     );
     let options = SearchOptions::normalize(SearchProjectTextsQuery {
         limit: Some(1),
@@ -856,7 +856,7 @@ fn search_timeout_uses_structured_failure_with_effective_timeout() {
     let result = search_project_text_output(
         "demo",
         &options,
-        "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+        "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
         Some(-1),
         "Command timed out after 1 seconds",
     );
@@ -956,7 +956,7 @@ fn search_backend_exit_codes_map_to_results() {
         })
         .unwrap();
         let marker = format!(
-            "{{\"webcodex_search\":{{\"backend\":\"{}\",\"feature_unavailable\":false}}}}\n",
+            "{{\"zxcz_search\":{{\"backend\":\"{}\",\"feature_unavailable\":false}}}}\n",
             case.backend
         );
         let stdout = format!("{marker}{}{marker}", case.match_line.unwrap_or(""));
@@ -1024,8 +1024,8 @@ fn search_backend_identity_requires_leading_canonical_namespaced_marker() {
     let options = SearchOptions::normalize(raw_search_request()).unwrap();
     for stdout in [
         "{\"backend\":\"rg\"}\nsrc/a.rs:1:needle\n",
-        "src/z.rs:1:needle\n{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
-        "[output truncated to last 12000 bytes]\nsrc/z.rs:1:needle\n{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+        "src/z.rs:1:needle\n{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
+        "[output truncated to last 12000 bytes]\nsrc/z.rs:1:needle\n{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
     ] {
         let result = search_project_text_output("demo", &options, stdout, Some(0), "");
         assert!(!result.success, "stdout={stdout:?}");
@@ -1044,9 +1044,9 @@ fn search_backend_identity_requires_leading_canonical_namespaced_marker() {
 fn search_invalid_backend_marker_reports_protocol_provenance() {
     let options = SearchOptions::normalize(raw_search_request()).unwrap();
     for stdout in [
-        "{\"webcodex_search\":{\"backend\":\"unknown\"}}\n",
-        "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":\"no\"}}\n",
-        "{\"webcodex_search\":\n",
+        "{\"zxcz_search\":{\"backend\":\"unknown\"}}\n",
+        "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":\"no\"}}\n",
+        "{\"zxcz_search\":\n",
     ] {
         let result = search_project_text_output("demo", &options, stdout, Some(0), "");
         assert!(!result.success, "stdout={stdout:?}");
@@ -1061,7 +1061,7 @@ fn search_invalid_backend_marker_reports_protocol_provenance() {
 #[test]
 fn search_missing_completion_status_cannot_prove_success() {
     let options = SearchOptions::normalize(raw_search_request()).unwrap();
-    let stdout = "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
+    let stdout = "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
     let result = search_project_text_output("demo", &options, stdout, None, "");
 
     assert!(!result.success);
@@ -1076,7 +1076,7 @@ fn search_missing_completion_status_cannot_prove_success() {
 #[test]
 fn search_status_and_records_must_agree_before_empty_is_trusted() {
     let options = SearchOptions::normalize(raw_search_request()).unwrap();
-    let marker = "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
+    let marker = "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
     for (stdout, exit_code) in [
         (marker.to_string(), 0),
         (marker.to_string(), 141),
@@ -1097,7 +1097,7 @@ fn search_status_and_records_must_agree_before_empty_is_trusted() {
     }
 
     let provider_marker =
-        "{\"webcodex_search\":{\"backend\":\"claude_code\",\"feature_unavailable\":false}}\n";
+        "{\"zxcz_search\":{\"backend\":\"claude_code\",\"feature_unavailable\":false}}\n";
     let unproven = search_project_text_output("demo", &options, provider_marker, Some(0), "");
     assert!(!unproven.success);
     assert_eq!(
@@ -1118,7 +1118,7 @@ fn search_count_uses_backend_evidence_without_claiming_filtered_absence() {
         ..raw_search_request()
     })
     .unwrap();
-    let marker = "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
+    let marker = "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
 
     let no_match = search_project_text_output("demo", &options, marker, Some(1), "");
     assert!(no_match.success, "{:?}", no_match.error);
@@ -1287,7 +1287,7 @@ fn search_command_illegal_regex_is_not_swallowed_by_head() {
 }
 
 #[cfg(unix)]
-fn count_webcodex_search_status_files(dir: &std::path::Path) -> usize {
+fn count_zxcz_search_status_files(dir: &std::path::Path) -> usize {
     let mut count = 0usize;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -1295,11 +1295,11 @@ fn count_webcodex_search_status_files(dir: &std::path::Path) -> usize {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("webcodex-search-") {
+        if name.starts_with("zxcz-search-") {
             count += 1;
         }
         if entry.path().is_dir() {
-            count += count_webcodex_search_status_files(&entry.path());
+            count += count_zxcz_search_status_files(&entry.path());
         }
     }
     count
@@ -1333,8 +1333,8 @@ fn search_status_tmpdir_relative_does_not_use_worktree() {
     );
     let (exit_code, stdout, stderr, _) = run_command_sync(&cmd, &root, 10);
     assert_eq!(exit_code, 0, "stderr={stderr} stdout={stdout}");
-    assert_eq!(count_webcodex_search_status_files(&root), 0);
-    assert_eq!(count_webcodex_search_status_files(&rel_tmp), 0);
+    assert_eq!(count_zxcz_search_status_files(&root), 0);
+    assert_eq!(count_zxcz_search_status_files(&rel_tmp), 0);
     let result = search_project_text_output("demo", &options, &stdout, Some(exit_code), &stderr);
     assert!(result.success, "{:?}", result.error);
 }
@@ -1368,7 +1368,7 @@ fn search_status_tmpdir_project_root_does_not_use_worktree() {
     );
     let (exit_code, stdout, stderr, _) = run_command_sync(&cmd, &root, 10);
     assert_eq!(exit_code, 0, "stderr={stderr} stdout={stdout}");
-    assert_eq!(count_webcodex_search_status_files(&root), 0);
+    assert_eq!(count_zxcz_search_status_files(&root), 0);
     let result = search_project_text_output("demo", &options, &stdout, Some(exit_code), &stderr);
     assert!(result.success, "{:?}", result.error);
 }
@@ -1405,11 +1405,11 @@ fn search_status_tmpdir_symlink_into_worktree_is_rejected() {
     let (exit_code, stdout, stderr, _) = run_command_sync(&cmd, &root, 10);
     assert_eq!(exit_code, 0, "stderr={stderr} stdout={stdout}");
     assert_eq!(
-        count_webcodex_search_status_files(&root),
+        count_zxcz_search_status_files(&root),
         0,
         "symlink-into-worktree TMPDIR must not create status files under the project"
     );
-    assert_eq!(count_webcodex_search_status_files(&inside), 0);
+    assert_eq!(count_zxcz_search_status_files(&inside), 0);
     let result = search_project_text_output("demo", &options, &stdout, Some(exit_code), &stderr);
     assert!(result.success, "{:?}", result.error);
 }
@@ -1440,10 +1440,10 @@ fn search_status_file_is_removed_after_successful_run() {
         shell_escape_simple(&safe_tmp.to_string_lossy()),
         search_project_text_command(&options)
     );
-    let before = count_webcodex_search_status_files(&safe_tmp);
+    let before = count_zxcz_search_status_files(&safe_tmp);
     let (exit_code, stdout, stderr, _) = run_command_sync(&cmd, &root, 10);
     assert_eq!(exit_code, 0, "stderr={stderr} stdout={stdout}");
-    let after = count_webcodex_search_status_files(&safe_tmp);
+    let after = count_zxcz_search_status_files(&safe_tmp);
     assert_eq!(before, 0);
     assert_eq!(after, 0, "status files must be cleaned after success");
     let result = search_project_text_output("demo", &options, &stdout, Some(exit_code), &stderr);
@@ -1480,9 +1480,9 @@ fn search_early_stop_reaps_process_group_and_status_files() {
         shell_escape_simple(&safe_tmp.to_string_lossy()),
         search_project_text_command(&options)
     );
-    let before = count_webcodex_search_status_files(&safe_tmp);
+    let before = count_zxcz_search_status_files(&safe_tmp);
     let (exit_code, stdout, stderr, _) = run_command_sync(&cmd, &root, 10);
-    let after = count_webcodex_search_status_files(&safe_tmp);
+    let after = count_zxcz_search_status_files(&safe_tmp);
     assert_eq!(before, 0);
     assert_eq!(after, 0, "status files must be cleaned after early stop");
     // Exit 141 = the backend was SIGPIPEd by the head budget, an intentional
@@ -1500,7 +1500,7 @@ fn search_status_cleanup_trap_removes_file_on_term() {
     // Mirrors production cleanup_search_status + signal trap; verifies TERM path
     // without a long sleep. File removal is the contract.
     let tmp = tempfile::tempdir().unwrap();
-    let status = tmp.path().join("webcodex-search-term-test");
+    let status = tmp.path().join("zxcz-search-term-test");
     let script = format!(
         r#"status_file={path}
 cleanup_search_status() {{
@@ -1947,7 +1947,7 @@ async fn search_agent_command_timeout_returns_search_timeout() {
         .complete(RunnerResultRequest {
             exit_code: Some(-1),
             stdout: Some(
-                "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n"
+                "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n"
                     .to_string(),
             ),
             stderr: Some("command timed out after 1 seconds".to_string()),
@@ -1995,7 +1995,7 @@ async fn search_agent_execution_failure_is_structured_and_does_not_leak_diagnost
         .complete(RunnerResultRequest {
             exit_code: Some(9),
             stdout: Some(
-                "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n"
+                "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n"
                     .to_string(),
             ),
             stderr: Some(private_diagnostic.to_string()),
@@ -2106,7 +2106,7 @@ async fn search_agent_timeout_with_complete_records_returns_partial_success() {
         .complete(RunnerResultRequest {
             exit_code: Some(-1),
             stdout: Some(
-                "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n\
+                "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n\
                  src/a.rs:1:needle\n"
                     .to_string(),
             ),
@@ -2497,7 +2497,7 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
             client_id,
             &scoped.request_id,
             1,
-            "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
             "",
         )
         .await;
@@ -2531,7 +2531,7 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
             &diagnostic.request_id,
             0,
             concat!(
-                "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
+                "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n",
                 "123\0"
             ),
             "",
@@ -2560,9 +2560,9 @@ async fn search_project_text_zero_match_include_glob_reports_nonleaking_hint() {
 #[tokio::test]
 async fn search_project_text_diagnostic_probe_rejects_newline_path_and_non_nul_backend() {
     for (case_name, diagnostic_stdout) in [
-        ("embedded_newline_in_sensitive_dir", "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n.ssh/a\nsrc/innocent.txt\0"),
-        ("non_nul_newline_delimited_backend", "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n.ssh/a\nsrc/innocent.txt\n"),
-        ("grep_fallback_unavailable", "{\"webcodex_search\":{\"backend\":\"grep\",\"feature_unavailable\":true}}\n"),
+        ("embedded_newline_in_sensitive_dir", "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n.ssh/a\nsrc/innocent.txt\0"),
+        ("non_nul_newline_delimited_backend", "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n.ssh/a\nsrc/innocent.txt\n"),
+        ("grep_fallback_unavailable", "{\"zxcz_search\":{\"backend\":\"grep\",\"feature_unavailable\":true}}\n"),
     ] {
         let client_id = format!("search-diag-safe-{case_name}");
         let runtime = runtime_with_agent_project(&client_id);
@@ -2587,7 +2587,7 @@ async fn search_project_text_diagnostic_probe_rejects_newline_path_and_non_nul_b
             }
         });
         let scoped = wait_for_patch_agent_request(&runtime, &client_id).await;
-        complete_patch_agent_request(&runtime, &client_id, &scoped.request_id, 1, "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n", "").await;
+        complete_patch_agent_request(&runtime, &client_id, &scoped.request_id, 1, "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n", "").await;
         let diagnostic = wait_for_patch_agent_request(&runtime, &client_id).await;
         complete_patch_agent_request(&runtime, &client_id, &diagnostic.request_id, 0, diagnostic_stdout, "").await;
         let result = extract_single_search_batch_result(task.await.unwrap());

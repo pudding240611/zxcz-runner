@@ -121,7 +121,7 @@ fn file_request(op: &str) -> ShellFileOpRequest {
         op: op.to_string(),
         client_id: "oe".to_string(),
         path: "src/auth/scopes.rs".to_string(),
-        cwd: Some("/root/git/webcodex".to_string()),
+        cwd: Some("/root/git/zxcz".to_string()),
         content: None,
         max_bytes: None,
         old_text: None,

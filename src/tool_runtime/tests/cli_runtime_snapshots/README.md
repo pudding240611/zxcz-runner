@@ -25,8 +25,8 @@ lane below also requires Bash and the separately built Server/Runner binaries.
 Run and explicitly refresh with:
 
 ```bash
-cargo test --locked -p webcodex --lib cli_runtime_ -- --nocapture
-WEBCODEX_UPDATE_CLI_SNAPSHOTS=1 cargo test --locked -p webcodex --lib cli_runtime_ -- --nocapture
+cargo test --locked -p zxcz --lib cli_runtime_ -- --nocapture
+ZXCZ_UPDATE_CLI_SNAPSHOTS=1 cargo test --locked -p zxcz --lib cli_runtime_ -- --nocapture
 ```
 
 Review refreshed snapshots before committing. Each observation reports its raw
@@ -63,7 +63,7 @@ binaries, change production configuration, or restart existing services.
 After a separate dogfood build, run:
 
 ```bash
-python3 scripts/e2e_cli_runtime_output.py --bin-dir target/dogfood --output-dir /tmp/webcodex-cli-output-after
+python3 scripts/e2e_cli_runtime_output.py --bin-dir target/dogfood --output-dir /tmp/zxcz-cli-output-after
 ```
 
 The output directory must be new. It holds exact final response JSON/text and
@@ -95,7 +95,7 @@ it never includes authentication headers or temporary credential configuration.
 The ignored test
 `mcp::tests::cli::text_projection::cli_runtime_replay_captured_native_response`
 passes that exact response through the compiled CLI projection. It requires both
-`WEBCODEX_CLI_RUNTIME_CAPTURE` and `WEBCODEX_CLI_RUNTIME_REPLAY_OUTPUT`; missing
+`ZXCZ_CLI_RUNTIME_CAPTURE` and `ZXCZ_CLI_RUNTIME_REPLAY_OUTPUT`; missing
 input is a failure, not a successful no-op. It accepts only inventory/workspace
 symbol MCP ToolResults up to 2 MiB, never normalizes identity or clocks, preserves
 failure semantics and requires a new output file. Normal CI reports this test
@@ -106,13 +106,13 @@ projection code and preserve the printed test executable in a dedicated temporar
 path. Rebuild after the projection change, then run the native smoke once:
 
 ```bash
-python3 scripts/e2e_cli_runtime_output.py --bin-dir target/dogfood --output-dir /tmp/webcodex-cli-native
+python3 scripts/e2e_cli_runtime_output.py --bin-dir target/dogfood --output-dir /tmp/zxcz-cli-native
 python3 scripts/measure_cli_runtime_projection.py \
-  --before-test-bin /tmp/webcodex-cli-replay-before \
-  --after-test-bin /tmp/webcodex-cli-replay-after \
-  --output-dir /tmp/webcodex-cli-replay-comparison \
-  /tmp/webcodex-cli-native/projects.runtime.json \
-  /tmp/webcodex-cli-native/workspace_symbols.runtime.json
+  --before-test-bin /tmp/zxcz-cli-replay-before \
+  --after-test-bin /tmp/zxcz-cli-replay-after \
+  --output-dir /tmp/zxcz-cli-replay-comparison \
+  /tmp/zxcz-cli-native/projects.runtime.json \
+  /tmp/zxcz-cli-native/workspace_symbols.runtime.json
 ```
 
 Use the actual preserved executable paths; the replay helper starts neither a

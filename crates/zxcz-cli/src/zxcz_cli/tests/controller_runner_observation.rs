@@ -4,7 +4,7 @@ use tokio::net::TcpListener;
 fn fixture(server: &str, mode: ServerMode) -> (tempfile::TempDir, ControllerRuntime) {
     let tmp = tempfile::tempdir().unwrap();
     let runner = tmp.path().join("runner.toml");
-    let token = tmp.path().join("webcodex-user-token");
+    let token = tmp.path().join("zxcz-user-token");
     std::fs::write(
         &runner,
         format!("server_url = '{server}'\nclient_id = 'observation-fixture'\n"),

@@ -1,4 +1,4 @@
-//! Integration tests for `webcodex-process`.
+//! Integration tests for `zxcz-process`.
 //!
 //! These tests run the real `process-tree-helper` binary on both Windows and
 //! Unix. Liveness is probed via platform-native APIs (OpenProcess +
@@ -684,7 +684,7 @@ fn process_alive(pid: u32) -> bool {
 
 /// Repeatedly spawn a tree, wait for the grandchild to be ready, terminate,
 /// and confirm the tree empties. Run separately:
-/// `cargo test -p webcodex-process stress -- --ignored --nocapture`.
+/// `cargo test -p zxcz-process stress -- --ignored --nocapture`.
 #[test]
 #[ignore = "stress: run separately via --ignored"]
 fn stress_spawn_terminate_cycles() {

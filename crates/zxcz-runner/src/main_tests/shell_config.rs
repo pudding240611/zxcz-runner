@@ -40,7 +40,7 @@ fn shell_config_path_prepend_discovers_fake_executable() {
     let cfg = test_config(tmp.path().join("config/project-registry"));
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir(&bin_dir).unwrap();
-    let exe = bin_dir.join("webcodex-fake-tool");
+    let exe = bin_dir.join("zxcz-fake-tool");
     std::fs::write(&exe, "#!/bin/sh\nprintf fake-tool-ok\n").unwrap();
     let mut perms = std::fs::metadata(&exe).unwrap().permissions();
     perms.set_mode(0o755);
@@ -54,7 +54,7 @@ fn shell_config_path_prepend_discovers_fake_executable() {
         &cfg.policy,
         &shell,
         Some(&cwd),
-        "webcodex-fake-tool",
+        "zxcz-fake-tool",
         None,
         10,
         None,
@@ -127,13 +127,13 @@ fn shell_config_default_environment_is_inherited() {
     let cfg = test_config(tmp.path().join("config/project-registry"));
     let cwd = tmp.path().to_string_lossy().to_string();
     IsolatedEnv::new()
-        .set("WEBCODEX_INHERITED_TEST", "inherited-ok")
+        .set("ZXCZ_INHERITED_TEST", "inherited-ok")
         .run("inherited", || {
             let result = run_shell(
                 &cfg.policy,
                 &ShellConfig::default(),
                 Some(&cwd),
-                &shell_env_var("WEBCODEX_INHERITED_TEST"),
+                &shell_env_var("ZXCZ_INHERITED_TEST"),
                 None,
                 10,
                 None,
@@ -147,7 +147,7 @@ fn shell_config_env_values_are_available() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = test_config(tmp.path().join("config/project-registry"));
     let shell = ShellConfig {
-        env: HashMap::from([("WEBCODEX_TEST_VALUE".to_string(), "env-ok".to_string())]),
+        env: HashMap::from([("ZXCZ_TEST_VALUE".to_string(), "env-ok".to_string())]),
         ..ShellConfig::default()
     };
     let cwd = tmp.path().to_string_lossy().to_string();
@@ -155,7 +155,7 @@ fn shell_config_env_values_are_available() {
         &cfg.policy,
         &shell,
         Some(&cwd),
-        &shell_env_var("WEBCODEX_TEST_VALUE"),
+        &shell_env_var("ZXCZ_TEST_VALUE"),
         None,
         10,
         None,
@@ -168,7 +168,7 @@ fn shell_config_env_values_are_available() {
 fn shell_config_init_script_is_sourced() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = test_config(tmp.path().join("config/project-registry"));
-    let init = write_init_script(tmp.path(), "WEBCODEX_INIT_TEST", "init-ok");
+    let init = write_init_script(tmp.path(), "ZXCZ_INIT_TEST", "init-ok");
     let shell = ShellConfig {
         init_script: Some(init),
         ..ShellConfig::default()
@@ -178,7 +178,7 @@ fn shell_config_init_script_is_sourced() {
         &cfg.policy,
         &shell,
         Some(&cwd),
-        &shell_env_var("WEBCODEX_INIT_TEST"),
+        &shell_env_var("ZXCZ_INIT_TEST"),
         None,
         10,
         None,
@@ -194,7 +194,7 @@ fn shell_config_init_script_awkward_path_is_sourced() {
     // Space, single quote, and non-ASCII characters in the init script path.
     let init_dir = tmp.path().join("init dir '脚本");
     std::fs::create_dir_all(&init_dir).unwrap();
-    let init = write_init_script(&init_dir, "WEBCODEX_INIT_TEST", "init-ok");
+    let init = write_init_script(&init_dir, "ZXCZ_INIT_TEST", "init-ok");
     let shell = ShellConfig {
         init_script: Some(init),
         ..ShellConfig::default()
@@ -204,7 +204,7 @@ fn shell_config_init_script_awkward_path_is_sourced() {
         &cfg.policy,
         &shell,
         Some(&cwd),
-        &shell_env_var("WEBCODEX_INIT_TEST"),
+        &shell_env_var("ZXCZ_INIT_TEST"),
         None,
         10,
         None,

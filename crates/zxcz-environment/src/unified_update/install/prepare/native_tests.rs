@@ -81,7 +81,7 @@ async fn desktop_real_process_macos_verified_update_package_fixture() {
             .arg(&payload)
             .args([
                 "--identifier",
-                "dev.webcodex.updater.fixture",
+                "dev.zxcz.updater.fixture",
                 "--version",
                 "99.0.0",
                 "--install-location",

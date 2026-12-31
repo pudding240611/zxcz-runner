@@ -28,14 +28,14 @@ fn bounded_requests_keep_actual_selectors_without_body_or_credential_values() {
 fn context_is_diagnostic_even_on_nonselected_tools_and_logs_are_not_copied() {
     let requested = request(
         "get_runtime_status",
-        &json!({"_wc":{"context":["webcodex.workflow"]}}),
+        &json!({"_wc":{"context":["zxcz.workflow"]}}),
     )
     .unwrap();
     assert_eq!(
         requested["value"]["arguments"]["omitted"],
         "tool_not_selected"
     );
-    let receipt = result("get_runtime_status", &json!({"success":true,"output":{"context_projection":{"materials":[{"key":"webcodex.workflow","status":"unavailable","reason_code":"context_projection_budget_exceeded"}]}}})).unwrap();
+    let receipt = result("get_runtime_status", &json!({"success":true,"output":{"context_projection":{"materials":[{"key":"zxcz.workflow","status":"unavailable","reason_code":"context_projection_budget_exceeded"}]}}})).unwrap();
     assert_eq!(
         receipt["value"]["output"]["context"]["materials"][0]["reason_code"],
         "context_projection_budget_exceeded"
@@ -72,7 +72,7 @@ fn final_context_receipt_distinguishes_loaded_body_truncation_and_budget_omissio
         "semantic_navigation":{"status":"not_observed","available":null},
         "context_projection":{"truncated":true,"materials":[
             {"key":"project.instructions","status":"available","projection":{"status":"loaded","content_included":true,"truncated":true,"sources":[{"path":"AGENTS.md","source_scope":"project","fingerprint":"version-a","content":"body-not-to-persist","truncated":true,"read_more":{"path":"AGENTS.md","start_line":60}}]}},
-            {"key":"webcodex.workflow","status":"unavailable","reason_code":"context_projection_budget_exceeded"}
+            {"key":"zxcz.workflow","status":"unavailable","reason_code":"context_projection_budget_exceeded"}
         ]}
     }}}})).unwrap();
     let materials = &data["value"]["output"]["context"]["materials"];

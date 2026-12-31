@@ -462,7 +462,7 @@ async fn runner_host_context_is_diagnostic_only() {
         runtime: Some("Prefer this Runner for operations on its own host.".to_string()),
         service: Some("Use the ordinary host-local service mechanism.".to_string()),
         network: None,
-        architecture: Some("Hosts the WebCodex Server/control plane.".to_string()),
+        architecture: Some("Hosts the zxcz Server/control plane.".to_string()),
     });
     runtime.runner_registry.register(request).await.unwrap();
 
@@ -478,7 +478,7 @@ async fn runner_host_context_is_diagnostic_only() {
     assert_eq!(full["host_context"]["role"], "server_host");
     assert_eq!(
         full["host_context"]["architecture"],
-        "Hosts the WebCodex Server/control plane."
+        "Hosts the zxcz Server/control plane."
     );
 
     let listed = runtime.list_runners(None).await;

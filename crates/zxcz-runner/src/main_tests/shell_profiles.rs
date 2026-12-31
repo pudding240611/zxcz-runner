@@ -9,7 +9,7 @@ fn prepared_profile_env_is_available_to_run_shell() {
         vec![(
             "test",
             ShellProfileConfig {
-                env: profile_env(&[("WEBCODEX_TEST_PROFILE", "from_env")]),
+                env: profile_env(&[("ZXCZ_TEST_PROFILE", "from_env")]),
                 ..ShellProfileConfig::default()
             },
         )],
@@ -20,7 +20,7 @@ fn prepared_profile_env_is_available_to_run_shell() {
         tmp.path(),
         &PreparedShellProfileCache::default(),
         tmp.path(),
-        &shell_env_var("WEBCODEX_TEST_PROFILE"),
+        &shell_env_var("ZXCZ_TEST_PROFILE"),
     );
     assert_eq!(result.exit_code, Some(0), "{result:?}");
     assert_eq!(result.stdout.as_deref(), Some("from_env"));
@@ -37,10 +37,7 @@ fn prepared_profile_init_script_export_is_available_to_run_shell() {
         vec![(
             "test",
             ShellProfileConfig {
-                init_script: Some(profile_init_export(
-                    "WEBCODEX_TEST_PROFILE",
-                    "from_snapshot",
-                )),
+                init_script: Some(profile_init_export("ZXCZ_TEST_PROFILE", "from_snapshot")),
                 ..ShellProfileConfig::default()
             },
         )],
@@ -51,7 +48,7 @@ fn prepared_profile_init_script_export_is_available_to_run_shell() {
         tmp.path(),
         &PreparedShellProfileCache::default(),
         tmp.path(),
-        &shell_env_var("WEBCODEX_TEST_PROFILE"),
+        &shell_env_var("ZXCZ_TEST_PROFILE"),
     );
     assert_eq!(result.exit_code, Some(0), "{result:?}");
     assert_eq!(result.stdout.as_deref(), Some("from_snapshot"));
@@ -97,7 +94,7 @@ fn prepared_profile_init_script_is_project_relative() {
         &activate,
         format!(
             "{}\n",
-            profile_init_export("WEBCODEX_PROJECT_VENV", "project_local")
+            profile_init_export("ZXCZ_PROJECT_VENV", "project_local")
         ),
     )
     .unwrap();
@@ -118,7 +115,7 @@ fn prepared_profile_init_script_is_project_relative() {
         &project_registry_dir,
         &PreparedShellProfileCache::default(),
         &project_dir,
-        &shell_env_var("WEBCODEX_PROJECT_VENV"),
+        &shell_env_var("ZXCZ_PROJECT_VENV"),
     );
     assert_eq!(result.exit_code, Some(0), "{result:?}");
     assert_eq!(result.stdout.as_deref(), Some("project_local"));
@@ -137,14 +134,14 @@ fn project_shell_profile_overrides_default_profile() {
             (
                 "default",
                 ShellProfileConfig {
-                    env: profile_env(&[("WEBCODEX_TEST_PROFILE", "default")]),
+                    env: profile_env(&[("ZXCZ_TEST_PROFILE", "default")]),
                     ..ShellProfileConfig::default()
                 },
             ),
             (
                 "project",
                 ShellProfileConfig {
-                    env: profile_env(&[("WEBCODEX_TEST_PROFILE", "project")]),
+                    env: profile_env(&[("ZXCZ_TEST_PROFILE", "project")]),
                     ..ShellProfileConfig::default()
                 },
             ),
@@ -156,7 +153,7 @@ fn project_shell_profile_overrides_default_profile() {
         &project_registry_dir,
         &PreparedShellProfileCache::default(),
         &project_dir,
-        &shell_env_var("WEBCODEX_TEST_PROFILE"),
+        &shell_env_var("ZXCZ_TEST_PROFILE"),
     );
     assert_eq!(result.exit_code, Some(0), "{result:?}");
     assert_eq!(result.stdout.as_deref(), Some("project"));
@@ -202,7 +199,7 @@ fn prepared_profile_run_shell_and_run_job_see_same_env() {
         vec![(
             "test",
             ShellProfileConfig {
-                env: profile_env(&[("WEBCODEX_TEST_PROFILE", "same")]),
+                env: profile_env(&[("ZXCZ_TEST_PROFILE", "same")]),
                 ..ShellProfileConfig::default()
             },
         )],
@@ -214,7 +211,7 @@ fn prepared_profile_run_shell_and_run_job_see_same_env() {
         &project_registry_dir,
         jobs.prepared_profiles(),
         &project_dir,
-        &shell_env_var("WEBCODEX_TEST_PROFILE"),
+        &shell_env_var("ZXCZ_TEST_PROFILE"),
     );
     assert_eq!(shell_result.stdout.as_deref(), Some("same"));
 
@@ -229,7 +226,7 @@ fn prepared_profile_run_shell_and_run_job_see_same_env() {
         &hot,
         &jobs,
         &project_registry_dir,
-        shell_job_request(&project_dir, &shell_env_var("WEBCODEX_TEST_PROFILE")),
+        shell_job_request(&project_dir, &shell_env_var("ZXCZ_TEST_PROFILE")),
     )
     .unwrap();
     let (job_stdout, execution_state) = wait_for_job_stdout(&mut rx);
@@ -249,7 +246,7 @@ fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
         "count=$(cat {:?} 2>/dev/null || echo 0)\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > {:?}\n{}",
         counter.to_string_lossy(),
         counter.to_string_lossy(),
-        profile_init_export("WEBCODEX_TEST_PROFILE", "counted"),
+        profile_init_export("ZXCZ_TEST_PROFILE", "counted"),
     );
     let shell = shell_with_profiles(
         Some("test"),
@@ -269,7 +266,7 @@ fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
             tmp.path(),
             &cache,
             tmp.path(),
-            &shell_env_var("WEBCODEX_TEST_PROFILE"),
+            &shell_env_var("ZXCZ_TEST_PROFILE"),
         );
         assert_eq!(result.exit_code, Some(0), "{result:?}");
         assert_eq!(result.stdout.as_deref(), Some("counted"));
@@ -286,7 +283,7 @@ fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
         timeout_secs: 10,
         stop_requested: None,
     })
-    .run_shell(&shell_env_var("WEBCODEX_TEST_PROFILE"), None, false, None)
+    .run_shell(&shell_env_var("ZXCZ_TEST_PROFILE"), None, false, None)
     .result;
     assert_eq!(result.stdout.as_deref(), Some("counted"));
     assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "2");
@@ -303,7 +300,7 @@ fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
         timeout_secs: 10,
         stop_requested: None,
     })
-    .run_shell(&shell_env_var("WEBCODEX_TEST_PROFILE"), None, false, None)
+    .run_shell(&shell_env_var("ZXCZ_TEST_PROFILE"), None, false, None)
     .result;
     assert_eq!(stale.stdout.as_deref(), Some("counted"));
     assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "3");
@@ -318,7 +315,7 @@ fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
         timeout_secs: 10,
         stop_requested: None,
     })
-    .run_shell(&shell_env_var("WEBCODEX_TEST_PROFILE"), None, false, None)
+    .run_shell(&shell_env_var("ZXCZ_TEST_PROFILE"), None, false, None)
     .result;
     assert_eq!(current.stdout.as_deref(), Some("counted"));
     assert_eq!(std::fs::read_to_string(counter).unwrap().trim(), "3");
@@ -328,7 +325,7 @@ fn prepared_profile_init_script_runs_once_per_project_profile_generation() {
 #[test]
 fn prepared_profile_init_script_stdout_noise_does_not_break_env_capture() {
     let tmp = tempfile::tempdir().unwrap();
-    let init_script = "echo noise before env\nexport WEBCODEX_TEST_PROFILE=ok".to_string();
+    let init_script = "echo noise before env\nexport ZXCZ_TEST_PROFILE=ok".to_string();
     let shell = shell_with_profiles(
         Some("test"),
         vec![(
@@ -345,7 +342,7 @@ fn prepared_profile_init_script_stdout_noise_does_not_break_env_capture() {
         tmp.path(),
         &PreparedShellProfileCache::default(),
         tmp.path(),
-        &shell_env_var("WEBCODEX_TEST_PROFILE"),
+        &shell_env_var("ZXCZ_TEST_PROFILE"),
     );
     assert_eq!(result.exit_code, Some(0), "{result:?}");
     assert_eq!(result.stdout.as_deref(), Some("ok"));
@@ -357,7 +354,7 @@ fn prepared_profile_prepare_reaps_background_pipe_holder() {
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("prepare-background-pipe-holder.pid");
     let init_script = format!(
-            "sleep 60 & background_pid=$!; printf '%s' \"$background_pid\" > {}; export WEBCODEX_TEST_PROFILE=ready",
+            "sleep 60 & background_pid=$!; printf '%s' \"$background_pid\" > {}; export ZXCZ_TEST_PROFILE=ready",
             shell_quote_path(&pid_file)
         );
     let shell = shell_with_profiles(
@@ -393,7 +390,7 @@ fn prepared_profile_prepare_reaps_background_pipe_holder() {
             timeout_secs: 10,
             stop_requested: None,
         })
-        .run_shell(&shell_env_var("WEBCODEX_TEST_PROFILE"), None, false, None)
+        .run_shell(&shell_env_var("ZXCZ_TEST_PROFILE"), None, false, None)
         .result;
         let _ = result_tx.send(result);
     });
@@ -451,7 +448,7 @@ fn prepared_profile_errors_do_not_leak_init_script_body() {
 }
 
 #[test]
-fn prepared_profile_filters_webcodex_token_env() {
+fn prepared_profile_filters_zxcz_token_env() {
     IsolatedEnv::new()
         .set("ZXCZ_TOKEN", "secret-token")
         .set("authorization", "secret-token")
@@ -523,7 +520,7 @@ fn prepared_profile_env_payload_parse_failure_is_reported() {
                 program: Some("/bin/sh".to_string()),
                 args: Some(vec!["-c".to_string()]),
                 env: profile_env(&[("PATH", bin.to_string_lossy().as_ref())]),
-                init_script: Some("export WEBCODEX_TEST_PROFILE=ok".to_string()),
+                init_script: Some("export ZXCZ_TEST_PROFILE=ok".to_string()),
                 ..ShellProfileConfig::default()
             },
         )],
@@ -548,7 +545,7 @@ fn prepared_profile_program_spawn_failure_mentions_profile() {
         vec![(
             "test",
             ShellProfileConfig {
-                program: Some("/definitely/missing/webcodex-shell".to_string()),
+                program: Some("/definitely/missing/zxcz-shell".to_string()),
                 args: Some(vec!["-c".to_string()]),
                 ..ShellProfileConfig::default()
             },

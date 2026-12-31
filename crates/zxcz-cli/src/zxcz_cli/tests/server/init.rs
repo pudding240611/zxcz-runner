@@ -199,7 +199,7 @@ fn server_init_parse_defaults() {
 #[test]
 fn server_init_writes_env_file_and_0600_permissions() {
     let tmp = tempfile::tempdir().unwrap();
-    let env_file = tmp.path().join("etc/webcodex.env");
+    let env_file = tmp.path().join("etc/zxcz.env");
     let data_dir = tmp.path().join("data");
     let opts = parse_server_init(&args(&[
         "--listen",
@@ -264,7 +264,7 @@ fn server_init_writes_env_file_and_0600_permissions() {
 #[test]
 fn server_init_remote_shared_key_requires_explicit_opt_in() {
     let tmp = tempfile::tempdir().unwrap();
-    let env_file = tmp.path().join("webcodex.env");
+    let env_file = tmp.path().join("zxcz.env");
     let data_dir = tmp.path().join("data");
     let opts = parse_server_init(&args(&[
         "--listen",
@@ -308,7 +308,7 @@ fn server_init_remote_shared_key_requires_explicit_opt_in() {
 #[test]
 fn server_init_localhost_listen_keeps_local_shared_key_default() {
     let tmp = tempfile::tempdir().unwrap();
-    let env_file = tmp.path().join("webcodex.env");
+    let env_file = tmp.path().join("zxcz.env");
     let data_dir = tmp.path().join("data");
     let opts = parse_server_init(&args(&[
         "--listen",
@@ -332,7 +332,7 @@ fn server_init_localhost_listen_keeps_local_shared_key_default() {
 #[test]
 fn server_init_refuses_overwrite_unless_requested() {
     let tmp = tempfile::tempdir().unwrap();
-    let env_file = tmp.path().join("webcodex.env");
+    let env_file = tmp.path().join("zxcz.env");
     std::fs::write(&env_file, "ZXCZ_TOKEN=old\n").unwrap();
     let mut opts = parse_server_init(&args(&[
         "--env-file",
@@ -356,7 +356,7 @@ fn server_init_refuses_overwrite_unless_requested() {
 #[test]
 fn server_init_json_output_does_not_include_full_token() {
     let tmp = tempfile::tempdir().unwrap();
-    let env_file = tmp.path().join("webcodex.env");
+    let env_file = tmp.path().join("zxcz.env");
     let opts = parse_server_init(&args(&[
         "--env-file",
         env_file.to_str().unwrap(),

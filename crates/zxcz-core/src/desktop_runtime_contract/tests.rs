@@ -65,7 +65,7 @@ fn build_differences_are_diagnostics_not_protocol_authority() {
 
 #[test]
 fn metadata_ignores_additive_fields_and_preserves_all_three_identities() {
-    for binary in ["webcodex", "webcodex-server", "webcodex-runner"] {
+    for binary in ["zxcz", "zxcz-server", "zxcz-runner"] {
         let mut raw =
             serde_json::to_value(crate::build_info::fixture().machine_build_info(binary)).unwrap();
         raw["future_field"] = json!({"anything": true});
@@ -78,33 +78,27 @@ fn metadata_ignores_additive_fields_and_preserves_all_three_identities() {
 
 #[test]
 fn metadata_rejects_unverifiable_contract_and_control_text() {
-    let mut info = crate::build_info::fixture().machine_build_info("webcodex");
+    let mut info = crate::build_info::fixture().machine_build_info("zxcz");
     info.schema_version = 99;
-    assert_eq!(
-        info.validate("webcodex"),
-        Err("build_info_schema_unsupported")
-    );
+    assert_eq!(info.validate("zxcz"), Err("build_info_schema_unsupported"));
     info.schema_version = BUILD_INFO_SCHEMA_VERSION;
     assert_eq!(
-        info.validate("webcodex-server"),
+        info.validate("zxcz-server"),
         Err("build_info_binary_mismatch")
     );
     info.desktop_runtime_contract.min_generation = 0;
-    assert_eq!(info.validate("webcodex"), Err("runtime_contract_malformed"));
+    assert_eq!(info.validate("zxcz"), Err("runtime_contract_malformed"));
     info.desktop_runtime_contract = DESKTOP_RUNTIME_CONTRACT;
     info.version = "1.0.0\nAuthorization: secret".into();
-    assert_eq!(
-        info.validate("webcodex"),
-        Err("build_info_metadata_invalid")
-    );
+    assert_eq!(info.validate("zxcz"), Err("build_info_metadata_invalid"));
 }
 
 #[test]
 fn missing_fields_do_not_implicitly_advertise_generation_one() {
-    assert!(serde_json::from_value::<MachineBuildInfo>(
-        json!({"binary":"webcodex","version":"0.4.1"})
-    )
-    .is_err());
+    assert!(
+        serde_json::from_value::<MachineBuildInfo>(json!({"binary":"zxcz","version":"0.4.1"}))
+            .is_err()
+    );
     assert!(serde_json::from_value::<DesktopRuntimeContract>(json!({"max_generation":1})).is_err());
 }
 

@@ -58,7 +58,7 @@ async fn bounded_project_discovery_default_page_sizes() {
 async fn bounded_project_discovery_payload_measurement() {
     let runtime = test_runtime();
     let mut projects = large_fixture_projects(210);
-    projects.push(registered_project("webcodex", "/tmp/webcodex"));
+    projects.push(registered_project("zxcz", "/tmp/zxcz"));
     register_target_agent(&runtime, "bounded", projects, None).await;
     let full = runtime
         .dispatch(list_projects_call(None, None, None, None, false))
@@ -79,10 +79,7 @@ async fn bounded_project_discovery_payload_measurement() {
     );
     assert_eq!(summary.output["count"], 30);
     assert_eq!(error.output["candidates"].as_array().unwrap().len(), 5);
-    assert_eq!(
-        error.output["candidates"][0]["id"],
-        "agent:bounded:webcodex"
-    );
+    assert_eq!(error.output["candidates"][0]["id"], "agent:bounded:zxcz");
 }
 fn paged_call(arguments: serde_json::Value) -> ToolCall {
     ToolCall::from_tool_name("list_projects", arguments).unwrap()
@@ -93,7 +90,7 @@ async fn bounded_project_discovery_pages_all_107_matches_after_filtering() {
     let runtime = test_runtime();
     let mut all = large_fixture_projects(211);
     for (index, project) in all.iter_mut().enumerate() {
-        project.description = Some(if index < 107 { "webcodex" } else { "other" }.into());
+        project.description = Some(if index < 107 { "zxcz" } else { "other" }.into());
     }
     register_target_agent(&runtime, "z-last", all[..100].to_vec(), None).await;
     register_target_agent(&runtime, "a-first", all[100..].to_vec(), None).await;
@@ -102,7 +99,7 @@ async fn bounded_project_discovery_pages_all_107_matches_after_filtering() {
     loop {
         let result = runtime
             .dispatch(paged_call(json!({
-                "query":"WEBCODEX", "limit":40, "offset":offset, "summary_only":true
+                "query":"ZXCZ", "limit":40, "offset":offset, "summary_only":true
             })))
             .await;
         assert!(result.success, "{result:?}");
@@ -253,7 +250,7 @@ async fn bounded_project_discovery_authorization_and_provenance() {
     let mut generated = registered_project("generated", "/tmp/ordinary-path");
     generated.registration_source = Some("auto_registered".into());
     generated.kind = Some("managed_worktree".into());
-    let manual = registered_project("manual", "/tmp/.webcodex-worktrees/manual");
+    let manual = registered_project("manual", "/tmp/.zxcz-worktrees/manual");
     register_target_agent(&runtime, "sources", vec![generated, manual], None).await;
     for query in ["auto_registered", "managed_worktree"] {
         let result = runtime
@@ -278,25 +275,22 @@ async fn bounded_project_discovery_authorization_and_provenance() {
 async fn bounded_project_discovery_error_fields_and_ranking_are_bounded() {
     let runtime = test_runtime();
     let mut projects = large_fixture_projects(20);
-    let mut target = registered_project("webcodex", "/tmp/webcodex");
-    target.name = Some("WebCodex".into());
+    let mut target = registered_project("zxcz", "/tmp/zxcz");
+    target.name = Some("zxcz".into());
     projects.push(target);
     register_target_agent(&runtime, "ranking", projects, None).await;
-    for spelling in ["WEBCODEX", "webcod", "webcodx"] {
+    for spelling in ["ZXCZ", "webcod", "webcodx"] {
         let result = runtime
             .resolve_project_input_for_auth(spelling, None)
             .await
             .unwrap_err()
             .into_tool_result();
         assert_eq!(result.output["candidates"].as_array().unwrap().len(), 5);
-        assert_eq!(
-            result.output["candidates"][0]["id"],
-            "agent:ranking:webcodex"
-        );
+        assert_eq!(result.output["candidates"][0]["id"], "agent:ranking:zxcz");
         assert_eq!(result.output["candidate_count"], 21);
         assert_eq!(result.output["candidates_truncated"], true);
         assert!(
-            !result.error.unwrap().contains("agent:ranking:webcodex"),
+            !result.error.unwrap().contains("agent:ranking:zxcz"),
             "candidate identities belong in the structured list, never repeated in error prose"
         );
     }

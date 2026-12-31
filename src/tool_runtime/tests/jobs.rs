@@ -563,7 +563,7 @@ async fn run_shell_failure_reports_command_started_and_output_tail() {
     assert!(!result.success);
     let error = result.error.as_deref().unwrap_or("");
     assert!(error.contains("Command exited with status 7"));
-    assert!(!error.contains("No files were modified by WebCodex itself"));
+    assert!(!error.contains("No files were modified by zxcz itself"));
     assert!(error.contains("stdout_tail"));
     assert!(error.contains("stderr_tail"));
     assert!(!error.contains("Retry guidance"));

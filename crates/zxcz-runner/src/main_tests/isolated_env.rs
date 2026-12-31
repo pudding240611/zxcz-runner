@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use zxcz_process::ManagedChild;
 
-const CASE: &str = "WEBCODEX_ISOLATED_TEST_CASE";
-const COMPLETED: &str = "webcodex-isolated-env-assertions-completed";
+const CASE: &str = "ZXCZ_ISOLATED_TEST_CASE";
+const COMPLETED: &str = "zxcz-isolated-env-assertions-completed";
 
 #[derive(Default)]
 pub(crate) struct IsolatedEnv {
@@ -102,19 +102,19 @@ fn bounded_capture(mut reader: impl Read) -> String {
 
 #[test]
 fn child_environment_is_isolated_and_parent_is_unchanged() {
-    let before = std::env::var_os("WEBCODEX_ENV_ISOLATION_SENTINEL");
+    let before = std::env::var_os("ZXCZ_ENV_ISOLATION_SENTINEL");
     IsolatedEnv::new()
-        .set("WEBCODEX_ENV_ISOLATION_SENTINEL", "only-in-child")
+        .set("ZXCZ_ENV_ISOLATION_SENTINEL", "only-in-child")
         .run("set", || {
             assert_eq!(
-                std::env::var("WEBCODEX_ENV_ISOLATION_SENTINEL").unwrap(),
+                std::env::var("ZXCZ_ENV_ISOLATION_SENTINEL").unwrap(),
                 "only-in-child"
             )
         });
     IsolatedEnv::new()
-        .remove("WEBCODEX_ENV_ISOLATION_SENTINEL")
+        .remove("ZXCZ_ENV_ISOLATION_SENTINEL")
         .run("missing", || {
-            assert!(std::env::var_os("WEBCODEX_ENV_ISOLATION_SENTINEL").is_none())
+            assert!(std::env::var_os("ZXCZ_ENV_ISOLATION_SENTINEL").is_none())
         });
-    assert_eq!(std::env::var_os("WEBCODEX_ENV_ISOLATION_SENTINEL"), before);
+    assert_eq!(std::env::var_os("ZXCZ_ENV_ISOLATION_SENTINEL"), before);
 }

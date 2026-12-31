@@ -130,23 +130,21 @@ fn managed_desktop_target(binaries: &RuntimeBinaries) -> Option<PathBuf> {
     // Linux .desktop entries, NSIS metadata, and OS launcher registrations
     // belong to the package manager's installation transaction.
     let runtime = binaries.cli.parent()?;
-    if binaries.cli != runtime.join(format!("webcodex{}", std::env::consts::EXE_SUFFIX))
-        || binaries.server
-            != runtime.join(format!("webcodex-server{}", std::env::consts::EXE_SUFFIX))
-        || binaries.runner
-            != runtime.join(format!("webcodex-runner{}", std::env::consts::EXE_SUFFIX))
+    if binaries.cli != runtime.join(format!("zxcz{}", std::env::consts::EXE_SUFFIX))
+        || binaries.server != runtime.join(format!("zxcz-server{}", std::env::consts::EXE_SUFFIX))
+        || binaries.runner != runtime.join(format!("zxcz-runner{}", std::env::consts::EXE_SUFFIX))
     {
         return None;
     }
     #[cfg(target_os = "linux")]
     {
-        (runtime == Path::new("/usr/lib/webcodex/webcodex-runtime"))
-            .then(|| PathBuf::from("/usr/lib/webcodex/webcodex-desktop"))
+        (runtime == Path::new("/usr/lib/zxcz/zxcz-runtime"))
+            .then(|| PathBuf::from("/usr/lib/zxcz/zxcz-desktop"))
     }
     #[cfg(target_os = "macos")]
     {
-        (runtime == Path::new("/Library/Application Support/WebCodex/runtime"))
-            .then(|| PathBuf::from("/Applications/WebCodex Desktop.app"))
+        (runtime == Path::new("/Library/Application Support/zxcz/runtime"))
+            .then(|| PathBuf::from("/Applications/zxcz Desktop.app"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -156,7 +154,7 @@ fn managed_desktop_target(binaries: &RuntimeBinaries) -> Option<PathBuf> {
 fn desktop_installed_hash(path: &Path) -> SetupResultValue<String> {
     #[cfg(target_os = "linux")]
     {
-        desktop_tree::digest_named(path, Some("webcodex-desktop"))
+        desktop_tree::digest_named(path, Some("zxcz-desktop"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -608,12 +606,12 @@ pub(crate) fn freeze_installer_upgrade(
     let cli = journal
         .candidate
         .artifacts
-        .get("webcodex")
+        .get("zxcz")
         .ok_or_else(|| error("candidate_components", "The prepared CLI is missing"))?;
     let backup_cli = journal
         .programs
         .iter()
-        .find(|backup| backup.name == "webcodex")
+        .find(|backup| backup.name == "zxcz")
         .ok_or_else(|| {
             error(
                 "upgrade_backup_changed",
@@ -937,7 +935,7 @@ fn parse_desktop_payload(
         .map_err(|_| SetupDiagnostic::io())?;
     if executable
         != artifacts
-            .get("webcodex-desktop")
+            .get("zxcz-desktop")
             .ok_or_else(|| error("candidate_components", "Desktop binary is missing"))?
             .path
     {
@@ -1015,8 +1013,8 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
     let workflow = string(&manifest, "source_workflow_ref")?;
     if manifest.get("local_preview").is_some()
         || ![
-            "yyjeqhc/webcodex/.github/workflows/release-build.yml@",
-            "Xiiiing/webcodex/.github/workflows/release-build.yml@",
+            "pudding240611/zxcz-runner/.github/workflows/release-build.yml@",
+            "pudding240611/zxcz-runner/.github/workflows/fork-runtime.yml@",
         ]
         .iter()
         .any(|prefix| workflow.starts_with(prefix))
@@ -1130,7 +1128,7 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
         {
             return Err(error("candidate_data_compatibility", "This version requires a protocol or persistent-data migration that is not supported"));
         }
-        if matches!(name, "webcodex-server" | "webcodex-runner")
+        if matches!(name, "zxcz-server" | "zxcz-runner")
             && info.agent_protocol_generation
                 != Some(zxcz_core::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2.get())
         {
@@ -1217,14 +1215,14 @@ pub async fn verify_same_installed_package(
         ));
     }
     #[cfg(target_os = "linux")]
-    if expected_runtime_dir != Path::new("/usr/lib/webcodex/webcodex-runtime") {
+    if expected_runtime_dir != Path::new("/usr/lib/zxcz/zxcz-runtime") {
         return Err(error(
             "installer_targets",
             "The Linux package runtime target differs",
         ));
     }
     #[cfg(target_os = "macos")]
-    if expected_runtime_dir != Path::new("/Library/Application Support/WebCodex/runtime") {
+    if expected_runtime_dir != Path::new("/Library/Application Support/zxcz/runtime") {
         return Err(error(
             "installer_targets",
             "The macOS package runtime target differs",
@@ -1233,9 +1231,9 @@ pub async fn verify_same_installed_package(
     let installed = package::verify_candidate_flavor(
         candidate.package_flavor,
         &RuntimeBinaries {
-            cli: expected_runtime_dir.join("webcodex"),
-            server: expected_runtime_dir.join("webcodex-server"),
-            runner: expected_runtime_dir.join("webcodex-runner"),
+            cli: expected_runtime_dir.join("zxcz"),
+            server: expected_runtime_dir.join("zxcz-server"),
+            runner: expected_runtime_dir.join("zxcz-runner"),
         },
         PackageInspection::InstallerHook,
     )?;
@@ -1243,16 +1241,16 @@ pub async fn verify_same_installed_package(
     let desktop = candidate.desktop.as_ref();
     for (name, target) in [
         (
-            "webcodex",
-            expected_runtime_dir.join(format!("webcodex{}", std::env::consts::EXE_SUFFIX)),
+            "zxcz",
+            expected_runtime_dir.join(format!("zxcz{}", std::env::consts::EXE_SUFFIX)),
         ),
         (
-            "webcodex-server",
-            expected_runtime_dir.join(format!("webcodex-server{}", std::env::consts::EXE_SUFFIX)),
+            "zxcz-server",
+            expected_runtime_dir.join(format!("zxcz-server{}", std::env::consts::EXE_SUFFIX)),
         ),
         (
-            "webcodex-runner",
-            expected_runtime_dir.join(format!("webcodex-runner{}", std::env::consts::EXE_SUFFIX)),
+            "zxcz-runner",
+            expected_runtime_dir.join(format!("zxcz-runner{}", std::env::consts::EXE_SUFFIX)),
         ),
     ] {
         verify_installed_target_path(&target)?;
@@ -1275,9 +1273,9 @@ pub async fn verify_same_installed_package(
     let desktop = desktop
         .ok_or_else(|| error("candidate_manifest", "Desktop payload evidence is missing"))?;
     #[cfg(target_os = "linux")]
-    let desktop_target = PathBuf::from("/usr/lib/webcodex/webcodex-desktop");
+    let desktop_target = PathBuf::from("/usr/lib/zxcz/zxcz-desktop");
     #[cfg(target_os = "macos")]
-    let desktop_target = PathBuf::from("/Applications/WebCodex Desktop.app");
+    let desktop_target = PathBuf::from("/Applications/zxcz Desktop.app");
     verify_installed_target_path(&desktop_target)?;
     #[cfg(unix)]
     if desktop_installed_hash(&desktop_target)? != desktop.sha256 {
@@ -1327,7 +1325,7 @@ impl NativeEnvironment {
         let token = if record.request.local_server() {
             crate::native::bootstrap_token(store)?
         } else {
-            read_secret(&store.root().join("webcodex-user-token"))?
+            read_secret(&store.root().join("zxcz-user-token"))?
         };
         let runtime = self
             .post(
@@ -1339,7 +1337,7 @@ impl NativeEnvironment {
             .await?;
         let runner = if !record.request.local_server() {
             if let Some(client_id) = &record.runner_client_id {
-                let token = read_secret(&store.root().join("webcodex-user-token"))?;
+                let token = read_secret(&store.root().join("zxcz-user-token"))?;
                 Some(
                     self.post(
                         &record.request.server_url,
@@ -1592,9 +1590,9 @@ impl NativeEnvironment {
             let mut programs = Vec::new();
             let mut bytes_left = SNAPSHOT_LIMIT;
             for (name, target) in [
-                ("webcodex", &record.request.binaries.cli),
-                ("webcodex-server", &record.request.binaries.server),
-                ("webcodex-runner", &record.request.binaries.runner),
+                ("zxcz", &record.request.binaries.cli),
+                ("zxcz-server", &record.request.binaries.server),
+                ("zxcz-runner", &record.request.binaries.runner),
             ] {
                 let target = target.canonicalize().map_err(|_| SetupDiagnostic::io())?;
                 let copy = backup.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -1629,7 +1627,7 @@ impl NativeEnvironment {
                 }
             }
             let data = if record.request.local_server() {
-                let env = read_secret(&store.root().join("server/webcodex.env"))?;
+                let env = read_secret(&store.root().join("server/zxcz.env"))?;
                 let data = PathBuf::from(
                     crate::native::env_value(env.expose(), "ZXCZ_DATA").ok_or_else(|| {
                         error("upgrade_data_path", "Server data location is unavailable")
@@ -2203,7 +2201,7 @@ impl NativeEnvironment {
             let token = if journal.record.request.local_server() {
                 crate::native::bootstrap_token(store)?
             } else {
-                read_secret(&store.root().join("webcodex-user-token"))?
+                read_secret(&store.root().join("zxcz-user-token"))?
             };
             self.post(
                 &journal.record.request.server_url,
@@ -2219,7 +2217,7 @@ impl NativeEnvironment {
                         "The original Runner identity is missing",
                     )
                 })?;
-                let user_token = read_secret(&store.root().join("webcodex-user-token"))?;
+                let user_token = read_secret(&store.root().join("zxcz-user-token"))?;
                 let runner = self
                     .post(
                         &journal.record.request.server_url,
@@ -2290,10 +2288,13 @@ fn legacy_tunnel_service_spec(
     profile_id: &str,
 ) -> ServiceSpec {
     let directory = store.root().join("server/tunnels").join(profile_id);
-    let env_file = directory.join("webcodex.env");
+    let env_file = directory.join("zxcz.env");
     ServiceSpec {
         scope: record.request.service_scope,
-        id: format!("webcodex-tunnel-{profile_id}"),
+        id: format!(
+            "{}{profile_id}",
+            zxcz_core::legacy_compat::LEGACY_TUNNEL_SERVICE_PREFIX
+        ),
         component: Component::Tunnel,
         program: record.request.binaries.cli.clone(),
         args: Vec::new(),
@@ -2335,7 +2336,7 @@ fn reject_active_or_installed_legacy_tunnels(
             return Err(SetupDiagnostic::new(
                 "upgrade_retired_tunnel",
                 "Legacy tunnel.json contains an invalid Tunnel profile entry",
-                "Remove legacy webcodex-tunnel-* services and tunnel.json before running upgrade",
+                "Remove legacy tunnel services and tunnel.json before running upgrade",
             ));
         }
         let is_standalone = profile
@@ -2346,7 +2347,7 @@ fn reject_active_or_installed_legacy_tunnels(
             return Err(SetupDiagnostic::new(
                 "upgrade_retired_tunnel",
                 "Installed standalone Tunnel services are retired and must be removed before upgrading",
-                "Stop and uninstall legacy webcodex-tunnel-<profile> services and remove tunnel.json before running upgrade",
+                "Stop and uninstall legacy tunnel services and remove tunnel.json before running upgrade",
             ));
         }
         if is_standalone && record.request.local_server() {
@@ -2355,7 +2356,7 @@ fn reject_active_or_installed_legacy_tunnels(
                 return Err(SetupDiagnostic::new(
                     "upgrade_retired_tunnel",
                     "A legacy standalone Tunnel service is still present or could not be verified absent",
-                    "Stop and uninstall legacy webcodex-tunnel-<profile> services and remove tunnel.json before running upgrade",
+                    "Stop and uninstall legacy tunnel services and remove tunnel.json before running upgrade",
                 ));
             }
         }
@@ -2513,9 +2514,9 @@ pub(crate) fn restore_programs_from_journal(
     // Restore the launcher last so a self-replacement failure cannot prevent
     // Server and Runner restoration on platforms that lock running images.
     let expected = [
-        (&journal.record.request.binaries.server, "webcodex-server"),
-        (&journal.record.request.binaries.runner, "webcodex-runner"),
-        (&journal.record.request.binaries.cli, "webcodex"),
+        (&journal.record.request.binaries.server, "zxcz-server"),
+        (&journal.record.request.binaries.runner, "zxcz-runner"),
+        (&journal.record.request.binaries.cli, "zxcz"),
     ];
     if journal.programs.len() != expected.len() {
         return Err(error(
@@ -2712,7 +2713,7 @@ fn restore_desktop(
     #[cfg(unix)]
     {
         let temporary = parent.join(format!(
-            ".webcodex-desktop-restore-{}",
+            ".zxcz-desktop-restore-{}",
             uuid::Uuid::new_v4().simple()
         ));
         desktop_tree::copy(&backup.backup, &temporary)?;
@@ -2969,11 +2970,11 @@ async fn verify_published_provenance(candidate: &UpgradeCandidate) -> SetupResul
     // from the candidate's self-asserted manifest/checksum pair.
     let repo = if candidate
         .source_workflow_ref
-        .starts_with("yyjeqhc/webcodex/")
+        .starts_with("pudding240611/zxcz-runner/")
     {
-        "yyjeqhc/webcodex"
+        "pudding240611/zxcz-runner"
     } else {
-        "Xiiiing/webcodex"
+        "pudding240611/zxcz-code"
     };
     let platform = crate::unified_update::RuntimePlatform::ALL
         .into_iter()
@@ -3059,9 +3060,9 @@ mod tests {
             home: root.into(),
         };
         let binaries = RuntimeBinaries {
-            cli: root.join("webcodex"),
-            server: root.join("webcodex-server"),
-            runner: root.join("webcodex-runner"),
+            cli: root.join("zxcz"),
+            server: root.join("zxcz-server"),
+            runner: root.join("zxcz-runner"),
         };
         UpgradeJournal {
             installer_target: None,
@@ -3073,8 +3074,8 @@ mod tests {
                 source_sha: "a".repeat(40),
                 platform: "linux-x64".into(),
                 source_workflow_run_id: 1,
-                source_workflow_ref: "yyjeqhc/webcodex/.github/workflows/release-build.yml@main"
-                    .into(),
+                source_workflow_ref:
+                    "pudding240611/zxcz-runner/.github/workflows/release-build.yml@main".into(),
                 manifest_sha256: "b".repeat(64),
                 provenance_verified: true,
                 root: root.into(),
@@ -3176,10 +3177,10 @@ mod tests {
         let root = directory.path();
         let mut journal = fixture(root, Phase::SnapshotReady);
         journal.programs.push(ProgramBackup {
-            target: root.join("webcodex"),
-            backup: root.join("backup-webcodex"),
+            target: root.join("zxcz"),
+            backup: root.join("backup-zxcz"),
             sha256: "c".repeat(64),
-            name: "webcodex".into(),
+            name: "zxcz".into(),
         });
         let receipt = prepared_receipt(root, &journal);
         assert_eq!(receipt.environment_id, journal.record.environment_id);
@@ -3187,10 +3188,7 @@ mod tests {
             receipt.owner_identity,
             journal.record.request.account.identity
         );
-        assert_eq!(
-            receipt.targets.get("webcodex"),
-            Some(&root.join("webcodex"))
-        );
+        assert_eq!(receipt.targets.get("zxcz"), Some(&root.join("zxcz")));
         journal.operation_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(receipt, prepared_receipt(root, &journal));
     }
@@ -3306,7 +3304,7 @@ mod tests {
     fn linux_desktop_file_hash_is_stable_across_backup_and_restore_names() {
         use std::os::unix::fs::PermissionsExt;
         let directory = crate::test_tempdir().unwrap();
-        let target = directory.path().join("webcodex-desktop");
+        let target = directory.path().join("zxcz-desktop");
         let backup = directory.path().join("desktop");
         std::fs::write(&target, b"old executable").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3314,7 +3312,7 @@ mod tests {
         let sha256 = desktop_installed_hash(&target).unwrap();
         assert_eq!(
             sha256,
-            "073f8ba13f215f732747b6715da58a8d838a186f6a85d0d964a044bdd972f92e"
+            "6382c9e4bd54598d91fd4195bbc8a5e0f78972fb45da40ae73c3194ec453470c"
         );
         assert_eq!(desktop_installed_hash(&backup).unwrap(), sha256);
         std::fs::write(&target, b"new executable").unwrap();

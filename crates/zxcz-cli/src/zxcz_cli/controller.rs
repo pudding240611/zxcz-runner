@@ -42,7 +42,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const LOG_LIMIT: usize = 500;
 #[cfg(unix)]
 const LOG_FOLLOWER_LIMIT: usize = 16;
-const CONTROLLER_SERVICE_UNIT: &str = "webcodex-controller.service";
+const CONTROLLER_SERVICE_UNIT: &str = "zxcz-controller.service";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ControllerCommand {
@@ -419,7 +419,9 @@ pub(crate) fn default_controller_config_path() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --config PATH".to_string())?;
     let primary = home.join(".zxcz-runner/controller.toml");
-    let legacy = home.join(".config/webcodex/controller.toml");
+    let legacy = home
+        .join(zxcz_core::legacy_compat::LEGACY_CONFIG_DIR_REL)
+        .join("controller.toml");
     if !primary.exists() && legacy.exists() {
         return Ok(legacy);
     }
@@ -431,7 +433,9 @@ fn default_controller_environment_path() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --environment-file PATH".to_string())?;
     let primary = home.join(".zxcz-runner/controller.env");
-    let legacy = home.join(".config/webcodex/controller.env");
+    let legacy = home
+        .join(zxcz_core::legacy_compat::LEGACY_CONFIG_DIR_REL)
+        .join("controller.env");
     if !primary.exists() && legacy.exists() {
         return Ok(legacy);
     }
@@ -443,7 +447,9 @@ fn default_controller_service_file() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --service-file PATH".to_string())?;
     let primary = home.join(".config/systemd/user/zxcz-controller.service");
-    let legacy = home.join(".config/systemd/user/webcodex-controller.service");
+    let legacy = home
+        .join(".config/systemd/user")
+        .join(zxcz_core::legacy_compat::LEGACY_CONTROLLER_SERVICE_UNIT);
     if !primary.exists() && legacy.exists() {
         return Ok(legacy);
     }
@@ -472,7 +478,7 @@ fn render_controller_systemd_unit(
     let environment_file = super::encode_unit_path_value("EnvironmentFile", environment_file)?;
     Ok(format!(
         "[Unit]\n\
-Description=WebCodex Controller\n\
+Description=zxcz Controller\n\
 After=network-online.target\n\
 Wants=network-online.target\n\n\
 [Service]\n\
@@ -507,7 +513,7 @@ fn install_controller_service(
     super::validate_service_file_scope(crate::ServiceScope::User, &service_file)?;
     super::ensure_service_file_parent(&service_file)?;
     let executable =
-        std::env::current_exe().map_err(|e| format!("cannot resolve webcodex executable: {e}"))?;
+        std::env::current_exe().map_err(|e| format!("cannot resolve zxcz executable: {e}"))?;
     let unit = render_controller_systemd_unit(&executable, &config, &environment_file)?;
     let unit_name = super::service_unit_name(&service_file, CONTROLLER_SERVICE_UNIT);
     let result = super::install_unit_for_scope(
@@ -543,11 +549,11 @@ fn control_controller_service(
 
 fn default_runtime_dir() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("XDG_RUNTIME_DIR") {
-        return Ok(PathBuf::from(path).join("webcodex"));
+        return Ok(PathBuf::from(path).join("zxcz"));
     }
     #[cfg(unix)]
     {
-        return Ok(PathBuf::from(format!("/tmp/webcodex-{}", unsafe {
+        return Ok(PathBuf::from(format!("/tmp/zxcz-{}", unsafe {
             libc::geteuid()
         })));
     }
@@ -666,8 +672,8 @@ fn existing_service_conflicts(config: &ControllerConfig) -> Vec<String> {
         for scope in [crate::ServiceScope::User, crate::ServiceScope::System] {
             for unit in [
                 super::SERVER_SERVICE_UNIT,
-                "webcodex-server.service",
-                "webcodex.service",
+                zxcz_core::legacy_compat::LEGACY_SERVER_UNITS[0],
+                zxcz_core::legacy_compat::LEGACY_SERVER_UNITS[1],
             ] {
                 if super::query_systemd_service_status_for_scope(scope, unit).active == "active" {
                     conflicts.push(format!("{unit} ({})", scope.as_str()));
@@ -675,8 +681,8 @@ fn existing_service_conflicts(config: &ControllerConfig) -> Vec<String> {
             }
             for unit in [
                 super::SERVER_SOCKET_UNIT,
-                "webcodex-server.socket",
-                "webcodex.socket",
+                zxcz_core::legacy_compat::LEGACY_SERVER_SOCKETS[0],
+                zxcz_core::legacy_compat::LEGACY_SERVER_SOCKETS[1],
             ] {
                 if super::query_systemd_socket_status_for_scope(scope, unit).active == "active" {
                     conflicts.push(format!("{unit} ({})", scope.as_str()));
@@ -686,7 +692,10 @@ fn existing_service_conflicts(config: &ControllerConfig) -> Vec<String> {
     }
     if config.runner.enabled {
         for scope in [crate::ServiceScope::User, crate::ServiceScope::System] {
-            for unit in [super::RUNNER_SERVICE_UNIT, "webcodex-runner.service"] {
+            for unit in [
+                super::RUNNER_SERVICE_UNIT,
+                zxcz_core::legacy_compat::LEGACY_RUNNER_SERVICE_UNIT,
+            ] {
                 let status = super::query_systemd_service_status_for_scope(scope, unit);
                 if status.active == "active" {
                     conflicts.push(format!("{unit} ({})", scope.as_str()));
@@ -703,7 +712,7 @@ fn reject_existing_service_conflicts(config: &ControllerConfig) -> Result<(), St
         return Ok(());
     }
     Err(format!(
-        "Controller refuses to take ownership while existing WebCodex services are active: {}. Stop the existing services first; Controller made no changes.",
+        "Controller refuses to take ownership while existing zxcz services are active: {}. Stop the existing services first; Controller made no changes.",
         conflicts.join(", ")
     ))
 }
@@ -740,10 +749,12 @@ fn configured_server_url(config: &ControllerConfig) -> Result<String, String> {
 
 #[cfg(unix)]
 fn server_token(env_file: &Path) -> Result<Option<String>, String> {
-    Ok(
-        super::server::resolve_effective_env_value(Some(env_file), "ZXCZ_TOKEN", "WEBCODEX_TOKEN")?
-            .map(|(token, _)| token),
-    )
+    Ok(super::server::resolve_effective_env_value(
+        Some(env_file),
+        "ZXCZ_TOKEN",
+        zxcz_core::legacy_compat::LEGACY_ENV_TOKEN,
+    )?
+    .map(|(token, _)| token))
 }
 
 fn runner_view(path: &Path) -> Result<RunnerConfigView, String> {
@@ -1122,7 +1133,9 @@ fn render_default_config() -> Result<String, String> {
         .ok_or_else(|| "HOME is not set".to_string())?;
     let server_env = {
         let primary = home.join(".zxcz-server/zxcz.env");
-        let legacy = home.join(".config/webcodex/webcodex.env");
+        let legacy = home
+            .join(zxcz_core::legacy_compat::LEGACY_CONFIG_DIR_REL)
+            .join(zxcz_core::legacy_compat::LEGACY_ENV_FILENAME);
         if !primary.exists() && legacy.exists() {
             legacy
         } else {
@@ -1131,7 +1144,9 @@ fn render_default_config() -> Result<String, String> {
     };
     let runner_cfg = {
         let primary = home.join(".zxcz-runner/runner.toml");
-        let legacy = home.join(".config/webcodex/runner.toml");
+        let legacy = home
+            .join(zxcz_core::legacy_compat::LEGACY_CONFIG_DIR_REL)
+            .join("runner.toml");
         if !primary.exists() && legacy.exists() {
             legacy
         } else {
@@ -2062,14 +2077,14 @@ mod tests {
             "--config".into(),
             "/tmp/controller.toml".into(),
             "--service-file".into(),
-            "/tmp/webcodex-controller.service".into(),
+            "/tmp/zxcz-controller.service".into(),
         ])
         .unwrap();
         assert_eq!(
             cmd,
             ControllerCommand::Restart {
                 config: PathBuf::from("/tmp/controller.toml"),
-                service_file: PathBuf::from("/tmp/webcodex-controller.service"),
+                service_file: PathBuf::from("/tmp/zxcz-controller.service"),
                 component: Some(Component::Runner)
             }
         );
@@ -2084,7 +2099,7 @@ mod tests {
             Path::new("/home/user/.config/webcodex/controller.env"),
         )
         .unwrap();
-        assert!(unit.contains("Description=WebCodex Controller"));
+        assert!(unit.contains("Description=zxcz Controller"));
         assert!(unit.contains("controller"));
         assert!(unit.contains("run"));
         assert!(unit.contains("--config"));
@@ -2146,14 +2161,14 @@ mod tests {
             "--config".into(),
             "/tmp/controller.toml".into(),
             "--service-file".into(),
-            "/tmp/webcodex-controller.service".into(),
+            "/tmp/zxcz-controller.service".into(),
         ])
         .unwrap();
         assert_eq!(
             cmd,
             ControllerCommand::Start {
                 config: PathBuf::from("/tmp/controller.toml"),
-                service_file: PathBuf::from("/tmp/webcodex-controller.service"),
+                service_file: PathBuf::from("/tmp/zxcz-controller.service"),
             }
         );
     }

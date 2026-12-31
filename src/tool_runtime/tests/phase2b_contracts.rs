@@ -368,7 +368,7 @@ fn read_git_blob_rejects_unsafe_and_sensitive_paths_and_slices_cleanly() {
     let sha = "a".repeat(40);
     let sample_b64 = base64::engine::general_purpose::STANDARD.encode("hello\nworld\n");
     let framed = format!(
-        "status=ok\ncommit={sha}\nbyte_length=12\npayload_bytes=12\ntotal_lines=0\npre_sliced=0\nsingle_line_cut=0\nencoding=base64\n@@WEBCODEX_GIT_BLOB_START@@\n{sample_b64}\n@@WEBCODEX_GIT_BLOB_END@@\n"
+        "status=ok\ncommit={sha}\nbyte_length=12\npayload_bytes=12\ntotal_lines=0\npre_sliced=0\nsingle_line_cut=0\nencoding=base64\n@@ZXCZ_GIT_BLOB_START@@\n{sample_b64}\n@@ZXCZ_GIT_BLOB_END@@\n"
     );
     let parsed = parse_git_blob_output(&framed).unwrap();
     assert_eq!(parsed.commit, sha);
@@ -951,7 +951,7 @@ fn read_git_blob_rejects_symlinks_invalid_utf8_without_iconv_binary_and_oversize
     // Regular UTF-8 file containing literal framing marker text and repeated
     // identical 16-byte runs (verifies `od -v` does not emit `*` compression).
     let repeated_run = "aaaaaaaaaaaaaaaa".repeat(4);
-    let marker_text = format!("alpha\n{repeated_run}\n@@WEBCODEX_GIT_BLOB_END@@\nomega\n");
+    let marker_text = format!("alpha\n{repeated_run}\n@@ZXCZ_GIT_BLOB_END@@\nomega\n");
     std::fs::write(repo.join("marker.txt"), &marker_text).unwrap();
     // Committed symlink (mode 120000).
     symlink("marker.txt", repo.join("link.txt")).unwrap();
@@ -1592,7 +1592,7 @@ fn git_log_preserves_control_separators_in_commit_subject() {
     let head_commit = run_git(repo.path(), &["rev-parse", "HEAD"]);
     let (commits, truncated) = parse_git_log_commits(
         stdout
-            .strip_suffix(&format!("__WEBCODEX_GIT_LOG_HEAD__={head_commit}\0"))
+            .strip_suffix(&format!("__ZXCZ_GIT_LOG_HEAD__={head_commit}\0"))
             .expect("snapshot marker must be NUL-terminated"),
         5,
     )

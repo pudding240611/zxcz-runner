@@ -175,7 +175,7 @@ fn git_diff_hunks_scope_digest(
     let mut normalized_paths = paths.to_vec();
     normalized_paths.sort();
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex.git-diff-hunks.scope.v2\0");
+    hasher.update(b"zxcz.git-diff-hunks.scope.v2\0");
     hasher.update(resolved_project.as_bytes());
     hasher.update([0]);
     if cached {
@@ -205,7 +205,7 @@ fn git_diff_hunks_committed_scope_digest(
     let mut normalized_paths = paths.to_vec();
     normalized_paths.sort();
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex.git-diff-hunks.scope.committed.v2\0");
+    hasher.update(b"zxcz.git-diff-hunks.scope.committed.v2\0");
     for value in [
         resolved_project,
         scope.requested_base.as_str(),
@@ -242,7 +242,7 @@ fn git_diff_hunks_committed_token_mac(
     }
     let mut inner = Sha256::new();
     inner.update(ipad);
-    inner.update(b"webcodex.git-diff-hunks.continuation.committed.v2\0");
+    inner.update(b"zxcz.git-diff-hunks.continuation.committed.v2\0");
     inner.update((scope.len() as u64).to_be_bytes());
     inner.update(scope.as_bytes());
     inner.update((fence.len() as u64).to_be_bytes());
@@ -271,7 +271,7 @@ fn git_diff_hunks_committed_hunk_fragment_token_mac(
     }
     let mut inner = Sha256::new();
     inner.update(ipad);
-    inner.update(b"webcodex.git-diff-hunks.continuation.hunk-fragment.committed.v1\0");
+    inner.update(b"zxcz.git-diff-hunks.continuation.hunk-fragment.committed.v1\0");
     inner.update((scope.len() as u64).to_be_bytes());
     inner.update(scope.as_bytes());
     inner.update((fence.len() as u64).to_be_bytes());
@@ -1111,7 +1111,7 @@ fn git_diff_hunks_page_command_for_source(
     } else {
         r#"# A private status file proves the producer exit in this SAME pipeline. Re-running
 # git diff would both double work and observe a different failure/source.
-wc_fingerprint_status=$(mktemp "${TMPDIR:-/tmp}/webcodex-diff-status.XXXXXX") || exit 91
+wc_fingerprint_status=$(mktemp "${TMPDIR:-/tmp}/zxcz-diff-status.XXXXXX") || exit 91
 trap 'rm -f -- "$wc_fingerprint_status"' 0
 trap 'exit 130' HUP INT TERM
 wc_fingerprint() {
@@ -2084,7 +2084,7 @@ impl ToolRuntime {
             }
         };
         let mut command = target.wrap_git_command(command, true);
-        const REVIEW_FENCE_FRAME: &str = "WEBCODEX_REVIEW_FINAL_FENCE";
+        const REVIEW_FENCE_FRAME: &str = "ZXCZ_REVIEW_FINAL_FENCE";
         if workspace_review.is_some() {
             let freeze_cmd = target
                 .wrap_git_command(super::super::changes::workspace_freeze_command(true), true);

@@ -2578,7 +2578,7 @@ fn read_git_refs_validates_filters_and_enforces_exact_truncation_and_byte_budget
         "core.fsmonitor=false",
         "core.hooksPath=/dev/null",
         "GIT_CEILING_DIRECTORIES=",
-        "__WEBCODEX_GIT_REFS_START__",
+        "__ZXCZ_GIT_REFS_START__",
         "-- 'refs/remotes/origin'",
     ] {
         assert!(cmd.contains(needle), "missing {needle}: {cmd}");
@@ -2591,27 +2591,27 @@ fn read_git_refs_validates_filters_and_enforces_exact_truncation_and_byte_budget
         parse_git_refs_output(s, trunc, "demo", None, kind, None, q, lim, scan, bud)
     };
     let stdout = format!(
-        "__WEBCODEX_GIT_REFS_START__\0refs/heads/bad\x07name\0{sha}\0 \0\0\nrefs/heads/main\0{sha}\0*\0\0\nrefs/heads/feat/one\0{sha}\0 \0\0\nrefs/heads/feat/two\0{sha}\0 \0\0\nrefs/heads/feat/three\0{sha}\0 \0\0\n__WEBCODEX_GIT_REFS_END__\0"
+        "__ZXCZ_GIT_REFS_START__\0refs/heads/bad\x07name\0{sha}\0 \0\0\nrefs/heads/main\0{sha}\0*\0\0\nrefs/heads/feat/one\0{sha}\0 \0\0\nrefs/heads/feat/two\0{sha}\0 \0\0\nrefs/heads/feat/three\0{sha}\0 \0\0\n__ZXCZ_GIT_REFS_END__\0"
     );
     let (refs, truncated) = run_parse(&stdout, false, GitRefKind::Local, Some("feat"), 2, scan_limit, GIT_REFS_PAYLOAD_BUDGET_BYTES);
     assert!(truncated && refs.len() == 2 && refs[0]["name"] == "feat/one" && refs[1]["name"] == "feat/two");
 
-    let exact_out = format!("__WEBCODEX_GIT_REFS_START__\0refs/heads/feat/a\0{sha}\0 \0\0\nrefs/heads/feat/b\0{sha}\0 \0\0\n__WEBCODEX_GIT_REFS_END__\0");
+    let exact_out = format!("__ZXCZ_GIT_REFS_START__\0refs/heads/feat/a\0{sha}\0 \0\0\nrefs/heads/feat/b\0{sha}\0 \0\0\n__ZXCZ_GIT_REFS_END__\0");
     let (exact_refs, exact_trunc) = run_parse(&exact_out, false, GitRefKind::Local, Some("feat"), 2, 10, GIT_REFS_PAYLOAD_BUDGET_BYTES);
     assert!(!exact_trunc && exact_refs.len() == 2);
 
-    let mal_out = format!("__WEBCODEX_GIT_REFS_START__\0refs/heads/feat/a\0{sha}\0 \0\0\nMALFORMED_LINE\n__WEBCODEX_GIT_REFS_END__\0");
+    let mal_out = format!("__ZXCZ_GIT_REFS_START__\0refs/heads/feat/a\0{sha}\0 \0\0\nMALFORMED_LINE\n__ZXCZ_GIT_REFS_END__\0");
     assert!(run_parse(&mal_out, false, GitRefKind::Local, Some("feat"), 2, 2, GIT_REFS_PAYLOAD_BUDGET_BYTES).1);
 
-    let tail_only = format!("refs/remotes/origin/cut\nrefs/remotes/origin/main\0{sha}\0 \0\0\nrefs/remotes/origin/HEAD\0{sha}\0 \0refs/remotes/origin/main\0\n__WEBCODEX_GIT_REFS_END__\0");
+    let tail_only = format!("refs/remotes/origin/cut\nrefs/remotes/origin/main\0{sha}\0 \0\0\nrefs/remotes/origin/HEAD\0{sha}\0 \0refs/remotes/origin/main\0\n__ZXCZ_GIT_REFS_END__\0");
     let (remote_refs, tail_trunc) = run_parse(&tail_only, true, GitRefKind::Remote, None, 10, 11, GIT_REFS_PAYLOAD_BUDGET_BYTES);
     assert!(tail_trunc && remote_refs.len() == 2 && remote_refs[0]["name"] == "origin/main" && remote_refs[0].get("is_symbolic").is_none() && remote_refs[1]["name"] == "origin/HEAD" && remote_refs[1]["is_symbolic"] == true);
 
-    let mut big_stdout = String::from("__WEBCODEX_GIT_REFS_START__\0");
+    let mut big_stdout = String::from("__ZXCZ_GIT_REFS_START__\0");
     for i in 0..20 {
         big_stdout.push_str(&format!("refs/heads/b-{i:03}-{}\0{sha}\0 \0\0\n", "x".repeat(40)));
     }
-    big_stdout.push_str("__WEBCODEX_GIT_REFS_END__\0");
+    big_stdout.push_str("__ZXCZ_GIT_REFS_END__\0");
     let (bounded, byte_trunc) = run_parse(&big_stdout, false, GitRefKind::Local, None, 50, 51, 700);
     assert!(byte_trunc && !bounded.is_empty() && bounded.len() < 20);
     let assembled = json!({"project": "demo", "ref_kind": "local", "refs": bounded, "count": bounded.len(), "truncated": byte_trunc});

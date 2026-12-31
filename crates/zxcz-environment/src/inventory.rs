@@ -298,7 +298,7 @@ pub fn inspect_environment_paths(
     }
     for (name, id, category) in [
         (
-            "webcodex-user-token",
+            "zxcz-user-token",
             "environment.user_credential",
             SafetyCategory::Secret,
         ),

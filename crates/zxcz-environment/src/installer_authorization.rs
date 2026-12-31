@@ -22,13 +22,11 @@ fn diagnostic(code: &str, message: &str) -> SetupDiagnostic {
 pub(crate) fn system_directory() -> SetupResultValue<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        Ok(PathBuf::from("/var/lib/webcodex-installer"))
+        Ok(PathBuf::from("/var/lib/zxcz-installer"))
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(PathBuf::from(
-            "/Library/Application Support/WebCodexInstaller",
-        ))
+        Ok(PathBuf::from("/Library/Application Support/zxczInstaller"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -50,13 +48,11 @@ fn require_system_installer() -> SetupResultValue<()> {
 pub(crate) fn system_runtime_directory() -> SetupResultValue<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        Ok(PathBuf::from("/usr/lib/webcodex/webcodex-runtime"))
+        Ok(PathBuf::from("/usr/lib/zxcz/zxcz-runtime"))
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(PathBuf::from(
-            "/Library/Application Support/WebCodex/runtime",
-        ))
+        Ok(PathBuf::from("/Library/Application Support/zxcz/runtime"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -85,7 +81,7 @@ pub fn verify_installer_targets(
             "The previous runtime directory is unavailable",
         )
     })?;
-    for name in ["webcodex", "webcodex-server", "webcodex-runner"] {
+    for name in ["zxcz", "zxcz-server", "zxcz-runner"] {
         let expected = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         if receipt.targets.get(name) != Some(&expected) {
             return Err(diagnostic(
@@ -95,11 +91,11 @@ pub fn verify_installer_targets(
         }
     }
     #[cfg(target_os = "linux")]
-    let desktop = (directory == Path::new("/usr/lib/webcodex/webcodex-runtime"))
-        .then(|| PathBuf::from("/usr/lib/webcodex/webcodex-desktop"));
+    let desktop = (directory == Path::new("/usr/lib/zxcz/zxcz-runtime"))
+        .then(|| PathBuf::from("/usr/lib/zxcz/zxcz-desktop"));
     #[cfg(target_os = "macos")]
-    let desktop = (directory == Path::new("/Library/Application Support/WebCodex/runtime"))
-        .then(|| PathBuf::from("/Applications/WebCodex Desktop.app"));
+    let desktop = (directory == Path::new("/Library/Application Support/zxcz/runtime"))
+        .then(|| PathBuf::from("/Applications/zxcz Desktop.app"));
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let desktop: Option<PathBuf> = None;
     if receipt.package_flavor == crate::unified_update::PackageFlavor::Runtime {
@@ -348,7 +344,7 @@ mod tests {
             environment_dir: root.join("environment"),
             owner_identity: "123".into(),
             manifest_sha256: "a".repeat(64),
-            targets: ["webcodex", "webcodex-server", "webcodex-runner"]
+            targets: ["zxcz", "zxcz-server", "zxcz-runner"]
                 .into_iter()
                 .map(|name| {
                     (
@@ -381,9 +377,9 @@ mod tests {
             manifest_sha256: receipt.manifest_sha256.clone(),
             record_fingerprint: "a".repeat(64),
             candidate_fingerprint: "b".repeat(64),
-            installed_cli: receipt.targets["webcodex"].clone(),
+            installed_cli: receipt.targets["zxcz"].clone(),
             candidate_cli_sha256: "c".repeat(64),
-            backup_cli: receipt.environment_dir.join("backup-webcodex"),
+            backup_cli: receipt.environment_dir.join("backup-zxcz"),
         }
     }
 
@@ -418,7 +414,7 @@ mod tests {
         );
         changed
             .targets
-            .insert("webcodex-server".into(), root.join("unrelated-program"));
+            .insert("zxcz-server".into(), root.join("unrelated-program"));
         assert_eq!(
             verify_installer_targets(&changed, &root).unwrap_err().code,
             "installer_targets"
@@ -481,9 +477,9 @@ mod runtime_target_tests {
             owner_identity: "1000".into(),
             manifest_sha256: "a".repeat(64),
             targets: [
-                ("webcodex", directory.join("webcodex")),
-                ("webcodex-server", directory.join("webcodex-server")),
-                ("webcodex-runner", directory.join("webcodex-runner")),
+                ("zxcz", directory.join("zxcz")),
+                ("zxcz-server", directory.join("zxcz-server")),
+                ("zxcz-runner", directory.join("zxcz-runner")),
             ]
             .into_iter()
             .map(|(n, p)| (n.into(), p))
@@ -513,7 +509,7 @@ mod runtime_target_tests {
         assert!(verify_installer_targets(&receipt, directory).is_err());
         receipt.package_flavor = PackageFlavor::Full;
         receipt.schema_version = 1;
-        receipt.desktop_target = Some(directory.parent().unwrap().join("webcodex-desktop"));
+        receipt.desktop_target = Some(directory.parent().unwrap().join("zxcz-desktop"));
         verify_installer_package_target(&receipt, None).unwrap();
         let wire = serde_json::to_string(&receipt).unwrap();
         assert!(!wire.contains("package_flavor"));

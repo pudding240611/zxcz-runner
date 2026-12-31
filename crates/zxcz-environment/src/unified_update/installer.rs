@@ -92,7 +92,7 @@ fn package_program(
 pub fn verify_installed_update_cli(cli: &Path) -> UpdateResult<()> {
     let expected = system_runtime_directory()
         .map_err(|_| UpdateError::UpgradePreflightFailed)?
-        .join("webcodex");
+        .join("zxcz");
     if cli != expected {
         return Err(UpdateError::UpgradePreflightFailed);
     }
@@ -114,7 +114,7 @@ fn trusted_installed_cli(receipt: &crate::PreparedInstallationReceipt) -> Update
     let runtime = system_runtime_directory().map_err(|_| UpdateError::UpgradePreflightFailed)?;
     crate::verify_installer_targets(receipt, &runtime)
         .map_err(|_| UpdateError::UpgradePreflightFailed)?;
-    let cli = runtime.join("webcodex");
+    let cli = runtime.join("zxcz");
     if std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok())
@@ -363,9 +363,9 @@ fn remove_orphaned_packages(
         };
         let Some(version) = name
             .strip_prefix(if target.flavor.is_full() {
-                "webcodex-unified-v"
+                "zxcz-unified-v"
             } else {
-                "webcodex-runtime-v"
+                "zxcz-runtime-v"
             })
             .and_then(|v| v.strip_suffix(&suffix))
         else {
@@ -446,17 +446,17 @@ pub async fn apply_verified_installer(
     let installed_binaries = crate::RuntimeBinaries {
         cli: receipt
             .targets
-            .get("webcodex")
+            .get("zxcz")
             .cloned()
             .ok_or(UpdateError::ProvenanceFailed)?,
         server: receipt
             .targets
-            .get("webcodex-server")
+            .get("zxcz-server")
             .cloned()
             .ok_or(UpdateError::ProvenanceFailed)?,
         runner: receipt
             .targets
-            .get("webcodex-runner")
+            .get("zxcz-runner")
             .cloned()
             .ok_or(UpdateError::ProvenanceFailed)?,
     };

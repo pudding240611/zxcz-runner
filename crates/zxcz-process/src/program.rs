@@ -1,4 +1,4 @@
-//! Executable resolution shared by WebCodex process consumers.
+//! Executable resolution shared by zxcz-process consumers.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

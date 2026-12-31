@@ -540,7 +540,12 @@ mod tests {
             });
         }
 
-        for rejected in ["webcodex", "webcodex-server", "webcodex-runner", "sh"] {
+        for rejected in [
+            zxcz_core::legacy_compat::LEGACY_SERVICE_NAME,
+            "legacy-server",
+            "legacy-runner",
+            "sh",
+        ] {
             let req = ServiceRequest {
                 spec: test_spec(&format!("/opt/zxcz/{rejected}"), &requester),
                 operation: ServiceOperation::Install,

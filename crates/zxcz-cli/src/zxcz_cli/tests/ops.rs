@@ -534,7 +534,7 @@ async fn ops_rejects_agent_token_from_env_file_without_leaking_it() {
 
     let error = run_ops_command(OpsCommand::Status(opts)).await.unwrap_err();
     assert!(error.contains("Runner transport token"), "{error}");
-    assert!(error.contains("webcodex-user-token"), "{error}");
+    assert!(error.contains("zxcz-user-token"), "{error}");
     assert!(!error.contains(secret));
 }
 
@@ -550,7 +550,7 @@ async fn ops_rejects_agent_token_from_process_env_without_leaking_it() {
     let opts = ops_common_opts("http://127.0.0.1:1".to_string());
     let error = run_ops_command(OpsCommand::Status(opts)).await.unwrap_err();
     assert!(error.contains("Runner transport token"), "{error}");
-    assert!(error.contains("webcodex-user-token"), "{error}");
+    assert!(error.contains("zxcz-user-token"), "{error}");
     assert!(!error.contains(secret));
 }
 

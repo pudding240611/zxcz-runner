@@ -1072,7 +1072,7 @@ mod tests {
             timeout_secs: None,
         })
         .unwrap();
-        let marker = "{\"webcodex_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
+        let marker = "{\"zxcz_search\":{\"backend\":\"rg\",\"feature_unavailable\":false}}\n";
         let stdout = format!("{marker}/private/absolute/secret.rs\u{0}2\n");
         let single = crate::tool_runtime::files::search_project_text_outcome(
             &options,
@@ -1667,7 +1667,7 @@ mod tests {
         .unwrap();
         let failed = crate::tool_runtime::files::search_project_text_outcome(
             &options,
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
             Some(-1),
             "command timed out after 30 seconds: RAW_BACKEND_BODY_NEVER_RETURN /private/never-return.rs",
             None,

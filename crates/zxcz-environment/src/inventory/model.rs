@@ -170,9 +170,7 @@ pub fn safe_build(info: &zxcz_core::desktop_runtime_contract::MachineBuildInfo) 
     .then(|| info.architecture.clone());
     SafeBuild {
         binary: match info.binary.as_str() {
-            "webcodex" | "webcodex-server" | "webcodex-runner" | "webcodex-desktop" => {
-                info.binary.clone()
-            }
+            "zxcz" | "zxcz-server" | "zxcz-runner" | "zxcz-desktop" => info.binary.clone(),
             _ => "unknown".into(),
         },
         version,

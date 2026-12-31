@@ -536,7 +536,7 @@ fn draw(frame: &mut Frame, app: &mut Overview) {
                 "Controller overview requires at least 80×24. Resize the terminal; q/Ctrl+C exits.",
             )
             .wrap(Wrap { trim: true })
-            .block(panel("WebCodex Controller", false)),
+            .block(panel("zxcz Controller", false)),
             area,
         );
         return;
@@ -568,7 +568,7 @@ fn draw(frame: &mut Frame, app: &mut Overview) {
         app.status.note()
     );
     frame.render_widget(
-        Paragraph::new(overview).block(panel("WebCodex Controller · read only", false)),
+        Paragraph::new(overview).block(panel("zxcz Controller · read only", false)),
         areas[0],
     );
     let rows = ["server", "runner"].into_iter().map(|name| {

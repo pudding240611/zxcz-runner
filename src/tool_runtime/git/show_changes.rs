@@ -23,7 +23,7 @@ use super::shared::{
 use crate::runner_protocol::ShellRunRequest;
 
 #[cfg(test)]
-pub(crate) const SHOW_CHANGES_SENTINEL: &str = "@@WEBCODEX_SHOW_CHANGES_SEP@@";
+pub(crate) const SHOW_CHANGES_SENTINEL: &str = "@@ZXCZ_SHOW_CHANGES_SEP@@";
 
 const SHOW_CHANGES_DEFAULT_MAX_HUNKS: usize = 20;
 const SHOW_CHANGES_MAX_HUNKS: usize = 100;
@@ -569,7 +569,7 @@ pub(crate) fn show_changes_command(
            fi;
            hm=$(printf 'head_exit=%s\nhead_truncated=%s\nhead_bytes=%s' "$head_exit_raw" "$he" "$head_frame_bytes");
            printf '%s\n' "$hm"; printf 'WCSF1:H:%010d:%010d\n' "$head_frame_bytes" "$(( ${#hm}+1 ))";
-           { git diff --no-ext-diff --no-textconv --stat 2>/dev/null; printf '__WEBCODEX_STAT_EXIT__=%s\n' "$?"; } | {
+           { git diff --no-ext-diff --no-textconv --stat 2>/dev/null; printf '__ZXCZ_STAT_EXIT__=%s\n' "$?"; } | {
              sb=0; se=0; stat_exit_raw=; have=0; pending=;
              while IFS= read -r sline; do
                next=$sline; sline=$pending; pending=$next;
@@ -577,14 +577,14 @@ pub(crate) fn show_changes_command(
                ll=$((${#sline}+1));
                if [ "$((sb + ll))" -gt __DIFF_STAT_BUDGET__ ]; then se=1; else printf '%s\n' "$sline"; sb=$((sb+ll)); fi;
              done;
-             case "$pending" in __WEBCODEX_STAT_EXIT__=*) stat_exit_raw=${pending#__WEBCODEX_STAT_EXIT__=} ;; *) stat_exit_raw= ;; esac;
+             case "$pending" in __ZXCZ_STAT_EXIT__=*) stat_exit_raw=${pending#__ZXCZ_STAT_EXIT__=} ;; *) stat_exit_raw= ;; esac;
              stat_wire_bytes=$sb; if [ "$sb" -gt 0 ]; then sb=$((sb-1)); fi;
              tm=$(printf 'diff_stat_exit=%s\ndiff_stat_truncated=%s\ndiff_stat_bytes=%s' "$stat_exit_raw" "$se" "$sb");
              printf '%s\n' "$tm"; printf 'WCSF1:T:%010d:%010d\n' "$stat_wire_bytes" "$(( ${#tm}+1 ))";
            };
            nb_base=HEAD;
            if ! git rev-parse --verify HEAD >/dev/null 2>&1; then nb_base=$(printf '' | git hash-object -t tree --stdin 2>/dev/null); fi;
-           { git -c core.quotePath=false diff --no-ext-diff --no-textconv --numstat --no-renames "$nb_base" -- 2>/dev/null; printf '__WEBCODEX_NUMSTAT_EXIT__=%s\n' "$?"; } | {
+           { git -c core.quotePath=false diff --no-ext-diff --no-textconv --numstat --no-renames "$nb_base" -- 2>/dev/null; printf '__ZXCZ_NUMSTAT_EXIT__=%s\n' "$?"; } | {
              nb=0; ne=0; numstat_exit_raw=; have=0; pending=;
              while IFS= read -r nline; do
                next=$nline; nline=$pending; pending=$next;
@@ -592,7 +592,7 @@ pub(crate) fn show_changes_command(
                ll=$((${#nline}+1));
                if [ "$((nb + ll))" -gt __NUMSTAT_BYTE_BUDGET__ ]; then ne=1; else printf '%s\n' "$nline"; nb=$((nb+ll)); fi;
              done;
-             case "$pending" in __WEBCODEX_NUMSTAT_EXIT__=*) numstat_exit_raw=${pending#__WEBCODEX_NUMSTAT_EXIT__=} ;; *) numstat_exit_raw= ;; esac;
+             case "$pending" in __ZXCZ_NUMSTAT_EXIT__=*) numstat_exit_raw=${pending#__ZXCZ_NUMSTAT_EXIT__=} ;; *) numstat_exit_raw= ;; esac;
              numstat_wire_bytes=$nb; if [ "$nb" -gt 0 ]; then nb=$((nb-1)); fi;
              nm=$(printf 'numstat_exit=%s\nnumstat_truncated=%s\nnumstat_bytes=%s' "$numstat_exit_raw" "$ne" "$nb");
              printf '%s\n' "$nm"; printf 'WCSF1:N:%010d:%010d\n' "$numstat_wire_bytes" "$(( ${#nm}+1 ))";
@@ -1936,7 +1936,7 @@ fn show_changes_untracked_preview_probe_command(
          if [ -L \"$p\" ]; then printf 'SKIP\\tsensitive_or_excluded_path\\n'; exit 0; fi; \
          if [ ! -e \"$p\" ]; then printf 'SKIP\\tnot_found\\n'; exit 0; fi; \
          if [ ! -f \"$p\" ]; then printf 'SKIP\\tnot_regular_file\\n'; exit 0; fi; \
-         wc_pf=$(mktemp \"${{TMPDIR:-/tmp}}/webcodex-untracked.XXXXXX\" 2>/dev/null) || {{ printf 'SKIP\\tread_error\\n'; exit 0; }}; \
+         wc_pf=$(mktemp \"${{TMPDIR:-/tmp}}/zxcz-untracked.XXXXXX\" 2>/dev/null) || {{ printf 'SKIP\\tread_error\\n'; exit 0; }}; \
          trap 'rm -f -- \"$wc_pf\"' 0 HUP INT TERM; \
          if dd if=/dev/null of=/dev/null iflag=nofollow,nonblock 2>/dev/null; then \
            if ! dd if=\"$p\" of=\"$wc_pf\" bs={read_limit} count=1 iflag=nofollow,nonblock 2>/dev/null; then \
@@ -2847,7 +2847,7 @@ impl ToolRuntime {
         ),
         ToolResult,
     > {
-        const FRAME: &str = "WEBCODEX_REVIEW_METADATA_BEGIN";
+        const FRAME: &str = "ZXCZ_REVIEW_METADATA_BEGIN";
         let prelude = target.containment_prelude(true).unwrap_or_default();
         let metadata_cmd = Self::wrap_show_changes_read_only_script(
             show_changes_command(
@@ -3108,7 +3108,7 @@ umask 077
 GIT_OPTIONAL_LOCKS=0; export GIT_OPTIONAL_LOCKS
 GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
 {exact_sub_repo_guard}
-changes_frozen_gd=$(mktemp -d "${{TMPDIR:-/tmp}}/webcodex-changes-gitdir.XXXXXX")
+changes_frozen_gd=$(mktemp -d "${{TMPDIR:-/tmp}}/zxcz-changes-gitdir.XXXXXX")
 changes_git_cleanup() {{
   rm -rf -- "$changes_frozen_gd"
 }}

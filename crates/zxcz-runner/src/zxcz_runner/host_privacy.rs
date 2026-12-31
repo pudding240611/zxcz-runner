@@ -1825,7 +1825,7 @@ impl HostFingerprintRedactor {
 
 /// Redact all text fields in an outgoing `RunnerResultPayload` when enabled.
 ///
-/// - For structured `webcodex.file_read_range.v1` JSON receipts, redacts only
+/// - For structured `zxcz.file_read_range.v1` JSON receipts, redacts only
 ///   the displayable `content` field and recomputes a valid 64-hex `sha256`
 ///   over the redacted content (with `"content_redacted": true`) so Server
 ///   validation succeeds while stale-SHA edits against the unredacted file on
@@ -1887,8 +1887,10 @@ fn try_redact_structured_stdout(
     }
     let mut val: serde_json::Value = serde_json::from_str(stdout).ok()?;
     if let Some(obj) = val.as_object_mut() {
-        if obj.get("format").and_then(serde_json::Value::as_str)
-            == Some("webcodex.file_read_range.v1")
+        if obj
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(zxcz_core::legacy_compat::is_supported_file_read_range_format)
         {
             if let Some(content) = obj.get("content").and_then(serde_json::Value::as_str) {
                 let redacted = redactor.redact_with_extra(content, extra, true);
@@ -4723,7 +4725,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             None,
         );
         let receipt = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "path": "src/status.rs",
             "content": "const HOST: &str = \"192.0.2.10\";\n",
             "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -4737,7 +4739,7 @@ utf8=中文前缀192.0.2.10中文后缀🙂mock-runner-host🙂
             try_redact_structured_stdout(&receipt, &redactor, &ExtraProxyFingerprints::default())
                 .expect("structured receipt");
         let parsed: serde_json::Value = serde_json::from_str(&redacted).unwrap();
-        assert_eq!(parsed["format"], "webcodex.file_read_range.v1");
+        assert_eq!(parsed["format"], "zxcz.file_read_range.v1");
         assert_eq!(parsed["path"], "src/status.rs");
         assert_eq!(
             parsed["content"],

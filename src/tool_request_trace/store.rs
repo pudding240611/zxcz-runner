@@ -131,7 +131,7 @@ pub(super) fn directory_stats(path: &Path) -> io::Result<(u64, SystemTime)> {
     Ok((bytes, modified))
 }
 
-pub(super) const TRACE_OWNER_MARKER: &str = ".webcodex-tool-trace";
+pub(super) const TRACE_OWNER_MARKER: &str = ".zxcz-tool-trace";
 
 pub(super) fn trace_dir_owned_by_store(path: &Path, active_trace_id: &str) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {

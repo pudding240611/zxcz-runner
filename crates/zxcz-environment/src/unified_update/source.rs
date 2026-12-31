@@ -157,7 +157,7 @@ pub fn verify_source_manifest_for_flavor(
             return Err(bad);
         }
         data_format = info.environment_data_format;
-        if name == "webcodex-server" || name == "webcodex-runner" {
+        if name == "zxcz-server" || name == "zxcz-runner" {
             if info.agent_protocol_generation.is_none_or(|v| v == 0)
                 || runner_generation.is_some_and(|v| Some(v) != info.agent_protocol_generation)
             {
@@ -186,7 +186,7 @@ pub fn verify_source_manifest_for_flavor(
     {
         return Err(bad);
     }
-    let desktop = &source.artifacts["webcodex-desktop"];
+    let desktop = &source.artifacts["zxcz-desktop"];
     match platform {
         RuntimePlatform::DarwinX64 | RuntimePlatform::DarwinArm64 => {
             if !payload.path.ends_with(".app")
@@ -208,7 +208,7 @@ pub fn verify_source_manifest_for_flavor(
         }
         RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64 => {
             if desktop.path != payload.path
-                || payload.executable != "WebCodex.exe"
+                || payload.executable != "zxcz.exe"
                 || payload.sha256 != desktop.sha256
             {
                 return Err(bad);
@@ -228,10 +228,10 @@ pub fn verify_source_manifest_for_flavor(
                 }
             }
             for (path, name) in [
-                ("WebCodex.exe", "webcodex-desktop"),
-                ("webcodex-runtime/webcodex.exe", "webcodex"),
-                ("webcodex-runtime/webcodex-server.exe", "webcodex-server"),
-                ("webcodex-runtime/webcodex-runner.exe", "webcodex-runner"),
+                ("zxcz.exe", "zxcz-desktop"),
+                ("zxcz-runtime/zxcz.exe", "zxcz"),
+                ("zxcz-runtime/zxcz-server.exe", "zxcz-server"),
+                ("zxcz-runtime/zxcz-runner.exe", "zxcz-runner"),
             ] {
                 if declared.get(path).copied()
                     != source.artifacts.get(name).map(|item| item.sha256.as_str())

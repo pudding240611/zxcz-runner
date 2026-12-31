@@ -32,8 +32,8 @@ pub const SECRET_COMPONENTS: &[&str] = &[
     ".aws",
     ".zxcz-server",
     ".zxcz-runner",
-    ".webcodex-server",
-    ".webcodex",
+    crate::legacy_compat::LEGACY_SENSITIVE_DIR_SERVER,
+    crate::legacy_compat::LEGACY_SENSITIVE_DIR_ROOT,
     "id_rsa",
     "id_ed25519",
     "id_dsa",
@@ -47,14 +47,14 @@ pub const SECRET_COMPONENTS: &[&str] = &[
 /// Component prefixes that mark a credential or Runner-config file.
 ///
 /// `.env` as a prefix also covers `.env.local`, `.env.production`, and the
-/// like. Runner config names and `webcodex.env` are prefixes so editor and
+/// like. Runner config names and `zxcz.env` (plus legacy env files) are prefixes so editor and
 /// backup suffixes (`runner.toml.swp`, `agent.toml.bak`) remain protected.
 pub const SECRET_PREFIXES: &[&str] = &[
     ".env",
     "runner.toml",
     "agent.toml",
     "zxcz.env",
-    "webcodex.env",
+    crate::legacy_compat::LEGACY_ENV_FILENAME,
 ];
 
 /// Conventional dotenv template filenames intended to be public developer examples.

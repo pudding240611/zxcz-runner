@@ -11,17 +11,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn source(platform: RuntimePlatform) -> Vec<u8> {
     let mut components = serde_json::Map::new();
-    for name in [
-        "webcodex",
-        "webcodex-server",
-        "webcodex-runner",
-        "webcodex-desktop",
-    ] {
+    for name in ["zxcz", "zxcz-server", "zxcz-runner", "zxcz-desktop"] {
         let info = json!({"schema_version":1,"binary":name,"version":"99.0.0","git_commit":"a".repeat(40),"git_dirty":false,
             "built_at":"1234567890","target":platform.target(),"architecture":platform.architecture(),
             "desktop_runtime_contract":{"min_generation":1,"max_generation":1},"environment_data_format":1,"agent_protocol_generation":2});
-        let path = if name == "webcodex-desktop" {
-            "artifacts/WebCodex Desktop.app/Contents/MacOS/webcodex-desktop".to_owned()
+        let path = if name == "zxcz-desktop" {
+            "artifacts/zxcz Desktop.app/Contents/MacOS/zxcz-desktop".to_owned()
         } else {
             format!("artifacts/bin/{name}")
         };
@@ -30,9 +25,9 @@ fn source(platform: RuntimePlatform) -> Vec<u8> {
     }
     serde_json::to_vec(&json!({"schema_version":1,"version":"99.0.0","source_sha":"a".repeat(40),"platform":platform,
         "target":platform.target(),"architecture":platform.architecture(),"source_workflow_run_id":123,
-        "source_workflow_ref":"yyjeqhc/webcodex/.github/workflows/release-build.yml@refs/tags/v99.0.0",
+        "source_workflow_ref":"pudding240611/zxcz-runner/.github/workflows/release-build.yml@refs/tags/v99.0.0",
         "desktop_runtime_contract":{"min_generation":1,"max_generation":1},"artifacts":components,
-        "desktop_payload":{"path":"artifacts/WebCodex Desktop.app","sha256":"c".repeat(64),"executable":"Contents/MacOS/webcodex-desktop"}})).unwrap()
+        "desktop_payload":{"path":"artifacts/zxcz Desktop.app","sha256":"c".repeat(64),"executable":"Contents/MacOS/zxcz-desktop"}})).unwrap()
 }
 
 #[tokio::test]

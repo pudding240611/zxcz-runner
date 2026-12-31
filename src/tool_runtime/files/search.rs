@@ -28,7 +28,7 @@ const SEARCH_PROJECT_TEXT_EXCLUDES: &[&str] = &[
     "--exclude=*.toml.bak",
     "--exclude=runner.toml",
     "--exclude=agent.toml",
-    "--exclude=webcodex.env",
+    zxcz_core::legacy_compat::LEGACY_GREP_EXCLUDE_ENV_ARG,
     "--exclude=*.pem",
     "--exclude=*.key",
 ];
@@ -54,7 +54,7 @@ const SEARCH_GREP_SECRET_PATTERNS: &[&str] = &[
     "*.env",
     "runner.toml*",
     "agent.toml*",
-    "webcodex.env*",
+    zxcz_core::legacy_compat::LEGACY_SEARCH_EXCLUDE_FILE_GLOB,
     "*.toml.bak",
     "*.pem",
     "*.key",
@@ -317,7 +317,7 @@ fn search_project_text_exclude_args() -> String {
 
 fn search_project_text_marker_command(backend: &str, feature_unavailable: bool) -> String {
     let marker = json!({
-        "webcodex_search": {
+        "zxcz_search": {
             "backend": backend,
             "feature_unavailable": feature_unavailable,
         }
@@ -494,7 +494,7 @@ trap 'cleanup_search_status' EXIT
 trap 'cleanup_search_status; exit 143' HUP INT TERM
 i=0
 while [ "$i" -lt 100 ]; do
-  candidate="$tmp_base/webcodex-search-$$-$i"
+  candidate="$tmp_base/zxcz-search-$$-$i"
   if (umask 077; set -C; : > "$candidate") 2>/dev/null; then
     status_file=$candidate
     break
@@ -1181,9 +1181,17 @@ fn parse_search_backend_status(stdout: &str) -> SearchBackendStatus {
     };
     let value = match serde_json::from_str::<Value>(line) {
         Ok(value) => value,
-        Err(_) => return missing_search_backend_status(line.contains("webcodex_search")),
+        Err(_) => {
+            return missing_search_backend_status(
+                line.contains("zxcz_search")
+                    || line.contains(zxcz_core::legacy_compat::LEGACY_SEARCH_MARKER_KEY),
+            )
+        }
     };
-    let Some(marker) = value.get("webcodex_search") else {
+    let Some(marker) = value
+        .get("zxcz_search")
+        .or_else(|| value.get(zxcz_core::legacy_compat::LEGACY_SEARCH_MARKER_KEY))
+    else {
         // Bare {"backend": ...} objects and arbitrary JSON payload are not
         // trusted identity evidence.
         return missing_search_backend_status(false);
@@ -1228,7 +1236,11 @@ fn safe_external_provider_error_code(value: Option<&str>) -> Option<&str> {
 
 fn external_provider_error(stdout: &str, options: &SearchOptions) -> Option<SearchFailure> {
     let value: Value = serde_json::from_str(stdout.trim()).ok()?;
-    if value.get("format").and_then(Value::as_str) != Some("webcodex.external_provider_error.v1") {
+    if !value
+        .get("format")
+        .and_then(Value::as_str)
+        .is_some_and(zxcz_core::legacy_compat::is_supported_external_provider_error_format)
+    {
         return None;
     }
     let provider_code =
@@ -1986,7 +1998,7 @@ mod tests {
         assert!(grep_branch.contains("\"$head_cmd\" -n 51"));
         assert!(!grep_branch.contains("-z -n"));
         let (kept, limit_truncated, bytes_truncated) = parse_file_paths(
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/a.rs\0bad\npath\0",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\nsrc/a.rs\0bad\npath\0",
             1,
             true,
         );
@@ -2036,7 +2048,7 @@ mod tests {
             "invalid_search_request",
         ] {
             let envelope = json!({
-                "format": "webcodex.external_provider_error.v1",
+                "format": "zxcz.external_provider_error.v1",
                 "provider": "claude_code",
                 "capability": "search_project_text",
                 "code": code,
@@ -2073,12 +2085,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system time before epoch")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "webcodex-{}-{}-{}",
-            name,
-            std::process::id(),
-            stamp
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("zxcz-{}-{}-{}", name, std::process::id(), stamp));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir
     }
@@ -2094,7 +2102,7 @@ mod tests {
         let result = search_project_text_output(
             "demo",
             &options,
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/main.rs:42:fn main() {}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\nsrc/main.rs:42:fn main() {}\n",
             Some(0),
             "",
         );
@@ -2111,7 +2119,7 @@ mod tests {
 
     #[test]
     fn parse_search_context_matches_returns_context_line_numbers() {
-        let stdout = "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/lib.rs\x001-one\nsrc/lib.rs\x002-two\nsrc/lib.rs\x003:needle\nsrc/lib.rs\x004-four\nsrc/lib.rs\x005-five\n";
+        let stdout = "{\"zxcz_search\":{\"backend\":\"rg\"}}\nsrc/lib.rs\x001-one\nsrc/lib.rs\x002-two\nsrc/lib.rs\x003:needle\nsrc/lib.rs\x004-four\nsrc/lib.rs\x005-five\n";
         let options = SearchOptions::normalize(SearchProjectTextsQuery {
             pattern: "needle".to_string(),
             limit: Some(10),
@@ -2155,7 +2163,8 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let stdout = "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:needle one\nsrc/b.rs:2:needle tw";
+        let stdout =
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:needle one\nsrc/b.rs:2:needle tw";
         let result = search_project_text_output("demo", &options, stdout, Some(0), "");
         let matches = result.output["matches"].as_array().unwrap();
 
@@ -2176,7 +2185,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let stdout = "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:needle one\n";
+        let stdout = "{\"zxcz_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:needle one\n";
         let result = search_project_text_output("demo", &options, stdout, Some(0), "");
         assert!(result.success);
         assert_eq!(result.output["matches"].as_array().unwrap().len(), 1);
@@ -2195,7 +2204,7 @@ mod tests {
         let prefix = "src/a.rs:1:";
         let text_len = SEARCH_OUTPUT_BYTE_BUDGET - prefix.len() - 1;
         let stdout = format!(
-            "{{\"webcodex_search\":{{\"backend\":\"rg\"}}}}\n{prefix}{}\nX",
+            "{{\"zxcz_search\":{{\"backend\":\"rg\"}}}}\n{prefix}{}\nX",
             "x".repeat(text_len)
         );
         let result = search_project_text_output("demo", &options, &stdout, Some(141), "");
@@ -2220,7 +2229,7 @@ mod tests {
             "a".repeat(SEARCH_OUTPUT_BYTE_BUDGET - "src/".len() - suffix.len()),
             suffix
         );
-        let stdout = format!("{{\"webcodex_search\":{{\"backend\":\"rg\"}}}}\n{path}X");
+        let stdout = format!("{{\"zxcz_search\":{{\"backend\":\"rg\"}}}}\n{path}X");
         let result = search_project_text_output("demo", &options, &stdout, Some(141), "");
         assert!(result.success, "{:?}", result.error);
         assert_eq!(result.output["returned_file_count"], 1);
@@ -2242,8 +2251,7 @@ mod tests {
             "src/{}",
             "a".repeat(SEARCH_OUTPUT_BYTE_BUDGET - "src/".len() - count_suffix.len())
         );
-        let stdout =
-            format!("{{\"webcodex_search\":{{\"backend\":\"rg\"}}}}\n{path}{count_suffix}X");
+        let stdout = format!("{{\"zxcz_search\":{{\"backend\":\"rg\"}}}}\n{path}{count_suffix}X");
         let result = search_project_text_output("demo", &options, &stdout, Some(141), "");
         assert!(result.success, "{:?}", result.error);
         assert_eq!(result.output["returned_file_count"], 1);
@@ -2266,7 +2274,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let stdout = "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:one\nsrc/b.rs:2:two\nsrc/c.rs:3:three\n";
+        let stdout = "{\"zxcz_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:one\nsrc/b.rs:2:two\nsrc/c.rs:3:three\n";
         let result = search_project_text_output("demo", &options, stdout, Some(141), "");
         assert!(result.success, "{:?}", result.error);
         assert_eq!(result.output["matches"].as_array().unwrap().len(), 2);
@@ -2283,7 +2291,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let stdout = "{\"webcodex_search\":{\"backend\":\"rg\"}}\n";
+        let stdout = "{\"zxcz_search\":{\"backend\":\"rg\"}}\n";
         let result = search_project_text_output("demo", &options, stdout, Some(1), "");
         assert!(result.success, "{:?}", result.error);
         assert_eq!(result.output["matches"], json!([]));
@@ -2304,7 +2312,7 @@ mod tests {
         })
         .unwrap();
         let stdout = concat!(
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
             "src/a.rs:1:needle one\n",
             "src/b.rs:2:needle tw",
         );
@@ -2344,7 +2352,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let stdout = "{\"webcodex_search\":{\"backend\":\"rg\"}}\n";
+        let stdout = "{\"zxcz_search\":{\"backend\":\"rg\"}}\n";
         let result = search_project_text_output(
             "demo",
             &options,
@@ -2372,7 +2380,7 @@ mod tests {
         .unwrap();
         // Count mode: one complete file record followed by a partial tail.
         let stdout = concat!(
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
             "src/a.rs:2\n",
             "src/partial.rs:1",
         );
@@ -2404,7 +2412,7 @@ mod tests {
         })
         .unwrap();
         let stdout = concat!(
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
             "src/a.rs\n",
             "src/b.rs",
         );
@@ -2436,7 +2444,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let stdout = "{\"webcodex_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:needle\n";
+        let stdout = "{\"zxcz_search\":{\"backend\":\"rg\"}}\nsrc/a.rs:1:needle\n";
         let result = search_project_text_output("demo", &options, stdout, Some(2), "");
         assert!(!result.success);
         assert_eq!(result.output["reason_code"], "search_execution_failed");
@@ -2453,8 +2461,8 @@ mod tests {
         // Absolute path, parent traversal, and a temp-file path must be
         // dropped; only the trusted relative record survives.
         let stdout = concat!(
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
-            "/tmp/webcodex-x:1:secret\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
+            "/tmp/zxcz-x:1:secret\n",
             "src/../../etc/passwd:1:secret\n",
             "src/a.rs:1:needle\n",
         );
@@ -2513,7 +2521,7 @@ mod tests {
         let stdout = concat!(
             "[output truncated to last 12000 bytes]\n",
             "src/z.rs:1:needle tail\n",
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
         );
         let result = search_project_text_output("demo", &options, stdout, Some(0), "");
         assert!(!result.success, "{:?}", result.output);
@@ -2534,7 +2542,7 @@ mod tests {
 
         for marker in result_retention_truncation_markers() {
             let stdout = format!(
-                "{marker}{{\"webcodex_search\":{{\"backend\":\"rg\"}}}}\nsrc/a.rs:1:needle one\nsrc/b.rs:2:needle two\n"
+                "{marker}{{\"zxcz_search\":{{\"backend\":\"rg\"}}}}\nsrc/a.rs:1:needle one\nsrc/b.rs:2:needle two\n"
             );
             let result = search_project_text_output("demo", &options, &stdout, Some(0), "");
             assert!(!result.success, "marker {marker:?}: {:?}", result.output);
@@ -2561,9 +2569,8 @@ mod tests {
         .unwrap();
 
         for marker in result_retention_truncation_markers() {
-            let stdout = format!(
-                "{marker}{{\"webcodex_search\":{{\"backend\":\"rg\"}}}}\nsrc/a.rs\nsrc/b.rs\n"
-            );
+            let stdout =
+                format!("{marker}{{\"zxcz_search\":{{\"backend\":\"rg\"}}}}\nsrc/a.rs\nsrc/b.rs\n");
             let result = search_project_text_output("demo", &options, &stdout, Some(0), "");
             assert!(!result.success, "marker {marker:?}: {:?}", result.output);
             assert_eq!(
@@ -2590,7 +2597,7 @@ mod tests {
 
         for marker in result_retention_truncation_markers() {
             let stdout = format!(
-                "{marker}{{\"webcodex_search\":{{\"backend\":\"rg\"}}}}\nsrc/a.rs:2\nsrc/b.rs:3\n"
+                "{marker}{{\"zxcz_search\":{{\"backend\":\"rg\"}}}}\nsrc/a.rs:2\nsrc/b.rs:3\n"
             );
             let result = search_project_text_output("demo", &options, &stdout, Some(0), "");
             assert!(!result.success, "marker {marker:?}: {:?}", result.output);
@@ -2615,7 +2622,7 @@ mod tests {
         })
         .unwrap();
         let stdout = concat!(
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
             "src/a.rs:1:needle one\n",
             "[output truncated]\n",
             "src/b.rs:2:needle two\n",
@@ -2644,7 +2651,7 @@ mod tests {
         })
         .unwrap();
         let stdout = concat!(
-            "{\"webcodex_search\":{\"backend\":\"rg\"}}\n",
+            "{\"zxcz_search\":{\"backend\":\"rg\"}}\n",
             "src/a.rs\01-one\n",
             "src/a.rs\02:needle\n",
             "src/a.rs\03-three\n",

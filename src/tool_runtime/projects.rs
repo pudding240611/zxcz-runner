@@ -675,7 +675,7 @@ impl ToolRuntime {
         }
     }
 
-    /// Register an existing directory as a WebCodex project on the selected
+    /// Register an existing directory as a zxcz project on the selected
     /// agent. See the `ToolCall::RegisterProject` doc comment for the full
     /// contract. The server validates the owner boundary, builds a JSON
     /// payload, routes it to the agent, parses the JSON response, and
@@ -746,7 +746,7 @@ impl ToolRuntime {
     }
 
     /// Create a new directory on the selected Runner, or explicitly adopt an
-    /// already-existing empty directory, and register it as a WebCodex project.
+    /// already-existing empty directory, and register it as a zxcz project.
     /// See the `ToolCall::CreateProject` doc comment for the full contract.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_project(

@@ -4208,24 +4208,25 @@ dependencies = [
 
 [[package]]
 name = "zxcz-admin"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "reqwest 0.12.28",
  "serde_json",
  "tempfile",
  "tokio",
+ "zxcz-core",
 ]
 
 [[package]]
 name = "zxcz-build-info"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "zxcz-core",
 ]
 
 [[package]]
 name = "zxcz-cli"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "chrono",
  "crossterm",
@@ -4254,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-core"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -4267,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-environment"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "dirs",
  "fs2",
@@ -4288,7 +4289,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-process"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "libc",
  "tempfile",
@@ -4296,7 +4297,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-runner"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "base64",
  "chrono",
@@ -4332,7 +4333,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-runner-config"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "serde",
  "toml",
@@ -4341,7 +4342,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-runner-registry"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "chrono",
  "serde",
@@ -4355,7 +4356,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-server"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "base64",
@@ -4400,7 +4401,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-store"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4418,7 +4419,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-tool-contracts"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "regex",
  "schemars",
@@ -4430,7 +4431,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-tool-runtime-contracts"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4441,7 +4442,7 @@ dependencies = [
 
 [[package]]
 name = "zxcz-workspace"
-version = "0.6.2"
+version = "0.8.3"
 dependencies = [
  "glob",
  "serde",

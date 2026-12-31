@@ -113,10 +113,10 @@ mod tests {
     #[test]
     fn client_extraction_handles_runner_and_local_projects() {
         assert_eq!(
-            runner_client_from_project("agent:laptop:webcodex"),
+            runner_client_from_project("agent:laptop:zxcz"),
             Some("laptop")
         );
-        assert_eq!(runner_client_from_project("agent::webcodex"), None);
+        assert_eq!(runner_client_from_project("agent::zxcz"), None);
         assert_eq!(runner_client_from_project("demo"), None);
         assert_eq!(runner_client_from_project("agent:solo"), None);
     }

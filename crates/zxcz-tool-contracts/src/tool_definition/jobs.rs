@@ -112,7 +112,7 @@ pub(super) const EXECUTION_DEFINITIONS: &[ToolDefinition] = &[
                 shell_like: false,
                 session_evidence: super::ToolSessionEvidencePolicy::NONE,
             }.define(),
-            "Stop one existing WebCodex Job by job_id. Requires confirm=true and preserves project/session ownership; log bodies are not returned.",
+            "Stop one existing zxcz Job by job_id. Requires confirm=true and preserves project/session ownership; log bodies are not returned.",
         ).with_discovery_keywords(&["cancel", "stop", "terminate", "job", "process", "取消", "停止", "终止", "作业", "进程"]),
         PERMISSION_RISK_JOB,
     ),

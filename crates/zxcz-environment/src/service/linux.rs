@@ -684,7 +684,7 @@ pub(super) fn render_unit(spec: &ServiceSpec) -> Result<String, ServiceError> {
             )
         })?;
     let mut out = format!(
-        "# {}\n[Unit]\nDescription=WebCodex {}\n",
+        "# {}\n[Unit]\nDescription=zxcz {}\n",
         ownership_marker(spec),
         spec.component.as_str()
     );
@@ -759,7 +759,7 @@ pub(super) fn render_socket(spec: &ServiceSpec) -> Result<String, ServiceError> 
             "socket address must be a fixed IP:port",
         )
     })?;
-    Ok(format!("# {}\n[Unit]\nDescription=WebCodex HTTP Socket\n\n[Socket]\nListenStream={}\nService={}\nFileDescriptorName=webcodex-http\n\n[Install]\nWantedBy=sockets.target\n", ownership_marker(spec), socket.listen, unit_name(spec)))
+    Ok(format!("# {}\n[Unit]\nDescription=zxcz HTTP Socket\n\n[Socket]\nListenStream={}\nService={}\nFileDescriptorName=zxcz-http\n\n[Install]\nWantedBy=sockets.target\n", ownership_marker(spec), socket.listen, unit_name(spec)))
 }
 
 #[cfg(test)]
@@ -777,11 +777,11 @@ mod tests {
         let text = render_unit(&spec).unwrap();
         assert_eq!(
             system_path,
-            Path::new("/etc/systemd/system/webcodex-runner.service")
+            Path::new("/etc/systemd/system/zxcz-runner.service")
         );
         assert_eq!(
             unit_path(&spec).unwrap(),
-            Path::new("/home/alice/.config/systemd/user/webcodex-runner.service")
+            Path::new("/home/alice/.config/systemd/user/zxcz-runner.service")
         );
         assert!(text.contains("WantedBy=default.target"));
         for forbidden in [
@@ -793,7 +793,7 @@ mod tests {
             assert!(!text.contains(forbidden));
         }
         assert!(text.contains("--config"));
-        assert!(text.contains("WebCodex managed v1"));
+        assert!(text.contains("zxcz managed v1"));
     }
     #[test]
     fn runner_unit_preserves_owner_and_escapes_arguments() {
@@ -802,7 +802,7 @@ mod tests {
         let body = render_unit(&spec).unwrap();
         assert!(body.contains("User=alice\n"));
         assert!(body.contains("\"a%%b c\""));
-        assert!(body.contains("WebCodex managed v1 component=runner"));
+        assert!(body.contains("zxcz managed v1 component=runner"));
         assert!(body.contains("RestartPreventExitStatus=2\n"));
         assert!(body.contains("Restart=on-failure\nRestartSec=5s\n"));
         spec.component = Component::Server;
@@ -813,15 +813,15 @@ mod tests {
     #[test]
     fn server_socket_matches_existing_unit_name() {
         let mut spec = crate::service::tests::sample_spec();
-        spec.id = "webcodex".into();
+        spec.id = "zxcz".into();
         spec.component = Component::Server;
         spec.linux_socket = Some(LinuxSocketSpec {
             listen: "127.0.0.1:8765".into(),
         });
         assert!(render_socket(&spec)
             .unwrap()
-            .contains("Service=webcodex.service"));
-        assert_eq!(socket_name(&spec), "webcodex.socket");
+            .contains("Service=zxcz.service"));
+        assert_eq!(socket_name(&spec), "zxcz.socket");
     }
 }
 

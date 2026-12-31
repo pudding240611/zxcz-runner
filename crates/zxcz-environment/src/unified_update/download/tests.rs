@@ -384,7 +384,7 @@ async fn source_build_automatic_check_never_downloads_or_installs() {
     let notice = ReleaseNotice {
         version: "99.0.0".into(),
         runtime_version: "99.0.0".into(),
-        release_url: "https://github.com/yyjeqhc/webcodex/releases/tag/v99.0.0".into(),
+        release_url: "https://github.com/pudding240611/zxcz-runner/releases/tag/v99.0.0".into(),
         compatibility: UpdateCompatibility::Unknown,
     };
     manager
@@ -424,7 +424,8 @@ async fn same_version_package_family_change_invalidates_old_target_cache() {
             Some(ReleaseNotice {
                 version: "99.0.0".into(),
                 runtime_version: "99.0.0".into(),
-                release_url: "https://github.com/yyjeqhc/webcodex/releases/tag/v99.0.0".into(),
+                release_url: "https://github.com/pudding240611/zxcz-runner/releases/tag/v99.0.0"
+                    .into(),
                 compatibility: UpdateCompatibility::Unknown,
             }),
             false,
@@ -505,7 +506,8 @@ async fn same_version_package_flavor_change_invalidates_old_target_cache() {
             Some(ReleaseNotice {
                 version: "99.0.0".into(),
                 runtime_version: "99.0.0".into(),
-                release_url: "https://github.com/yyjeqhc/webcodex/releases/tag/v99.0.0".into(),
+                release_url: "https://github.com/pudding240611/zxcz-runner/releases/tag/v99.0.0"
+                    .into(),
                 compatibility: UpdateCompatibility::Unknown,
             }),
             false,

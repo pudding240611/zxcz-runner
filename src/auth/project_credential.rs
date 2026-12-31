@@ -24,7 +24,7 @@ pub(crate) struct ProjectAgentTokenVerifier {
 }
 
 /// Process-local authentication material for a project-scoped Server launched by
-/// `webcodex run` / `webcodex share`. This state authenticates credentials only;
+/// `zxcz run` / `zxcz share`. This state authenticates credentials only;
 /// it does not define a coding surface, Project model, Task model, or execution
 /// lifecycle. Canonical ToolRuntime and Runner authorization remain authoritative.
 #[derive(Clone, Default)]
@@ -206,7 +206,10 @@ fn validate_grant_id(value: &str) -> Result<(), String> {
 }
 
 pub(crate) fn validate_credential(value: &str) -> Result<(), String> {
-    let suffix = value.strip_prefix("webcodex_").unwrap_or_default();
+    let suffix = value
+        .strip_prefix("zxcz_")
+        .or_else(|| value.strip_prefix(zxcz_core::legacy_compat::LEGACY_PROJECT_CREDENTIAL_PREFIX))
+        .unwrap_or_default();
     if suffix.len() != 64
         || !suffix
             .bytes()

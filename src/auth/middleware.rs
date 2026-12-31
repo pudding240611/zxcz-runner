@@ -435,7 +435,7 @@ impl Handler for AuthMiddleware {
                 // Token not recognized by any verifier. When direct
                 // shared-key auth is effective for this deployment (local-only
                 // default, or explicit remote opt-in) and the token does not
-                // look like a WebCodex managed credential (wc_*), treat it as
+                // look like a zxcz-server managed credential (wc_*), treat it as
                 // a lightweight shared key. Managed-prefix tokens that failed
                 // verification are always rejected.
                 let trimmed = token.trim();
@@ -881,7 +881,7 @@ pub(crate) fn require_mcp_request_authority(
         return Err((
             403,
             "untrusted_request_authority",
-            "request Host is not an allowed WebCodex authority",
+            "request Host is not an allowed zxcz-server authority",
         ));
     }
 

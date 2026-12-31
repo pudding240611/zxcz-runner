@@ -117,7 +117,7 @@ pub(super) fn capture_profile_env_snapshot(
         }
         None => cap,
     };
-    let marker = format!("__WEBCODEX_ENV_START_{}__", uuid::Uuid::new_v4().simple());
+    let marker = format!("__ZXCZ_ENV_START_{}__", uuid::Uuid::new_v4().simple());
     let prepare_script = match dialect {
         ShellDialect::Posix => posix_profile_prepare_script(init_script, &marker),
         ShellDialect::PowerShell => powershell_profile_prepare_script(init_script, &marker),

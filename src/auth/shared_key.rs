@@ -26,7 +26,7 @@ pub(crate) fn shared_key_enabled() -> bool {
     crate::config::env_flag("ZXCZ_SHARED_KEY_ENABLED").unwrap_or(false)
 }
 
-/// True when `token` uses a WebCodex managed-credential prefix. Tokens with
+/// True when `token` uses a zxcz-server managed-credential prefix. Tokens with
 /// these prefixes that fail verifier-chain validation are rejected outright
 /// rather than falling back to shared-key mode.
 pub(crate) fn is_managed_token_prefix(token: &str) -> bool {

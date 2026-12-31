@@ -1,4 +1,4 @@
-//! `webcodex` — standalone management/setup binary for WebCodex.
+//! `zxcz` — standalone management/setup binary for zxcz-runner.
 //!
 //! Provides canonical users / tokens / runner-tokens management (reusing the
 //! shared `admin_cli` module) and low-level `runner init` (reusing the shared
@@ -10,8 +10,8 @@
 //! which the user requests deliberately). Server initialization never prints the
 //! full bootstrap token.
 //!
-//! This package implements the single public `webcodex` CLI; background runtime
-//! execution remains in the separate `webcodex-server` and `webcodex-runner`
+//! This package implements the single public `zxcz` CLI; background runtime
+//! execution remains in the separate `zxcz-server` and `zxcz-runner`
 //! binaries.
 
 use std::ffi::OsString;
@@ -1155,7 +1155,7 @@ fn runner_run_forwarded_args(
         Some(config) => config,
         None => match profile.as_deref() {
             Some(profile) => client_profile_runner_config(profile)?,
-            // webcodex-runner owns this search: ZXCZ_RUNNER_CONFIG, then an
+            // zxcz-runner owns this search: ZXCZ_RUNNER_CONFIG, then an
             // existing user config, then an existing system config. Passing
             // --config here would hide that search.
             None => return Ok(Vec::new()),
@@ -1669,7 +1669,7 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
         None if env_file.exists() => match zxcz_cli::server::read_env_file_value_with_legacy(
             &env_file,
             "ZXCZ_DATA",
-            "WEBCODEX_DATA",
+            zxcz_core::legacy_compat::LEGACY_ENV_DATA,
         )? {
             Some(value) => PathBuf::from(value.trim()),
             None => defaults.data_dir,
@@ -1710,7 +1710,10 @@ fn resolve_env_file_from_env<F>(mut env_lookup: F) -> Result<Option<PathBuf>, St
 where
     F: FnMut(&str) -> Option<OsString>,
 {
-    for key in ["ZXCZ_ENV_FILE", "WEBCODEX_ENV_FILE"] {
+    for key in [
+        "ZXCZ_ENV_FILE",
+        zxcz_core::legacy_compat::LEGACY_ENV_ENV_FILE,
+    ] {
         if let Some(raw) = env_lookup(key) {
             let value = raw
                 .into_string()

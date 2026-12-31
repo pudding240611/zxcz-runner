@@ -57,8 +57,8 @@ pub struct ServiceSpec {
     /// Persisted manager namespace. Old specs remain System; never guess on resume.
     #[serde(default, skip_serializing_if = "ServiceScope::is_system")]
     pub scope: ServiceScope,
-    /// Platform-independent service basename, e.g. `webcodex` or
-    /// `webcodex-runner`; the Linux unit is `<id>.service`.
+    /// Platform-independent service basename, e.g. `zxcz` or
+    /// `zxcz-runner`; the Linux unit is `<id>.service`.
     pub id: String,
     pub component: Component,
     pub program: PathBuf,
@@ -619,7 +619,7 @@ fn check_owned(status: &ServiceStatus) -> Result<(), ServiceError> {
         )),
         Ownership::Foreign => Err(ServiceError::new(
             ServiceErrorCode::ForeignService,
-            "service exists but does not match WebCodex ownership and configuration",
+            "service exists but does not match zxcz ownership and configuration",
         )),
         Ownership::Unknown => Err(ServiceError::new(
             ServiceErrorCode::OwnershipUnknown,
@@ -639,7 +639,7 @@ fn hex_identity(value: &str) -> String {
 
 fn ownership_marker(spec: &ServiceSpec) -> String {
     format!(
-        "WebCodex managed v1 component={} identity={}",
+        "zxcz managed v1 component={} identity={}",
         spec.component.as_str(),
         hex_identity(&spec.config_identity)
     )
@@ -683,7 +683,7 @@ mod tests {
     fn runner_requires_real_account() {
         let mut spec = sample_spec();
         spec.account = ServiceAccount::WindowsVirtual {
-            name: "NT SERVICE\\WebCodex".into(),
+            name: "NT SERVICE\\zxcz".into(),
         };
         assert_eq!(
             validate_spec(&spec).unwrap_err().code,
@@ -750,11 +750,11 @@ mod tests {
     pub(super) fn sample_spec() -> ServiceSpec {
         ServiceSpec {
             scope: ServiceScope::System,
-            id: "webcodex-runner".into(),
+            id: "zxcz-runner".into(),
             component: Component::Runner,
-            program: PathBuf::from("/usr/bin/webcodex-runner"),
-            args: vec!["--config".into(), "/var/lib/webcodex/runner.toml".into()],
-            working_directory: PathBuf::from("/var/lib/webcodex"),
+            program: PathBuf::from("/usr/bin/zxcz-runner"),
+            args: vec!["--config".into(), "/var/lib/zxcz/runner.toml".into()],
+            working_directory: PathBuf::from("/var/lib/zxcz"),
             account: ServiceAccount::SystemUser {
                 name: "alice".into(),
                 group: Some("alice".into()),

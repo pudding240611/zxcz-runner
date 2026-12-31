@@ -43,7 +43,7 @@ fn install_service_generates_expected_unit_without_tokens() {
         "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH\n"
     ));
     assert!(unit.contains("ListenStream=127.0.0.1:8080\n"));
-    assert!(unit.contains("FileDescriptorName=webcodex-http\n"));
+    assert!(unit.contains("FileDescriptorName=zxcz-http\n"));
     assert!(unit.contains("Service=zxcz-runner-server.service\n"));
     assert!(unit.contains("# /etc/systemd/system/zxcz-runner-server.socket\n"));
     assert!(unit.contains(&format!(
@@ -521,7 +521,7 @@ fn runner_install_service_generates_expected_unit_without_tokens() {
     ]))
     .unwrap();
     let unit = run_runner_install_service(opts).unwrap();
-    assert!(unit.contains("[Unit]\nDescription=WebCodex Runner\n"));
+    assert!(unit.contains("[Unit]\nDescription=zxcz-runner\n"));
     assert!(unit.contains("After=network-online.target\n"));
     assert!(unit.contains("Wants=network-online.target\n"));
     assert!(unit.contains(&format!(
@@ -956,7 +956,7 @@ fn runner_status_rejects_runner_transport_token_in_user_runtime_token_file_witho
         "server_url = \"https://example.test\"\nclient_id = \"alice\"\n",
     )
     .unwrap();
-    let token_file = tmp.path().join("webcodex-user-token");
+    let token_file = tmp.path().join("zxcz-user-token");
     let secret = "wc_agent_do_not_echo_status_0123456789";
     std::fs::write(&token_file, format!("{secret}\n")).unwrap();
     let opts = parse_runner_status(&args(&[
@@ -974,7 +974,7 @@ fn runner_status_rejects_runner_transport_token_in_user_runtime_token_file_witho
         .unwrap();
     let error = runtime.block_on(run_runner_status(opts)).unwrap_err();
     assert!(error.contains("Runner transport token"), "{error}");
-    assert!(error.contains("webcodex-user-token"), "{error}");
+    assert!(error.contains("zxcz-user-token"), "{error}");
     assert!(!error.contains(secret));
 }
 
@@ -1026,7 +1026,7 @@ transport = "websocket"
 "#,
     )
     .unwrap();
-    let user_token_file = tmp.path().join("webcodex-user-token");
+    let user_token_file = tmp.path().join("zxcz-user-token");
     let runner_token_file = tmp.path().join("webcodex-runner-token");
     std::fs::write(&user_token_file, "pat_online_secret_1234567890\n").unwrap();
     std::fs::write(&runner_token_file, "runner_boundary_secret_1234567890\n").unwrap();

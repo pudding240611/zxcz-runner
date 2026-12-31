@@ -46,8 +46,8 @@ fn installed_package_for(inspection: PackageInspection) -> Option<InstallerTarge
     let platform = RuntimePlatform::current()?;
     let mut found = Vec::new();
     for (name, flavor) in [
-        ("webcodex", PackageFlavor::Full),
-        ("webcodex-runtime", PackageFlavor::Runtime),
+        ("zxcz", PackageFlavor::Full),
+        ("zxcz-runtime", PackageFlavor::Runtime),
     ] {
         if query(
             "/usr/bin/dpkg-query",
@@ -84,9 +84,9 @@ fn installed_package_for(inspection: PackageInspection) -> Option<InstallerTarge
 #[cfg(target_os = "linux")]
 pub(super) fn provenance_path(target: InstallerTarget) -> Option<PathBuf> {
     let package = if target.flavor.is_full() {
-        "webcodex"
+        "zxcz"
     } else {
-        "webcodex-runtime"
+        "zxcz-runtime"
     };
     match target.format {
         PackageFormat::Deb => Some(PathBuf::from(format!(
@@ -115,7 +115,7 @@ pub(crate) fn owned_layout(target: InstallerTarget, binaries: &RuntimeBinaries) 
     let Some(provenance) = provenance_path(target) else {
         return false;
     };
-    let root = Path::new("/usr/lib/webcodex/webcodex-runtime");
+    let root = Path::new("/usr/lib/zxcz/zxcz-runtime");
     let paths = [&binaries.cli, &binaries.server, &binaries.runner];
     if paths
         .into_iter()
@@ -126,14 +126,14 @@ pub(crate) fn owned_layout(target: InstallerTarget, binaries: &RuntimeBinaries) 
         return false;
     }
     let package = if target.flavor.is_full() {
-        "webcodex"
+        "zxcz"
     } else {
-        "webcodex-runtime"
+        "zxcz-runtime"
     };
     let desktop = target
         .flavor
         .is_full()
-        .then(|| PathBuf::from("/usr/lib/webcodex/webcodex-desktop"));
+        .then(|| PathBuf::from("/usr/lib/zxcz/zxcz-desktop"));
     if desktop.as_ref().is_some_and(|p| !root_protected(p)) {
         return false;
     }
@@ -183,7 +183,7 @@ pub(crate) fn verify_candidate_flavor(
     };
     #[cfg(target_os = "linux")]
     {
-        let managed = binaries.cli == Path::new("/usr/lib/webcodex/webcodex-runtime/webcodex");
+        let managed = binaries.cli == Path::new("/usr/lib/zxcz/zxcz-runtime/zxcz");
         if !flavor.is_full() || managed {
             let installed = installed_package_for(inspection).ok_or_else(bad)?;
             if installed.flavor != flavor || !owned_layout(installed, binaries) {

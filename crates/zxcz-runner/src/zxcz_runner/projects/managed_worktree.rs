@@ -25,7 +25,7 @@ use super::{lock_project_registry_write, structured_project_error_cmd, RunnerPro
 use crate::zxcz_runner::output::{ok_cmd, CommandResult};
 
 const MANAGED_WORKTREE_GIT_TIMEOUT: Duration = Duration::from_secs(20);
-const MANAGED_WORKTREE_NAMESPACE: &str = ".webcodex-worktrees";
+const MANAGED_WORKTREE_NAMESPACE: &str = ".zxcz-worktrees";
 
 /// The slug is routing text, not recovery identity. Only a registered exact
 /// operation establishes whether an occupied path is ours or a collision.
@@ -37,7 +37,7 @@ fn choose_managed_destination(
 ) -> Result<PathBuf, &'static str> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    hash.update(b"webcodex/managed-worktree-routing/v1\0");
+    hash.update(b"zxcz/managed-worktree-routing/v1\0");
     hash.update(operation_id.as_bytes());
     let digest = format!("{:x}", hash.finalize());
     for length in [8, 12, 16, 24, 32, 48, 64] {

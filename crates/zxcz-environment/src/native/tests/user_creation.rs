@@ -36,7 +36,7 @@ fn create_record(url: String) -> EnvironmentRecord {
 fn prepare_bootstrap(store: &EnvironmentStore) {
     ensure_private_directory(&store.root().join("server")).unwrap();
     atomic_private_write(
-        &store.root().join("server/webcodex.env"),
+        &store.root().join("server/zxcz.env"),
         b"ZXCZ_TOKEN=wc_boot_fixture\n",
     )
     .unwrap();
@@ -80,7 +80,7 @@ fn user_server(
         "/api/runtime-console/overview" => (
             200,
             vec![],
-            json!({"authenticated_user": username, "service": "webcodex"}),
+            json!({"authenticated_user": username, "service": "zxcz"}),
         ),
         "/api/tokens/register_hash" => {
             assert_eq!(request.body["username"], username);
@@ -114,7 +114,7 @@ async fn mixed_case_account_completes_first_user_creation() {
             .unwrap();
         server.join().unwrap();
         assert_eq!(environment.username.as_deref(), Some(username));
-        assert!(store.root().join("webcodex-user-token").is_file());
+        assert!(store.root().join("zxcz-user-token").is_file());
         assert_eq!(requests.lock().unwrap()[0].body["username"], username);
     }
 }
@@ -201,7 +201,7 @@ async fn resume_repairs_only_the_uncreated_username_and_reuses_the_credential() 
         .resume(&store, &SetupSecrets::default(), |_| {})
         .await
         .unwrap();
-    let token = read_secret(&store.root().join("webcodex-user-token")).unwrap();
+    let token = read_secret(&store.root().join("zxcz-user-token")).unwrap();
     let second = setup
         .resume(&store, &SetupSecrets::default(), |_| {})
         .await
@@ -221,7 +221,7 @@ async fn resume_repairs_only_the_uncreated_username_and_reuses_the_credential() 
         assert_eq!(result.environment.request, environment.request);
     }
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         token.expose()
@@ -259,7 +259,7 @@ fn username_recovery_does_not_treat_a_dangling_credential_link_as_absent() {
         .unwrap();
     std::os::unix::fs::symlink(
         store.root().join("missing"),
-        store.root().join("webcodex-user-token"),
+        store.root().join("zxcz-user-token"),
     )
     .unwrap();
     assert_eq!(
@@ -283,7 +283,7 @@ fn username_recovery_rejects_established_or_uncertain_identity_without_writes() 
         "other_server",
         "uncertain_response",
         "missing_journal",
-        "webcodex-user-token",
+        "zxcz-user-token",
         "runner.toml",
         "enrollment-recovery.json",
     ] {
@@ -341,13 +341,7 @@ fn username_recovery_rejects_established_or_uncertain_identity_without_writes() 
             saved,
             "{case}"
         );
-        if [
-            "webcodex-user-token",
-            "runner.toml",
-            "enrollment-recovery.json",
-        ]
-        .contains(&case)
-        {
+        if ["zxcz-user-token", "runner.toml", "enrollment-recovery.json"].contains(&case) {
             assert_eq!(
                 read_private(&store.root().join(case)).unwrap(),
                 b"PRIVATE_CANARY"
@@ -362,16 +356,12 @@ async fn existing_user_identity_is_not_derived_again_from_the_os_account() {
         (
             200,
             vec![],
-            json!({"authenticated_user": "existing_owner", "service": "webcodex"}),
+            json!({"authenticated_user": "existing_owner", "service": "zxcz"}),
         )
     });
     let temp = crate::test_tempdir().unwrap();
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
-    atomic_private_write(
-        &store.root().join("webcodex-user-token"),
-        b"wc_pat_existing",
-    )
-    .unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_existing").unwrap();
     let mut environment = create_record(url);
     environment.username = Some("existing_owner".into());
     assert_eq!(
@@ -386,7 +376,7 @@ async fn existing_user_identity_is_not_derived_again_from_the_os_account() {
     assert_eq!(environment.username.as_deref(), Some("existing_owner"));
     assert_eq!(requests.lock().unwrap().len(), 1);
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_existing"
@@ -500,5 +490,5 @@ async fn user_creation_failure_identifies_the_stage_without_writing_a_token() {
     assert!(error.message.contains("Local user creation failed"));
     assert!(error.message.contains("HTTP 400"));
     assert!(!error.message.contains("CANARY"));
-    assert!(!store.root().join("webcodex-user-token").exists());
+    assert!(!store.root().join("zxcz-user-token").exists());
 }

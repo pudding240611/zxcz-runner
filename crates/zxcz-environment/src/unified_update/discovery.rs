@@ -5,7 +5,7 @@ use zxcz_core::desktop_runtime_contract::{
     ReleaseManifest, DESKTOP_RUNTIME_CONTRACT, RELEASE_MANIFEST_SCHEMA_VERSION,
 };
 const RESPONSE_BYTES: usize = 128 * 1024;
-const MANIFEST_NAME: &str = "webcodex-release-manifest.json";
+const MANIFEST_NAME: &str = "zxcz-release-manifest.json";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateCompatibility {
@@ -47,11 +47,11 @@ pub fn valid_notice(notice: &ReleaseNotice) -> bool {
         return false;
     }
     let expected = format!(
-        "https://github.com/yyjeqhc/webcodex/releases/tag/v{}",
+        "https://github.com/pudding240611/zxcz-runner/releases/tag/v{}",
         notice.version
     );
     let alternate = format!(
-        "https://github.com/yyjeqhc/webcodex/releases/tag/{}",
+        "https://github.com/pudding240611/zxcz-runner/releases/tag/{}",
         notice.version
     );
     notice.release_url == expected || notice.release_url == alternate
@@ -89,7 +89,7 @@ pub fn project_release(release: &GithubRelease, manifest: Option<&[u8]>) -> Opti
         version: version.clone(),
         runtime_version: version.clone(),
         release_url: format!(
-            "https://github.com/yyjeqhc/webcodex/releases/tag/{}",
+            "https://github.com/pudding240611/zxcz-runner/releases/tag/{}",
             release.tag_name
         ),
         compatibility: UpdateCompatibility::Unknown,
@@ -148,7 +148,7 @@ pub async fn fetch_latest() -> UpdateResult<Option<ReleaseNotice>> {
     // redirects. Missing manifest is unknown compatibility, not a failure.
     tokio::time::timeout(Duration::from_secs(10), async {
         let client = reqwest::Client::builder()
-            .user_agent("WebCodex-Desktop-Update-Check")
+            .user_agent("zxcz-Desktop-Update-Check")
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(8))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -162,7 +162,7 @@ pub async fn fetch_latest() -> UpdateResult<Option<ReleaseNotice>> {
             .map_err(|_| UpdateError::NetworkUnavailable)?;
         let bytes = bounded_json(
             &client,
-            "https://api.github.com/repos/yyjeqhc/webcodex/releases/latest",
+            "https://api.github.com/repos/pudding240611/zxcz-runner/releases/latest",
         )
         .await?;
         let release: GithubRelease =
@@ -179,7 +179,7 @@ pub async fn fetch_latest() -> UpdateResult<Option<ReleaseNotice>> {
             // Never trust browser_download_url from cache or an unrecognized
             // asset. Construct the fixed official repository/tag asset route.
             let url = format!(
-                "https://github.com/yyjeqhc/webcodex/releases/download/{}/{MANIFEST_NAME}",
+                "https://github.com/pudding240611/zxcz-runner/releases/download/{}/{MANIFEST_NAME}",
                 release.tag_name
             );
             bounded_json(&client, &url).await.ok()

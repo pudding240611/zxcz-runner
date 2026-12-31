@@ -120,7 +120,7 @@ mod tests {
                 home: "/home/owner".into(),
             },
             binaries: RuntimeBinaries {
-                cli: "/app/webcodex".into(),
+                cli: "/app/zxcz".into(),
                 server: "/app/server".into(),
                 runner: "/app/runner".into(),
             },

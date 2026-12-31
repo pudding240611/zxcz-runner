@@ -1,4 +1,4 @@
-//! Test helper for `webcodex-process` integration tests.
+//! Test helper for `zxcz-process` integration tests.
 //!
 //! Self-contained (no cmd, PowerShell, bash, or Git Bash) so the same binary
 //! runs on Windows and Unix. Modes are selected by `argv[1]`:

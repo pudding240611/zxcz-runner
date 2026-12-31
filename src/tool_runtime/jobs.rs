@@ -208,7 +208,7 @@ mod detected_summary_tests {
     #[test]
     fn cargo_progress_is_advisory_and_command_scoped() {
         let locked = detected_job_summary(
-            Some("cargo check -p webcodex"),
+            Some("cargo check -p zxcz-server"),
             Some("validation"),
             "running",
             None,
@@ -219,12 +219,12 @@ mod detected_summary_tests {
         assert_eq!(locked["progress"]["reason_code"], "cargo_build_lock");
 
         let compiling = detected_job_summary(
-            Some("cargo test -p webcodex"),
+            Some("cargo test -p zxcz-server"),
             Some("test"),
             "running",
             None,
             "",
-            "   Compiling webcodex v0.3.9\n",
+            "   Compiling zxcz-server v0.8.3\n",
         );
         assert_eq!(compiling["progress"]["reason_code"], "cargo_compiling");
 
@@ -247,12 +247,12 @@ mod detected_summary_tests {
             source: ShellJobActivitySource::CargoOutput,
         };
         let detected = detected_job_summary_with_activity(
-            Some("cargo check -p webcodex"),
+            Some("cargo check -p zxcz-server"),
             Some("validation"),
             "running",
             None,
             "",
-            "Checking webcodex v0.3.9\n",
+            "Checking zxcz-server v0.8.3\n",
             false,
             Some(&activity),
         );

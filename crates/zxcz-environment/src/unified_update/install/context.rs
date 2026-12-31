@@ -63,12 +63,12 @@ fn installed_linux_package_format() -> Option<PackageFormat> {
     const QUERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
     const QUERY_OUTPUT_BYTES: usize = 4096;
     let deb = std::process::Command::new("/usr/bin/dpkg-query")
-        .args(["-W", "-f=${db:Status-Status}", "webcodex"])
+        .args(["-W", "-f=${db:Status-Status}", "zxcz"])
         .output_with_limits(QUERY_DEADLINE, QUERY_OUTPUT_BYTES)
         .ok()
         .is_some_and(|output| output.status.success() && output.stdout == b"installed");
     let rpm = std::process::Command::new("/usr/bin/rpm")
-        .args(["-q", "--quiet", "webcodex"])
+        .args(["-q", "--quiet", "zxcz"])
         .output_with_limits(QUERY_DEADLINE, QUERY_OUTPUT_BYTES)
         .ok()
         .is_some_and(|output| output.status.success());
@@ -114,7 +114,7 @@ pub fn detected_installer_target() -> Option<InstallerTarget> {
 }
 
 fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries) -> bool {
-    build.validate("webcodex-desktop").is_ok()
+    build.validate("zxcz-desktop").is_ok()
         && build.git_dirty == Some(false)
         && unified::stable_version(&build.version)
         && build.git_commit.as_deref().is_some_and(|v| {
@@ -140,24 +140,21 @@ fn package_layout(target: InstallerTarget, executable: &Path, runtime: &Path) ->
     let _ = target;
     #[cfg(target_os = "macos")]
     {
-        executable.parent()
-            == Some(Path::new(
-                "/Applications/WebCodex Desktop.app/Contents/MacOS",
-            ))
-            && runtime == Path::new("/Library/Application Support/WebCodex/runtime")
-            && Path::new("/var/db/receipts/dev.webcodex.unified-installer.plist").is_file()
+        executable.parent() == Some(Path::new("/Applications/zxcz Desktop.app/Contents/MacOS"))
+            && runtime == Path::new("/Library/Application Support/zxcz/runtime")
+            && Path::new("/var/db/receipts/dev.zxcz.unified-installer.plist").is_file()
     }
     #[cfg(target_os = "linux")]
     {
         let provenance = match target.format {
-            PackageFormat::Deb => Path::new("/usr/share/doc/webcodex/unified-source-manifest.json"),
-            PackageFormat::Rpm => Path::new("/usr/share/webcodex/unified-source-manifest.json"),
+            PackageFormat::Deb => Path::new("/usr/share/doc/zxcz/unified-source-manifest.json"),
+            PackageFormat::Rpm => Path::new("/usr/share/zxcz/unified-source-manifest.json"),
             _ => return false,
         };
         super::package::installed_package() == Some(target)
             && target.flavor.is_full()
-            && executable == Path::new("/usr/lib/webcodex/webcodex-desktop")
-            && runtime == Path::new("/usr/lib/webcodex/webcodex-runtime")
+            && executable == Path::new("/usr/lib/zxcz/zxcz-desktop")
+            && runtime == Path::new("/usr/lib/zxcz/zxcz-runtime")
             && provenance.is_file()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -242,20 +239,16 @@ fn assess_installation_for_target(
         let root = environment_root.clone();
         let record = assessed_environment(&root, &environment_id)?;
         for (stored, resolved, name) in [
-            (
-                &record.request.binaries.cli,
-                &binaries.binaries.cli,
-                "webcodex",
-            ),
+            (&record.request.binaries.cli, &binaries.binaries.cli, "zxcz"),
             (
                 &record.request.binaries.server,
                 &binaries.binaries.server,
-                "webcodex-server",
+                "zxcz-server",
             ),
             (
                 &record.request.binaries.runner,
                 &binaries.binaries.runner,
-                "webcodex-runner",
+                "zxcz-runner",
             ),
         ] {
             let exact = runtime.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -336,12 +329,12 @@ pub(super) async fn verify_installed_generation(
         return Err(UpdateError::ProvenanceFailed);
     }
     for (name, path) in [
-        ("webcodex", &context.binaries.cli),
-        ("webcodex-server", &context.binaries.server),
-        ("webcodex-runner", &context.binaries.runner),
+        ("zxcz", &context.binaries.cli),
+        ("zxcz-server", &context.binaries.server),
+        ("zxcz-runner", &context.binaries.runner),
     ]
     .into_iter()
-    .chain(context.desktop.as_ref().map(|p| ("webcodex-desktop", p)))
+    .chain(context.desktop.as_ref().map(|p| ("zxcz-desktop", p)))
     {
         let expected = published
             .source
@@ -400,7 +393,7 @@ mod tests {
     use super::*;
     #[test]
     fn source_or_dirty_desktop_never_reaches_installation_layout_or_environment() {
-        let mut build: MachineBuildInfo = serde_json::from_value(serde_json::json!({"schema_version":1,"binary":"webcodex-desktop","version":"1.2.3","git_commit":null,"git_dirty":true,"built_at":null,"target":"x86_64-unknown-linux-gnu","architecture":"x86_64","desktop_runtime_contract":{"min_generation":1,"max_generation":1}})).unwrap();
+        let mut build: MachineBuildInfo = serde_json::from_value(serde_json::json!({"schema_version":1,"binary":"zxcz-desktop","version":"1.2.3","git_commit":null,"git_dirty":true,"built_at":null,"target":"x86_64-unknown-linux-gnu","architecture":"x86_64","desktop_runtime_contract":{"min_generation":1,"max_generation":1}})).unwrap();
         let root = PathBuf::from("/not-an-environment");
         let desktop = PathBuf::from("/not-the-desktop");
         // Inject a detected full installer target so classification does not
@@ -477,9 +470,9 @@ mod tests {
                 runner_display_name: None,
                 account: crate::current_account().unwrap(),
                 binaries: RuntimeBinaries {
-                    cli: root.join("webcodex"),
-                    server: root.join("webcodex-server"),
-                    runner: root.join("webcodex-runner"),
+                    cli: root.join("zxcz"),
+                    server: root.join("zxcz-server"),
+                    runner: root.join("zxcz-runner"),
                 },
             },
             username: None,
@@ -528,13 +521,13 @@ pub fn installed_desktop_path(target: InstallerTarget) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         let _ = target;
-        Some(PathBuf::from("/usr/lib/webcodex/webcodex-desktop"))
+        Some(PathBuf::from("/usr/lib/zxcz/zxcz-desktop"))
     }
     #[cfg(target_os = "macos")]
     {
         let _ = target;
         Some(PathBuf::from(
-            "/Applications/WebCodex Desktop.app/Contents/MacOS/WebCodex",
+            "/Applications/zxcz Desktop.app/Contents/MacOS/zxcz",
         ))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -654,12 +647,12 @@ pub async fn assess_headless_installation(
     }
     let mut builds = Vec::new();
     for (name, path) in [
-        ("webcodex", &record.request.binaries.cli),
-        ("webcodex-server", &record.request.binaries.server),
-        ("webcodex-runner", &record.request.binaries.runner),
-        ("webcodex-desktop", &desktop),
+        ("zxcz", &record.request.binaries.cli),
+        ("zxcz-server", &record.request.binaries.server),
+        ("zxcz-runner", &record.request.binaries.runner),
+        ("zxcz-desktop", &desktop),
     ] {
-        let expected = if name == "webcodex-desktop" {
+        let expected = if name == "zxcz-desktop" {
             desktop.clone()
         } else {
             runtime.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
@@ -726,12 +719,12 @@ pub(super) async fn verify_observed_generation(
     #[cfg(unix)]
     unified::verify_installed_update_cli(&context.binaries.cli)?;
     for (name, path) in [
-        ("webcodex", &context.binaries.cli),
-        ("webcodex-server", &context.binaries.server),
-        ("webcodex-runner", &context.binaries.runner),
+        ("zxcz", &context.binaries.cli),
+        ("zxcz-server", &context.binaries.server),
+        ("zxcz-runner", &context.binaries.runner),
     ]
     .into_iter()
-    .chain(context.desktop.as_ref().map(|p| ("webcodex-desktop", p)))
+    .chain(context.desktop.as_ref().map(|p| ("zxcz-desktop", p)))
     {
         if source.component_sha256(name) != Some(hash_program(path).await?.as_str()) {
             return Err(UpdateError::ProvenanceFailed);
@@ -758,9 +751,9 @@ async fn assess_runtime_installation(
     }
     let mut builds = Vec::new();
     for (name, path) in [
-        ("webcodex", &record.request.binaries.cli),
-        ("webcodex-server", &record.request.binaries.server),
-        ("webcodex-runner", &record.request.binaries.runner),
+        ("zxcz", &record.request.binaries.cli),
+        ("zxcz-server", &record.request.binaries.server),
+        ("zxcz-runner", &record.request.binaries.runner),
     ] {
         match probe_installed_build(path, name).await {
             Ok(info) => builds.push(info),

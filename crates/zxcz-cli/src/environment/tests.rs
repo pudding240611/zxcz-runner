@@ -654,7 +654,7 @@ async fn typed_inventory_commands_preserve_text_and_manifest_output_without_a_st
     .await
     .unwrap();
     assert!(paths.starts_with(
-        "WebCodex locations (configured metadata; running-effective locations are unconfirmed)"
+        "zxcz locations (configured metadata; running-effective locations are unconfirmed)"
     ));
     let manifest = run(&[
         "backup-manifest".into(),

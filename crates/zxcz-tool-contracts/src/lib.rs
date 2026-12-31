@@ -1,6 +1,6 @@
 #![recursion_limit = "512"]
 
-//! Declarative WebCodex tool contracts: catalog, schemas, metadata, and policy queries.
+//! Declarative zxcz-runner tool contracts: catalog, schemas, metadata, and policy queries.
 //!
 //! Execution, authorization enforcement, connector orchestration, and side effects remain in
 //! the root application crate.

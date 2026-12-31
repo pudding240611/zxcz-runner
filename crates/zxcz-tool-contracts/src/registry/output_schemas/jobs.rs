@@ -1011,7 +1011,7 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                     "tool_failure",
                     schema_type(
                         "boolean",
-                        "True for WebCodex tool/runtime failures; false for child exit status failures. Omitted when false on ordinary synchronous terminal success.",
+                        "True for zxcz tool/runtime failures; false for child exit status failures. Omitted when false on ordinary synchronous terminal success.",
                     ),
                 ),
                 (
@@ -1120,7 +1120,7 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
                     "tool_failure",
                     schema_type(
                         "boolean",
-                        "True for WebCodex tool/runtime failures; false for command exit status failures or a healthy durable handoff.",
+                        "True for zxcz tool/runtime failures; false for command exit status failures or a healthy durable handoff.",
                     ),
                 ),
                 ("purpose", schema_type("string", "Declared execution purpose.")),

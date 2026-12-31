@@ -279,7 +279,7 @@ async fn run_at(input: Input, root: PathBuf, data: PathBuf) -> Result<String, St
         .await
         .map_err(|error| failure(&update_error(error), json))?;
     if let Some(installation) = &context {
-        let caller = zxcz_build_info::machine_build_info("webcodex");
+        let caller = zxcz_build_info::machine_build_info("zxcz");
         if std::env::current_exe()
             .ok()
             .and_then(|path| path.canonicalize().ok())
@@ -656,15 +656,15 @@ mod tests {
             environment_root: "/private-canary/environment".into(),
             environment_id: "11111111-1111-4111-8111-111111111111".into(),
             binaries: zxcz_environment::RuntimeBinaries {
-                cli: "/private-canary/webcodex".into(),
-                server: "/private-canary/webcodex-server".into(),
-                runner: "/private-canary/webcodex-runner".into(),
+                cli: "/private-canary/zxcz".into(),
+                server: "/private-canary/zxcz-server".into(),
+                runner: "/private-canary/zxcz-runner".into(),
             },
             desktop: target
                 .flavor
                 .is_full()
                 .then(|| "/private-canary/Desktop".into()),
-            build: zxcz_build_info::machine_build_info("webcodex"),
+            build: zxcz_build_info::machine_build_info("zxcz"),
             target,
         }
     }
@@ -797,7 +797,7 @@ mod tests {
         assert_eq!(value["view"]["installed"].as_array().unwrap().len(), 3);
         assert_eq!(value["local_server"], false);
         assert_eq!(value["local_runner"], true);
-        assert!(!encoded.contains("webcodex-desktop"));
+        assert!(!encoded.contains("zxcz-desktop"));
         assert!(!encoded.contains("private-canary"));
         assert!(encoded.len() <= unified::MAX_UPDATE_VIEW_BYTES);
         let text = encode(&status, false).unwrap();

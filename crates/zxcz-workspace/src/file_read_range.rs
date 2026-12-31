@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn not_found_maps_to_reason() {
         let err = read_range(
-            Path::new("/nonexistent/webcodex-missing-file"),
+            Path::new("/nonexistent/zxcz-missing-file"),
             EffectiveRange::new(None, None),
         )
         .unwrap_err();

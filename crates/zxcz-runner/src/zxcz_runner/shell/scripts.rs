@@ -215,7 +215,7 @@ pub(super) fn create_temporary_script(
 ) -> Result<(tempfile::TempPath, PathBuf, PathBuf), String> {
     let mut builder = tempfile::Builder::new();
     builder
-        .prefix("webcodex-script-")
+        .prefix("zxcz-script-")
         .suffix(payload.language.file_extension());
     let mut file = builder
         .tempfile()

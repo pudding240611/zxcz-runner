@@ -1025,7 +1025,7 @@ impl ToolRuntime {
             }),
             ProjectKnowledgeSourceResolution::Unavailable(reason) => {
                 tracing::debug!(
-                    target: "webcodex::project_knowledge",
+                    target: "zxcz_server::project_knowledge",
                     reason = reason.as_str(),
                     "repository knowledge association unavailable"
                 );

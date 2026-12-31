@@ -10,25 +10,25 @@ use std::process::Command;
 /// explicit MCP env_from_env mappings may inherit them, not ordinary child processes.
 pub const DESKTOP_MCP_ENV_PREFIX: &str = "ZXCZ_DESKTOP_MCP_";
 /// Legacy prefix retained defensively for child-process environment scrubbing.
-pub const LEGACY_DESKTOP_MCP_ENV_PREFIX: &str = "WEBCODEX_DESKTOP_MCP_";
+pub use crate::legacy_compat::LEGACY_DESKTOP_MCP_ENV_PREFIX;
 
 /// Retired control-plane tunnel environment variables that must never be
 /// loaded or forwarded into Server, Runner, Git, or project child processes.
 pub const RETIRED_TUNNEL_ENV_KEYS: [&str; 2] = ["CONTROL_PLANE_TUNNEL_ID", "CONTROL_PLANE_API_KEY"];
 
 /// Sensitive environment keys that must never reach project or Git child processes.
-/// Retains both `ZXCZ_*` and legacy `WEBCODEX_*` credential keys defensively.
+/// Retains both `ZXCZ_*` and legacy credential keys defensively.
 pub const SENSITIVE_CHILD_ENV_KEYS: [&str; 12] = [
     "ZXCZ_TOKEN",
     "ZXCZ_PAT",
     "ZXCZ_AGENT_TOKEN",
     "ZXCZ_USER_TOKEN",
     "ZXCZ_ACCOUNT_CREDENTIAL",
-    "WEBCODEX_TOKEN",
-    "WEBCODEX_PAT",
-    "WEBCODEX_AGENT_TOKEN",
-    "WEBCODEX_USER_TOKEN",
-    "WEBCODEX_ACCOUNT_CREDENTIAL",
+    crate::legacy_compat::LEGACY_ENV_TOKEN,
+    crate::legacy_compat::LEGACY_ENV_PAT,
+    crate::legacy_compat::LEGACY_ENV_AGENT_TOKEN,
+    crate::legacy_compat::LEGACY_ENV_USER_TOKEN,
+    crate::legacy_compat::LEGACY_ENV_ACCOUNT_CREDENTIAL,
     "AUTHORIZATION",
     "CONTROL_PLANE_API_KEY",
 ];
@@ -54,7 +54,7 @@ fn scrub_sensitive_child_command_env_with_keys(
 }
 
 /// Strip canonical sensitive credentials, retired tunnel credentials, and any
-/// ambient `WEBCODEX_DESKTOP_MCP_*` entries from a `std::process::Command`.
+/// ambient desktop MCP credential entries from a `std::process::Command`.
 pub fn scrub_sensitive_child_command_env(cmd: &mut Command) {
     scrub_sensitive_child_command_env_with_keys(cmd, std::env::vars_os().map(|(key, _)| key));
 }

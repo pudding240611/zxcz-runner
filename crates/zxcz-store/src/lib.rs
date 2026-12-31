@@ -1,4 +1,4 @@
-//! Durable WebCodex state persistence and SQLite storage semantics.
+//! Durable zxcz-server state persistence and SQLite storage semantics.
 
 use self::connection_observation::{
     lock_connection as observed_lock_connection, StoreConnectionGuard, StoreConnectionObserver,

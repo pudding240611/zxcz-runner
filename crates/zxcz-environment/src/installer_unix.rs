@@ -569,7 +569,7 @@ mod tests {
             manifest_sha256: "a".repeat(64),
             record_fingerprint: "b".repeat(64),
             candidate_fingerprint: "c".repeat(64),
-            installed_cli: temp.path().join("webcodex"),
+            installed_cli: temp.path().join("zxcz"),
             candidate_cli_sha256: "b".repeat(64),
             backup_cli: temp.path().join("backup"),
         };
@@ -616,7 +616,7 @@ mod tests {
         );
 
         let temp = tempfile::tempdir().unwrap();
-        let cli = temp.path().join("webcodex");
+        let cli = temp.path().join("zxcz");
         std::fs::write(&cli, b"fake executable fixture").unwrap();
         let frozen = FrozenInstallerUpgrade {
             package_flavor: crate::unified_update::PackageFlavor::Full,
@@ -666,7 +666,7 @@ mod tests {
             manifest_sha256: "a".repeat(64),
             record_fingerprint: "b".repeat(64),
             candidate_fingerprint: "c".repeat(64),
-            installed_cli: temp.path().join("webcodex"),
+            installed_cli: temp.path().join("zxcz"),
             candidate_cli_sha256: "d".repeat(64),
             backup_cli: temp.path().join("backup"),
         };

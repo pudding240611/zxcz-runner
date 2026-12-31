@@ -32,7 +32,7 @@ fn absent_status_is_bounded_private_and_creates_nothing() {
 #[test]
 fn component_projection_rejects_custom_identifiers_without_exposing_probe_canaries() {
     let build: MachineBuildInfo = serde_json::from_value(serde_json::json!({
-        "schema_version":1,"binary":"webcodex-desktop","version":"1.2.3",
+        "schema_version":1,"binary":"zxcz-desktop","version":"1.2.3",
         "git_commit":"a".repeat(40),"git_dirty":true,"built_at":"1700000000",
         "target":"x86_64-unknown-linux-gnu","architecture":"x86_64",
         "desktop_runtime_contract":{"min_generation":1,"max_generation":1}
@@ -53,7 +53,7 @@ fn component_projection_rejects_custom_identifiers_without_exposing_probe_canari
             "architecture" => custom.architecture = value,
             _ => unreachable!(),
         }
-        assert!(custom.validate("webcodex-desktop").is_ok());
+        assert!(custom.validate("zxcz-desktop").is_ok());
         let projected = components(&[custom]);
         assert!(projected.iter().all(|component| component.build.is_none()));
         assert!(!serde_json::to_string(&projected).unwrap().contains(canary));
@@ -96,10 +96,7 @@ fn verified_runtime_target_projects_three_components_without_inference() {
         assert_eq!(view.installed_target, Some(target));
         assert_eq!(view.installed.len(), 3);
         assert_eq!(view.candidate_components.len(), 3);
-        assert!(view
-            .installed
-            .iter()
-            .all(|c| c.binary != "webcodex-desktop"));
+        assert!(view.installed.iter().all(|c| c.binary != "zxcz-desktop"));
         assert!(view.installed.iter().all(|c| c.build.is_none()));
     } else {
         assert!(manager.status_view_for_target(&[], Some(target)).is_err());

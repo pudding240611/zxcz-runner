@@ -197,7 +197,7 @@ pub(crate) fn runner_register_capabilities(cfg: &RunnerConfig) -> RunnerCapabili
     // Codex Patch is an additive request kind with Runner-authoritative parsing and
     // transaction semantics. Older Runners omit it and must fail closed.
     capabilities.set(RunnerCapabilityId::ApplyPatch, true);
-    // WebCodex 0.4 requires every successful patch to expose the complete bounded
+    // zxcz-runner requires every successful patch to expose the complete bounded
     // patch-plan/match metadata consumed by Server validation. Older apply_patch
     // implementations omit this capability and are rejected before dispatch.
     capabilities.set(RunnerCapabilityId::ApplyPatchMatchMetadata, true);

@@ -536,7 +536,7 @@ impl UpdateManager {
         }
         if notice.release_url
             != format!(
-                "https://github.com/yyjeqhc/webcodex/releases/tag/v{}",
+                "https://github.com/pudding240611/zxcz-runner/releases/tag/v{}",
                 notice.version
             )
         {

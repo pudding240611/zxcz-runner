@@ -274,7 +274,7 @@ server_name = "v4.example.test"
     assert_eq!(quic.server_addr, "v4.example.test:8443");
     assert_eq!(quic.server_name, "v4.example.test");
     // Defaults applied.
-    assert_eq!(quic.alpn, "webcodex-runner/1");
+    assert_eq!(quic.alpn, "zxcz-runner/1");
     assert_eq!(quic.connect_timeout_secs, 10);
     assert_eq!(quic.keepalive_interval_secs, 20);
 }

@@ -562,7 +562,7 @@ impl ToolRuntime {
         // here materially inflates the debug async poll frame on fresh builds and
         // can overflow the default Tokio worker stack once a Runner is registered.
         let mut output = serde_json::Map::with_capacity(18);
-        output.insert("service".to_string(), json!("webcodex"));
+        output.insert("service".to_string(), json!("zxcz"));
         output.insert("mcp_host".to_string(), self.mcp_host_profile_status());
         output.insert(
             "mcp_compact_schemas".to_string(),
@@ -678,7 +678,7 @@ impl ToolRuntime {
         );
         let connection = connection_states(clients, projects, online_projects);
         let mut result = json!({
-            "service": "webcodex",
+            "service": "zxcz",
             "version": env!("CARGO_PKG_VERSION"),
             "build": {"git_commit": build.git_commit, "git_dirty": build.git_dirty},
             "mcp_host": self.mcp_host_profile_status(),
@@ -875,7 +875,7 @@ impl ToolRuntime {
         // As above, avoid one large `json!` in this async poll frame so focused
         // status requests retain the same bounded worker-stack behavior.
         let mut output = serde_json::Map::with_capacity(17);
-        output.insert("service".to_string(), json!("webcodex"));
+        output.insert("service".to_string(), json!("zxcz"));
         output.insert("mcp_host".to_string(), self.mcp_host_profile_status());
         output.insert(
             "mcp_compact_schemas".to_string(),

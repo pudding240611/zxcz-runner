@@ -26,7 +26,7 @@ pub(crate) fn check_command(command: &mut Command) -> Result<(), String> {
     let output = command.output_with_limits(Duration::from_secs(15), 8192)
         .map_err(|_| "Runner configuration preflight could not complete within its bounds; the current Runner was not stopped".to_string())?;
     if !output.status.success()
-        || String::from_utf8_lossy(&output.stdout).trim() != "WebCodex Runner configuration valid"
+        || String::from_utf8_lossy(&output.stdout).trim() != "zxcz-runner configuration valid"
     {
         // Never include stderr/config contents; either can contain credentials.
         return Err(format!("Runner configuration preflight failed (exit {:?}); verify the candidate supports --check-config and uses the current configuration contract. The current Runner was not stopped", output.status.code()));
@@ -51,7 +51,7 @@ mod tests {
             std::fs::write(&runner, body).unwrap();
             std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        write("#!/bin/sh\n[ \"$1\" = --check-config ] && [ \"$2\" = --config ] && [ -f \"$3\" ] || exit 3\nprintf 'WebCodex Runner configuration valid\\n'\n");
+        write("#!/bin/sh\n[ \"$1\" = --check-config ] && [ \"$2\" = --config ] && [ -f \"$3\" ] || exit 3\nprintf 'zxcz-runner configuration valid\\n'\n");
         preflight_runner_configuration(&runner, &config).unwrap();
         write("#!/bin/sh\necho SECRET_CONFIG >&2\nexit 2\n");
         let error = preflight_runner_configuration(&runner, &config).unwrap_err();

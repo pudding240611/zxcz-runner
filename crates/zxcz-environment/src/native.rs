@@ -187,7 +187,7 @@ impl NativeEnvironment {
             store.write_json("enrollment-recovery.json", recovery)?;
         }
         atomic_private_write(
-            &store.root().join("webcodex-user-token"),
+            &store.root().join("zxcz-user-token"),
             token.expose().as_bytes(),
         )
     }
@@ -217,7 +217,7 @@ impl NativeEnvironment {
         let mut request = record.request.clone();
         request.project = Some(path.clone());
         validate_existing_request(store, &request)?;
-        let token = read_secret(&store.root().join("webcodex-user-token"))?;
+        let token = read_secret(&store.root().join("zxcz-user-token"))?;
         let mut pending: ProjectAddition =
             store
                 .read_json("add-project.json")?
@@ -380,7 +380,7 @@ impl NativeEnvironment {
                 "The saved project identity is invalid",
             ));
         }
-        let token = read_secret(&store.root().join("webcodex-user-token"))?;
+        let token = read_secret(&store.root().join("zxcz-user-token"))?;
         let selector = format!("{prefix}{id}");
         let inventory = self
             .post(
@@ -687,7 +687,7 @@ impl NativeEnvironment {
             }
         }
         if result.observation.authenticated {
-            match read_secret(&store.root().join("webcodex-user-token")) {
+            match read_secret(&store.root().join("zxcz-user-token")) {
                 Ok(token) => {
                     match self.authenticated(record, token.expose()).await {
                         Ok(overview) => {
@@ -702,7 +702,7 @@ impl NativeEnvironment {
                                 .unwrap_or("unknown");
                             result.observation.diagnostics.push(SetupDiagnostic::new(
                                 "server_protocol",
-                                &format!("WebCodex Server version: {version}"),
+                                &format!("zxcz-server version: {version}"),
                                 "Check Server and Runner release compatibility before upgrading",
                             ));
                             let identity = overview
@@ -918,10 +918,14 @@ impl NativeEnvironment {
         let overview = self
             .post(&record.request.server_url, path, Some(token), json!({}))
             .await?;
-        if overview.get("service").and_then(Value::as_str) != Some("webcodex") {
+        if !overview
+            .get("service")
+            .and_then(Value::as_str)
+            .is_some_and(zxcz_core::legacy_compat::is_supported_service_name)
+        {
             return Err(diagnostic(
                 "server_identity_contract",
-                "The address did not return a WebCodex Runtime Console",
+                "The address did not return a zxcz Runtime Console",
             )
             .with_component("server")
             .with_stage("user_authentication"));
@@ -943,7 +947,12 @@ impl NativeEnvironment {
         if response.status().is_success()
             && response
                 .headers()
-                .get("x-webcodex-console-assets")
+                .get("x-zxcz-console-assets")
+                .or_else(|| {
+                    response
+                        .headers()
+                        .get(zxcz_core::legacy_compat::LEGACY_CONSOLE_ASSETS_HEADER)
+                })
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| matches!(value, "embedded" | "filesystem"))
         {
@@ -951,7 +960,7 @@ impl NativeEnvironment {
         } else {
             Err(diagnostic(
                 "server_unreachable",
-                "The address did not return a healthy WebCodex Server",
+                "The address did not return a healthy zxcz-server",
             )
             .with_component("server")
             .with_stage("server_reachability")
@@ -993,7 +1002,7 @@ impl NativeEnvironment {
             .username
             .get_or_insert_with(|| account_username(&record.request.account.name))
             .clone();
-        let path = store.root().join("webcodex-user-token");
+        let path = store.root().join("zxcz-user-token");
         if path.exists() {
             let token = read_secret(&path)?;
             match self.authenticated(record, token.expose()).await {
@@ -1075,7 +1084,7 @@ impl NativeEnvironment {
         token: &str,
         runner: bool,
     ) -> SetupResultValue<()> {
-        let mut body = json!({"username": record.username, "name": "WebCodex environment", "token_hash": format!("sha256:{:x}", Sha256::digest(token.as_bytes())), "token_prefix": &token[..token.len().min(16)], "scopes": if runner { RUNNER_SCOPES } else { USER_SCOPES }});
+        let mut body = json!({"username": record.username, "name": "zxcz environment", "token_hash": format!("sha256:{:x}", Sha256::digest(token.as_bytes())), "token_prefix": &token[..token.len().min(16)], "scopes": if runner { RUNNER_SCOPES } else { USER_SCOPES }});
         if runner {
             body["client_id"] = json!(record.runner_client_id);
         }
@@ -1157,7 +1166,7 @@ impl NativeEnvironment {
         }
         record.username = Some(enrollment.username.clone());
         atomic_private_write(
-            &store.root().join("webcodex-user-token"),
+            &store.root().join("zxcz-user-token"),
             enrollment.user_token.as_bytes(),
         )?;
         enrollment.clear();
@@ -1180,7 +1189,7 @@ impl NativeEnvironment {
                     username: record.username.clone().ok_or_else(|| {
                         diagnostic("user_identity", "User authentication is incomplete")
                     })?,
-                    user_token: read_secret(&store.root().join("webcodex-user-token"))?
+                    user_token: read_secret(&store.root().join("zxcz-user-token"))?
                         .expose()
                         .to_string(),
                     runner_token: generate_token("wc_agent_"),
@@ -1239,7 +1248,7 @@ impl NativeEnvironment {
         })?;
         atomic_private_write(&store.root().join("runner.toml"), config.as_bytes())?;
         atomic_private_write(
-            &store.root().join("webcodex-user-token"),
+            &store.root().join("zxcz-user-token"),
             enrollment.user_token.as_bytes(),
         )?;
         record.username = Some(enrollment.username.clone());
@@ -1317,7 +1326,7 @@ impl EnvironmentBackend for NativeEnvironment {
             }
             ServerReachability | Readiness => Ok(Missing),
             ServerConfiguration => {
-                let path = store.root().join("server/webcodex.env");
+                let path = store.root().join("server/zxcz.env");
                 if !path.exists() {
                     return Ok(Missing);
                 }
@@ -1336,7 +1345,7 @@ impl EnvironmentBackend for NativeEnvironment {
                 Ok(Complete)
             }
             UserAuthentication => {
-                let path = store.root().join("webcodex-user-token");
+                let path = store.root().join("zxcz-user-token");
                 if !path.exists() {
                     return Ok(Missing);
                 }
@@ -1362,13 +1371,13 @@ impl EnvironmentBackend for NativeEnvironment {
                 if let Some(enrollment) = read_enrollment(store, record)? {
                     record.username = Some(enrollment.username.clone());
                     atomic_private_write(
-                        &store.root().join("webcodex-user-token"),
+                        &store.root().join("zxcz-user-token"),
                         enrollment.user_token.as_bytes(),
                     )?;
                     return Ok(Complete);
                 }
                 if runner_config_matches(store, record)?
-                    && store.root().join("webcodex-user-token").is_file()
+                    && store.root().join("zxcz-user-token").is_file()
                 {
                     Ok(Complete)
                 } else {
@@ -1512,9 +1521,9 @@ impl EnvironmentBackend for NativeEnvironment {
                 if record.request.local_runner()
                     && !record.request.local_server()
                     && record.runner_client_id.is_none()
-                    && store.root().join("webcodex-user-token").exists()
+                    && store.root().join("zxcz-user-token").exists()
                 {
-                    let token = read_secret(&store.root().join("webcodex-user-token"))?;
+                    let token = read_secret(&store.root().join("zxcz-user-token"))?;
                     let identity = self.authenticated(record, token.expose()).await?;
                     let username = authenticated_username(&identity)?;
                     if record
@@ -1568,7 +1577,7 @@ impl EnvironmentBackend for NativeEnvironment {
                     }
                 };
                 let content = format!("ZXCZ_ADDR={listen}\nZXCZ_DATA={}\nZXCZ_TOKEN={}\nZXCZ_SHARED_KEY_ENABLED=true\n", directory.join("data").display(), generate_token("wc_boot_"));
-                atomic_private_write(&directory.join("webcodex.env"), content.as_bytes())
+                atomic_private_write(&directory.join("zxcz.env"), content.as_bytes())
             }
             ServerReachability => self.wait_reachable(record).await,
             UserAuthentication if record.request.local_server() => {
@@ -1579,7 +1588,7 @@ impl EnvironmentBackend for NativeEnvironment {
                 let identity = self.authenticated(record, token.expose()).await?;
                 ensure_username(record, &identity)?;
                 atomic_private_write(
-                    &store.root().join("webcodex-user-token"),
+                    &store.root().join("zxcz-user-token"),
                     token.expose().as_bytes(),
                 )
             }
@@ -1692,7 +1701,7 @@ impl EnvironmentBackend for NativeEnvironment {
             runner_online: record.request.local_runner().then_some(false),
             ..Default::default()
         };
-        let token = match read_secret(&store.root().join("webcodex-user-token")) {
+        let token = match read_secret(&store.root().join("zxcz-user-token")) {
             Ok(token) => token,
             Err(error) => {
                 observation.diagnostics.push(error);
@@ -1805,7 +1814,7 @@ fn service_diagnostic(name: &str, status: &service::ServiceStatus) -> SetupDiagn
     // Runtime stdout/stderr and tracing fields can contain secrets and are
     // intentionally not copied into it.
     #[cfg(target_os = "macos")]
-    let recovery = "Inspect the private service-events.log and named LaunchDaemon with launchctl print system/org.webcodex.<id>; arbitrary runtime stdout is not retained";
+    let recovery = "Inspect the private service-events.log and named LaunchDaemon with launchctl print system/org.zxcz.<id>; arbitrary runtime stdout is not retained";
     #[cfg(not(target_os = "macos"))]
     let recovery = "Inspect the named systemd unit with systemctl status and journalctl -u; check Runtime Console for authenticated Runner/project state";
     SetupDiagnostic::new(&code, &message, recovery)
@@ -2173,9 +2182,9 @@ pub fn service_spec(
     let account = &record.request.account;
     let scope = record.request.service_scope;
     let id = match component {
-        Component::Server => "webcodex".into(),
-        Component::Runner => format!("webcodex-runner-{}", account.identity),
-        Component::Tunnel => "webcodex-tunnel".into(),
+        Component::Server => "zxcz".into(),
+        Component::Runner => format!("zxcz-runner-{}", account.identity),
+        Component::Tunnel => "zxcz-tunnel".into(),
     };
     let account = ServiceAccount::SystemUser {
         name: account.name.clone(),
@@ -2183,8 +2192,7 @@ pub fn service_spec(
         expected_identity: account.identity.clone(),
         home: Some(account.home.clone()),
     };
-    let env_file =
-        (component != Component::Runner).then(|| store.root().join("server/webcodex.env"));
+    let env_file = (component != Component::Runner).then(|| store.root().join("server/zxcz.env"));
     let (program, mut args) = match component {
         Component::Runner => (
             record.request.binaries.runner.clone(),
@@ -2369,11 +2377,7 @@ fn recover_uncreated_username(
     {
         return Err(conflict());
     }
-    for name in [
-        "webcodex-user-token",
-        "runner.toml",
-        "enrollment-recovery.json",
-    ] {
+    for name in ["zxcz-user-token", "runner.toml", "enrollment-recovery.json"] {
         match std::fs::symlink_metadata(store.root().join(name)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(SetupDiagnostic::io()),
@@ -2396,7 +2400,7 @@ fn project_record(path: &Path) -> ProjectRecord {
 }
 pub(crate) fn bootstrap_token(store: &EnvironmentStore) -> SetupResultValue<Secret> {
     env_value(
-        read_secret(&store.root().join("server/webcodex.env"))?.expose(),
+        read_secret(&store.root().join("server/zxcz.env"))?.expose(),
         "ZXCZ_TOKEN",
     )
     .map(Secret::new)

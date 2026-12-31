@@ -106,13 +106,14 @@ where
     let (value, source) = resolve_effective_env_value_with_env(
         Some(env_file),
         "ZXCZ_ADDR",
-        "WEBCODEX_ADDR",
+        zxcz_core::legacy_compat::LEGACY_ENV_ADDR,
         env_lookup,
     )?
     .ok_or_else(|| {
         format!(
-            "{} does not define ZXCZ_ADDR or WEBCODEX_ADDR",
-            env_file.display()
+            "{} does not define ZXCZ_ADDR or {}",
+            env_file.display(),
+            zxcz_core::legacy_compat::LEGACY_ENV_ADDR
         )
     })?;
     let mut addr = value.trim().parse::<SocketAddr>().map_err(|error| {
@@ -158,8 +159,12 @@ pub(crate) fn run_server_init(opts: ServerInitOptions) -> Result<String, String>
         ));
     }
     let existing_token = if opts.env_file.exists() {
-        read_env_file_value_with_legacy(&opts.env_file, "ZXCZ_TOKEN", "WEBCODEX_TOKEN")?
-            .filter(|token| !token.trim().is_empty())
+        read_env_file_value_with_legacy(
+            &opts.env_file,
+            "ZXCZ_TOKEN",
+            zxcz_core::legacy_compat::LEGACY_ENV_TOKEN,
+        )?
+        .filter(|token| !token.trim().is_empty())
     } else {
         None
     };
@@ -283,8 +288,12 @@ fn configured_socket_addr(env_file: &Path) -> Result<String, String> {
     if !env_file.exists() {
         return Err(format!("env file {} does not exist", env_file.display()));
     }
-    let value = read_env_file_value_with_legacy(env_file, "ZXCZ_ADDR", "WEBCODEX_ADDR")?
-        .ok_or_else(|| format!("{} does not define ZXCZ_ADDR", env_file.display()))?;
+    let value = read_env_file_value_with_legacy(
+        env_file,
+        "ZXCZ_ADDR",
+        zxcz_core::legacy_compat::LEGACY_ENV_ADDR,
+    )?
+    .ok_or_else(|| format!("{} does not define ZXCZ_ADDR", env_file.display()))?;
     let value = value.trim();
     let addr = value.parse::<SocketAddr>().map_err(|error| {
         format!(
@@ -537,7 +546,7 @@ fn render_systemd_socket_unit(listen: &str, service_unit: &str) -> Result<String
     unit.push_str("[Socket]\n");
     unit.push_str(&format!("ListenStream={listen}\n"));
     unit.push_str(&format!("Service={service_unit}\n"));
-    unit.push_str("FileDescriptorName=webcodex-http\n\n");
+    unit.push_str("FileDescriptorName=zxcz-http\n\n");
     unit.push_str("[Install]\n");
     unit.push_str("WantedBy=sockets.target\n");
     Ok(unit)
@@ -616,7 +625,7 @@ where
     Ok(resolve_effective_env_value_from_files_with_env(
         &env_files,
         "ZXCZ_TOKEN",
-        "WEBCODEX_TOKEN",
+        zxcz_core::legacy_compat::LEGACY_ENV_TOKEN,
         env_lookup,
     )?
     .map(|(token, _)| token))
@@ -669,7 +678,7 @@ where
     if let Some((value, source)) = resolve_effective_env_value_from_files_with_env(
         &env_files,
         "ZXCZ_ADDR",
-        "WEBCODEX_ADDR",
+        zxcz_core::legacy_compat::LEGACY_ENV_ADDR,
         env_lookup,
     )? {
         return format_status_probe_url(&value, &source);

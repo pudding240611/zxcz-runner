@@ -666,13 +666,13 @@ fn omitted_scope_profile_status_keeps_xdg_profile_paths_for_root() {
     assert_eq!(
         opts.user_token_file,
         Some(PathBuf::from(
-            "/tmp/test-xdg/zxcz-runner/clients/hosted/webcodex-user-token"
+            "/tmp/test-xdg/zxcz-runner/clients/hosted/zxcz-user-token"
         ))
     );
     assert_eq!(
         opts.runner_token_file,
         Some(PathBuf::from(
-            "/tmp/test-xdg/zxcz-runner/clients/hosted/webcodex-runner-token"
+            "/tmp/test-xdg/zxcz-runner/clients/hosted/zxcz-runner-token"
         ))
     );
 }

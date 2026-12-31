@@ -4,7 +4,7 @@ use std::time::Duration;
 
 pub fn http_client() -> UpdateResult<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent("WebCodex-Desktop-Unified-Updater")
+        .user_agent("zxcz-Desktop-Unified-Updater")
         .connect_timeout(Duration::from_secs(5))
         .read_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(30 * 60))
@@ -142,11 +142,7 @@ fn verify_checksums(
             .artifacts
             .get(&platform)
             .ok_or(UpdateError::ManifestInvalid)?;
-        let runtime_name = format!(
-            "webcodex-v{}-{}.tar.gz",
-            manifest.version,
-            platform.as_str()
-        );
+        let runtime_name = format!("zxcz-v{}-{}.tar.gz", manifest.version, platform.as_str());
         if sums.get(runtime_name.as_str()).copied() != Some(runtime.sha256.as_str()) {
             return Err(UpdateError::ChecksumMismatch);
         }
@@ -283,7 +279,7 @@ mod tests {
                 .and_then(|target| manifest.entry(*target).ok())
                 .unwrap();
             sums.push_str(&format!(
-                "{}  webcodex-v1.2.3-{}.tar.gz\n{}  {}\n",
+                "{}  zxcz-v1.2.3-{}.tar.gz\n{}  {}\n",
                 runtime.sha256,
                 platform.as_str(),
                 source.source_manifest_sha256,
@@ -392,7 +388,7 @@ mod catalog_compatibility_tests {
         sums.insert("manifest.json".into(), sha256(&legacy));
         for platform in RuntimePlatform::ALL {
             sums.insert(
-                format!("webcodex-v1.2.3-{}.tar.gz", platform.as_str()),
+                format!("zxcz-v1.2.3-{}.tar.gz", platform.as_str()),
                 manifest.artifacts[&platform].sha256.clone(),
             );
         }
@@ -408,10 +404,10 @@ mod catalog_compatibility_tests {
             );
         }
         for name in [
-            "webcodex-desktop-v1.2.3-linux-x64.AppImage",
-            "webcodex-desktop-v1.2.3-darwin-arm64.dmg",
-            "webcodex-desktop-v1.2.3-win32-x64.exe",
-            "webcodex-desktop-runtime.json",
+            "zxcz-desktop-v1.2.3-linux-x64.AppImage",
+            "zxcz-desktop-v1.2.3-darwin-arm64.dmg",
+            "zxcz-desktop-v1.2.3-win32-x64.exe",
+            "zxcz-desktop-runtime.json",
         ] {
             sums.insert(name.into(), "f".repeat(64));
         }

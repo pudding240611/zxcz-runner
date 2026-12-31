@@ -55,7 +55,7 @@ fn projection_uses_only_allowlisted_component_metadata_and_never_private_canarie
         target: PathBuf::from(canary),
         backup: PathBuf::from(canary),
         sha256: canary.into(),
-        name: "webcodex".into(),
+        name: "zxcz".into(),
     }];
     journal.desktop = Some(DesktopBackup {
         target: PathBuf::from(canary),
@@ -337,7 +337,7 @@ async fn headless_recovery_checks_the_current_phase_inside_the_effect_lock() {
         target: program.clone(),
         backup: store.root().join("program-backup"),
         sha256: digest(&program).unwrap(),
-        name: "webcodex".into(),
+        name: "zxcz".into(),
     });
     save(&store, &journal).unwrap();
     let before = std::fs::read(store.root().join("upgrade.json")).unwrap();
@@ -444,7 +444,7 @@ async fn task_count_rejects_stale_unconfigured_or_foreign_records_before_credent
             .code,
         "upgrade_owner_unknown"
     );
-    assert!(!store.root().join("webcodex-user-token").exists());
+    assert!(!store.root().join("zxcz-user-token").exists());
     std::fs::remove_file(store.root().join("setup.lock")).unwrap();
     assert!(backend
         .upgrade_task_count(&store, &journal.record.environment_id)

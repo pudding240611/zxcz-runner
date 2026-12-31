@@ -23,7 +23,7 @@ async fn mcp_tools_call_runtime_status_returns_content() {
     assert!(value["result"]["structuredContent"].is_object());
     assert_eq!(value["result"]["structuredContent"]["success"], true);
     let out = &value["result"]["structuredContent"]["output"];
-    assert_eq!(out["service"], "webcodex");
+    assert_eq!(out["service"], "zxcz");
     assert_eq!(out["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(value["result"]["isError"], false);
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 const KEYS: [&str; 7] = [
     "project.instructions",
-    "webcodex.workflow",
+    "zxcz.workflow",
     "workflow.resume",
     "jobs.attention",
     "skills.catalog",
@@ -147,7 +147,7 @@ impl BootstrapFacts {
                 &brief["instructions"]["status"],
                 &["loaded", "changed", "reused", "not_found", "unavailable"],
             ),
-            workflow_available: available(material("webcodex.workflow")),
+            workflow_available: available(material("zxcz.workflow")),
             skills_returned_count: skills["returned_count"]
                 .as_u64()
                 .map(|n| n.min(COUNT_CAP as u64)),

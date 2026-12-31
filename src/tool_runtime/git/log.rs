@@ -11,7 +11,7 @@ const MAX_GIT_LOG_LIMIT: usize = 100;
 const MAX_GIT_LOG_SKIP: usize = 10_000;
 const GIT_LOG_FIELD_SEP: char = '\0';
 const GIT_LOG_FIELD_COUNT: usize = 8;
-const GIT_LOG_SNAPSHOT_MARKER: &str = "__WEBCODEX_GIT_LOG_HEAD__=";
+const GIT_LOG_SNAPSHOT_MARKER: &str = "__ZXCZ_GIT_LOG_HEAD__=";
 const GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT: i32 = 42;
 const GIT_LOG_CONTINUATION_PREFIX: &str = "wclg1.";
 
@@ -22,7 +22,7 @@ pub(crate) fn encode_git_log_continuation(
     first_parent: bool,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex-git-log-v1\0");
+    hasher.update(b"zxcz-git-log-v1\0");
     hasher.update(resolved_project.as_bytes());
     hasher.update(b"\0");
     if let Some(sub) = sub_repo {

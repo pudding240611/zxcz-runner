@@ -35,7 +35,7 @@ pub struct ActionEventRecord {
     /// Auth credential class observed at request time; `None` for legacy or
     /// unauthenticated events whose caller cannot be established.
     pub principal_kind: Option<String>,
-    /// Stable authenticated WebCodex user id when the credential is user-bound.
+    /// Stable authenticated zxcz-server user id when the credential is user-bound.
     pub principal_user_id: Option<String>,
     /// Retained nullable legacy column so existing 35-column `action_events`
     /// rows remain compatible without table rebuilds.

@@ -42,7 +42,7 @@ fn main() {
     // Git metadata does not change for ordinary unstaged worktree edits. When
     // dirty state is derived locally, make those tracked files explicit Cargo
     // inputs so a same-HEAD rebuild cannot reuse stale build-script output.
-    // CI/release callers that pin WEBCODEX_GIT_DIRTY intentionally skip these
+    // CI/release callers that pin ZXCZ_GIT_DIRTY intentionally skip these
     // worktree dependencies and keep their deterministic identity contract.
     let git_dirty_override = env_value("ZXCZ_GIT_DIRTY");
     let git_dirty = git_dirty_override

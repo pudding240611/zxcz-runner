@@ -77,8 +77,8 @@ fn plan(spec: &ServiceSpec, session_dir: &Path) -> Result<HelperPlan, ServiceErr
     let digest = Sha256::digest(format!("{}:{}", spec.id, spec.config_identity).as_bytes());
     let suffix = format!("{:x}", digest);
     Ok(HelperPlan {
-        id: format!("WebCodexComputer-{}", &suffix[..16]),
-        marker: format!("webcodex-computer-helper:v1:{}", &suffix[..32]),
+        id: format!("zxczComputer-{}", &suffix[..16]),
+        marker: format!("zxcz-computer-helper:v1:{}", &suffix[..32]),
         program: spec.program.clone(),
         session_dir: session_dir.to_path_buf(),
         account_identity: expected_identity.clone(),
@@ -210,7 +210,7 @@ mod platform {
         }
         Ok(home
             .join("Library/LaunchAgents")
-            .join(format!("org.webcodex.{}.plist", plan.id)))
+            .join(format!("org.zxcz.{}.plist", plan.id)))
     }
     fn validate_dir(plan: &HelperPlan) -> Result<(), ServiceError> {
         let meta = fs::symlink_metadata(&plan.session_dir).map_err(|_| {
@@ -240,7 +240,7 @@ mod platform {
                 "Computer session path is not UTF-8",
             )
         })?;
-        Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>org.webcodex.{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n", xml(&plan.id), xml(program), xml(dir), xml(&plan.marker)))
+        Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>org.zxcz.{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n", xml(&plan.id), xml(program), xml(dir), xml(&plan.marker)))
     }
     pub(super) fn inspect(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
         validate_dir(plan)?;
@@ -396,7 +396,7 @@ mod platform {
         let Ok(uid) = uid(plan) else {
             return installed;
         };
-        let target = format!("gui/{uid}/org.webcodex.{}", plan.id);
+        let target = format!("gui/{uid}/org.zxcz.{}", plan.id);
         let loaded = Command::new("/bin/launchctl")
             .args(["print", &target])
             .bounded_output()
@@ -422,7 +422,7 @@ mod platform {
             return Ok(current);
         }
         let uid = uid(plan)?;
-        let label = format!("gui/{}/org.webcodex.{}", uid, plan.id);
+        let label = format!("gui/{}/org.zxcz.{}", uid, plan.id);
         let loaded = Command::new("/bin/launchctl")
             .args(["print", &label])
             .bounded_output()
@@ -486,11 +486,11 @@ mod platform {
 mod tests {
     use super::*;
     pub(super) fn spec(dir: &Path) -> ServiceSpec {
-        let program = dir.join("webcodex-runner");
+        let program = dir.join("zxcz-runner");
         let config = dir.join("runner.toml").to_string_lossy().into_owned();
         ServiceSpec {
             scope: crate::service::ServiceScope::System,
-            id: "WebCodexRunner-test".into(),
+            id: "zxczRunner-test".into(),
             component: Component::Runner,
             program,
             args: vec![

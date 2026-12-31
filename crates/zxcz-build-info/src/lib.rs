@@ -56,14 +56,9 @@ mod tests {
         assert!(info
             .architecture
             .is_some_and(|value| !value.trim().is_empty()));
-        assert!(version_output("webcodex-test")
-            .starts_with(&format!("webcodex-test {} (commit ", info.version)));
-        for binary in [
-            "webcodex",
-            "webcodex-server",
-            "webcodex-runner",
-            "webcodex-desktop",
-        ] {
+        assert!(version_output("zxcz-test")
+            .starts_with(&format!("zxcz-test {} (commit ", info.version)));
+        for binary in ["zxcz", "zxcz-server", "zxcz-runner", "zxcz-desktop"] {
             let machine = machine_build_info(binary);
             machine.validate(binary).unwrap();
             assert_eq!(machine.git_commit.as_deref(), info.git_commit);
@@ -108,8 +103,8 @@ mod tests {
             })
             .collect();
         assert!(
-            (nums[0], nums[1], nums[2]) >= (0, 6, 2),
-            "workspace baseline version must not regress below v0.6.2: {}",
+            (nums[0], nums[1], nums[2]) >= (0, 8, 0),
+            "workspace baseline version must not regress below v0.8.0: {}",
             info.version
         );
         if let Some(pre) = pre {
@@ -123,7 +118,7 @@ mod tests {
             );
         }
         // Matches the exact `--version` format checked by `.github/workflows/fork-runtime.yml`.
-        for binary in ["webcodex", "webcodex-server", "webcodex-runner"] {
+        for binary in ["zxcz", "zxcz-server", "zxcz-runner"] {
             let rendered = version_output(binary);
             let trimmed = rendered.trim_end();
             assert!(

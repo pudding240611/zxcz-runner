@@ -48,12 +48,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const OFFICIAL_REPOSITORY: &str = "yyjeqhc/webcodex";
+pub const OFFICIAL_REPOSITORY: &str = "pudding240611/zxcz-runner";
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 pub const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 // Matches the retained release bundle's per-member ceiling.
 pub const MAX_INSTALLER_BYTES: u64 = 768 * 1024 * 1024;
-pub const RUNTIME_BINARIES: [&str; 3] = ["webcodex", "webcodex-server", "webcodex-runner"];
+pub const RUNTIME_BINARIES: [&str; 3] = ["zxcz", "zxcz-server", "zxcz-runner"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,7 +151,7 @@ impl RuntimePlatform {
     }
 
     pub fn source_filename(self, version: &str) -> String {
-        format!("webcodex-source-v{version}-{}.json", self.as_str())
+        format!("zxcz-source-v{version}-{}.json", self.as_str())
     }
 }
 
@@ -190,22 +190,14 @@ impl PackageFlavor {
     }
     pub const fn components(self) -> &'static [&'static str] {
         match self {
-            Self::Full => &[
-                "webcodex",
-                "webcodex-server",
-                "webcodex-runner",
-                "webcodex-desktop",
-            ],
+            Self::Full => &["zxcz", "zxcz-server", "zxcz-runner", "zxcz-desktop"],
             Self::Runtime => &RUNTIME_BINARIES,
         }
     }
     pub fn source_filename(self, platform: RuntimePlatform, version: &str) -> String {
         match self {
             Self::Full => platform.source_filename(version),
-            Self::Runtime => format!(
-                "webcodex-runtime-source-v{version}-{}.json",
-                platform.as_str()
-            ),
+            Self::Runtime => format!("zxcz-runtime-source-v{version}-{}.json", platform.as_str()),
         }
     }
     pub const fn source_schema(self) -> u16 {
@@ -304,7 +296,7 @@ impl InstallerTarget {
 
     pub fn installer_filename(self, version: &str) -> String {
         format!(
-            "webcodex-{}-v{version}-{}.{}",
+            "zxcz-{}-v{version}-{}.{}",
             if self.flavor.is_full() {
                 "unified"
             } else {
@@ -486,7 +478,7 @@ impl UnifiedInstallerManifest {
             if runtime.url
                 != release_asset_url(
                     version,
-                    &format!("webcodex-v{version}-{}.tar.gz", platform.as_str()),
+                    &format!("zxcz-v{version}-{}.tar.gz", platform.as_str()),
                 )?
                 || !valid_sha256(&runtime.sha256)
             {

@@ -39,10 +39,7 @@ mod scope_tests {
         assert!(plist_path(&spec)
             .unwrap()
             .starts_with("/Users/alice/Library/LaunchAgents"));
-        assert_eq!(
-            target(&spec).unwrap(),
-            "gui/501/org.webcodex.webcodex-runner"
-        );
+        assert_eq!(target(&spec).unwrap(), "gui/501/org.zxcz.zxcz-runner");
         let body = render_plist(&spec).unwrap();
         assert!(!body.contains("<key>UserName</key>"));
         assert!(!body.contains("<key>GroupName</key>"));
@@ -83,7 +80,7 @@ pub(super) fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result
 }
 
 fn label(spec: &ServiceSpec) -> String {
-    format!("org.webcodex.{}", spec.id)
+    format!("org.zxcz.{}", spec.id)
 }
 fn domain(spec: &ServiceSpec) -> Result<String, ServiceError> {
     if spec.scope == ServiceScope::User {

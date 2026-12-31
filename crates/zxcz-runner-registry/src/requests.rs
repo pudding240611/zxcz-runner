@@ -1128,7 +1128,7 @@ impl RunnerRegistry {
         Ok((request_id, rx))
     }
 
-    /// Enqueue one WebCodex-generated POSIX program through the dedicated
+    /// Enqueue one zxcz-generated POSIX program through the dedicated
     /// Runner runtime. This is not a caller shell escape hatch: the server
     /// selects the language and request kind, arguments are unavailable, and
     /// enqueue retains an atomic generation-2 baseline invariant check.

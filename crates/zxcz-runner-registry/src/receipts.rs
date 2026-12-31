@@ -226,7 +226,7 @@ impl Drop for ReceiptRegistryGuard<'_> {
             }
         }
         if receipt_count != 0 || terminal_count != 0 {
-            tracing::debug!(target: "webcodex::phase", phase="registry_durable_finalize",
+            tracing::debug!(target: "zxcz_server::phase", phase="registry_durable_finalize",
                 receipt_count, terminal_count, elapsed_ms=persist_started.elapsed().as_secs_f64()*1000.0,
                 "registry post-unlock persistence completed");
         }

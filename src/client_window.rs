@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 
 pub(crate) const MCP_SESSION_HEADER: &str = "mcp-session-id";
 pub(crate) const CLIENT_WINDOW_HEADER: &str = "x-zxcz-client-window";
-pub(crate) const LEGACY_CLIENT_WINDOW_HEADER: &str = "x-webcodex-client-window";
+pub(crate) use zxcz_core::legacy_compat::LEGACY_CLIENT_WINDOW_HEADER;
 const OPENAI_CONVERSATION_HEADER: &str = "openai-conversation-id";
-const WINDOW_COOKIE: &str = "webcodex_window";
+const WINDOW_COOKIE: &str = "zxcz_window";
 const WINDOW_COOKIE_MAX_AGE_SECS: i64 = 60 * 60 * 24 * 90;
 const MAX_OPAQUE_ID_BYTES: usize = 256;
 
@@ -27,7 +27,7 @@ impl ClientWindow {
     pub(crate) fn from_opaque(source: &'static str, value: &str) -> Option<Self> {
         let value = valid_opaque_id(value)?;
         let mut hasher = Sha256::new();
-        hasher.update(b"webcodex.client-window.v1\0");
+        hasher.update(b"zxcz.client-window.v1\0");
         hasher.update(source.as_bytes());
         hasher.update(b"\0");
         hasher.update(value.as_bytes());
@@ -39,7 +39,7 @@ impl ClientWindow {
 
     fn from_scoped(source: &'static str, scope: &[&str], value: &str) -> Self {
         let mut hasher = Sha256::new();
-        hasher.update(b"webcodex.client-window.scoped.v1\0");
+        hasher.update(b"zxcz.client-window.scoped.v1\0");
         let mut part = |bytes: &[u8]| {
             hasher.update((bytes.len() as u64).to_be_bytes());
             hasher.update(bytes);
@@ -211,7 +211,9 @@ pub(crate) fn api_window(req: &Request, res: &mut Response) -> ClientWindow {
             return window;
         }
     }
-    if let Some(raw) = request_cookie(req, WINDOW_COOKIE) {
+    if let Some(raw) = request_cookie(req, WINDOW_COOKIE)
+        .or_else(|| request_cookie(req, zxcz_core::legacy_compat::LEGACY_WINDOW_COOKIE))
+    {
         if let Some(window) = ClientWindow::from_opaque("http-cookie", raw) {
             return window;
         }
@@ -296,7 +298,7 @@ mod tests {
         let first = stateless_mcp_window(&params);
         let identity = first.identity.unwrap();
         let mut hash = Sha256::new();
-        hash.update(b"webcodex.client-window.v1\0openai-session\0chat-session-opaque-value");
+        hash.update(b"zxcz.client-window.v1\0openai-session\0chat-session-opaque-value");
         assert_eq!(identity.key(), format!("{:x}", hash.finalize()));
         assert_eq!(identity.source(), "openai-session");
         assert!(first.issued_session_id.is_none());

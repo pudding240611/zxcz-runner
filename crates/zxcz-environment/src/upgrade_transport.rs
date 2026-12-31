@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const ROUTE: &str = "/api/runtime/upgrade-maintenance";
-const CONTRACT: &str = "webcodex_upgrade_maintenance_v1";
+const CONTRACT: &str = "zxcz_upgrade_maintenance_v1";
 const FILE: &str = "upgrade-maintenance.secret";
 
 #[derive(Serialize, Deserialize)]
@@ -35,7 +35,7 @@ async fn call(
     let token = if record.request.local_server() {
         crate::native::bootstrap_token(store)?
     } else {
-        read_secret(&store.root().join("webcodex-user-token"))?
+        read_secret(&store.root().join("zxcz-user-token"))?
     };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))

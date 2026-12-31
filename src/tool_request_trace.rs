@@ -10,7 +10,7 @@
 //!
 //! Full tracing is an explicit self-hosted operator diagnostic mode. It may
 //! contain file contents, command input/output, user messages, or other tool
-//! payload data. The trace path never reads WebCodex ingress HTTP Authorization
+//! payload data. The trace path never reads zxcz-server ingress HTTP Authorization
 //! headers; credential-like values that are themselves part of a tool/Runner
 //! payload are captured like any other payload field. Trace persistence is
 //! fail-open: storage, compression, pruning, correlation failures, or writer

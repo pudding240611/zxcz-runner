@@ -31,7 +31,7 @@ use super::{
 // and could be framed over QUIC streams unchanged.
 
 /// One Runner transport message. Used by both the server WebSocket handler and
-/// the `webcodex-runner` WebSocket client mode.
+/// the `zxcz-runner` WebSocket client mode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunnerEnvelope {
@@ -196,7 +196,7 @@ impl QuicRegisterFrame {
 //
 // Length-prefixing (rather than newline-delimited JSON) avoids boundary
 // problems when a payload contains embedded newlines. The codec lives in this
-// shared module so the server (`runner_quic.rs`) and the `webcodex-runner`
+// shared module so the server (`runner_quic.rs`) and the `zxcz-runner`
 // binary (which inlines this file) use byte-identical framing.
 //
 // This is a custom QUIC *stream* transport, NOT HTTP/3. It is transport-

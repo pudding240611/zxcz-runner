@@ -142,7 +142,7 @@ pub fn inspect_server_locations(
         };
         if matches!(
             key.as_str(),
-            "ZXCZ_DATA" | "WEBCODEX_DATA" | "ZXCZ_TOOL_REQUEST_TRACE_DIR"
+            "ZXCZ_DATA" | "ZXCZ_TOOL_REQUEST_TRACE_DIR" | zxcz_core::legacy_compat::LEGACY_ENV_DATA
         ) && values.insert(key, value).is_some()
         {
             return failed(PathStatus::Unconfirmed);
@@ -151,7 +151,7 @@ pub fn inspect_server_locations(
     let data = PathBuf::from(
         values
             .get("ZXCZ_DATA")
-            .or_else(|| values.get("WEBCODEX_DATA"))
+            .or_else(|| values.get(zxcz_core::legacy_compat::LEGACY_ENV_DATA))
             .map(String::as_str)
             .unwrap_or("./data"),
     );
@@ -281,7 +281,7 @@ pub fn inspect_runner_locations(config: &Path, default_registry: &Path) -> Runne
 
 pub(crate) fn resolve_server_db_path(data_dir: &Path) -> PathBuf {
     let canonical = data_dir.join("zxcz.db");
-    let legacy = data_dir.join("webcodex.db");
+    let legacy = data_dir.join(zxcz_core::legacy_compat::LEGACY_DB_FILENAME);
     let probe = |path: &Path| match std::fs::metadata(path) {
         Ok(meta) => Ok(Some(meta.len())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),

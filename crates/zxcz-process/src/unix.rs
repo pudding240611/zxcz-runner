@@ -332,15 +332,31 @@ impl ManagedChild {
         Ok(status)
     }
 
-    fn reap_blocking_wait_after_exit_locked(&mut self) -> io::Result<ExitStatus> {
+    #[cfg(target_os = "linux")]
+    fn reap_pidfd_nonblocking_locked(&mut self) -> io::Result<Option<ExitStatus>> {
+        use std::os::fd::AsRawFd;
+
         self.pgid_signal_fenced.store(true, Ordering::Release);
+        let Some(ref fd) = self.pidfd else {
+            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        };
+        let raw_fd = fd.as_raw_fd();
         let _write_guard = REAP_SIGNAL_LOCK
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let status = self.child.wait()?;
-        self.leader_status = Some(status);
-        self.leader_reaped = true;
-        Ok(status)
+        match waitid_on_pidfd(raw_fd, false, true) {
+            Ok(Some(status)) => {
+                self.leader_status = Some(status);
+                self.leader_reaped = true;
+                Ok(Some(status))
+            }
+            Ok(None) => Ok(None),
+            Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
+                self.leader_reaped = true;
+                Err(err)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Wait only for the direct child.
@@ -357,6 +373,44 @@ impl ManagedChild {
         // Mirror `std::process::Child::wait`: drop any piped stdin handle
         // before blocking so a child waiting on stdin EOF cannot deadlock.
         drop(self.child.stdin.take());
+        if !self.exclusive_reap {
+            if self.leader_reaped {
+                return self
+                    .leader_status
+                    .ok_or_else(|| io::Error::from_raw_os_error(libc::ECHILD));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::fd::AsRawFd;
+                let Some(raw_fd) = self.pidfd.as_ref().map(AsRawFd::as_raw_fd) else {
+                    return Err(io::Error::from_raw_os_error(libc::ECHILD));
+                };
+                let status = match self.leader_status {
+                    Some(status) => status,
+                    None => match waitid_on_pidfd(raw_fd, true, false) {
+                        Ok(Some(status)) => {
+                            self.leader_status = Some(status);
+                            status
+                        }
+                        Ok(None) => unreachable!("blocking waitid must not return None"),
+                        Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
+                            self.leader_reaped = true;
+                            return Err(err);
+                        }
+                        Err(err) => return Err(err),
+                    },
+                };
+                if self.cgroup.is_none() || self.try_tree_exit()? {
+                    let _ = self.reap_pidfd_nonblocking_locked();
+                    self.leader_reaped = true;
+                }
+                return Ok(status);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err(io::Error::from_raw_os_error(libc::ECHILD));
+            }
+        }
         if self.leader_reaped {
             return self.child.wait();
         }
@@ -397,7 +451,10 @@ impl ManagedChild {
                         // never signal a recycled PGID, without claiming the
                         // whole tree is confirmed drained.
                         self.pgid_signal_fenced.store(true, Ordering::Release);
-                        return self.reap_blocking_wait_after_exit_locked();
+                        return match self.reap_try_wait_locked()? {
+                            Some(status) => Ok(status),
+                            None => Err(err),
+                        };
                     }
                     Err(err) => return Err(err),
                 },
@@ -419,6 +476,44 @@ impl ManagedChild {
     /// the owned process group, reaping the direct child only after whole-tree
     /// exit is confirmed and `-pgid` signaling is permanently disabled.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if !self.exclusive_reap {
+            if self.leader_reaped {
+                return match self.leader_status {
+                    Some(status) => Ok(Some(status)),
+                    None => Err(io::Error::from_raw_os_error(libc::ECHILD)),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::fd::AsRawFd;
+                let Some(raw_fd) = self.pidfd.as_ref().map(AsRawFd::as_raw_fd) else {
+                    return Err(io::Error::from_raw_os_error(libc::ECHILD));
+                };
+                if self.leader_status.is_none() {
+                    match waitid_on_pidfd(raw_fd, false, false) {
+                        Ok(None) => return Ok(None),
+                        Ok(Some(status)) => {
+                            self.leader_status = Some(status);
+                        }
+                        Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
+                            self.leader_reaped = true;
+                            return Err(err);
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                let status = self.leader_status.expect("leader status observed above");
+                if self.cgroup.is_none() || self.try_tree_exit()? {
+                    let _ = self.reap_pidfd_nonblocking_locked();
+                    self.leader_reaped = true;
+                }
+                return Ok(Some(status));
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err(io::Error::from_raw_os_error(libc::ECHILD));
+            }
+        }
         if self.leader_reaped {
             return self.child.try_wait();
         }
@@ -540,8 +635,11 @@ impl ManagedChild {
             target_os = "ios"
         )))]
         {
-            self.pgid_signal_fenced.store(true, Ordering::Release);
-            false
+            let owned = self.exclusive_reap && !self.leader_reaped;
+            if !owned {
+                self.pgid_signal_fenced.store(true, Ordering::Release);
+            }
+            owned
         }
     }
 
@@ -802,6 +900,22 @@ impl Drop for ManagedChild {
             }
         }
         if self.leader_reaped {
+            return;
+        }
+        if !self.exclusive_reap {
+            #[cfg(target_os = "linux")]
+            if self.pidfd.is_some() {
+                let Some(deadline) = Instant::now().checked_add(DROP_REAP_TIMEOUT) else {
+                    return;
+                };
+                loop {
+                    match self.reap_pidfd_nonblocking_locked() {
+                        Ok(Some(_)) | Err(_) => return,
+                        Ok(None) if Instant::now() < deadline => std::thread::sleep(TREE_POLL),
+                        Ok(None) => return,
+                    }
+                }
+            }
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1344,6 +1458,49 @@ fn read_proc_stat_pgrp_and_starttime(pid: u32) -> Option<(u32, u64)> {
     let pgrp = fields.nth(2)?.parse::<u32>().ok()?;
     let starttime = fields.nth(16)?.parse::<u64>().ok()?;
     Some((pgrp, starttime))
+}
+
+#[cfg(target_os = "linux")]
+fn waitid_on_pidfd(
+    fd: std::os::fd::RawFd,
+    blocking: bool,
+    consume: bool,
+) -> io::Result<Option<ExitStatus>> {
+    use std::os::unix::process::ExitStatusExt;
+
+    const P_PIDFD: libc::idtype_t = 3;
+    debug_assert!(!(blocking && consume));
+    let mut flags = libc::WEXITED;
+    if !consume {
+        flags |= libc::WNOWAIT;
+    }
+    if !blocking {
+        flags |= libc::WNOHANG;
+    }
+    loop {
+        // SAFETY: POSIX `waitid` requires zeroing `siginfo_t` before probing
+        // with `WNOHANG` so `si_pid == 0` reliably distinguishes "still running".
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::waitid(P_PIDFD, fd as libc::id_t, &mut info, flags) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        let (si_pid, si_status) = extract_waitid_pid_status(&info);
+        if si_pid == 0 {
+            return Ok(None);
+        }
+        let raw_wait_status = match info.si_code {
+            libc::CLD_EXITED => (si_status & 0xff) << 8,
+            libc::CLD_KILLED => si_status & 0x7f,
+            libc::CLD_DUMPED => (si_status & 0x7f) | 0x80,
+            _ => si_status,
+        };
+        return Ok(Some(ExitStatus::from_raw(raw_wait_status)));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2011,5 +2168,52 @@ mod linux_pidfd_tests {
             !child.tree_exited.load(Ordering::Acquire),
             "non-exclusive wait() without cgroup must keep tree_exited=false"
         );
+    }
+
+    #[test]
+    fn non_exclusive_reap_external_waitpid_returns_echild_without_reaping_sibling() {
+        let mut sibling_cmd = Command::new("sleep");
+        sibling_cmd
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut sibling = sibling_cmd.spawn().expect("spawn live sibling");
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("exit 0")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut managed = ManagedChild::spawn_with_options(
+            &mut cmd,
+            SpawnOptions::new().with_exclusive_reap(false),
+        )
+        .expect("spawn non-exclusive short child");
+
+        // External reaper reaps the direct child before ManagedChild observes it.
+        let pid = managed.id() as libc::pid_t;
+        let mut raw_status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(pid, &mut raw_status, 0) };
+        assert_eq!(rc, pid);
+
+        let try_err = managed
+            .try_wait()
+            .expect_err("try_wait after external reap must return ECHILD via P_PIDFD");
+        assert_eq!(try_err.raw_os_error(), Some(libc::ECHILD));
+
+        let wait_err = managed
+            .wait()
+            .expect_err("wait after external reap must return ECHILD via P_PIDFD");
+        assert_eq!(wait_err.raw_os_error(), Some(libc::ECHILD));
+
+        // Verify the unrelated live sibling was never touched or reaped.
+        assert!(
+            sibling.try_wait().expect("sibling try_wait").is_none(),
+            "unrelated live sibling must remain running"
+        );
+        let _ = sibling.kill();
+        let _ = sibling.wait();
     }
 }

@@ -67,7 +67,7 @@ async fn bounded_project_discovery_payload_measurement() {
         .dispatch(list_projects_call(None, None, None, None, true))
         .await;
     let error = runtime
-        .resolve_project_input_for_auth("webcodx", None)
+        .resolve_project_input_for_auth("zxczx", None)
         .await
         .unwrap_err()
         .into_tool_result();
@@ -225,7 +225,7 @@ async fn bounded_project_discovery_authorization_and_provenance() {
         "agent:bob:hidden-canary"
     );
     let error = runtime
-        .resolve_project_input_for_auth("webcodx", Some(&alice))
+        .resolve_project_input_for_auth("zxczx", Some(&alice))
         .await
         .unwrap_err()
         .into_tool_result();
@@ -279,7 +279,7 @@ async fn bounded_project_discovery_error_fields_and_ranking_are_bounded() {
     target.name = Some("zxcz".into());
     projects.push(target);
     register_target_agent(&runtime, "ranking", projects, None).await;
-    for spelling in ["ZXCZ", "webcod", "webcodx"] {
+    for spelling in ["ZXCZ", "zxc", "zxczx"] {
         let result = runtime
             .resolve_project_input_for_auth(spelling, None)
             .await
@@ -315,7 +315,7 @@ async fn bounded_project_discovery_error_fields_and_ranking_are_bounded() {
         .iter()
         .all(|c| { c["id"].as_str().unwrap().len() < 512 && c.get("path").is_none() }));
     let empty = test_runtime()
-        .resolve_project_input_for_auth("webcodx", None)
+        .resolve_project_input_for_auth("zxczx", None)
         .await
         .unwrap_err()
         .into_tool_result();

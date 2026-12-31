@@ -79,7 +79,7 @@ async fn bounded_project_discovery_zxcz_v1_surface() {
         &runtime,
         &auth,
         "read_files",
-        json!({"project":"webcodx","items":[{"path":"README.md","limit":1}]}),
+        json!({"project":"zxczx","items":[{"path":"README.md","limit":1}]}),
     )
     .await;
     let text = listed["result"]["content"][0]["text"].as_str().unwrap();

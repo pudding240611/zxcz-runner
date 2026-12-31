@@ -11,6 +11,7 @@ pub(crate) mod git_snapshot;
 pub(crate) mod host_privacy;
 pub(crate) mod job_manager;
 pub(crate) mod output;
+pub(crate) mod output_fold;
 pub(crate) mod output_text;
 pub(crate) mod patches;
 pub(crate) mod projects;

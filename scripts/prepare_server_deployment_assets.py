@@ -36,7 +36,7 @@ def render_bootstrap(*, compose: str, bootstrap: str, digest: str) -> str:
         raise ValueError(f"invalid server image digest: {digest!r}")
     if compose.count(DEFAULT_IMAGE_MARKER) != 1:
         raise ValueError("canonical compose image marker is missing or duplicated")
-    if "\n    build:\n" in compose or "zxcz-runner" in compose or "zxcz-runner" in compose:
+    if "\n    build:\n" in compose or "zxcz-runner" in compose or "webcodex-runner" in compose:
         raise ValueError("canonical server compose unexpectedly contains build or Runner content")
     if HEREDOC_MARKER in compose:
         raise ValueError("canonical compose collides with the bootstrap heredoc marker")

@@ -13,7 +13,7 @@ const SCAN_ROOTS: &[&str] = &[
     "src", "crates", "scripts", "deploy", "docs", "tests", ".github",
 ];
 
-const SKIP_ROOT_ENTRIES: &[&str] = &[".git", ".gitignore", "target"];
+const SKIP_ROOT_ENTRIES: &[&str] = &[".git", ".gitignore", "target", "node_modules"];
 
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz", "tar", "woff", "woff2", "ttf",
@@ -50,6 +50,7 @@ const WEBCODEX_ALLOWLIST: &[&str] = &[
     // Legacy Docker bootstrap, systemd unit migration & historical upgrade E2E.
     "deploy/docker/bootstrap.sh",
     "deploy/zxcz-runner-server.service.example",
+    "scripts/prepare_server_deployment_assets.py",
     "scripts/tests/test_server_docker_bootstrap.py",
     "scripts/e2e_session_continuity_ws.py",
     "scripts/e2e_session_upgrade.py",
@@ -134,6 +135,10 @@ fn zero_forbidden_brand_leakage_across_repository() {
             .unwrap_or_else(|e| panic!("failed to stat {}: {e}", path.display()));
         if file_type.is_file() {
             files.push(path);
+        } else if file_type.is_dir() {
+            collect_files(&path, &mut files);
+        } else if file_type.is_symlink() {
+            panic!("unexpected root symlink: {}", path.display());
         }
     }
     files.sort();

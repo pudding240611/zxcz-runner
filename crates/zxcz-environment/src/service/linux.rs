@@ -565,38 +565,48 @@ pub(super) fn restart(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError>
 }
 
 pub(super) fn uninstall(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
-    let status = inspect(spec)?;
-    if status.ownership == Ownership::Absent {
-        return Ok(status);
-    }
-    check_owned(&status)?;
-    if status.running != Some(false) {
-        return Err(ServiceError::new(
-            ServiceErrorCode::Busy,
-            "stop service explicitly before uninstall",
-        ));
-    }
-    let mut units = vec![(unit_name(spec), unit_path(spec)?, render_unit(spec)?)];
+    let mut candidates = vec![(unit_name(spec), unit_path(spec)?, render_unit(spec)?)];
     if spec.linux_socket.is_some() {
-        units.push((socket_name(spec), socket_path(spec), render_socket(spec)?));
+        candidates.push((socket_name(spec), socket_path(spec), render_socket(spec)?));
     }
+    let mut present_units = Vec::new();
     let mut prior_enabled = Vec::new();
-    for (name, path, body) in &units {
-        let observed = unit_status(spec, path, name, body)?;
-        check_owned(&observed)?;
-        if observed.running != Some(false) {
-            return Err(ServiceError::new(
-                ServiceErrorCode::Busy,
-                "stop all service units before uninstall",
-            ));
+    for (name, path, body) in candidates {
+        let observed = unit_status(spec, &path, &name, &body)?;
+        match observed.ownership {
+            Ownership::Absent => continue,
+            Ownership::Owned => {
+                if observed.running != Some(false) {
+                    return Err(ServiceError::new(
+                        ServiceErrorCode::Busy,
+                        "stop all service units before uninstall",
+                    ));
+                }
+                prior_enabled.push(observed.enabled == Some(true));
+                present_units.push((name, path, body));
+            }
+            Ownership::Foreign => {
+                return Err(ServiceError::new(
+                    ServiceErrorCode::ForeignService,
+                    "refusing to uninstall foreign service unit",
+                ));
+            }
+            Ownership::Unknown => {
+                return Err(ServiceError::new(
+                    ServiceErrorCode::OwnershipUnknown,
+                    "cannot confirm ownership before uninstall",
+                ));
+            }
         }
-        prior_enabled.push(observed.enabled == Some(true));
+    }
+    if present_units.is_empty() {
+        return inspect(spec);
     }
     let result = (|| {
-        for (name, _, _) in &units {
+        for (name, _, _) in &present_units {
             systemctl(spec, &["disable", name])?;
         }
-        for (_, path, _) in &units {
+        for (_, path, _) in &present_units {
             fs::remove_file(path).map_err(|_| {
                 ServiceError::new(ServiceErrorCode::OutcomeUnknown, "unit removal failed")
             })?;
@@ -606,14 +616,14 @@ pub(super) fn uninstall(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceErro
     })();
     if let Err(error) = result {
         // Exact rendered contents were validated before the first mutation.
-        // Restore files before restoring their prior enabled state.
-        for (_, path, body) in &units {
+        // Restore only units that existed prior to uninstall.
+        for (_, path, body) in &present_units {
             if !path.exists() {
                 let _ = write_new(path, body);
             }
         }
         let _ = systemctl(spec, &["daemon-reload"]);
-        for ((name, _, _), enabled) in units.iter().zip(&prior_enabled) {
+        for ((name, _, _), enabled) in present_units.iter().zip(&prior_enabled) {
             if *enabled {
                 let _ = systemctl(spec, &["enable", name]);
             }

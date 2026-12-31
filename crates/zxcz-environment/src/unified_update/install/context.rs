@@ -128,8 +128,13 @@ pub fn detected_installer_target() -> Option<InstallerTarget> {
     RuntimePlatform::current().and_then(current_installer_target)
 }
 
-fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries) -> bool {
-    build.validate("zxcz-desktop").is_ok()
+fn aligned_release_build_for_names(
+    build: &MachineBuildInfo,
+    binaries: &InstalledBinaries,
+    desktop_name: &str,
+    runtime_names: &[&str; 3],
+) -> bool {
+    build.validate(desktop_name).is_ok()
         && build.git_dirty == Some(false)
         && unified::stable_version(&build.version)
         && build.git_commit.as_deref().is_some_and(|v| {
@@ -139,7 +144,7 @@ fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries)
         })
         && binaries.bundled
         && binaries.builds.len() == 3
-        && unified::RUNTIME_BINARIES.iter().all(|name| {
+        && runtime_names.iter().all(|name| {
             binaries.builds.iter().any(|info| {
                 info.binary == *name
                     && info.validate(name).is_ok()
@@ -148,6 +153,16 @@ fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries)
                     && info.git_dirty == Some(false)
             })
         })
+}
+
+fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries) -> bool {
+    aligned_release_build_for_names(build, binaries, "zxcz-desktop", &unified::RUNTIME_BINARIES)
+        || aligned_release_build_for_names(
+            build,
+            binaries,
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+            &zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+        )
 }
 
 fn package_layout(target: InstallerTarget, executable: &Path, runtime: &Path) -> bool {
@@ -692,7 +707,6 @@ pub async fn assess_headless_installation(
     if !target.flavor.is_full() {
         return assess_runtime_installation(root, record, target).await;
     }
-    let desktop = installed_desktop_path(target).ok_or(UpdateError::UnsupportedPlatform)?;
     let runtime = record
         .request
         .binaries
@@ -700,17 +714,58 @@ pub async fn assess_headless_installation(
         .parent()
         .ok_or(UpdateError::UpgradePreflightFailed)?
         .to_path_buf();
+    #[cfg(target_os = "linux")]
+    let brand =
+        super::package::installed_package_with_brand(super::package::PackageInspection::Installed)
+            .filter(|(t, _)| *t == target)
+            .map_or(super::package::InstalledPackageBrand::Canonical, |(_, b)| b);
+    #[cfg(target_os = "macos")]
+    let brand = if runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR) {
+        super::package::InstalledPackageBrand::Legacy
+    } else {
+        super::package::InstalledPackageBrand::Canonical
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let brand = super::package::InstalledPackageBrand::Canonical;
+    let desktop = match brand {
+        super::package::InstalledPackageBrand::Canonical => {
+            installed_desktop_path(target).ok_or(UpdateError::UnsupportedPlatform)?
+        }
+        super::package::InstalledPackageBrand::Legacy => {
+            #[cfg(target_os = "linux")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_MACOS_APP_BIN_DIR).join("WebCodex")
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                return Err(UpdateError::UnsupportedPlatform);
+            }
+        }
+    };
     if !package_layout(target, &desktop, &runtime) {
         return Ok((InstallationKind::UnmanagedInstallation, None, vec![]));
     }
+    let (runtime_names, desktop_name) = match brand {
+        super::package::InstalledPackageBrand::Canonical => {
+            (["zxcz", "zxcz-server", "zxcz-runner"], "zxcz-desktop")
+        }
+        super::package::InstalledPackageBrand::Legacy => (
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+        ),
+    };
     let mut builds = Vec::new();
     for (name, path) in [
-        ("zxcz", &record.request.binaries.cli),
-        ("zxcz-server", &record.request.binaries.server),
-        ("zxcz-runner", &record.request.binaries.runner),
-        ("zxcz-desktop", &desktop),
+        (runtime_names[0], &record.request.binaries.cli),
+        (runtime_names[1], &record.request.binaries.server),
+        (runtime_names[2], &record.request.binaries.runner),
+        (desktop_name, &desktop),
     ] {
-        let expected = if name == "zxcz-desktop" {
+        let expected = if name == desktop_name {
             desktop.clone()
         } else {
             runtime.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))

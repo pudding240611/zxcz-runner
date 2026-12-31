@@ -93,23 +93,29 @@ fn main() {
                     .with_linux_namespace(std::sync::Arc::new(cfg));
                 let mut child = zxcz_process::ManagedChild::spawn_with_options(&mut cmd, options)
                     .expect("spawn isolated child under PR_SET_DUMPABLE=0");
-                let mut stdout = String::new();
-                let mut stderr = String::new();
-                use std::io::Read;
-                child
-                    .child_mut()
-                    .stdout
-                    .take()
-                    .expect("child stdout")
-                    .read_to_string(&mut stdout)
-                    .expect("read child stdout");
-                child
-                    .child_mut()
-                    .stderr
-                    .take()
-                    .expect("child stderr")
-                    .read_to_string(&mut stderr)
-                    .expect("read child stderr");
+                let mut child_stdout = child.child_mut().stdout.take().expect("child stdout");
+                let mut child_stderr = child.child_mut().stderr.take().expect("child stderr");
+                let (stdout, stderr) = std::thread::scope(|s| {
+                    use std::io::Read;
+                    let out_handle = s.spawn(move || {
+                        let mut buf = String::new();
+                        child_stdout
+                            .read_to_string(&mut buf)
+                            .expect("read child stdout");
+                        buf
+                    });
+                    let err_handle = s.spawn(move || {
+                        let mut buf = String::new();
+                        child_stderr
+                            .read_to_string(&mut buf)
+                            .expect("read child stderr");
+                        buf
+                    });
+                    (
+                        out_handle.join().expect("stdout reader thread"),
+                        err_handle.join().expect("stderr reader thread"),
+                    )
+                });
                 let status = child.wait().expect("wait isolated child");
                 assert!(
                     status.success(),
@@ -166,8 +172,14 @@ fn run_isolated_child_checks() {
     let uid_map = std::fs::read_to_string("/proc/self/uid_map").expect("read /proc/self/uid_map");
     let gid_map = std::fs::read_to_string("/proc/self/gid_map").expect("read /proc/self/gid_map");
 
-    let parse_first_map = |content: &str| -> (u32, u32, u32) {
-        let mut parts = content.split_whitespace();
+    let parse_single_map = |content: &str| -> (u32, u32, u32) {
+        let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "expected exactly one ID map line, got: {content:?}"
+        );
+        let mut parts = lines[0].split_whitespace();
         let inside: u32 = parts
             .next()
             .expect("missing inside id")
@@ -183,10 +195,14 @@ fn run_isolated_child_checks() {
             .expect("missing length")
             .parse()
             .expect("parse length");
+        assert!(
+            parts.next().is_none(),
+            "unexpected trailing tokens in ID map line: {content:?}"
+        );
         (inside, outside, length)
     };
-    let (u_in, u_out, u_len) = parse_first_map(&uid_map);
-    let (g_in, g_out, g_len) = parse_first_map(&gid_map);
+    let (u_in, u_out, u_len) = parse_single_map(&uid_map);
+    let (g_in, g_out, g_len) = parse_single_map(&gid_map);
     assert_eq!(
         (u_in, u_out, u_len),
         (euid, euid, 1),

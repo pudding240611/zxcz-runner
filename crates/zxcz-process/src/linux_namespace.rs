@@ -475,6 +475,21 @@ unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> Result<
     }
 }
 
+#[cfg(target_os = "linux")]
+#[inline]
+fn resolve_id_map_and_restore_dumpable(
+    map_result: Result<(), ChildNamespaceFailure>,
+    restore_dumpable_errno: Option<i32>,
+) -> Result<(), ChildNamespaceFailure> {
+    if let Some(errno) = restore_dumpable_errno {
+        return Err(ChildNamespaceFailure {
+            code: ERR_RESTORE_DUMPABLE,
+            errno,
+        });
+    }
+    map_result
+}
+
 /// Apply user + UTS + mount namespace isolation inside a freshly forked child
 /// process. Uses only async-signal-safe syscalls and zero heap allocations.
 #[cfg(target_os = "linux")]
@@ -564,7 +579,7 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
         Ok(())
     })();
 
-    if temporarily_enabled_dumpable
+    let restore_dumpable_errno = if temporarily_enabled_dumpable
         && libc::prctl(
             libc::PR_SET_DUMPABLE,
             0 as libc::c_ulong,
@@ -573,11 +588,11 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
             0 as libc::c_ulong,
         ) != 0
     {
-        return Err(map_result
-            .err()
-            .unwrap_or_else(|| fail(ERR_RESTORE_DUMPABLE)));
-    }
-    map_result?;
+        Some(raw_errno())
+    } else {
+        None
+    };
+    resolve_id_map_and_restore_dumpable(map_result, restore_dumpable_errno)?;
 
     // Writing uid_map/gid_map commits new credentials in the kernel, which
     // clears `pdeath_signal` (per google/nsjail, Apache-2.0). Re-arm
@@ -2033,14 +2048,69 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn restore_dumpable_failure_takes_priority_over_id_map_failure() {
+        let map_err = Err(ChildNamespaceFailure {
+            code: ERR_ID_MAP_UID,
+            errno: libc::EPERM,
+        });
+        assert_eq!(
+            resolve_id_map_and_restore_dumpable(map_err, Some(libc::EINVAL)),
+            Err(ChildNamespaceFailure {
+                code: ERR_RESTORE_DUMPABLE,
+                errno: libc::EINVAL,
+            })
+        );
+        assert_eq!(
+            resolve_id_map_and_restore_dumpable(Ok(()), Some(libc::EPERM)),
+            Err(ChildNamespaceFailure {
+                code: ERR_RESTORE_DUMPABLE,
+                errno: libc::EPERM,
+            })
+        );
+        assert_eq!(resolve_id_map_and_restore_dumpable(map_err, None), map_err);
+        assert_eq!(resolve_id_map_and_restore_dumpable(Ok(()), None), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn parse_single_id_map_line(bytes: &[u8]) -> Option<(u32, u32, u32)> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+        let first = lines.next()?;
+        if lines.next().is_some() {
+            return None;
+        }
+        let mut parts = first.split_whitespace();
+        let inside = parts.next()?.parse::<u32>().ok()?;
+        let outside = parts.next()?.parse::<u32>().ok()?;
+        let length = parts.next()?.parse::<u32>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some((inside, outside, length))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn uid_gid_map_succeeds_under_pr_set_dumpable_zero_and_restores_dumpable() {
         let stage = tempfile::tempdir().unwrap();
         let cfg = LinuxNamespaceConfig::prepare(Some(stage.path())).expect("prepare namespace cfg");
         let probe_res = probe_linux_namespace_isolation_detailed(&cfg);
         let probe_ok = probe_res.is_ok();
         let euid = unsafe { libc::geteuid() };
+        let egid = unsafe { libc::getegid() };
+        let unshare_userns_allowed =
+            run_bounded_probe_child(std::time::Duration::from_secs(2), || unsafe {
+                if libc::unshare(libc::CLONE_NEWUSER) != 0 {
+                    return Err(ChildNamespaceFailure {
+                        code: ERR_UNSHARE,
+                        errno: raw_errno(),
+                    });
+                }
+                Ok(())
+            })
+            .is_ok();
         eprintln!(
-            "uid_gid_map_dumpable_test: euid={euid} probe_ok={probe_ok} probe_res={probe_res:?}"
+            "uid_gid_map_dumpable_test: euid={euid} egid={egid} unshare_userns_allowed={unshare_userns_allowed} probe_ok={probe_ok} probe_res={probe_res:?}"
         );
 
         let result = run_bounded_probe_child(std::time::Duration::from_secs(2), || unsafe {
@@ -2061,8 +2131,9 @@ mod tests {
             let apply_res = apply_linux_namespace_in_child(&cfg);
 
             // Regardless of whether apply_linux_namespace_in_child succeeded or
-            // failed (e.g. AppArmor restricting unshare), PR_GET_DUMPABLE must
-            // strictly be restored to 0.
+            // failed (e.g. AppArmor restricting uid_map or unshare),
+            // PR_GET_DUMPABLE must strictly be restored to 0 inside the child
+            // (with no execve involved).
             let dumpable = libc::prctl(
                 libc::PR_GET_DUMPABLE,
                 0 as libc::c_ulong,
@@ -2079,11 +2150,18 @@ mod tests {
 
             match apply_res {
                 Ok(()) => {
-                    // Verify /proc/self/uid_map and /proc/self/gid_map contain
-                    // non-empty mapping entries inside the new user namespace.
-                    for map_path in [
-                        b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>(),
-                        b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>(),
+                    // Verify /proc/self/uid_map and /proc/self/gid_map each
+                    // contain strictly a single mapping line matching
+                    // (euid, euid, 1) / (egid, egid, 1).
+                    for (map_path, expected_id) in [
+                        (
+                            b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>(),
+                            euid,
+                        ),
+                        (
+                            b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>(),
+                            egid,
+                        ),
                     ] {
                         let fd = libc::open(map_path, libc::O_RDONLY | libc::O_CLOEXEC);
                         if fd < 0 {
@@ -2102,6 +2180,14 @@ mod tests {
                                 errno: err,
                             });
                         }
+                        if parse_single_id_map_line(&buf[..n as usize])
+                            != Some((expected_id, expected_id, 1))
+                        {
+                            return Err(ChildNamespaceFailure {
+                                code: ERR_VERIFY,
+                                errno: libc::EINVAL,
+                            });
+                        }
                     }
                     Ok(())
                 }
@@ -2110,24 +2196,32 @@ mod tests {
                         // When host permits unprivileged userns, mapping under
                         // PR_SET_DUMPABLE=0 must succeed.
                         Err(failure)
-                    } else if (failure.code == ERR_ID_MAP_UID || failure.code == ERR_ID_MAP_GID)
-                        && failure.errno == libc::EACCES
-                    {
-                        // Even on restricted hosts (where AppArmor may return
-                        // EPERM on unshare or uid_map), failure must never be
-                        // EACCES(13) caused by PR_SET_DUMPABLE=0.
-                        Err(failure)
-                    } else {
-                        // Restricted host failed before ID-map (e.g. unshare
-                        // EPERM), and we already verified dumpable == 0 above.
+                    } else if unshare_userns_allowed {
+                        // When unshare(CLONE_NEWUSER) is allowed (e.g. Ubuntu
+                        // AppArmor restrict_unprivileged_userns=1), failure
+                        // must happen at ID-map write with EPERM (never EACCES
+                        // from dumpable=0 and never silently skipping ID-map).
+                        if (failure.code == ERR_ID_MAP_UID || failure.code == ERR_ID_MAP_GID)
+                            && failure.errno == libc::EPERM
+                        {
+                            Ok(())
+                        } else {
+                            Err(failure)
+                        }
+                    } else if failure.code == ERR_UNSHARE {
+                        // Host kernel completely disables unprivileged userns
+                        // at unshare(CLONE_NEWUSER); dumpable == 0 was verified
+                        // above.
                         Ok(())
+                    } else {
+                        Err(failure)
                     }
                 }
             }
         });
         assert!(
             result.is_ok(),
-            "user namespace uid_map/gid_map must succeed with PR_SET_DUMPABLE=0 (or restore dumpable=0 on restricted hosts): {result:?}"
+            "user namespace uid_map/gid_map must succeed with PR_SET_DUMPABLE=0 (or fail with expected AppArmor EPERM / kernel unshare restriction while restoring dumpable=0): {result:?}"
         );
     }
 }

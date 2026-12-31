@@ -134,7 +134,7 @@ fn manifest_requires_exact_version_shape_platforms_and_source_binding() {
     assert!(parse(&uppercase).is_err());
     let mut escaped = manifest();
     escaped["installers"]["linux-x64-deb"]["url"] =
-        "https://github.com/other/webcodex/releases/download/v1.2.3/setup.deb".into();
+        "https://github.com/other/zxcz/releases/download/v1.2.3/setup.deb".into();
     assert!(parse(&escaped).is_err());
     let mut split_source = manifest();
     split_source["installers"]["linux-x64-rpm"]["source_manifest_sha256"] = "d".repeat(64).into();

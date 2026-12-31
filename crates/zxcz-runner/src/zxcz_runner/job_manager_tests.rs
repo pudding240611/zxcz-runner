@@ -1278,7 +1278,7 @@ fn structured_process_helper() -> Arc<StructuredProcessHelper> {
             let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
             let result = Command::new(rustc)
                 .arg("--edition=2021")
-                .arg("--crate-name=webcodex_structured_process_helper")
+                .arg("--crate-name=zxcz_structured_process_helper")
                 .arg(source)
                 .arg("-o")
                 .arg(&output)

@@ -51,3 +51,4 @@ jobs:
         run: |
           cargo test --locked -p zxcz-runner privacy_canary
           cargo test --locked -p zxcz-server --lib privacy_canary
+          cargo test --locked -p zxcz-server --test debrand_guard

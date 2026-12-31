@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 
 // Production bundles, public loopback fixtures, ephemeral listener; no Runtime services.
-const serverModule = process.env.WEBCODEX_UI_SERVER_MODULE
-  ? pathToFileURL(process.env.WEBCODEX_UI_SERVER_MODULE).href : new URL('./server.mjs', import.meta.url).href;
+const serverModule = process.env.ZXCZ_UI_SERVER_MODULE
+  ? pathToFileURL(process.env.ZXCZ_UI_SERVER_MODULE).href : new URL('./server.mjs', import.meta.url).href;
 const { startFixtureServer } = await import(serverModule);
 const output = new URL('../../artifacts/selection-consistency/', import.meta.url);
 fs.mkdirSync(output, { recursive: true });
@@ -133,13 +133,13 @@ async function preference(page, mode, name) {
   await palette.waitFor();
   const next = mode === 'accent' ? 'monochrome' : 'accent';
   await palette.locator(`label[for$="-${next}"]`).click();
-  await page.waitForFunction(next => localStorage.getItem('webcodex.ui.selection.v1') === next && document.documentElement.dataset.selectionColor === next, next);
+  await page.waitForFunction(next => localStorage.getItem('zxcz.ui.selection.v1') === next && document.documentElement.dataset.selectionColor === next, next);
   await palette.locator(`label[for$="-${mode}"]`).click();
-  await page.waitForFunction(mode => localStorage.getItem('webcodex.ui.selection.v1') === mode && document.documentElement.dataset.selectionColor === mode, mode);
+  await page.waitForFunction(mode => localStorage.getItem('zxcz.ui.selection.v1') === mode && document.documentElement.dataset.selectionColor === mode, mode);
   await screenshot(page, `${name}-selected-color-preferences`);
   await page.keyboard.press('Escape');
   await palette.waitFor({ state: 'hidden' });
-  check(`${name} selected-color preference controls`, { mode, toggledTo: next, persisted: await page.evaluate(() => localStorage.getItem('webcodex.ui.selection.v1')) }, true);
+  check(`${name} selected-color preference controls`, { mode, toggledTo: next, persisted: await page.evaluate(() => localStorage.getItem('zxcz.ui.selection.v1')) }, true);
 }
 async function runtime(context, width, theme, mode) {
   const page = await context.newPage(), name = `runtime-${width}-${theme}-${mode}`;
@@ -254,9 +254,9 @@ try {
     const context = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme: theme, reducedMotion: 'no-preference' });
     context.setDefaultTimeout(10_000);
     await context.addInitScript(({theme,mode}) => {
-      if (!localStorage.getItem('webcodex.runtime.appearance.v1')) localStorage.setItem('webcodex.runtime.appearance.v1', theme);
-      if (!localStorage.getItem('webcodex.admin.appearance.v1')) localStorage.setItem('webcodex.admin.appearance.v1', theme);
-      if (!localStorage.getItem('webcodex.ui.selection.v1')) localStorage.setItem('webcodex.ui.selection.v1', mode);
+      if (!localStorage.getItem('zxcz.runtime.appearance.v1')) localStorage.setItem('zxcz.runtime.appearance.v1', theme);
+      if (!localStorage.getItem('zxcz.admin.appearance.v1')) localStorage.setItem('zxcz.admin.appearance.v1', theme);
+      if (!localStorage.getItem('zxcz.ui.selection.v1')) localStorage.setItem('zxcz.ui.selection.v1', mode);
     }, {theme,mode});
     try { await runtime(context, width, theme, mode); await admin(context, width, theme, mode); }
     finally { await context.close(); }

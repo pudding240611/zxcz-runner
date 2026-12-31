@@ -15,8 +15,8 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
 async function theme(page,value) {
   // Exercise the existing preference owner while preserving the mounted view.
   await page.evaluate(value=>{
-    localStorage.setItem('webcodex.desktop.appearance.v1',value);
-    dispatchEvent(new CustomEvent('webcodex:appearance-change',{detail:value}));
+    localStorage.setItem('zxcz.desktop.appearance.v1',value);
+    dispatchEvent(new CustomEvent('zxcz:appearance-change',{detail:value}));
   },value);
   await page.waitForFunction(value=>document.documentElement.dataset.theme===value&&document.documentElement.dataset.mantineColorScheme===value,value);
   await page.evaluate(async () => {
@@ -71,7 +71,7 @@ async function verifySurface(page,id,locale) {
 
   }
   await page.emulateMedia({colorScheme:'dark'});
-  await page.evaluate(()=>dispatchEvent(new CustomEvent('webcodex:appearance-change',{detail:'system'})));
+  await page.evaluate(()=>dispatchEvent(new CustomEvent('zxcz:appearance-change',{detail:'system'})));
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
   await page.emulateMedia({colorScheme:'light'});
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
@@ -83,9 +83,9 @@ try {
     const context=await browser.newContext({viewport:{width:1440,height:960},reducedMotion:'reduce'});
     const page=await context.newPage();page.setDefaultTimeout(10000);page.on('pageerror',error=>report.errors.push(error.message));
     await installDesktopPageFixtures(page,locale);
-    await page.goto(fixture.url+'/desktop/');await page.locator('[data-webcodex-page=home]').waitFor();
+    await page.goto(fixture.url+'/desktop/');await page.locator('[data-zxcz-page=home]').waitFor();
     for(const destination of ['home','projects','activity','connection','console','extensions','settings']) {
-      await page.locator(`[data-webcodex-action=navigate-${destination}]`).click();await page.locator(`[data-webcodex-page=${destination}]`).waitFor();
+      await page.locator(`[data-zxcz-action=navigate-${destination}]`).click();await page.locator(`[data-zxcz-page=${destination}]`).waitFor();
       if(destination==='extensions'||destination==='settings') {
         const ids=destination==='extensions'?['codingAgents','sshResources','mcpProviders','nativePlugins','skills','instructions']:['general','access','network','runtime','configuration','diagnostics','about'];
         for(const category of ids) {
@@ -101,19 +101,19 @@ try {
     await context.close();
     const setupContext=await browser.newContext({viewport:{width:1440,height:960},reducedMotion:'reduce'});
     const setup=await setupContext.newPage();setup.setDefaultTimeout(10000);setup.on('pageerror',error=>report.errors.push(error.message));
-    await installDesktopPageFixtures(setup,locale,'onboarding');await setup.goto(fixture.url+'/desktop/');await setup.locator('[data-webcodex-action=configure-local]').waitFor();
+    await installDesktopPageFixtures(setup,locale,'onboarding');await setup.goto(fixture.url+'/desktop/');await setup.locator('[data-zxcz-action=configure-local]').waitFor();
     await verifySurface(setup,'welcome',locale);
-    await setup.locator('[data-webcodex-action=navigate-settings]').click();
+    await setup.locator('[data-zxcz-action=navigate-settings]').click();
     await setup.locator('#settings-tab-runtime').click();
-    await setup.locator('[data-webcodex-action=advanced-runtime-setup]').click();
+    await setup.locator('[data-zxcz-action=advanced-runtime-setup]').click();
     await verifySurface(setup,'first-run',locale);
     for(const mode of ['local','remote','quick-share']) {
       if(mode==='quick-share')await setup.locator('details').first().evaluate(node=>{node.open=true;});
-      await setup.locator(`[data-webcodex-action=choose-${mode}-setup]`).click();await setup.locator('[data-webcodex-page=setup]').waitFor();
+      await setup.locator(`[data-zxcz-action=choose-${mode}-setup]`).click();await setup.locator('[data-zxcz-page=setup]').waitFor();
       await verifySurface(setup,'setup-'+mode,locale);
       const back=setup.locator('.back-button');
       if(await back.count())await back.click();else await setup.getByRole('button',{name:locale==='en-US'?'Back':'返回',exact:true}).click();
-      await setup.locator('[data-webcodex-page=first-run]').waitFor();
+      await setup.locator('[data-zxcz-page=first-run]').waitFor();
     }
     check((await setup.evaluate(()=>window.__fixtureCalls.filter(call=>/^(configure_environment|install_verified_update|save_|update_|start_|stop_|restart_|remove_|register_|authorize_|cancel_)/.test(call.cmd)))).length===0,locale+' onboarding browsing has no native effects');
     await setupContext.close();
@@ -122,9 +122,9 @@ try {
       const extra=await extraContext.newPage();extra.setDefaultTimeout(10000);extra.on('pageerror',error=>report.errors.push(error.message));
       await installDesktopPageFixtures(extra,locale,mode);await extra.goto(fixture.url+'/desktop/');
       if(mode==='completion') {
-        await extra.locator('[data-webcodex-action=configure-local]').click();
-        await extra.locator('[data-webcodex-page=connection]').waitFor();
-      } else await extra.locator('[data-webcodex-page=home]').waitFor();
+        await extra.locator('[data-zxcz-action=configure-local]').click();
+        await extra.locator('[data-zxcz-page=connection]').waitFor();
+      } else await extra.locator('[data-zxcz-page=home]').waitFor();
       if(mode==='update') {
         await extra.locator('.runtime-update-banner .primary-button').click();
         await extra.getByRole('alertdialog').waitFor();

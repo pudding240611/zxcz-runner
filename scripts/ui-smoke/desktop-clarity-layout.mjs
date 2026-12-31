@@ -44,7 +44,7 @@ try {
     const label = `${width} ${theme} ${locale}`;
     const suffix = locale === 'en-US' ? '' : `-${locale}`;
     const context = await browser.newContext({ viewport: { width, height: 960 }, reducedMotion: 'reduce' });
-    await context.addInitScript(({ theme, locale }) => { localStorage.setItem('webcodex.desktop.locale', locale); localStorage.setItem('webcodex.desktop.appearance.v1', theme); }, { theme, locale });
+    await context.addInitScript(({ theme, locale }) => { localStorage.setItem('zxcz.desktop.locale', locale); localStorage.setItem('zxcz.desktop.appearance.v1', theme); }, { theme, locale });
     const page = await context.newPage();
     page.on('pageerror', error => report.errors.push(error.message));
     await page.route('**/__fixture/desktop-state*', async route => {
@@ -60,7 +60,7 @@ try {
       assert(source.includes(marker));
       const override = `if(request.kind==='overview')return ${JSON.stringify({ runners, projects_available: true, visible_projects: projects.length, projects, projects_truncated: false, recent_sessions: { sessions, truncated: false, scan_truncated: false } })};if(request.kind==='projects')return ${JSON.stringify({ projects, total: projects.length, truncated: false })};if(request.kind==='windows')return ${JSON.stringify({ windows })};if(request.kind==='window')return ${JSON.stringify(details)}[request.client_window_key];if(request.kind==='session')return ${JSON.stringify(sessions)}.find(row=>row.session_id===request.session_id);`;
       source = source.replace(marker, override + marker);
-      source = source.replace("localStorage.setItem('webcodex.desktop.locale','en-US');", `localStorage.setItem('webcodex.desktop.locale',${JSON.stringify(locale)});`);
+      source = source.replace("localStorage.setItem('zxcz.desktop.locale','en-US');", `localStorage.setItem('zxcz.desktop.locale',${JSON.stringify(locale)});`);
       source = source.replace('let permissions={supported:true,foreground:true', 'let permissions={supported:false,foreground:false');
       await route.fulfill({ response, body: source });
     });
@@ -68,8 +68,8 @@ try {
     await page.waitForFunction(locale => document.documentElement.lang === locale, locale);
     await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
     for (const destination of ['home', 'projects', 'activity', 'connection', 'extensions', 'settings']) {
-      await page.locator(`[data-webcodex-action="navigate-${destination}"]`).click();
-      await page.locator(`[data-webcodex-page="${destination}"]`).waitFor();
+      await page.locator(`[data-zxcz-action="navigate-${destination}"]`).click();
+      await page.locator(`[data-zxcz-page="${destination}"]`).waitFor();
       if (destination === 'projects') {
         const devices = page.locator('.runner-devices');
         await devices.waitFor();
@@ -121,7 +121,7 @@ try {
       if (destination === 'projects') {
         await page.locator('[data-runner-id="fixture-runner"] .secondary-button').click();
         await page.locator('#desktop-settings-access .permission-panel h2').waitFor();
-        assert.equal(await page.locator('[data-webcodex-permission-owner]').count(), 0, 'unsupported system probes must not show permission claims');
+        assert.equal(await page.locator('[data-zxcz-permission-owner]').count(), 0, 'unsupported system probes must not show permission claims');
         assert.equal(await page.locator('#desktop-settings-access .permission-panel button').count(), 0, 'unsupported system probes must not offer grant actions');
         await bounded(page, `Desktop access guidance ${label}`);
         if (width === 1280 || width === 390) {

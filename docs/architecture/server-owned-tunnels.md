@@ -208,9 +208,9 @@ transfer. The adapter delegated Tunnel protocol behavior to
 ```
 cargo test --locked -p zxcz-openai-tunnel
 cargo test --locked -p zxcz-environment
-cargo test --locked -p zxcz --lib tunnel
-cargo test --locked -p zxcz --lib server_shutdown
-cargo check --locked -p zxcz
+cargo test --locked -p zxcz-server --lib tunnel
+cargo test --locked -p zxcz-server --lib server_shutdown
+cargo check --locked -p zxcz-server
 ```
 
 Tests cover independent proxy and credential bindings, local-hop bypass, inherited

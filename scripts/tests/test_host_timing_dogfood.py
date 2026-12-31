@@ -44,11 +44,11 @@ class HostTimingReportTests(unittest.TestCase):
                       )}
             conn.execute("INSERT INTO action_events VALUES (?,?,?,?,?,?,?,?)",
                          (id, "toolsCall", tool, ms, json.dumps({"model_ergonomics": record}),
-                          1, 100, "agent:special:webcodex"))
+                          1, 100, "agent:special:zxcz"))
         # A malformed record and an unrelated project must not contaminate metrics.
         conn.execute("INSERT INTO action_events VALUES (?,?,?,?,?,?,?,?)",
                      ("6", "toolsCall", "run_process", 300, json.dumps({"private": "secret"}), 1,
-                      100, "agent:special:webcodex"))
+                      100, "agent:special:zxcz"))
         conn.execute("INSERT INTO action_events VALUES (?,?,?,?,?,?,?,?)",
                      ("7", "toolsCall", "run_process", 999, json.dumps({"model_ergonomics": {
                          "schema_version": 13, "tool_name": "run_process", "success": True,
@@ -58,7 +58,7 @@ class HostTimingReportTests(unittest.TestCase):
         conn.close()
 
     def summarize(self):
-        return report.summarize(self.db, policy(), "agent:special:webcodex", 90, 120)
+        return report.summarize(self.db, policy(), "agent:special:zxcz", 90, 120)
 
     def test_aggregate_only_and_missing_evidence_stays_null(self):
         result = self.summarize()
@@ -81,7 +81,7 @@ class HostTimingReportTests(unittest.TestCase):
         self.assertIsNone(result["task_wall_time_ms"])
         dump = json.dumps(result)
         self.assertNotIn("secret", dump)
-        self.assertNotIn("agent:special:webcodex", dump)
+        self.assertNotIn("agent:special:zxcz", dump)
         self.assertNotIn('"event_id"', dump)
 
     def test_strict_policy_ranges_and_no_implicit_baseline(self):
@@ -244,7 +244,7 @@ class HostTimingReportTests(unittest.TestCase):
         self.assertIsNone(result["task_wall_time_ms"])
 
     def test_empty_range_marks_unmeasured_metrics_unavailable(self):
-        result = report.summarize(self.db, policy(), "agent:special:webcodex", 110, 120)
+        result = report.summarize(self.db, policy(), "agent:special:zxcz", 110, 120)
         self.assertEqual(result["counts"]["structured_calls"], 0)
         self.assertIsNone(result["timing_ms"]["structured_request_p90"])
         self.assertIsNone(result["final_job_outcomes"])
@@ -264,7 +264,7 @@ class HostTimingReportTests(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         conn.execute("INSERT INTO action_events VALUES (?,?,?,?,?,?,?,?)",
                      ("8", "toolsCall", "run_process", 999, large, 1,
-                      100, "agent:special:webcodex"))
+                      100, "agent:special:zxcz"))
         conn.commit()
         conn.close()
 
@@ -289,7 +289,7 @@ class HostTimingReportTests(unittest.TestCase):
         with self.assertRaises(report.ReportError):
             report.summarize(self.db, policy(), "", 90, 120)
         with self.assertRaises(report.ReportError):
-            report.summarize(self.db, policy(), "agent:special:webcodex", 120, 90)
+            report.summarize(self.db, policy(), "agent:special:zxcz", 120, 90)
         with self.assertRaises(report.ReportError):
             report._timestamp("2026-10-10T00:00:00")
         with self.assertRaises(report.ReportError):

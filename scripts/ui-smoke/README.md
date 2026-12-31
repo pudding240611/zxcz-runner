@@ -1,6 +1,6 @@
 # Isolated WebUI, Desktop, and Admin renderer smoke
 
-This harness renders the real production bundles against deterministic local fixtures. It never starts a WebCodex Server, Runner, Tunnel, Plugin, or native permission request. Its injected credentials and Tauri responses exist only in this loopback test server, never in product code.
+This harness renders the real production bundles against deterministic local fixtures. It never starts a zxcz Server, Runner, Tunnel, Plugin, or native permission request. Its injected credentials and Tauri responses exist only in this loopback test server, never in product code.
 
 From the repository root:
 
@@ -22,9 +22,9 @@ Screenshots and `report.json` are regenerated in `artifacts/liquid-glass-ui/` (i
 For the dedicated PDF reader, run `npm --prefix scripts/ui-smoke run test:pdf`
 after `node frontend/scripts/build-pdf-document.mjs`. This uses the shipped HTML
 and actual PDF.js Worker with original, deterministic PDF fixtures; it needs no
-WebCodex backend or frontend app build. Install Chromium with
+zxcz backend or frontend app build. Install Chromium with
 `npm --prefix scripts/ui-smoke exec -- playwright install chromium`, or set
-`WEBCODEX_SMOKE_BROWSER` to an installed Chrome/Chromium executable. It covers
+`ZXCZ_SMOKE_BROWSER` to an installed Chrome/Chromium executable. It covers
 800/390-pixel layouts, mixed page sizes, rotation, text-layer alignment, embedded
 Chinese Type3 glyphs/selection/search, scan image pixel colors, rapid zoom and
 resize, reading-position preservation, 32-page lazy loading and scroll-back,
@@ -155,7 +155,7 @@ input, appearance cycling, language, focus return, reload persistence, and absen
 of configuration/service effects while browsing. Screenshots and detailed geometry,
 check, error, and failure evidence go to ignored `artifacts/desktop-soft-surfaces/`.
 These isolated Chromium fixtures do not establish native WebView or real-model
-acceptance. Set `WEBCODEX_SMOKE_BROWSER` for an installed Chromium executable.
+acceptance. Set `ZXCZ_SMOKE_BROWSER` for an installed Chromium executable.
 
 For the Desktop dialog inventory, run `node scripts/ui-smoke/desktop-dialogs.mjs`
 after building Desktop. The browser fixture opens each app-owned WorkspaceDialog

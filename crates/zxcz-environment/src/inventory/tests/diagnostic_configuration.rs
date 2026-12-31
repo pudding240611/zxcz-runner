@@ -18,15 +18,11 @@ fn diagnostic_configuration_has_actual_allowlisted_values_without_raw_files_or_e
         .unwrap();
     private_file(&root.join("runner.toml"), RUNNER.as_bytes());
     EnvironmentStore::open(root.join("server")).unwrap();
-    private_file(&root.join("server/webcodex.env"), b"ZXCZ_DATA=data\nZXCZ_TOKEN=secret-canary-server\nARBITRARY_EXTENSION=secret-canary-extension\n");
+    private_file(&root.join("server/zxcz.env"), b"ZXCZ_DATA=data\nZXCZ_TOKEN=secret-canary-server\nARBITRARY_EXTENSION=secret-canary-extension\n");
     std::fs::create_dir(root.join("server/data")).unwrap();
-    std::fs::write(
-        root.join("server/data/webcodex.db"),
-        b"secret-canary-database",
-    )
-    .unwrap();
+    std::fs::write(root.join("server/data/zxcz.db"), b"secret-canary-database").unwrap();
     std::fs::write(root.join("server/lifecycle.log"), b"secret-canary-log").unwrap();
-    for path in [root.join("unknown.json"), root.join("webcodex-user-token")] {
+    for path in [root.join("unknown.json"), root.join("zxcz-user-token")] {
         private_file(&path, b"secret-canary-file");
     }
     std::fs::write(project.join("source.rs"), b"secret-canary-file").unwrap();

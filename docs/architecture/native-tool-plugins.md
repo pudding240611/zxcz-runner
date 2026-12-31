@@ -51,7 +51,7 @@ baseline rather than redesigned by the next authoring work:
 - Rust remains authoritative for schema/profile admission, catalog and payload
   bounds, timeout/process lifecycle, output validation, and uncertain effect
   handling.
-- `@yyjeqhc/webcodex-plugin-sdk` provides a small TypeScript schema builder,
+- `@pudding240611/zxcz-runner-plugin-sdk` provides a small TypeScript schema builder,
   `defineTool`, `definePlugin`, result helpers, and serial stdio protocol runtime.
   It intentionally does not duplicate the Runner's admission policy.
 - `plugins/safe-delete` is the first effectful first-party SDK dogfood Plugin. It
@@ -231,7 +231,7 @@ model/operator `plugin_tool describe -> call` path.
 ### Why Phase 1 deferred `plugin init`
 
 A public `zxcz plugin init` was deliberately **not** part of Phase 1. At that
-time `@yyjeqhc/webcodex-plugin-sdk` was only a repository development package used
+time `@pudding240611/zxcz-runner-plugin-sdk` was only a repository development package used
 by first-party dogfood through a local `file:` dependency; it had no established
 external npm publication/versioning contract. Generating a project that appeared
 standalone while depending on a source checkout or build-machine path would have
@@ -296,7 +296,7 @@ local config itself.
 
 ### Phase 3: SDK distribution contract and `plugin init` — implemented
 
-The distribution gate is now satisfied: `@yyjeqhc/webcodex-plugin-sdk@0.1.0` is
+The distribution gate is now satisfied: `@pudding240611/zxcz-runner-plugin-sdk@0.1.0` is
 publicly distributed through npm. `zxcz plugin init <DIRECTORY> [--id PROVIDER_ID]`
 therefore creates a deterministic local TypeScript/ESM project that depends on that
 published package with an **exact `0.1.0` compatibility pin** and does not require a

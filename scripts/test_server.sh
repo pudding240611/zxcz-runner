@@ -27,5 +27,5 @@ if [[ -z "${RUST_TEST_THREADS:-}" ]]; then
     export RUST_TEST_THREADS="$logical_cpus"
 fi
 
-printf 'webcodex server tests: RUST_TEST_THREADS=%s\n' "$RUST_TEST_THREADS" >&2
-exec "$cargo_bin" test --locked -p webcodex "$@"
+printf 'zxcz server tests: RUST_TEST_THREADS=%s\n' "$RUST_TEST_THREADS" >&2
+exec "$cargo_bin" test --locked -p zxcz-server "$@"

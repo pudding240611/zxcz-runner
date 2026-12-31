@@ -19,8 +19,8 @@ try {
         if (request.url().includes('/api/runtime-console/')) requests.push(request.url().split('/api/runtime-console/')[1]);
       });
       await page.addInitScript(theme => {
-        localStorage.setItem('webcodex.runtime.v2.view.v1', 'runtime');
-        localStorage.setItem('webcodex.runtime.appearance.v1', theme);
+        localStorage.setItem('zxcz.runtime.v2.view.v1', 'runtime');
+        localStorage.setItem('zxcz.runtime.appearance.v1', theme);
       }, theme);
       await page.goto(fixture.url + '/runtime/');
       await page.getByRole('heading', { name: 'Authentication', exact: true }).waitFor();

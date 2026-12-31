@@ -1,6 +1,6 @@
 //! Test-only support for validating instances against the bounded ToolSpec schema subset.
 //!
-//! This deliberately implements only the schema vocabulary authored by WebCodex contracts. It is
+//! This deliberately implements only the schema vocabulary authored by zxcz contracts. It is
 //! not a general JSON Schema engine and is compiled only for crate tests or the root test-support
 //! feature.
 

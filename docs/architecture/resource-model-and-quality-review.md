@@ -345,9 +345,9 @@ Plugin 已有 `NotStarted / OutcomeUnknown / Completed`，原见 `crates/zxcz-co
 ## 10. 验证记录
 
 - workspace boundary：本轮已通过，17 packages；没有修改依赖策略。
-- 新增表征测试的基线运行：`cargo test -p zxcz startup_catalog`，4 passed / 0 failed；两组参数矩阵合计 100 个 JSON 对照场景，另有不可用与合并预算测试。
-- 最终源码：`cargo fmt -p zxcz -- --check` 通过；`cargo test -p zxcz startup` 完成编译并执行 41 tests，41 passed / 0 failed，包含新增的 4 tests。
-- 扩展目录集成：`cargo test -p zxcz work_on_project_extension_catalog`，2 passed / 0 failed；覆盖 configured roots 进入目录及关闭目录时跳过发现。
+- 新增表征测试的基线运行：`cargo test -p zxcz-server startup_catalog`，4 passed / 0 failed；两组参数矩阵合计 100 个 JSON 对照场景，另有不可用与合并预算测试。
+- 最终源码：`cargo fmt -p zxcz-server -- --check` 通过；`cargo test -p zxcz-server startup` 完成编译并执行 41 tests，41 passed / 0 failed，包含新增的 4 tests。
+- 扩展目录集成：`cargo test -p zxcz-server work_on_project_extension_catalog`，2 passed / 0 failed；覆盖 configured roots 进入目录及关闭目录时跳过发现。
 - 文档链接：`python3 scripts/check_markdown_links.py`，75 个 Markdown 文件、512 个本地链接、missing=0。
 - 变更检查：`git diff --cached --check` 通过；已审查完整 Rust diff 和新增测试。性能收益没有计时验证；编译成功不等于全仓测试通过。
 - 未运行：全 workspace 测试、跨平台测试、外网/生产重启、性能基准。

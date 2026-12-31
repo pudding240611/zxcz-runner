@@ -88,7 +88,7 @@ async function accentChoice(locator, label, color, capture = false) {
   assert(bounds && bounds.x >= -1 && bounds.x + bounds.width <= page.viewportSize().width + 1, `${label}: accent palette exceeds viewport ${JSON.stringify(bounds)}`);
   if (capture) await screenshot(`${label.toLowerCase().replaceAll(' ', '-')}-accent-picker`);
   await panel.getByRole('button', { name: color }).click();
-  assert.equal(await page.evaluate(() => localStorage.getItem('webcodex.ui.accent.v1')), ({ Blue: '#2563eb', Indigo: '#4f46e5', Teal: '#0f766e', Violet: '#7c3aed', Orange: '#c2410c' })[color]);
+  assert.equal(await page.evaluate(() => localStorage.getItem('zxcz.ui.accent.v1')), ({ Blue: '#2563eb', Indigo: '#4f46e5', Teal: '#0f766e', Violet: '#7c3aed', Orange: '#c2410c' })[color]);
   assert.equal(await panel.getByRole('button', { name: color }).getAttribute('aria-pressed'), 'true');
   report.checks.push(`${label} preset, selection, and palette bounds`);
   await page.keyboard.press('Escape');
@@ -116,8 +116,8 @@ async function accessibilityPreferences(context, materialSelector, motionSelecto
   await cdp.detach();
 }
 async function desktopNav(name) {
-  await page.locator(`[data-webcodex-action="navigate-${name}"]`).click();
-  await page.locator(`[data-webcodex-page="${name}"]`).waitFor();
+  await page.locator(`[data-zxcz-action="navigate-${name}"]`).click();
+  await page.locator(`[data-zxcz-page="${name}"]`).waitFor();
 }
 async function inspectProjectPicker(selector, label, capture = false) {
   const picker = page.locator(selector);
@@ -164,7 +164,7 @@ async function prepare(route, width = 1440, height = 900) {
 try {
   for (const width of [1440, 1280, 1024, 768, 390]) {
     const context = await prepare('/desktop/', width, width === 390 ? 844 : 900);
-    await page.locator('[data-webcodex-page="home"]').waitFor();
+    await page.locator('[data-zxcz-page="home"]').waitFor();
     await activeRail('.sidebar nav button.active .sidebar-selection', `Desktop ${width}`);
     if (width === 1440) {
       assert.equal(await page.locator('.sidebar-preferences select').count(), 0, 'Desktop sidebar preferences should use compact controls');
@@ -173,7 +173,7 @@ try {
         markerTop: getComputedStyle(el, '::before').top,
       }));
       assert.deepEqual(rail, { markerWidth: '3px', markerTop: '8px' }, 'Desktop navigation rail should match Runtime');
-      const language = page.locator('.sidebar-preferences [data-webcodex-control="locale"]');
+      const language = page.locator('.sidebar-preferences [data-zxcz-control="locale"]');
       await language.click();
       await page.getByRole('menuitem', { name: 'English' }).waitFor();
       await page.keyboard.press('Escape');
@@ -182,9 +182,9 @@ try {
       await accentChoice(picker, 'Desktop 1440', 'Violet', true);
       await picker.locator('summary').click();
       await page.getByRole('dialog', { name: 'Accent color', exact: true }).getByLabel('Custom color').fill('#d946ef');
-      assert.equal(await page.evaluate(() => localStorage.getItem('webcodex.ui.accent.v1')), '#d946ef');
+      assert.equal(await page.evaluate(() => localStorage.getItem('zxcz.ui.accent.v1')), '#d946ef');
       await page.reload();
-      await page.locator('[data-webcodex-page="home"]').waitFor();
+      await page.locator('[data-zxcz-page="home"]').waitFor();
       assert.equal(await page.locator('html').getAttribute('data-accent'), 'custom');
       report.checks.push('Desktop custom accent persists after reload');
       await restoreDefaultAccent(page.locator('.sidebar-preferences .accent-picker'));
@@ -198,7 +198,7 @@ try {
     }));
     assert.notEqual(projectBadge.foreground, projectBadge.background, `Desktop ${width}: current project badge text blends into its background`);
     report.checks.push(`Desktop ${width} responsive project component`);
-    if (width === 1440) await visibleKeyboardFocus(page.locator('[data-webcodex-action="navigate-home"]'), 'Desktop');
+    if (width === 1440) await visibleKeyboardFocus(page.locator('[data-zxcz-action="navigate-home"]'), 'Desktop');
     await screenshot(`desktop-home-${width}`);
     for (const name of ['projects', 'activity', 'connection', 'extensions', 'settings']) {
       await desktopNav(name);
@@ -245,7 +245,7 @@ try {
       await desktopNav('projects');
       await page.locator('.workspace-project-table tbody tr').filter({ hasText: '/fixture/beta' }).getByRole('button', { name: /Use project/ }).click();
       await page.waitForFunction(() => window.__fixtureCalls.some(call => call.cmd === 'activate_local_project' && call.args.request.projectPath === '/fixture/beta'));
-      await page.locator('[data-webcodex-action="add-project"]').click();
+      await page.locator('[data-zxcz-action="add-project"]').click();
       await page.locator('.workspace-project-table tbody tr').filter({ hasText: '/fixture/gamma' }).waitFor();
       assert.equal(await page.locator('.workspace-project-table tbody tr').count(), 3);
       report.checks.push('One Runner: select and add exact project roots');
@@ -282,7 +282,7 @@ try {
       await page.getByRole('tab', { name: 'Instructions', exact: true }).click();
       await page.getByLabel('Global instruction files').fill('/fixture/AGENTS.md');
       await page.getByLabel('Configured Skill folders').fill('/fixture/skills-next');
-      await page.locator('[data-webcodex-action="save-runner-settings"]').click();
+      await page.locator('[data-zxcz-action="save-runner-settings"]').click();
       await page.waitForFunction(() => window.__fixtureCalls.some(call => call.cmd === 'update_runner_settings'));
       const request = await page.evaluate(() => window.__fixtureCalls.find(call => call.cmd === 'update_runner_settings').args.request);
       assert.equal(request.target.client_id, 'fixture-runner');
@@ -293,14 +293,14 @@ try {
       await page.getByLabel('Display name', { exact: true }).fill('UI fixture plugin');
       await page.getByLabel('Executable', { exact: true }).fill('node');
       await page.getByLabel('Arguments (JSON array)', { exact: true }).fill('["/fixture/plugin.js"]');
-      await page.locator('[data-webcodex-action="add-plugin-registration"]').click();
+      await page.locator('[data-zxcz-action="add-plugin-registration"]').click();
       await page.waitForFunction(() => window.__fixtureCalls.some(call => call.cmd === 'add_runner_plugin'));
       const pluginRequest = await page.evaluate(() => window.__fixtureCalls.find(call => call.cmd === 'add_runner_plugin').args.request);
       assert.equal(pluginRequest.target.client_id, 'fixture-runner');
       assert.deepEqual(pluginRequest.provider, { id: 'ui-fixture-plugin', name: 'UI fixture plugin', command: 'node', args: ['/fixture/plugin.js'], cwd: null });
       report.checks.push('Exact Runner instruction/Skill save and native Plugin registration');
       await page.keyboard.press('Control+3');
-      await page.locator('[data-webcodex-page="activity"]').waitFor();
+      await page.locator('[data-zxcz-page="activity"]').waitFor();
       report.checks.push('Desktop keyboard navigation');
     }
     await desktopNav('home');
@@ -313,10 +313,10 @@ try {
       }
     }
     if (width > 768) {
-      const appearance = page.locator('.sidebar-preferences [data-webcodex-control="appearance"]');
+      const appearance = page.locator('.sidebar-preferences [data-zxcz-control="appearance"]');
       for (let attempt = 0; attempt < 3 && await page.locator('html').getAttribute('data-theme') !== 'dark'; attempt++) await appearance.click();
       report.checks.push(`Desktop ${width} compact appearance control`);
-    } else await page.locator('[data-webcodex-control="appearance"]:visible').last().selectOption('dark');
+    } else await page.locator('[data-zxcz-control="appearance"]:visible').last().selectOption('dark');
     if (width <= 768) await desktopNav('home');
     if (width === 390) {
       await page.waitForFunction(() => window.scrollY === 0);
@@ -334,7 +334,7 @@ try {
     await desktopNav('home');
     if (width === 1440) {
       await page.reload();
-      await page.locator('[data-webcodex-page="home"]').waitFor();
+      await page.locator('[data-zxcz-page="home"]').waitFor();
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
       report.checks.push('Desktop dark appearance persists');
       await accessibilityPreferences(context, '.sidebar', '.sidebar nav button', 'Desktop');
@@ -458,7 +458,7 @@ try {
       report.checks.push('Window observation uses the exact Window key');
       await screenshot('runtime-window-activity');
     }
-    await page.evaluate(() => localStorage.setItem('webcodex.runtime.appearance.v1', 'dark'));
+    await page.evaluate(() => localStorage.setItem('zxcz.runtime.appearance.v1', 'dark'));
     await page.reload();
     await page.getByRole('heading', { name: 'Runtime', exact: true }).waitFor();
     assert.equal(await page.locator('html').getAttribute('data-resolved-theme'), 'dark');
@@ -541,7 +541,7 @@ try {
     await themeSurfaceAudit('Runtime Session 2560', 'light');
     await screenshot('runtime-session-light-2560');
     report.checks.push('Runtime light Session wide layout at 2560 px');
-    await page.evaluate(() => localStorage.setItem('webcodex.runtime.appearance.v1', 'dark'));
+    await page.evaluate(() => localStorage.setItem('zxcz.runtime.appearance.v1', 'dark'));
     await page.reload();
     await page.locator('.work-surface-control label').filter({ hasText: 'Sessions' }).click();
     await page.getByTestId('work-row-wc_sess_fixture470_active').click();
@@ -611,9 +611,9 @@ try {
     await themeSurfaceAudit('Desktop Home 2560', 'light');
     await screenshot('desktop-home-2560');
     report.checks.push('Desktop light Home wide layout and labeled project action at 2560 px');
-    await page.evaluate(() => localStorage.setItem('webcodex.desktop.appearance.v1', 'dark'));
+    await page.evaluate(() => localStorage.setItem('zxcz.desktop.appearance.v1', 'dark'));
     await page.reload();
-    await page.locator('[data-webcodex-page="home"]').waitFor();
+    await page.locator('[data-zxcz-page="home"]').waitFor();
     await activeRail('.sidebar nav button.active .sidebar-selection', 'Desktop 2560');
     assert.equal(await page.locator('.sidebar-preferences select').count(), 0);
     await noOverflow('Desktop dark Home 2560');
@@ -623,7 +623,7 @@ try {
   }
   {
     const context = await prepare('/runtime/', 924, 974);
-    await page.evaluate(() => localStorage.setItem('webcodex.runtime.appearance.v1', 'dark'));
+    await page.evaluate(() => localStorage.setItem('zxcz.runtime.appearance.v1', 'dark'));
     await page.reload();
     await page.getByRole('progressbar', { name: 'Plan' }).waitFor();
     assert.equal(await page.locator('.sidebar-collapse').isVisible(), false, 'Compact Runtime sidebar should not show a redundant collapse button');

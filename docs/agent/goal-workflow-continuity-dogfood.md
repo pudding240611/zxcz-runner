@@ -123,13 +123,13 @@ cargo test -p zxcz-store --lib
 cargo test -p zxcz-tool-contracts --lib
 cargo test -p zxcz-tool-runtime-contracts --lib
 cargo test -p zxcz-workflow-session --lib
-cargo test -p zxcz --lib goal
-cargo test -p zxcz --lib agent_continuation
-cargo test -p zxcz --lib agent_wake
-cargo test -p zxcz --lib window_
-cargo test -p zxcz --lib workflow_session
-cargo test -p zxcz --lib finish_coding_task
-cargo test -p zxcz --lib startup_brief
+cargo test -p zxcz-server --lib goal
+cargo test -p zxcz-server --lib agent_continuation
+cargo test -p zxcz-server --lib agent_wake
+cargo test -p zxcz-server --lib window_
+cargo test -p zxcz-server --lib workflow_session
+cargo test -p zxcz-server --lib finish_coding_task
+cargo test -p zxcz-server --lib startup_brief
 node --test src/mcp_tests/goal_plan_app.test.mjs src/mcp_tests/goal_workflow_app.test.mjs
 node --test src/mcp_tests/agent_continuation_app.test.mjs
 ```

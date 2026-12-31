@@ -16,7 +16,7 @@ import stat
 import sys
 import tempfile
 
-HOST = 'com.webcodex.browser_bridge'
+HOST = 'com.zxcz.browser_bridge'
 EXPECTED_ID = 'pjhnlafbcbgcgjpkfiomhjnhpnaohgcg'
 
 def manifest_for(binary: Path, extension: Path) -> dict:
@@ -29,7 +29,7 @@ def manifest_for(binary: Path, extension: Path) -> dict:
     info = binary.stat()
     if not stat.S_ISREG(info.st_mode) or (os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o022)):
         raise ValueError('native host binary must be a regular, current-user-owned, non-writable-by-others file')
-    return {'name': HOST, 'description': 'WebCodex explicit local Chrome tab bridge',
+    return {'name': HOST, 'description': 'zxcz explicit local Chrome tab bridge',
             'path': str(binary), 'type': 'stdio',
             'allowed_origins': [f'chrome-extension://{extension_id}/']}
 
@@ -38,7 +38,7 @@ def destination() -> Path:
     if sys.platform == 'darwin':
         return home / 'Library/Application Support/Google/Chrome/NativeMessagingHosts' / f'{HOST}.json'
     if os.name == 'nt':
-        return Path(os.environ['LOCALAPPDATA']) / 'webcodex/native-messaging' / f'{HOST}.json'
+        return Path(os.environ['LOCALAPPDATA']) / 'zxcz/native-messaging' / f'{HOST}.json'
     return home / '.config/google-chrome/NativeMessagingHosts' / f'{HOST}.json'
 
 def preserve_backup(target: Path, previous: bytes) -> Path:
@@ -48,7 +48,7 @@ def preserve_backup(target: Path, previous: bytes) -> Path:
         raise ValueError('native host manifest exceeds the 64 KiB backup limit')
     digest = hashlib.sha256(previous).hexdigest()
     backup = target.with_suffix(f'.json.previous.{digest}')
-    fd, temporary = tempfile.mkstemp(prefix='.webcodex-native-backup-', dir=target.parent)
+    fd, temporary = tempfile.mkstemp(prefix='.zxcz-native-backup-', dir=target.parent)
     try:
         with os.fdopen(fd, 'wb') as output:
             output.write(previous)
@@ -87,7 +87,7 @@ def install(binary: Path, extension: Path) -> Path:
         raise ValueError('native host manifest must be a regular file no larger than 64 KiB')
     if target.exists() and target.read_text(encoding='utf-8') != content:
         preserve_backup(target, target.read_bytes())
-    fd, temporary = tempfile.mkstemp(prefix='.webcodex-native-', dir=target.parent)
+    fd, temporary = tempfile.mkstemp(prefix='.zxcz-native-', dir=target.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as output:
             output.write(content); output.flush(); os.fsync(output.fileno())
@@ -102,7 +102,7 @@ def install(binary: Path, extension: Path) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', required=True, type=Path, help='Exact built webcodex-browser-bridge executable')
+    parser.add_argument('--binary', required=True, type=Path, help='Exact built zxcz-browser-bridge executable')
     parser.add_argument('--extension', type=Path, default=Path(__file__).resolve().parents[1] / 'extensions/browser-bridge')
     parser.add_argument('--check', action='store_true', help='Validate without changing the installed native manifest')
     args = parser.parse_args()

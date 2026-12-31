@@ -121,7 +121,7 @@ bash scripts/workspace_boundary_check.sh
 cargo check --locked -p zxcz-validation --no-default-features
 cargo check --locked -p zxcz-validation
 cargo check --locked -p zxcz-runner --bins
-cargo check --locked -p zxcz --lib --bins
+cargo check --locked -p zxcz-server --lib --bins
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets
 cargo test --locked --workspace

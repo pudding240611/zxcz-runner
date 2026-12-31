@@ -28,7 +28,7 @@ ChatGPT Dot 目前是 best-effort，取决于 ChatGPT 为该 Dot 提供的插件
 
 如果插件可以发现，但调用没有发到 zxcz-runner，先删除该 Dot，再重新创建，并重新添加或授权 zxcz-runner 插件。差异可能来自插件状态、缓存，或创建 Dot 时保存的能力配置；重建有时会改变这一表现。保持现有的 ChatGPT 认证和权限设置；重建 Dot 不需要修改 zxcz-runner 凭据或配置。
 
-如果重建后同一现象仍然稳定出现，把复现步骤补充到 [issue #955](https://github.com/yyjeqhc/webcodex/issues/955)。这些步骤用来判断 zxcz-runner 自身是否还能改善这种情况。
+如果重建后同一现象仍然稳定出现，把复现步骤补充到 [issue #955](https://github.com/pudding240611/zxcz-runner/issues/955)。这些步骤用来判断 zxcz-runner 自身是否还能改善这种情况。
 
 ## ChatGPT：临时 `share`
 
@@ -107,7 +107,7 @@ workflow，不是阻塞等待，也不是普通 MCP 的前置要求。
 
 CLI 客户端直连本地或 hosted Server 时，在**每次请求**（包括 discovery）发送
 `X-Zxcz-MCP-Surface: zxcz-v1`（省略同样默认 `zxcz-v1`；已废弃的 `cli` / `adaptive`
-值及旧 `X-WebCodex-MCP-*` 请求头会被拒绝）。
+值及旧 `X-Zxcz-MCP-*` 请求头会被拒绝）。
 此设置独立于 `direct` 等待策略（`X-Zxcz-MCP-Profile: direct` / `X-Zxcz-MCP-Budget-Secs`），不改变认证和权限，也不在请求间
 记忆 Project/Session。修改连接 header 后重新连接或刷新工具。空值、未知值和重复的
 偏好 header 在 dispatch 前拒绝，不回显原文。
@@ -615,7 +615,7 @@ Node `project_validate(action=test)` 还支持 `scripts.test` 精确为 `vitest`
 
 Rust `project_build` 另支持可选 `profile`、`targets: {"library": true, "binaries": ["server"]}` 与 `artifact_policy: "observe"`，要求新增 `project_build_rust_options_v1`；其他后端拒绝，省略时保留默认行为。观察有界、沿用原 durable Job，核验所选 Project 内的 Cargo 输出，缓存产物不代表本次创建、正确性或源码新鲜度。缺失、截断或不安全证据使观察失败，但保留原生退出码。
 
-Rust `project_validate(action="lint", adapter="rust"|"auto")` 使用 Runner 固定的 Cargo Clippy 命令 `--all-targets -- -D clippy::correctness`，采用独立的 `cargo_clippy` 工具/证据身份与 `lint` kind。Rust check/test 与 Node lint 身份保持不变；Node lint 仍只选择 `scripts.lint`，保留 check 证据。scope 支持 1..8 个排序去重 package，或经证明的 Cargo workspace（`all_packages=true`）。独立的 `dependency_policy: {"mode":"locked"}` 添加 `--locked` 并改变目标身份。Rust lint 支持 `dependency_resolution_policy=offline`，可独立组合 `--locked`；planning（含 auto）及类型化 Job 准入前均要求 additive `project_validation_rust_clippy_offline_v1`。缓存不足时直接失败，不在线重试；它仅限制 Cargo 依赖解析，不限制构建脚本或操作系统网络访问（[#1274](https://github.com/yyjeqhc/webcodex/issues/1274)）。显式 Rust lint planning 和所有已解析 Clippy Job 准入均要求 `project_validation_rust_clippy_v1`；auto planning 保留现有 Node 支持，并在执行前检查实际 backend 能力。Clippy 缺失时在验证命令启动前返回 `validation_tool_unavailable`，不会安装、接受任意 argv、回退 shell 或重新派发。Go/Python lint 明确不支持。队列准入与执行前重新验证 manifest/lock/workspace provenance，发生漂移则 fail closed。同一个持久 Job 负责执行和观察。退出码为零时可保留警告；非零、缺失退出码、超时或取消均不能产生成功 lint 证据。
+Rust `project_validate(action="lint", adapter="rust"|"auto")` 使用 Runner 固定的 Cargo Clippy 命令 `--all-targets -- -D clippy::correctness`，采用独立的 `cargo_clippy` 工具/证据身份与 `lint` kind。Rust check/test 与 Node lint 身份保持不变；Node lint 仍只选择 `scripts.lint`，保留 check 证据。scope 支持 1..8 个排序去重 package，或经证明的 Cargo workspace（`all_packages=true`）。独立的 `dependency_policy: {"mode":"locked"}` 添加 `--locked` 并改变目标身份。Rust lint 支持 `dependency_resolution_policy=offline`，可独立组合 `--locked`；planning（含 auto）及类型化 Job 准入前均要求 additive `project_validation_rust_clippy_offline_v1`。缓存不足时直接失败，不在线重试；它仅限制 Cargo 依赖解析，不限制构建脚本或操作系统网络访问（[#1274](https://github.com/pudding240611/zxcz-runner/issues/1274)）。显式 Rust lint planning 和所有已解析 Clippy Job 准入均要求 `project_validation_rust_clippy_v1`；auto planning 保留现有 Node 支持，并在执行前检查实际 backend 能力。Clippy 缺失时在验证命令启动前返回 `validation_tool_unavailable`，不会安装、接受任意 argv、回退 shell 或重新派发。Go/Python lint 明确不支持。队列准入与执行前重新验证 manifest/lock/workspace provenance，发生漂移则 fail closed。同一个持久 Job 负责执行和观察。退出码为零时可保留警告；非零、缺失退出码、超时或取消均不能产生成功 lint 证据。
 
 Rust `project_validate(action="check"|"lint"|"test")` 可选传入 `dependency_resolution_policy: "offline"`，由 Runner 为 Cargo 生成固定的 `--offline`，仅禁止 Cargo 自身在线解析/获取依赖。它与 `dependency_policy: {"mode":"locked"}` 独立，可同时使用；省略时保持原有命令与验证身份。对非 Rust recipe 或其他 action，必须在执行前明确拒绝，不会悄悄回退在线运行；本地缓存不足时验证直接失败，不会自动在线重试。在线/离线请求有不同的规范命令与验证目标身份，原有持久 Job 和测试证据语义不变。**这不是操作系统级网络沙盒**：构建脚本和测试依然可能访问网络；`project_build` 也为 Rust 构建支持相同策略。
 

@@ -269,9 +269,9 @@ fn runtime_runner_join_uses_existing_setup_without_any_server_steps() {
             home: "/home/owner".into(),
         },
         RuntimeBinaries {
-            cli: "/usr/lib/webcodex/webcodex-runtime/webcodex".into(),
-            server: "/usr/lib/webcodex/webcodex-runtime/webcodex-server".into(),
-            runner: "/usr/lib/webcodex/webcodex-runtime/webcodex-runner".into(),
+            cli: "/usr/lib/zxcz/zxcz-runtime/zxcz".into(),
+            server: "/usr/lib/zxcz/zxcz-runtime/zxcz-server".into(),
+            runner: "/usr/lib/zxcz/zxcz-runtime/zxcz-runner".into(),
         },
     )
     .unwrap();
@@ -349,7 +349,7 @@ async fn invalid_package_target_is_rejected_before_authorization_and_does_not_ec
 // Run the public adapter in an isolated child so cache/config overrides never
 // mutate process-global state or inherit the invoking terminal.
 fn public_environment_fixture(test_name: &str) -> Option<PathBuf> {
-    const FIXTURE_ROOT: &str = "WEBCODEX_PUBLIC_ENVIRONMENT_TEST_ROOT";
+    const FIXTURE_ROOT: &str = "ZXCZ_PUBLIC_ENVIRONMENT_TEST_ROOT";
     if let Some(root) = std::env::var_os(FIXTURE_ROOT) {
         return Some(root.into());
     }
@@ -360,7 +360,7 @@ fn public_environment_fixture(test_name: &str) -> Option<PathBuf> {
         .stdin(std::process::Stdio::null())
         .env(FIXTURE_ROOT, directory.path())
         .env(
-            "WEBCODEX_DESKTOP_DATA_DIR",
+            "ZXCZ_DESKTOP_DATA_DIR",
             directory.path().join("absent-update-cache"),
         );
     for (name, leaf) in [
@@ -554,9 +554,9 @@ fn named_projectless_join_forwards_label_without_creating_a_server_or_changing_i
             home: "/home/owner".into(),
         },
         RuntimeBinaries {
-            cli: "/runtime/webcodex".into(),
-            server: "/runtime/webcodex-server".into(),
-            runner: "/runtime/webcodex-runner".into(),
+            cli: "/runtime/zxcz".into(),
+            server: "/runtime/zxcz-server".into(),
+            runner: "/runtime/zxcz-runner".into(),
         },
     )
     .unwrap();

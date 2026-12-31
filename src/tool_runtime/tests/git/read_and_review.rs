@@ -1127,7 +1127,7 @@ fn show_changes_modern_framing_requires_exact_blocks_and_tail() {
     );
     assert!(split_show_changes_stdout(&synthetic, false).framing_valid);
 
-    let legacy = "## main\n@@WEBCODEX_SHOW_CHANGES_SEP@@\nabc123\0abc123\0head\n@@WEBCODEX_SHOW_CHANGES_SEP@@\n";
+    let legacy = "## main\n@@ZXCZ_SHOW_CHANGES_SEP@@\nabc123\0abc123\0head\n@@ZXCZ_SHOW_CHANGES_SEP@@\n";
     let legacy_frames = split_show_changes_stdout(legacy, false);
     assert!(!legacy_frames.framing_valid);
     assert!(legacy_frames.status.is_empty());
@@ -1729,7 +1729,7 @@ async fn show_changes_status_failure_is_not_masked_by_successful_diff() {
 fn show_changes_parses_upstream_observation_states() {
     let parse = |status: &str| {
         parse_show_changes_output(
-            "agent:oe:webcodex",
+            "agent:oe:zxcz",
             status,
             "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=head",
             "",
@@ -1772,7 +1772,7 @@ fn show_changes_parses_upstream_observation_states() {
 fn show_changes_parses_unborn_and_detached_branch_headers() {
     for status in ["## No commits yet on main", "## Initial commit on main"] {
         let output = parse_show_changes_output(
-            "agent:oe:webcodex",
+            "agent:oe:zxcz",
             status,
             "",
             "",
@@ -1789,7 +1789,7 @@ fn show_changes_parses_unborn_and_detached_branch_headers() {
 
     for status in ["## HEAD (no branch)", "## HEAD (detached at b47e4fb)"] {
         let output = parse_show_changes_output(
-            "agent:oe:webcodex",
+            "agent:oe:zxcz",
             status,
             "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=head",
             "",

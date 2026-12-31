@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
-const serverModule = process.env.WEBCODEX_UI_SERVER_MODULE
-  ? pathToFileURL(process.env.WEBCODEX_UI_SERVER_MODULE).href : new URL('./server.mjs', import.meta.url).href;
+const serverModule = process.env.ZXCZ_UI_SERVER_MODULE
+  ? pathToFileURL(process.env.ZXCZ_UI_SERVER_MODULE).href : new URL('./server.mjs', import.meta.url).href;
 const { startFixtureServer } = await import(serverModule);
-const theme=process.env.WEBCODEX_MOTION_THEME ?? 'light';
-assert(['light','dark'].includes(theme),'Use light or dark for WEBCODEX_MOTION_THEME');
+const theme=process.env.ZXCZ_MOTION_THEME ?? 'light';
+assert(['light','dark'].includes(theme),'Use light or dark for ZXCZ_MOTION_THEME');
 const output = new URL(`../../artifacts/flowing-selection/${theme}/`, import.meta.url);
 fs.mkdirSync(output, { recursive: true });
 const report = { theme, fixture: true, nativeBackend: false, checks: [], errors: [], limitations: ['Production Chromium renderers with synthetic loopback fixtures; no live Runtime or native WebView.'] };
@@ -158,12 +158,12 @@ async function accessibility(page, selector, name) {
 }
 try {
   context=await browser.newContext({viewport:{width:1400,height:1000},colorScheme:theme,recordVideo:{dir:output.pathname,size:{width:1400,height:1000}}});
-  await context.addInitScript(theme=>{localStorage.setItem('webcodex.desktop.appearance.v1',theme);localStorage.setItem('webcodex.runtime.appearance.v1',theme);},theme);
+  await context.addInitScript(theme=>{localStorage.setItem('zxcz.desktop.appearance.v1',theme);localStorage.setItem('zxcz.runtime.appearance.v1',theme);},theme);
   const desktop=await context.newPage(); desktop.setDefaultTimeout(10000); desktop.on('pageerror',error=>report.errors.push(error.message));
   await desktop.goto(fixture.url+'/desktop/');
   await desktop.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme);
   for(const [destination,selector] of [['activity','.workspace-tabs'],['settings','.settings-navigation'],['extensions','.extensions-navigation']]) {
-    await desktop.locator(`[data-webcodex-action="navigate-${destination}"]`).click();
+    await desktop.locator(`[data-zxcz-action="navigate-${destination}"]`).click();
     await exercise(desktop,selector,`desktop-${destination}`,destination === 'activity' ? 'underline' : 'filled');
     if(destination==='settings'){await midpoint(desktop,selector,'desktop-settings');await resize(desktop,selector,'desktop-settings');await accessibility(desktop,selector,'desktop-settings');}
     if(destination==='extensions') await resize(desktop,selector,'desktop-extensions');

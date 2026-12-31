@@ -43,7 +43,7 @@ Client：
 
 ### ChatGPT 提示 developer MCP 被禁用或当前会话不支持
 
-[Issue #500](https://github.com/yyjeqhc/webcodex/issues/500) 已出现一组很有代表性的
+[Issue #500](https://github.com/pudding240611/zxcz-runner/issues/500) 已出现一组很有代表性的
 对照：同一个会话此前已经正常使用 zxcz-runner，随后连续得到：
 
 ```text

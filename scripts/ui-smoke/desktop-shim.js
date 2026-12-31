@@ -3,9 +3,9 @@ window.__fixtureReady=(async()=>{
 const state=await (await fetch('/__fixture/desktop-state'+location.search)).json();
 let settings={paths:{instruction_files:['/fixture/instructions.md'],skill_roots:['/fixture/skills']},file_access:{configured_roots:[],effective_roots:['/fixture/home'],using_default_roots:true,allow_cwd_anywhere:false},plugin_ids:['fixture-plugin'],target:{config_path:'/fixture/runner.toml',client_id:'fixture-runner',server_url:'http://127.0.0.1:1'},can_restart:true};
 let permissions={supported:true,foreground:true,desktop_accessibility:false,desktop_screen_recording:false};
-const build={schema_version:1,binary:'webcodex-desktop',version:'0.4.3',git_commit:'fixture-revision',git_dirty:false,built_at:null,target:'fixture',architecture:'x64',desktop_runtime_contract:{min_generation:1,max_generation:1}};
+const build={schema_version:1,binary:'zxcz-desktop',version:'0.4.3',git_commit:'fixture-revision',git_dirty:false,built_at:null,target:'fixture',architecture:'x64',desktop_runtime_contract:{min_generation:1,max_generation:1}};
 const runtime={source:{kind:'bundled'},selection_revision:1,desktop_contract:build.desktop_runtime_contract,selected:{candidate_id:'fixture-runtime',source:{kind:'bundled'},selection_revision:1,checked_at_ms:1,directory:'/fixture/bin',binaries:[],compatibility:'compatible',build_alignment:'exact',advisories:[],error_code:null,fingerprint:'fixture'},candidate:null,previous_source:null,last_switch:null,unavailable_code:null,active_jobs:0,can_switch:true,switch_unavailable_reason:null};
-const diagnostic={schema_version:1,observed_at_ms:Date.now(),trace:{mode:'off',effective_mode:'off',revision:'fixture-trace',available:true,restart_required:false,can_restart:true,error_code:null},configuration:{reason_code:null,backup_available:false,primary_fingerprint:null},resources:['runtime_console','app_data'],can_copy_console_credential:false,credential_copy_fence:null,report:{schema_version:1,desktop:build,last_webcodex_call:null},markdown:'Fixture report'};
+const diagnostic={schema_version:1,observed_at_ms:Date.now(),trace:{mode:'off',effective_mode:'off',revision:'fixture-trace',available:true,restart_required:false,can_restart:true,error_code:null},configuration:{reason_code:null,backup_available:false,primary_fingerprint:null},resources:['runtime_console','app_data'],can_copy_console_credential:false,credential_copy_fence:null,report:{schema_version:1,desktop:build,last_zxcz_call:null},markdown:'Fixture report'};
 let instructions={path:'/fixture/desktop/instructions/AGENTS.md',exists:true,content:'Use the project conventions.\nVerify changes before finishing.',revision:'fixture-instructions'};
 const update={state:'up_to_date',latest:null,update_available:false,show_banner:false,cached:true,last_check_at_ms:1,manual_error:null,automatic_download:true,download:{phase:'idle',version:null,platform:'linux-x64',downloaded_bytes:0,total_bytes:null,error_kind:null,installation:'source_build',can_install:false,pending_install:false,legacy_release:false,cancelled:false}};
 let authorized=false;
@@ -76,7 +76,7 @@ window.__TAURI_INTERNALS__={transformCallback(fn){const id=callbackId++;callback
  }
 }};
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(){}};
-localStorage.setItem('webcodex.desktop.locale','en-US');
+localStorage.setItem('zxcz.desktop.locale','en-US');
 if(!new URLSearchParams(location.search).has('permissions'))localStorage.setItem('desktop-permissions-explained','1');else localStorage.removeItem('desktop-permissions-explained');
 window.dispatchEvent(new Event('fixture-ready'));
 })();

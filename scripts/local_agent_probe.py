@@ -65,7 +65,7 @@ def inventory_probe(client, command, cwd, env, root, fixture_token):
                 self.send_error(429); return
             for item in body.get("input", []):
                 if item.get("type") == "custom_tool_call_output" and item.get("call_id") == "inventory":
-                    resolved_tools.update(re.findall(r"mcp__webcodex__[A-Za-z0-9_]+", json.dumps(item.get("output"))))
+                    resolved_tools.update(re.findall(r"mcp__zxcz__[A-Za-z0-9_]+", json.dumps(item.get("output"))))
             definitions = list(body.get("tools", []))
             for item in body.get("input", []):
                 if item.get("type") == "additional_tools":
@@ -75,7 +75,7 @@ def inventory_probe(client, command, cwd, env, root, fixture_token):
             for item in body.get("input", []):
                 if item.get("role") == "developer":
                     for block in item.get("content", []):
-                        deferred_namespaces.update(re.findall(r"mcp__webcodex\b", block.get("text", "")))
+                        deferred_namespaces.update(re.findall(r"mcp__zxcz\b", block.get("text", "")))
             names = []
             def collect(tool):
                 if tool.get("type") == "namespace":
@@ -125,7 +125,7 @@ def inventory_probe(client, command, cwd, env, root, fixture_token):
     # No real credentials reach the fake provider. Explicit loopback endpoints
     # and process-local config prevent any paid model fallback.
     env = {k:v for k,v in env.items() if not any(word in k.upper() for word in ("TOKEN", "SECRET", "API_KEY", "PASSWORD"))}
-    env.update({"WEBCODEX_LOCAL_TEST_TOKEN": fixture_token, "DISABLE_TELEMETRY":"1", "DISABLE_ERROR_REPORTING":"1"})
+    env.update({"ZXCZ_LOCAL_TEST_TOKEN": fixture_token, "DISABLE_TELEMETRY":"1", "DISABLE_ERROR_REPORTING":"1"})
     command = list(command)
     if client == "claude":
         # Alternate providers must not override the loopback Anthropic endpoint.

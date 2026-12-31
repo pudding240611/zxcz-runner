@@ -71,7 +71,7 @@ try {
     const page = await context.newPage(), name = `${width}-${height}-${theme}`;
     page.setDefaultTimeout(10_000);
     page.on('pageerror', error => report.errors.push(error.message));
-    await context.addInitScript(theme => localStorage.setItem('webcodex.runtime.appearance.v1', theme), theme);
+    await context.addInitScript(theme => localStorage.setItem('zxcz.runtime.appearance.v1', theme), theme);
     await page.route('**/api/runtime-console/window-collaboration', route => route.fulfill({ json: { available: true, can_send: true, messages: [], truncated: false } }));
     await page.route('**/api/runtime-console/communication/agents', route => route.fulfill({ json: {
       agents: Array.from({ length: 16 }, (_, i) => ({ agent_id: `public-layout-agent-${i}`, handle: `layout-${i}`,

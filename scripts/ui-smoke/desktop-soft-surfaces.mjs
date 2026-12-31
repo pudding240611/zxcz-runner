@@ -32,7 +32,7 @@ async function capture(page, name) {
 async function inspect(page, label) {
   const data = await page.evaluate(() => {
     const main = document.querySelector('.main-content');
-    const content = main.querySelector('[data-webcodex-page]');
+    const content = main.querySelector('[data-zxcz-page]');
     const rect = content.getBoundingClientRect();
     const largeBlur = [...document.querySelectorAll('body *')].filter(el => {
       const r = el.getBoundingClientRect(), s = getComputedStyle(el);
@@ -62,8 +62,8 @@ async function inspect(page, label) {
   return data;
 }
 async function navigate(page, destination) {
-  await page.locator(`[data-webcodex-action="navigate-${destination}"]`).click();
-  await page.locator(`[data-webcodex-page="${destination}"]`).waitFor();
+  await page.locator(`[data-zxcz-action="navigate-${destination}"]`).click();
+  await page.locator(`[data-zxcz-page="${destination}"]`).waitFor();
 }
 async function tabs(page, ids, label, suffix) {
   let baseline;
@@ -116,16 +116,16 @@ async function preferences(page, suffix, theme) {
   await popup.waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.activeElement === document.querySelector('.sidebar-preferences .appearance-preference-button'));
   check(await accent.evaluate(el => el === document.activeElement), `${suffix} accent preset returns focus`);
-  const preset = await page.evaluate(() => localStorage.getItem('webcodex.ui.accent.v1'));
+  const preset = await page.evaluate(() => localStorage.getItem('zxcz.ui.accent.v1'));
   check(preset === '#0f766e', `${suffix} preset persisted`);
   await accent.click();
   popup = page.locator('.appearance-preference-popover:visible');
   const custom = popup.locator('input');
   await custom.fill('#a124bd');
-  check(await page.evaluate(() => localStorage.getItem('webcodex.ui.accent.v1')) === '#a124bd', `${suffix} custom accent persisted`);
+  check(await page.evaluate(() => localStorage.getItem('zxcz.ui.accent.v1')) === '#a124bd', `${suffix} custom accent persisted`);
   await custom.fill('invalid');
   await page.keyboard.press('Tab');
-  check(await page.evaluate(() => localStorage.getItem('webcodex.ui.accent.v1')) === '#a124bd', `${suffix} invalid accent retains saved preference`);
+  check(await page.evaluate(() => localStorage.getItem('zxcz.ui.accent.v1')) === '#a124bd', `${suffix} invalid accent retains saved preference`);
   await page.keyboard.press('Escape');
   await popup.waitFor({ state: 'hidden' });
   await inspect(page, `${suffix} custom accent keeps navigation neutral`);
@@ -134,7 +134,7 @@ async function preferences(page, suffix, theme) {
   await page.keyboard.press('Enter');
   const nextTheme = await page.evaluate(() => document.documentElement.dataset.appearance);
   check(nextTheme === (theme === 'light' ? 'dark' : 'system'), `${suffix} appearance cycles`);
-  const language = group.locator('[data-webcodex-control="locale"]');
+  const language = group.locator('[data-zxcz-control="locale"]');
   await language.click();
   const menu = page.getByRole('menu');
   await menu.waitFor();
@@ -143,26 +143,26 @@ async function preferences(page, suffix, theme) {
   check(menuBounds.x >= -1 && menuBounds.x + menuBounds.width <= page.viewportSize().width + 1, `${suffix} language menu containment`, JSON.stringify(menuBounds));
   await menu.getByRole('menuitemradio', { name: '简体中文', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
-  await page.waitForFunction(() => document.activeElement === document.querySelector('.sidebar-preferences [data-webcodex-control=locale]'));
+  await page.waitForFunction(() => document.activeElement === document.querySelector('.sidebar-preferences [data-zxcz-control=locale]'));
   check(await language.evaluate(el => el === document.activeElement), `${suffix} language returns focus`);
   await capture(page, `preferences-${suffix}`);
   // The fixture normally supplies English on every document load. Honor the
   // persisted locale in this isolated context so reload tests the real hook.
   await page.reload();
-  await page.locator('[data-webcodex-page="home"]').waitFor();
+  await page.locator('[data-zxcz-page="home"]').waitFor();
   await page.waitForFunction(value => document.documentElement.dataset.appearance === value && document.documentElement.dataset.accent === 'custom' && document.documentElement.lang === 'zh-CN', nextTheme);
   check(await page.evaluate(() => document.documentElement.dataset.appearance) === nextTheme, `${suffix} appearance survives reload`);
   check(await page.evaluate(() => document.documentElement.dataset.accent) === 'custom', `${suffix} custom accent survives reload`);
   check(await page.evaluate(() => document.documentElement.lang) === 'zh-CN', `${suffix} locale survives reload`);
 }
 try {
-  const executablePath = process.env.WEBCODEX_SMOKE_BROWSER;
+  const executablePath = process.env.ZXCZ_SMOKE_BROWSER;
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   for (const width of report.widths) for (const theme of ['light', 'dark']) for (const locale of ['en-US', 'zh-CN']) {
     const suffix = `${width}-${theme}-${locale}`;
     currentScenario = suffix;
     const context = await browser.newContext({ viewport: { width, height: 960 }, colorScheme: theme, reducedMotion: 'reduce' });
-    await context.addInitScript(theme => { if (!localStorage.getItem('webcodex.desktop.appearance.v1')) localStorage.setItem('webcodex.desktop.appearance.v1', theme); }, theme);
+    await context.addInitScript(theme => { if (!localStorage.getItem('zxcz.desktop.appearance.v1')) localStorage.setItem('zxcz.desktop.appearance.v1', theme); }, theme);
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     page.on('pageerror', error => report.errors.push({ scenario: suffix, message: error.message }));
@@ -182,13 +182,13 @@ try {
       const inventory = { schema_version: 1, observed_at_ms: now, environment_id: null, local_server: true, local_runner: true, service_scope: 'user', revision: 'fixture-inventory-1', roots: [inventoryEntry('environment.root', 'directory'), inventoryEntry('desktop.root', 'directory')], entries: ['server.configuration', 'runner.configuration', 'desktop.locale', 'tunnel.profiles'].map(id => inventoryEntry(id)), issues: [], builds: [], identities: [] };
       source = source.replace("case 'get_runner_settings':", `case 'get_path_inventory':return ${JSON.stringify(inventory)};case 'get_runner_settings':`);
       source = source.replace("case 'get_launch_at_login':return false;", "case 'desktop_shell_restore_only':return false;case 'read_desktop_navigation':return null;case 'set_desktop_locale':case 'write_desktop_navigation':return null;case 'get_local_update_status':return {environment_id:null,selection_revision:1,installed_observed:false,installed_checked_at_ms:null,observation_error:false,confirmation:null,running:[],view:{schema_version:1,download:update.download,installed:[],candidate:null,candidate_components:[],upgrade:null,blockers:['unsupported_installation'],restart_required:false}};case 'get_launch_at_login':return false;");
-      source = source.replace("localStorage.setItem('webcodex.desktop.locale','en-US');", `if(!localStorage.getItem('webcodex.desktop.locale'))localStorage.setItem('webcodex.desktop.locale',${JSON.stringify(locale)});`);
+      source = source.replace("localStorage.setItem('zxcz.desktop.locale','en-US');", `if(!localStorage.getItem('zxcz.desktop.locale'))localStorage.setItem('zxcz.desktop.locale',${JSON.stringify(locale)});`);
       source = source.replace("effective_roots:['/fixture/home']", `effective_roots:[${JSON.stringify(longPath)}]`);
       await route.fulfill({ response, body: source });
     });
     try {
       await page.goto(fixture.url + '/desktop/');
-      await page.locator('[data-webcodex-page="home"]').waitFor();
+      await page.locator('[data-zxcz-page="home"]').waitFor();
       await page.waitForFunction(({ theme, locale }) => document.documentElement.dataset.theme === theme && document.documentElement.lang === locale, { theme, locale });
       let contentX;
       for (const destination of ['home', 'projects', 'activity', 'connection', 'console', 'extensions', 'settings']) {
@@ -204,7 +204,7 @@ try {
           await tabs(page, ['windows', 'sessions', 'system'].map(id => `activity-tab-${id}`), `${suffix} activity`, suffix);
         }
         if (destination === 'connection') {
-          await page.locator('[data-webcodex-page="connection"] .page-heading-row .primary-button').click();
+          await page.locator('[data-zxcz-page="connection"] .page-heading-row .primary-button').click();
           const field = page.locator('#connection-profile-api-key');
           await field.fill('fixture-write-only-key');
           check(await field.getAttribute('type') === 'password', `${suffix} connection credential masked`);

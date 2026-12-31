@@ -25,15 +25,15 @@ try {
       let source = await response.text();
       assert(source.includes('const diagnostic='));
       source = source.replace('const diagnostic=', `
-        runtime.source={kind:'custom',directory:'C:\\\\workspace\\\\webcodex\\\\target\\\\dogfood'};
+        runtime.source={kind:'custom',directory:'C:\\\\workspace\\\\zxcz\\\\target\\\\dogfood'};
         runtime.selected.source=runtime.source;runtime.selected.directory=runtime.source.directory;
-        runtime.selected.binaries=['webcodex','webcodex-server','webcodex-runner'].map(name=>({
+        runtime.selected.binaries=['zxcz','zxcz-server','zxcz-runner'].map(name=>({
           name,present:true,startup_check:'passed',metadata:{...build,binary:name},sha256:'fixture',error_code:null,diagnostics:null
         })); const diagnostic=`);
       await route.fulfill({ response, body: source });
     });
     await page.goto(fixture.url + '/desktop/');
-    await page.locator('[data-webcodex-action="navigate-settings"]').click();
+    await page.locator('[data-zxcz-action="navigate-settings"]').click();
     await page.locator('#desktop-settings-locale').selectOption(locale);
     await page.locator('#settings-tab-runtime').click();
     const reload = page.getByRole('button', { name: locale === 'en-US' ? 'Reload selected folder' : '重新加载此目录', exact: true });

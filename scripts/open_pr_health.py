@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 
-DEFAULT_REPO = "yyjeqhc/webcodex"
+DEFAULT_REPO = "pudding240611/zxcz-runner"
 PR_FIELDS = "number,title,mergeStateStatus,statusCheckRollup"
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 REPO_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")

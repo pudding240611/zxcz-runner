@@ -8,7 +8,7 @@ import { baseState, project } from '../../src/mcp_tests/work_result_app_fixture.
 
 // Shipped Apps in a private, synthetic MCP Host. No credentials or real projects.
 const baseline = process.argv.includes('--baseline');
-const caseFilter = process.env.WEBCODEX_SMOKE_CASE;
+const caseFilter = process.env.ZXCZ_SMOKE_CASE;
 const output = new URL(`../../artifacts/mcp-workspaces/${baseline ? 'baseline/' : ''}`, import.meta.url);
 await mkdir(output, { recursive: true });
 const server = createServer((request, response) => {
@@ -18,7 +18,7 @@ const server = createServer((request, response) => {
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const browser = await chromium.launch({ headless: true,
-  ...(process.env.WEBCODEX_SMOKE_BROWSER ? { executablePath: process.env.WEBCODEX_SMOKE_BROWSER } : {}) });
+  ...(process.env.ZXCZ_SMOKE_BROWSER ? { executablePath: process.env.ZXCZ_SMOKE_BROWSER } : {}) });
 const report = { fixture: true, nativeHost: false, browser: browser.version(), cases: [] };
 
 async function mount(kind, width, mode = 'fullscreen', empty = false, record = false, reducedMotion = kind === 'workbench' ? 'no-preference' : 'reduce', thread = false) {
@@ -39,9 +39,9 @@ async function mount(kind, width, mode = 'fullscreen', empty = false, record = f
     const result = output => ({ structuredContent: { success: true, output } });
     const reply = (id, value) => frame.contentWindow.postMessage({ jsonrpc: '2.0', id, result: value }, '*');
     const runner = { runners: [{ client_id: 'special', connected: true }], truncated: false };
-    const projects = { items: [{ type: 'resource_link', uri: 'webcodex-resource://project/YWdlbnQ6c3BlY2lhbA/ZGVtbw',
-      name: state.project, title: 'WebCodex', _meta: { kind: 'project', project: state.project,
-        client_id: 'special', path: '/projects/webcodex' } }], next_offset: null };
+    const projects = { items: [{ type: 'resource_link', uri: 'zxcz-resource://project/YWdlbnQ6c3BlY2lhbA/ZGVtbw',
+      name: state.project, title: 'zxcz', _meta: { kind: 'project', project: state.project,
+        client_id: 'special', path: '/projects/zxcz' } }], next_offset: null };
     const fixtureWorkbench = structuredClone(workbenchState);
     const fixtureTask = fixtureWorkbench.tasks.tasks[0];
     fixtureTask.project = state.project;
@@ -55,7 +55,7 @@ async function mount(kind, width, mode = 'fullscreen', empty = false, record = f
     fixtureGoal.plan.progress_summary = 'Navigation and review are underway.';
     fixtureGoal.plan.steps = [{ id: 'step_navigation', title: 'Make navigation clear', status: 'in_progress', updated_at_unix_ms: 1 }];
     fixtureGoal.correlations = [{ kind: 'agent_task', reference_id: fixtureTask.task_id, created_at_unix_ms: 1 }];
-    const goalResource = { type: 'resource_link', uri: 'webcodex-resource://goal/Z29hbA', name: fixtureGoal.summary.title, title: fixtureGoal.summary.title, _meta: { kind: 'goal', goal_id: fixtureGoal.summary.goal_id } };
+    const goalResource = { type: 'resource_link', uri: 'zxcz-resource://goal/Z29hbA', name: fixtureGoal.summary.title, title: fixtureGoal.summary.title, _meta: { kind: 'goal', goal_id: fixtureGoal.summary.goal_id } };
     window.setWorkbenchFixture = patch => Object.assign(fixtureWorkbench, patch);
     fixture.completedTodo = false;
     fixture.workSubmitAttempts = 0;
@@ -72,8 +72,8 @@ async function mount(kind, width, mode = 'fullscreen', empty = false, record = f
       else if (message.method === 'ui/notifications/initialized') {
         notify('ui/notifications/tool-input', { arguments: kind === 'workbench' || empty || thread ? {} : { project: state.project } });
         const value = result(kind === 'workbench' ? { runners: runner, projects } : { work_result: empty ? null : state });
-        if (thread) value._meta = { 'webcodex/workResultThread': { session_id: state.session_id } };
-        if (empty) value._meta = { 'webcodex/workResultThread': { empty: true, session_id: null } };
+        if (thread) value._meta = { 'zxcz/workResultThread': { session_id: state.session_id } };
+        if (empty) value._meta = { 'zxcz/workResultThread': { empty: true, session_id: null } };
         notify('ui/notifications/tool-result', value);
       } else if (message.method === 'ui/notifications/size-changed') {
         fixture.sizes.push(message.params);
@@ -84,7 +84,7 @@ async function mount(kind, width, mode = 'fullscreen', empty = false, record = f
         fixture.calls.push(message.params);
         const name = message.params.name;
         if (name === 'list_runners') reply(message.id, result(runner));
-        else if (name === 'search_webcodex_resources') reply(message.id, result(message.params.arguments.kind === 'project' ? projects : message.params.arguments.kind === 'goal' ? { items: [goalResource], next_offset: null } : { items: [], next_offset: null }));
+        else if (name === 'search_zxcz_resources') reply(message.id, result(message.params.arguments.kind === 'project' ? projects : message.params.arguments.kind === 'goal' ? { items: [goalResource], next_offset: null } : { items: [], next_offset: null }));
         else if (name === 'list_sessions') reply(message.id, result({ sessions: [{session_id:'wc_sess_abcdefghijklmnop',title:'Fixture Session'}], next_offset: null }));
         else if (name === 'read_workbench_state') {
           if(fixture.holdReads)return;
@@ -105,7 +105,7 @@ async function mount(kind, width, mode = 'fullscreen', empty = false, record = f
           if (fixture.workSubmitAttempts === 1) reply(message.id, { structuredContent: { success: false, error: 'Runner start response was lost', output: { workbench_submission: { task_id: 'wc_agent_task_ABCDEFGHIJKLMNOP', phase: 'dispatch', retry: 'same_key_and_unchanged_input_only' } } } });
           else reply(message.id, result({ task_id: 'wc_agent_task_ABCDEFGHIJKLMNOP' }));
         }
-        else if (name === 'read_webcodex_resource') reply(message.id, result({uri:message.params.arguments.uri,kind:message.params.arguments.uri.includes('/goal/')?'goal':'file',data:message.params.arguments.uri.includes('/goal/')?{goal:{summary:fixtureGoal.summary,objective:fixtureGoal.objective},summary_only:true}:{text:'# Workspace notes\n<script>fixtureMarkup()</script>\nSafe text preview.'}}));
+        else if (name === 'read_zxcz_resource') reply(message.id, result({uri:message.params.arguments.uri,kind:message.params.arguments.uri.includes('/goal/')?'goal':'file',data:message.params.arguments.uri.includes('/goal/')?{goal:{summary:fixtureGoal.summary,objective:fixtureGoal.objective},summary_only:true}:{text:'# Workspace notes\n<script>fixtureMarkup()</script>\nSafe text preview.'}}));
         else if (name === 'get_goal') reply(message.id, result({ goal: fixtureGoal }));
         else if (name === 'list_project_files') reply(message.id, result({project:state.project,path:message.params.arguments.path||'',entries:[{path:'src',kind:'dir'},{path:'README.md',kind:'file'}],next_offset:null}));
         else if (name === 'get_work_result_state') {
@@ -366,7 +366,7 @@ try {
       await picker.press('Enter');
       await frame.waitForFunction(() => document.documentElement.dataset.selectionColor === 'monochrome');
       assert.equal(await source.inputValue(), 'monochrome');
-      assert.equal(await source.evaluate(node => localStorage.getItem('webcodex.ui.selection.v1')), 'monochrome');
+      assert.equal(await source.evaluate(node => localStorage.getItem('zxcz.ui.selection.v1')), 'monochrome');
       const monochromeFill = await plate.evaluate(node => getComputedStyle(node).backgroundColor);
       assert.notEqual(monochromeFill, accentFill, 'Monochrome visibly changes the selected control');
       const channels = monochromeFill.match(/[\d.]+/g).slice(0, 3).map(Number);
@@ -699,5 +699,5 @@ try {
   await writeFile(new URL('report.json', output), JSON.stringify(report, null, 2) + '\n');
   await browser.close(); server.close();
 }
-if (!report.cases.length) throw new Error('No browser cases matched WEBCODEX_SMOKE_CASE');
+if (!report.cases.length) throw new Error('No browser cases matched ZXCZ_SMOKE_CASE');
 if (!baseline && report.cases.some(entry => !entry.passed)) process.exitCode = 1;

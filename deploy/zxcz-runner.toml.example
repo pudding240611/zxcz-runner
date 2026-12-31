@@ -27,7 +27,7 @@ project_registry_dir = "/etc/zxcz-runner/clients/workstation/project-registry"
 # [quic]
 # server_addr = "zxcz.example.com:8443"
 # server_name = "zxcz.example.com"
-# alpn = "webcodex-runner/1"
+# alpn = "zxcz-runner/1"
 # connect_timeout_secs = 10
 # keepalive_interval_secs = 20 # QUIC transport keepalive; valid range 1..=25 seconds
 

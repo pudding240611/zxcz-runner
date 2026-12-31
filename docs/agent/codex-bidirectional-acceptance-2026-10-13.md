@@ -195,7 +195,7 @@ configuration flag, or retry uncertain original work under a new identity.
 
 ## Issue coverage
 
-[#1076](https://github.com/yyjeqhc/webcodex/issues/1076) explicitly asks about an
+[#1076](https://github.com/pudding240611/zxcz-runner/issues/1076) explicitly asks about an
 existing external executor that is not a CodingAgentRun provider. The current
 ACP/TaskAttempt backend has implemented ownership and recovery machinery, with
 the deterministic and startup-failure evidence above. This does not fulfill a
@@ -204,12 +204,12 @@ ingress, universal released Host continuation, or Windows installer acceptance.
 Ordinary MCP consumption and successful managed coding still require the
 blocked real-model acceptance.
 
-For [#569](https://github.com/yyjeqhc/webcodex/issues/569), the next narrow design
+For [#569](https://github.com/pudding240611/zxcz-runner/issues/569), the next narrow design
 is an exact schedule-occurrence identity bound to an existing execution, with
 explicit overlap/catch-up policy and recovery of that same occurrence. A Goal
 stall observation is not a durable cron scheduler.
 
-For [#784](https://github.com/yyjeqhc/webcodex/issues/784), the next useful
+For [#784](https://github.com/pudding240611/zxcz-runner/issues/784), the next useful
 acceptance is a real same-authority saved-handoff transfer across credentials
 and an explicitly configured model review, with credential/capability
 diagnostics. Saved decisions and progress do not imply restoration of hidden

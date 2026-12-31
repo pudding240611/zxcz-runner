@@ -33,7 +33,7 @@ class ExperienceSmoke(Smoke):
             "PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "TMP", "TEMP", "LANG",
             "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "GIT_CONFIG_GLOBAL",
             "GIT_CONFIG_NOSYSTEM", "RUST_LOG"}}
-        self.env["WEBCODEX_AUTHORITY_MODE"] = "trusted_agent"
+        self.env["ZXCZ_AUTHORITY_MODE"] = "trusted_agent"
         self.stage = "setup"
         self.checks = []
         self.mutations = 0
@@ -65,7 +65,7 @@ class ExperienceSmoke(Smoke):
 
     def candidate(self, destination, content="Check bounded native inspection results."):
         source = {"kind": "file", "ref": "README.md", "sha256": self.adapter.file_hash("README.md")}
-        return {"schema": "webcodex.experience-proposal.v1", "summary": "Native fixture experience",
+        return {"schema": "zxcz.experience-proposal.v1", "summary": "Native fixture experience",
                 "content": content, "conditions": ["When running the disposable native fixture"],
                 "sources": [source], "destination": destination}
 
@@ -114,7 +114,7 @@ class ExperienceSmoke(Smoke):
             f'project_registry_dir = {json.dumps(str(registry))}', '[policy]',
             'allow_cwd_anywhere = false', f'allowed_roots = [{json.dumps(str(self.project_dir))}]']) + "\n")
         secure_created_path(runner_config)
-        self.runner = self.launch("webcodex-runner", ["--config", str(runner_config)], self.env)
+        self.runner = self.launch("zxcz-runner", ["--config", str(runner_config)], self.env)
         self.project = "agent:experience-runner:fixture"
         self.wait_ready(self.project, self.owner)
         session = self.native("work_on_project", {"project": self.project,
@@ -217,9 +217,9 @@ def main():
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/dogfood")
     args = parser.parse_args()
     check(shutil.which("git") is not None, "git is required")
-    for binary in ("webcodex-server", "webcodex-runner"):
+    for binary in ("zxcz-server", "zxcz-runner"):
         check((args.bin_dir / binary).is_file(), "build dogfood Server/Runner binaries first")
-    with tempfile.TemporaryDirectory(prefix="webcodex-experience-e2e-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="zxcz-experience-e2e-") as temporary:
         smoke = ExperienceSmoke(args.bin_dir.resolve(), Path(temporary))
         try:
             report = smoke.run()
@@ -233,7 +233,7 @@ def main():
                              "runner_stopped": smoke.runner is None or smoke.runner.poll() is not None}
         check(all(report["cleanup"].values()), "task-owned process cleanup incomplete")
         report["binary_versions"] = {}
-        for binary in ("webcodex-server", "webcodex-runner"):
+        for binary in ("zxcz-server", "zxcz-runner"):
             version = subprocess.run([str(args.bin_dir.resolve() / binary), "--version"], env=smoke.env,
                                      input="", capture_output=True, text=True, check=True, timeout=10)
             report["binary_versions"][binary] = version.stdout.strip()[:512]

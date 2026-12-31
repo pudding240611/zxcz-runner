@@ -19,7 +19,7 @@ try {
   let desktopLocale = 'de-DE';
   await page.route('**/desktop-shim.js', async route => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace("'webcodex.desktop.locale','en-US'", `'webcodex.desktop.locale','${desktopLocale}'`) });
+    await route.fulfill({ response, body: (await response.text()).replace("'zxcz.desktop.locale','en-US'", `'zxcz.desktop.locale','${desktopLocale}'`) });
   });
   const rows = Array.from({ length: 30 }, (_, i) => ({
     message_id: 'wc_msg_' + i, source: 'window', direction: 'outbound',
@@ -89,10 +89,10 @@ try {
     for (const language of languages) {
       desktopLocale = language === 'en' ? 'en-US' : language;
       await page.goto(fixture.url + '/desktop/');
-      await page.locator('[data-webcodex-page]').waitFor();
+      await page.locator('[data-zxcz-page]').waitFor();
       for (const view of ['home', 'settings', 'extensions']) {
-        await page.locator(`[data-webcodex-action="navigate-${view}"]`).click();
-        await page.locator(`[data-webcodex-page="${view}"]`).waitFor();
+        await page.locator(`[data-zxcz-action="navigate-${view}"]`).click();
+        await page.locator(`[data-zxcz-page="${view}"]`).waitFor();
         const metrics = await page.evaluate(() => {
           const overlaps = [];
           for (const selector of ['.sidebar .nav-label', '.mantine-Button-label']) {

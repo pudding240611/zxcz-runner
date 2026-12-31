@@ -808,7 +808,7 @@ fn extract_tool_call_accepts_explicit_write_project_file_params() {
     let (tool, params) = extract_tool_call(&json!({
         "tool": "write_project_file",
         "params": {
-            "project": "agent:oe:webcodex",
+            "project": "agent:oe:zxcz",
             "path": "x.tmp",
             "content": "BETA\n",
             "overwrite": true
@@ -817,7 +817,7 @@ fn extract_tool_call_accepts_explicit_write_project_file_params() {
     .unwrap();
 
     assert_eq!(tool, "write_project_file");
-    assert_eq!(params["project"], "agent:oe:webcodex");
+    assert_eq!(params["project"], "agent:oe:zxcz");
     assert_eq!(params["path"], "x.tmp");
     assert_eq!(params["content"], "BETA\n");
     assert_eq!(params["overwrite"], true);

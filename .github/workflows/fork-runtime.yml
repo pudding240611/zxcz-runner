@@ -99,6 +99,7 @@ jobs:
       - name: Test server, tool contracts, CLI, and Runner
         run: |
           cargo test --locked -p zxcz-server -p zxcz-tool-contracts --lib
+          cargo test --locked -p zxcz-server --test debrand_guard
           cargo test --locked -p zxcz-cli -p zxcz-runner
 
   build:

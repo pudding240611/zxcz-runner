@@ -51,13 +51,13 @@ try {
         const page = await context.newPage();
         page.setDefaultTimeout(10_000);
         page.on('pageerror', error => report.errors.push({ label, error: error.message }));
-        await page.addInitScript(theme => localStorage.setItem('webcodex.desktop.appearance.v1', theme), theme);
+        await page.addInitScript(theme => localStorage.setItem('zxcz.desktop.appearance.v1', theme), theme);
         await page.route('**/desktop-shim.js', async route => {
           const response = await route.fetch();
           let source = dialogFixture(await response.text(), locale);
           source = source.replace('window.__fixtureCalls=[];', `
             const base=state.connections.profiles[0];
-            Object.assign(base,{name:'OpenAI Tunnel',tunnel_id:'webcodex-personal-7fa9c82e-11a4-4b98-ae79-2f67719e9c72',host_mode:'embedded',lifecycle:'running',enabled:true,ready:true,process_started:true,process_ready:true,tunnel_ready:true,local_mcp_ready:true,autostart:true,runtime_directory:'/fixture/runtime/connections/personal',local_mcp_url:'http://127.0.0.1:8787/mcp',startup_timings_ms:{cli_total:238,initial_poll:180,poll_attempts:1,poll_request_ms:170}});
+            Object.assign(base,{name:'OpenAI Tunnel',tunnel_id:'zxcz-personal-7fa9c82e-11a4-4b98-ae79-2f67719e9c72',host_mode:'embedded',lifecycle:'running',enabled:true,ready:true,process_started:true,process_ready:true,tunnel_ready:true,local_mcp_ready:true,autostart:true,runtime_directory:'/fixture/runtime/connections/personal',local_mcp_url:'http://127.0.0.1:8787/mcp',startup_timings_ms:{cli_total:238,initial_poll:180,poll_attempts:1,poll_request_ms:170}});
             state.connections.profiles=[base,{...base,id:'fixture-failed',name:'接続状態の確認が必要な長い名前の接続 — Team workspace',host_mode:'standalone',ready:false,lifecycle:'error',tunnel_ready:false,last_error:'tunnel_unavailable',reason_code:'tunnel_control_plane_unreachable'}];
             settings.file_access={configured_roots:['/fixture/home','/fixture/work/project'],default_roots:['/fixture/home'],effective_roots:['/fixture/home','/fixture/work/project'],using_default_roots:false,allow_cwd_anywhere:false};
             window.__fixtureCalls=[];`);
@@ -65,7 +65,7 @@ try {
         });
         await page.goto(fixture.url + '/desktop/');
         await page.waitForFunction(({ locale, theme }) => document.documentElement.lang === locale && document.documentElement.dataset.theme === theme, { locale, theme });
-        await page.locator('[data-webcodex-action="navigate-connection"]').click();
+        await page.locator('[data-zxcz-action="navigate-connection"]').click();
         const card = page.locator('[data-tunnel-profile-id="fixture-connection"]');
         await card.waitFor();
         assert.equal(await page.locator('.error-card').count(), 0, 'fixture startup must not mask the page');
@@ -82,7 +82,7 @@ try {
         await bounded(page, `${label} editor`);
         await page.keyboard.press('Escape');
 
-        await page.locator('[data-webcodex-action="navigate-projects"]').click();
+        await page.locator('[data-zxcz-action="navigate-projects"]').click();
         const selection = page.locator('.project-selection-actions .mantine-Button-root').first();
         await readableHover(selection, page, `${label} select/deselect`);
         if (width === 1280) await page.screenshot({ path: path.join(output, `${label}-selection-hover.png`), animations: 'disabled' });
@@ -96,12 +96,12 @@ try {
         await page.keyboard.press('Escape');
         if (width === 1280) for (const accent of ['#ffffff', '#000000', '#ffcc00', '#7c3aed']) {
           await page.evaluate(value => {
-            localStorage.setItem('webcodex.ui.accent.v1', value);
-            dispatchEvent(new CustomEvent('webcodex:accent-change', { detail: value }));
+            localStorage.setItem('zxcz.ui.accent.v1', value);
+            dispatchEvent(new CustomEvent('zxcz:accent-change', { detail: value }));
           }, accent);
           await readableHover(selection, page, `${label} ${accent} select/deselect`);
         }
-        await page.locator('[data-webcodex-action="navigate-settings"]').click();
+        await page.locator('[data-zxcz-action="navigate-settings"]').click();
         await page.locator('#settings-tab-access').click();
         await readableHover(page.locator('.settings-path-list .text-button').first(), page, `${label} remove file access`);
         assert.deepEqual(await page.evaluate(() => window.__fixtureForbiddenCalls || []), [], 'no native mutation may run');

@@ -85,16 +85,16 @@ def fixture_metadata(
 def valid_policy_and_metadata() -> tuple[boundary.BoundaryPolicy, dict]:
     policy = fixture_policy(
         {
-            "webcodex-app": package_policy(
-                "application", normal=("webcodex-core",)
+            "zxcz-app": package_policy(
+                "application", normal=("zxcz-core",)
             ),
-            "webcodex-core": package_policy("leaf"),
+            "zxcz-core": package_policy("leaf"),
         }
     )
     metadata = fixture_metadata(
         {
-            "webcodex-app": [("webcodex-core", "normal", ())],
-            "webcodex-core": [],
+            "zxcz-app": [("zxcz-core", "normal", ())],
+            "zxcz-core": [],
         }
     )
     return policy, metadata
@@ -143,60 +143,60 @@ class MetadataBoundaryTests(unittest.TestCase):
 
     def test_unknown_new_workspace_member_is_reported(self) -> None:
         policy, metadata = valid_policy_and_metadata()
-        new_id = "path+file:///fixture#webcodex-new@0.4.0"
+        new_id = "path+file:///fixture#zxcz-new@0.4.0"
         metadata["packages"].append(
             {
                 "id": new_id,
-                "name": "webcodex-new",
+                "name": "zxcz-new",
                 "dependencies": [],
                 "features": {},
-                "manifest_path": "/fixture/webcodex-new/Cargo.toml",
+                "manifest_path": "/fixture/zxcz-new/Cargo.toml",
             }
         )
         metadata["workspace_members"].append(new_id)
         self.assertEqual(
             boundary.check_metadata(metadata, policy),
-            ["workspace package(s) missing from policy: webcodex-new"],
+            ["workspace package(s) missing from policy: zxcz-new"],
         )
 
     def test_policy_member_absent_from_workspace_is_reported(self) -> None:
         policy = fixture_policy(
             {
-                "webcodex-app": package_policy("application"),
-                "webcodex-ghost": package_policy("leaf"),
+                "zxcz-app": package_policy("application"),
+                "zxcz-ghost": package_policy("leaf"),
             }
         )
-        metadata = fixture_metadata({"webcodex-app": []})
+        metadata = fixture_metadata({"zxcz-app": []})
         self.assertEqual(
             boundary.check_metadata(metadata, policy),
-            ["policy package(s) absent from workspace: webcodex-ghost"],
+            ["policy package(s) absent from workspace: zxcz-ghost"],
         )
 
     def test_forbidden_direct_workspace_dependency_is_reported(self) -> None:
         policy = fixture_policy(
             {
-                "webcodex-app": package_policy(
-                    "application", normal=("webcodex-core",)
+                "zxcz-app": package_policy(
+                    "application", normal=("zxcz-core",)
                 ),
-                "webcodex-core": package_policy("leaf"),
-                "webcodex-helper": package_policy("leaf"),
+                "zxcz-core": package_policy("leaf"),
+                "zxcz-helper": package_policy("leaf"),
             }
         )
         metadata = fixture_metadata(
             {
-                "webcodex-app": [
-                    ("webcodex-core", "normal", ()),
-                    ("webcodex-helper", "normal", ()),
+                "zxcz-app": [
+                    ("zxcz-core", "normal", ()),
+                    ("zxcz-helper", "normal", ()),
                 ],
-                "webcodex-core": [],
-                "webcodex-helper": [],
+                "zxcz-core": [],
+                "zxcz-helper": [],
             }
         )
         self.assertEqual(
             boundary.check_metadata(metadata, policy),
             [
-                "package webcodex-app has unlisted normal workspace dependency(ies): "
-                "webcodex-helper"
+                "package zxcz-app has unlisted normal workspace dependency(ies): "
+                "zxcz-helper"
             ],
         )
 
@@ -205,7 +205,7 @@ class MetadataBoundaryTests(unittest.TestCase):
         app = next(
             package
             for package in metadata["packages"]
-            if package["name"] == "webcodex-app"
+            if package["name"] == "zxcz-app"
         )
         dependency = app["dependencies"][0]
         dependency["path"] = None
@@ -213,29 +213,29 @@ class MetadataBoundaryTests(unittest.TestCase):
         self.assertEqual(
             boundary.check_metadata(metadata, policy),
             [
-                "package webcodex-app policy lists absent normal workspace "
-                "dependency(ies): webcodex-core"
+                "package zxcz-app policy lists absent normal workspace "
+                "dependency(ies): zxcz-core"
             ],
         )
 
     def test_reverse_layer_dependency_is_reported_even_when_allowlisted(self) -> None:
         policy = fixture_policy(
             {
-                "webcodex-app": package_policy("application"),
-                "webcodex-core": package_policy("leaf", normal=("webcodex-app",)),
+                "zxcz-app": package_policy("application"),
+                "zxcz-core": package_policy("leaf", normal=("zxcz-app",)),
             }
         )
         metadata = fixture_metadata(
             {
-                "webcodex-app": [],
-                "webcodex-core": [("webcodex-app", "normal", ())],
+                "zxcz-app": [],
+                "zxcz-core": [("zxcz-app", "normal", ())],
             }
         )
         self.assertEqual(
             boundary.check_metadata(metadata, policy),
             [
-                "reverse layer dependency: webcodex-core (leaf:0) normal-depends on "
-                "webcodex-app (application:1)"
+                "reverse layer dependency: zxcz-core (leaf:0) normal-depends on "
+                "zxcz-app (application:1)"
             ],
         )
 
@@ -246,14 +246,14 @@ class MetadataBoundaryTests(unittest.TestCase):
     def test_explicit_dev_only_exception_can_cross_layers(self) -> None:
         policy = fixture_policy(
             {
-                "webcodex-app": package_policy("application"),
-                "webcodex-core": package_policy("leaf", dev=("webcodex-app",)),
+                "zxcz-app": package_policy("application"),
+                "zxcz-core": package_policy("leaf", dev=("zxcz-app",)),
             }
         )
         metadata = fixture_metadata(
             {
-                "webcodex-app": [],
-                "webcodex-core": [("webcodex-app", "dev", ())],
+                "zxcz-app": [],
+                "zxcz-core": [("zxcz-app", "dev", ())],
             }
         )
         self.assertEqual(boundary.check_metadata(metadata, policy), [])
@@ -261,64 +261,64 @@ class MetadataBoundaryTests(unittest.TestCase):
     def test_root_test_support_is_allowed_only_as_explicit_dev_ownership(self) -> None:
         valid_policy = fixture_policy(
             {
-                "webcodex-app": package_policy("application"),
-                "webcodex-core": package_policy(
+                "zxcz-app": package_policy("application"),
+                "zxcz-core": package_policy(
                     "leaf",
-                    dev=("webcodex-app",),
-                    test_support=("webcodex-app",),
+                    dev=("zxcz-app",),
+                    test_support=("zxcz-app",),
                 ),
             },
-            providers=("webcodex-app",),
+            providers=("zxcz-app",),
         )
         valid_metadata = fixture_metadata(
             {
-                "webcodex-app": [],
-                "webcodex-core": [
-                    ("webcodex-app", "dev", ("root-test-support",))
+                "zxcz-app": [],
+                "zxcz-core": [
+                    ("zxcz-app", "dev", ("root-test-support",))
                 ],
             },
-            package_features={"webcodex-app": ("root-test-support",)},
+            package_features={"zxcz-app": ("root-test-support",)},
         )
         self.assertEqual(boundary.check_metadata(valid_metadata, valid_policy), [])
 
         production_policy = fixture_policy(
             {
-                "webcodex-app": package_policy("application"),
-                "webcodex-core": package_policy("leaf", normal=("webcodex-app",)),
+                "zxcz-app": package_policy("application"),
+                "zxcz-core": package_policy("leaf", normal=("zxcz-app",)),
             },
-            providers=("webcodex-app",),
+            providers=("zxcz-app",),
         )
         production_metadata = fixture_metadata(
             {
-                "webcodex-app": [],
-                "webcodex-core": [
-                    ("webcodex-app", "normal", ("root-test-support",))
+                "zxcz-app": [],
+                "zxcz-core": [
+                    ("zxcz-app", "normal", ("root-test-support",))
                 ],
             },
-            package_features={"webcodex-app": ("root-test-support",)},
+            package_features={"zxcz-app": ("root-test-support",)},
         )
         violations = boundary.check_metadata(production_metadata, production_policy)
         self.assertIn(
-            "package webcodex-core enables root-test-support on non-dev workspace "
-            "dependency webcodex-app",
+            "package zxcz-core enables root-test-support on non-dev workspace "
+            "dependency zxcz-app",
             violations,
         )
         self.assertIn(
-            "reverse layer dependency: webcodex-core (leaf:0) normal-depends on "
-            "webcodex-app (application:1)",
+            "reverse layer dependency: zxcz-core (leaf:0) normal-depends on "
+            "zxcz-app (application:1)",
             violations,
         )
 
     def test_forbidden_external_dependency_guardrail_is_preserved(self) -> None:
         policy = fixture_policy(
-            {"webcodex-core": package_policy("leaf")},
-            forbidden_external={"webcodex-core": ["salvo"]},
+            {"zxcz-core": package_policy("leaf")},
+            forbidden_external={"zxcz-core": ["salvo"]},
         )
-        metadata = fixture_metadata({"webcodex-core": [("salvo", "normal", ())]})
+        metadata = fixture_metadata({"zxcz-core": [("salvo", "normal", ())]})
         self.assertEqual(
             boundary.check_metadata(metadata, policy),
             [
-                "package webcodex-core directly depends on forbidden external "
+                "package zxcz-core directly depends on forbidden external "
                 "package(s): salvo"
             ],
         )
@@ -326,15 +326,15 @@ class MetadataBoundaryTests(unittest.TestCase):
     def test_diagnostics_are_deterministic(self) -> None:
         policy = fixture_policy(
             {
-                "webcodex-app": package_policy(
-                    "application", normal=("webcodex-core",)
+                "zxcz-app": package_policy(
+                    "application", normal=("zxcz-core",)
                 ),
-                "webcodex-core": package_policy("leaf"),
-                "webcodex-policy-only": package_policy("leaf"),
+                "zxcz-core": package_policy("leaf"),
+                "zxcz-policy-only": package_policy("leaf"),
             }
         )
         metadata = fixture_metadata(
-            {"webcodex-app": [], "webcodex-core": [], "webcodex-new": []}
+            {"zxcz-app": [], "zxcz-core": [], "zxcz-new": []}
         )
         first = boundary.check_metadata(metadata, policy)
         second = boundary.check_metadata(metadata, policy)
@@ -342,10 +342,10 @@ class MetadataBoundaryTests(unittest.TestCase):
         self.assertEqual(
             first,
             [
-                "workspace package(s) missing from policy: webcodex-new",
-                "policy package(s) absent from workspace: webcodex-policy-only",
-                "package webcodex-app policy lists absent normal workspace "
-                "dependency(ies): webcodex-core",
+                "workspace package(s) missing from policy: zxcz-new",
+                "policy package(s) absent from workspace: zxcz-policy-only",
+                "package zxcz-app policy lists absent normal workspace "
+                "dependency(ies): zxcz-core",
             ],
         )
 
@@ -362,16 +362,16 @@ class PolicyParsingTests(unittest.TestCase):
         with self.assertRaisesRegex(boundary.PolicyError, "must be sorted"):
             fixture_policy(
                 {
-                    "webcodex-app": {
+                    "zxcz-app": {
                         "layer": "application",
                         "role": "fixture",
-                        "normal": ["webcodex-z", "webcodex-a"],
+                        "normal": ["zxcz-z", "zxcz-a"],
                         "dev": [],
                         "build": [],
                         "test_support": [],
                     },
-                    "webcodex-a": package_policy("leaf"),
-                    "webcodex-z": package_policy("leaf"),
+                    "zxcz-a": package_policy("leaf"),
+                    "zxcz-z": package_policy("leaf"),
                 }
             )
 
@@ -379,8 +379,8 @@ class PolicyParsingTests(unittest.TestCase):
         with self.assertRaisesRegex(boundary.PolicyError, "unknown package"):
             fixture_policy(
                 {
-                    "webcodex-core": package_policy(
-                        "leaf", normal=("webcodex-typo",)
+                    "zxcz-core": package_policy(
+                        "leaf", normal=("zxcz-typo",)
                     )
                 }
             )

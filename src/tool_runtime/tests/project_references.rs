@@ -174,13 +174,7 @@ async fn project_refs_route_exact_projects_without_bare_name_uniqueness() {
         None,
         RunnerCapabilities::default(),
         vec![
-            project(
-                "special",
-                "webcodex",
-                "WebCodex special",
-                "/srv/special",
-                '1',
-            ),
+            project("special", "zxcz", "zxcz special", "/srv/special", '1'),
             project("special", "alpha-id", "friendly", "/srv/alpha", '2'),
         ],
     )
@@ -190,7 +184,7 @@ async fn project_refs_route_exact_projects_without_bare_name_uniqueness() {
         "oe",
         None,
         RunnerCapabilities::default(),
-        vec![project("oe", "webcodex", "WebCodex oe", "/srv/oe", '3')],
+        vec![project("oe", "zxcz", "zxcz oe", "/srv/oe", '3')],
     )
     .await;
 
@@ -198,8 +192,8 @@ async fn project_refs_route_exact_projects_without_bare_name_uniqueness() {
         .list_projects_with_options(None, ListProjectsOptions::default())
         .await;
     assert!(listed.success, "{:?}", listed.error);
-    let special = "agent:special:webcodex";
-    let oe = "agent:oe:webcodex";
+    let special = "agent:special:zxcz";
+    let oe = "agent:oe:zxcz";
     let special_ref = project_ref_for(&listed, special);
     let oe_ref = project_ref_for(&listed, oe);
     assert_ne!(special_ref, oe_ref);
@@ -223,12 +217,12 @@ async fn project_refs_route_exact_projects_without_bare_name_uniqueness() {
         oe
     );
     assert!(
-        runtime.resolve_project_input("webcodex").await.is_err(),
+        runtime.resolve_project_input("zxcz").await.is_err(),
         "duplicate bare project ids must remain ambiguous"
     );
     assert_eq!(
         runtime
-            .resolve_project_input("special:webcodex")
+            .resolve_project_input("special:zxcz")
             .await
             .unwrap()
             .resolved_id,

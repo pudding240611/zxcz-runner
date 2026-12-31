@@ -15,7 +15,7 @@ const server = createServer((request, response) => {
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const browser = await chromium.launch({ headless: true,
-  ...(process.env.WEBCODEX_SMOKE_BROWSER ? { executablePath: process.env.WEBCODEX_SMOKE_BROWSER } : {}) });
+  ...(process.env.ZXCZ_SMOKE_BROWSER ? { executablePath: process.env.ZXCZ_SMOKE_BROWSER } : {}) });
 const report = { fixture: 'synthetic loopback MCP Host', nativeHost: false, browser: browser.version(), cases: [] };
 
 async function check(name, action) {
@@ -46,7 +46,7 @@ async function mount(width, theme, empty = false, touch = false, displayMode = '
       else if (message.method === 'ui/notifications/initialized') {
         notify('ui/notifications/tool-input', { arguments: empty ? {} : { project: state.project } });
         const value = result({ work_result: empty ? null : state });
-        if (empty) value._meta = { 'webcodex/workResultThread': { empty: true, session_id: null } };
+        if (empty) value._meta = { 'zxcz/workResultThread': { empty: true, session_id: null } };
         notify('ui/notifications/tool-result', value);
       } else if (message.method === 'tools/call') {
         fixture.calls.push(message.params);

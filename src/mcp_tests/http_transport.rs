@@ -149,7 +149,7 @@ async fn stateless_full_trace_preserves_raw_invocation_and_records_clean_effecti
     let effective = read_phase("effective_arguments");
     assert_eq!(effective["timeout_secs"], json!(600));
     assert!(effective.get("_wc").is_none());
-    assert!(!effective.to_string().contains("__webcodex_"));
+    assert!(!effective.to_string().contains("__zxcz_"));
 }
 
 #[test]

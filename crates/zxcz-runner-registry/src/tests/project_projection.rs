@@ -148,16 +148,16 @@ async fn registry_inventory_snapshot_saves_projects() {
         &registry,
         "oe",
         "inst",
-        vec![project_summary("webcodex", "/root/git/webcodex")],
+        vec![project_summary("zxcz", "/root/git/zxcz")],
     )
     .await;
     let runners = registry.list_runners().await;
     assert_eq!(runners[0].projects.len(), 1);
-    assert_eq!(runners[0].projects[0].id, "webcodex");
+    assert_eq!(runners[0].projects[0].id, "zxcz");
 
     let projects = registry.list_runner_projects("oe").await.unwrap();
     assert_eq!(projects.len(), 1);
-    assert_eq!(projects[0].path, "/root/git/webcodex");
+    assert_eq!(projects[0].path, "/root/git/zxcz");
 }
 
 #[tokio::test]

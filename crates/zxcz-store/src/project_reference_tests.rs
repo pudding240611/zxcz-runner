@@ -137,27 +137,27 @@ fn project_references_are_stable_isolated_and_restart_safe() {
 
     let db = Database::open(&path).unwrap();
     let first = db
-        .get_or_create_project_reference("principal-a", "agent:special:webcodex", &root('1'), 1)
+        .get_or_create_project_reference("principal-a", "agent:special:zxcz", &root('1'), 1)
         .unwrap();
     assert_eq!(first.ref_index, 1);
 
     let replay = db
-        .get_or_create_project_reference("principal-a", "agent:special:webcodex", &root('1'), 2)
+        .get_or_create_project_reference("principal-a", "agent:special:zxcz", &root('1'), 2)
         .unwrap();
     assert_eq!(replay, first);
 
     let second_project = db
-        .get_or_create_project_reference("principal-a", "agent:oe:webcodex", &root('2'), 3)
+        .get_or_create_project_reference("principal-a", "agent:oe:zxcz", &root('2'), 3)
         .unwrap();
     assert_eq!(second_project.ref_index, 2);
 
     let other_principal = db
-        .get_or_create_project_reference("principal-b", "agent:special:webcodex", &root('1'), 4)
+        .get_or_create_project_reference("principal-b", "agent:special:zxcz", &root('1'), 4)
         .unwrap();
     assert_eq!(other_principal.ref_index, 1);
 
     let reincarnated = db
-        .get_or_create_project_reference("principal-a", "agent:special:webcodex", &root('3'), 5)
+        .get_or_create_project_reference("principal-a", "agent:special:zxcz", &root('3'), 5)
         .unwrap();
     assert_eq!(reincarnated.ref_index, 3);
     drop(db);

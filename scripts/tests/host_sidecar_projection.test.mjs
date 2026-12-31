@@ -18,7 +18,7 @@ const script = new Script("(async () => {\n" + example[1] + "\n})()", {
 async function project(output, success = true, error = null) {
   const printed = [];
   const tools = {
-    mcp__NewWebCodex__get_runtime_status: async () => ({
+    mcp__Newzxcz__get_runtime_status: async () => ({
       structuredContent: { success, output, error },
     }),
   };
@@ -31,7 +31,7 @@ async function project(output, success = true, error = null) {
 
 test("forward all nonempty attention before compact business output", async () => {
   const printed = await project({
-    service: "webcodex",
+    service: "zxcz",
     version: "test",
     session_attention: { messages: [{ message_id: "A", message: "marker-A" }] },
     operator_messages: { messages: [{ message_id: "O", message: "marker-O" }] },
@@ -43,12 +43,12 @@ test("forward all nonempty attention before compact business output", async () =
   assert.deepEqual(
     printed.map((x) => x.kind + ":" + (x.channel ?? "main")),
     [
-      "webcodex_attention:session_attention",
-      "webcodex_attention:operator_messages",
-      "webcodex_attention:peer_messages",
-      "webcodex_attention:job_attention",
-      "webcodex_attention:context_projection",
-      "webcodex_attention:peer_awareness",
+      "zxcz_attention:session_attention",
+      "zxcz_attention:operator_messages",
+      "zxcz_attention:peer_messages",
+      "zxcz_attention:job_attention",
+      "zxcz_attention:context_projection",
+      "zxcz_attention:peer_awareness",
       "business:main",
     ],
   );
@@ -90,7 +90,7 @@ test("preserve attention when the main business call fails", async () => {
 
 test("skip empty attention without hiding normal business output", async () => {
   const printed = await project({
-    service: "webcodex",
+    service: "zxcz",
     version: "test",
     session_attention: { messages: [], ack: { accepted_count: 0 } },
     peer_messages: { messages: [] },
@@ -98,5 +98,5 @@ test("skip empty attention without hiding normal business output", async () => {
   });
   assert.equal(printed.length, 1);
   assert.equal(printed[0].kind, "business");
-  assert.equal(printed[0].service, "webcodex");
+  assert.equal(printed[0].service, "zxcz");
 });

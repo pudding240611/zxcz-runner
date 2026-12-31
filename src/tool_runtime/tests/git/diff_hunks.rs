@@ -4,7 +4,7 @@ fn show_changes_tool_is_known_and_parses() {
     let call = ToolCall::from_tool_name(
         "read_workspace_changes",
         json!({
-            "project": "agent:oe:webcodex",
+            "project": "agent:oe:zxcz",
             "include_diff": true,
             "max_hunks": 4,
             "max_hunk_lines": 12,
@@ -23,7 +23,7 @@ fn show_changes_tool_is_known_and_parses() {
             max_hunks: Some(4),
             max_hunk_lines: Some(12),
             session_event_limit: Some(8)
-        } if project == "agent:oe:webcodex" && session_id == "wc_sess_1234"
+        } if project == "agent:oe:zxcz" && session_id == "wc_sess_1234"
     ));
 
     let specs = registered_tool_specs();

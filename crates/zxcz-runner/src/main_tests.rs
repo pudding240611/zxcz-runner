@@ -15,7 +15,7 @@ fn check_config_is_a_separate_non_runtime_action() {
 fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
     IsolatedEnv::new()
         .remove("ZXCZ_RUNNER_CONFIG")
-        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
         .run("legacy_only", || {
             assert_eq!(
                 super::parse_runner_args(["--check-config"]).unwrap(),
@@ -27,7 +27,7 @@ fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
 
     IsolatedEnv::new()
         .set("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml")
-        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
         .run("zxcz_wins", || {
             assert_eq!(
                 super::parse_runner_args(["--check-config"]).unwrap(),
@@ -39,7 +39,7 @@ fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
 
     IsolatedEnv::new()
         .set("ZXCZ_RUNNER_CONFIG", "   ")
-        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
         .run("blank_zxcz_rejected", || {
             assert!(super::parse_runner_args(["--check-config"])
                 .unwrap_err()
@@ -48,7 +48,7 @@ fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
 
     IsolatedEnv::new()
         .set("ZXCZ_RUNNER_CONFIG", "")
-        .set("WEBCODEX_RUNNER_CONFIG", "   ")
+        .set("ZXCZ_RUNNER_CONFIG", "   ")
         .run("explicit_config_ignores_blank_env", || {
             assert_eq!(
                 super::parse_runner_args(["--check-config", "--config", "/tmp/explicit.toml"])
@@ -137,7 +137,7 @@ pub(crate) fn executable_tempdir() -> tempfile::TempDir {
         .join("test-executables");
     std::fs::create_dir_all(&root).expect("create executable test temp root");
     tempfile::Builder::new()
-        .prefix("webcodex-runner-exec-")
+        .prefix("zxcz-runner-exec-")
         .tempdir_in(root)
         .expect("create executable test temp dir")
 }
@@ -845,11 +845,8 @@ fn managed_git(root: &Path, args: &[&str]) -> String {
 fn seed_managed_worktree_repo(source: &Path) -> (String, String) {
     std::fs::create_dir_all(source).unwrap();
     managed_git(source, &["init"]);
-    managed_git(
-        source,
-        &["config", "user.email", "webcodex@example.invalid"],
-    );
-    managed_git(source, &["config", "user.name", "WebCodex Test"]);
+    managed_git(source, &["config", "user.email", "zxcz@example.invalid"]);
+    managed_git(source, &["config", "user.name", "zxcz Test"]);
     std::fs::write(source.join("hello.txt"), "first\n").unwrap();
     managed_git(source, &["add", "hello.txt"]);
     managed_git(source, &["commit", "-m", "first"]);

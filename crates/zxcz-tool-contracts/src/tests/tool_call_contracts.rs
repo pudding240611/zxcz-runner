@@ -679,7 +679,7 @@ fn from_tool_name_unknown_tool_lists_available_tools_and_hint() {
         "authorization",
         "runner.toml",
         "agent.toml",
-        "webcodex.env",
+        "zxcz.env",
         "secret",
     ] {
         assert!(

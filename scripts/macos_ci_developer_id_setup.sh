@@ -16,7 +16,7 @@ fail() {
 : "${APPLE_SIGNING_IDENTITY:?APPLE_SIGNING_IDENTITY is required}"
 
 case "$APPLE_SIGNING_IDENTITY" in *$'\n'*|*$'\r'*|"-") fail "invalid identity name" ;; esac
-mode="${WEBCODEX_MACOS_SIGNING_MODE:-developer-id}"
+mode="${ZXCZ_MACOS_SIGNING_MODE:-developer-id}"
 case "$mode" in
   developer-id)
     case "$APPLE_SIGNING_IDENTITY" in
@@ -24,14 +24,14 @@ case "$mode" in
       *) fail "APPLE_SIGNING_IDENTITY must name a Developer ID Application identity" ;;
     esac ;;
   self-signed)
-    : "${WEBCODEX_MACOS_CERTIFICATE_SHA1:?persistent certificate SHA1 is required}"
-    [[ "$WEBCODEX_MACOS_CERTIFICATE_SHA1" != *[!A-Fa-f0-9]* ]] && [ "${#WEBCODEX_MACOS_CERTIFICATE_SHA1}" -eq 40 ] || fail "invalid certificate SHA1"
+    : "${ZXCZ_MACOS_CERTIFICATE_SHA1:?persistent certificate SHA1 is required}"
+    [[ "$ZXCZ_MACOS_CERTIFICATE_SHA1" != *[!A-Fa-f0-9]* ]] && [ "${#ZXCZ_MACOS_CERTIFICATE_SHA1}" -eq 40 ] || fail "invalid certificate SHA1"
     ;;
   *) fail "CI import requires self-signed or developer-id" ;;
 esac
 
-keychain="$RUNNER_TEMP/webcodex-developer-id.keychain-db"
-certificate="$RUNNER_TEMP/webcodex-developer-id.p12"
+keychain="$RUNNER_TEMP/zxcz-developer-id.keychain-db"
+certificate="$RUNNER_TEMP/zxcz-developer-id.p12"
 # Check before installing cleanup: never delete another attempt's scratch state.
 [ ! -e "$keychain" ] && [ ! -L "$keychain" ] && [ ! -e "$certificate" ] && [ ! -L "$certificate" ] || {
   fail "signing scratch paths already exist"
@@ -88,12 +88,12 @@ count="$(printf '%s\n' "$matches" | awk 'NF { n += 1 } END { print n + 0 }')"
 
 hash="$(printf '%s\n' "$matches" | awk 'NF {print $2}')"
 if [ "$mode" = self-signed ]; then
-  [ "$(printf '%s' "$hash" | tr A-F a-f)" = "$(printf '%s' "$WEBCODEX_MACOS_CERTIFICATE_SHA1" | tr A-F a-f)" ] || fail "imported certificate differs from persistent identity pin"
+  [ "$(printf '%s' "$hash" | tr A-F a-f)" = "$(printf '%s' "$ZXCZ_MACOS_CERTIFICATE_SHA1" | tr A-F a-f)" ] || fail "imported certificate differs from persistent identity pin"
 fi
 
 {
   printf 'APPLE_SIGNING_IDENTITY=%s\n' "$APPLE_SIGNING_IDENTITY"
-  printf 'WEBCODEX_SIGNING_KEYCHAIN=%s\n' "$keychain"
+  printf 'ZXCZ_SIGNING_KEYCHAIN=%s\n' "$keychain"
 } >> "$GITHUB_ENV"
 
 setup_complete=1

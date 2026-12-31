@@ -75,9 +75,9 @@ fn request(create: bool, project: bool) -> SetupRequest {
             home: "/home/alice".into(),
         },
         binaries: RuntimeBinaries {
-            cli: "/bin/webcodex".into(),
-            server: "/bin/webcodex-server".into(),
-            runner: "/bin/webcodex-runner".into(),
+            cli: "/bin/zxcz".into(),
+            server: "/bin/zxcz-server".into(),
+            runner: "/bin/zxcz-runner".into(),
         },
     }
 }

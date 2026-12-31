@@ -42,7 +42,7 @@ try {
       for (const test of cases) {
         current = test;
         await page.goto(fixture.url + '/desktop/');
-        await page.locator('[data-webcodex-action="navigate-connection"]').click();
+        await page.locator('[data-zxcz-action="navigate-connection"]').click();
         const card = page.locator('[data-tunnel-profile-id="recovery-fixture"]');
         await card.waitFor();
         assert((await card.innerText()).includes(test.title));
@@ -60,7 +60,7 @@ try {
           // Capture the actual Chinese UI using the real locale control.
           await page.locator('#settings-tab-general').click();
           await page.locator('#desktop-settings-locale').selectOption('zh-CN');
-          await page.locator('[data-webcodex-action="navigate-connection"]').click();
+          await page.locator('[data-zxcz-action="navigate-connection"]').click();
           await page.screenshot({ path: path.join(output, `connection-recovery-${width}-${theme}.png`), animations: 'disabled' });
         }
       }

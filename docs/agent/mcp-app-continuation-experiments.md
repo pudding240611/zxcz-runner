@@ -10,7 +10,7 @@ This note records durable findings from the September 11-12, 2026 MCP App presen
 ## October 11 restoration and acceptance boundary
 
 Issues #1018 and #1013 report missing continuation presentation entries.
-[PR #1028](https://github.com/yyjeqhc/webcodex/pull/1028) restored both Agent and
+[PR #1028](https://github.com/pudding240611/zxcz-runner/pull/1028) restored both Agent and
 Job presentation tools as dedicated Direct tools, retaining the existing App
 protocol, generation fences and uncertainty
 handling. Current resources are Agent v20 and Job v2. After presenting, output a
@@ -393,7 +393,7 @@ Focused validation passed: 113 App tests, 25 runtime/MCP continuation tests,
 11 Store communication tests, nine continuation contract/parser/privacy tests,
 and four tool-definition invariants. The six no-Window runtime wrappers have
 only test callers and are now compiled only in tests; production dispatch keeps
-the canonical ClientWindow sideband. `cargo check --locked -p zxcz --lib`,
+the canonical ClientWindow sideband. `cargo check --locked -p zxcz-server --lib`,
 affected Rust formatting, and diff whitespace checks also passed.
 
 No deployment or production Host test was performed during this review. Real

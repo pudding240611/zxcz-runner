@@ -1116,7 +1116,7 @@ fn extra_sensitive_path_globs_fail_closed_across_read_search_and_patch() {
         stop_requested: Some(&stop),
     };
 
-    let direct_search_script = "printf '__WEBCODEX_SEARCH_BACKEND__=rg\\n'\nrg --with-filename --null --line-number --no-heading --color never -e 'MARKER_SECRET_ROW' -- 'db/dump.sql' 2>/dev/null";
+    let direct_search_script = "printf '__ZXCZ_SEARCH_BACKEND__=rg\\n'\nrg --with-filename --null --line-number --no-heading --color never -e 'MARKER_SECRET_ROW' -- 'db/dump.sql' 2>/dev/null";
     let direct_search_res = ctx.run_internal_search_script(direct_search_script);
     assert_eq!(
         direct_search_res.execution_state,
@@ -1130,7 +1130,7 @@ fn extra_sensitive_path_globs_fail_closed_across_read_search_and_patch() {
         .contains("sensitive_path"));
 
     // Broad search (even via grep fallback) filters out .sql/.csv/.env* matches while keeping src/main.rs.
-    let broad_search_script = "printf '__WEBCODEX_SEARCH_BACKEND__=grep\\n'\ngrep -rHnI --null -e 'MARKER_SECRET_ROW' -- '.' 2>/dev/null";
+    let broad_search_script = "printf '__ZXCZ_SEARCH_BACKEND__=grep\\n'\ngrep -rHnI --null -e 'MARKER_SECRET_ROW' -- '.' 2>/dev/null";
     let broad_search_res = ctx.run_internal_search_script(broad_search_script);
     assert_eq!(broad_search_res.result.exit_code, Some(0));
     let search_out = broad_search_res.result.stdout.unwrap_or_default();

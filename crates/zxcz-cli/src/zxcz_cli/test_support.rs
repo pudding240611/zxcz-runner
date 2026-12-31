@@ -82,7 +82,7 @@ pub(crate) fn canonical_test_tempdir() -> tempfile::TempDir {
         .canonicalize()
         .expect("canonicalize CLI test temp root");
     tempfile::Builder::new()
-        .prefix("webcodex-cli-case-")
+        .prefix("zxcz-cli-case-")
         .tempdir_in(root)
         .expect("create canonical CLI test tempdir")
 }
@@ -102,7 +102,7 @@ pub(crate) fn executable_test_tempdir() -> tempfile::TempDir {
         .canonicalize()
         .expect("canonicalize CLI executable test temp root");
     tempfile::Builder::new()
-        .prefix("webcodex-cli-exec-")
+        .prefix("zxcz-cli-exec-")
         .tempdir_in(root)
         .expect("create CLI executable test tempdir")
 }

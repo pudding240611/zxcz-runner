@@ -30,7 +30,7 @@ try {
       else data = {};
       await route.fulfill({ json: data });
     });
-    await page.addInitScript(() => { localStorage.setItem('webcodex.runtime.v2.view.v1', 'runtime'); localStorage.setItem('webcodex.runtime.language.v1', 'en'); });
+    await page.addInitScript(() => { localStorage.setItem('zxcz.runtime.v2.view.v1', 'runtime'); localStorage.setItem('zxcz.runtime.language.v1', 'en'); });
     await page.goto(fixture.url + '/runtime/');
     await page.getByRole('tab', { name: 'Agents', exact: true }).click();
     await page.getByRole('heading', { name: 'Release reviewer' }).waitFor();

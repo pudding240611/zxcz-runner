@@ -30,7 +30,7 @@ if name == "uname":
 root = Path(os.environ["RUNNER_TEMP"])
 record = {"command": name, "operation": args[0]}
 if name == "openssl" and args[0] == "base64":
-    record["certificate_mode"] = stat.S_IMODE((root / "webcodex-developer-id.p12").stat().st_mode)
+    record["certificate_mode"] = stat.S_IMODE((root / "zxcz-developer-id.p12").stat().st_mode)
 with (root / "calls.jsonl").open("a", encoding="utf-8") as handle:
     handle.write(json.dumps(record) + "\n")
 if name == "openssl":
@@ -67,8 +67,8 @@ class MacosSigningSetupTests(unittest.TestCase):
             path = self.bin / name
             path.write_text(FAKE_COMMAND, encoding="utf-8")
             path.chmod(0o755)
-        self.certificate = self.root / "webcodex-developer-id.p12"
-        self.keychain = self.root / "webcodex-developer-id.keychain-db"
+        self.certificate = self.root / "zxcz-developer-id.p12"
+        self.keychain = self.root / "zxcz-developer-id.keychain-db"
         self.env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                         RUNNER_TEMP=str(self.root), GITHUB_ENV=str(self.root / "github-env"),
                         APPLE_CERTIFICATE=base64.b64encode(b"fixture-certificate-private").decode(),
@@ -86,16 +86,16 @@ class MacosSigningSetupTests(unittest.TestCase):
             self.assertNotIn(secret, result.stdout + result.stderr)
 
     def test_persistent_self_signed_import_and_pin(self) -> None:
-        self.env.update(WEBCODEX_MACOS_SIGNING_MODE="self-signed",
-                        WEBCODEX_MACOS_CERTIFICATE_SHA1="b" * 40,
-                        APPLE_SIGNING_IDENTITY="WebCodex Fixture")
+        self.env.update(ZXCZ_MACOS_SIGNING_MODE="self-signed",
+                        ZXCZ_MACOS_CERTIFICATE_SHA1="b" * 40,
+                        APPLE_SIGNING_IDENTITY="zxcz Fixture")
         self.run_setup(True)
         self.assertFalse(self.certificate.exists())
 
     def test_recreated_certificate_is_rejected_and_cleaned(self) -> None:
-        self.env.update(WEBCODEX_MACOS_SIGNING_MODE="self-signed",
-                        WEBCODEX_MACOS_CERTIFICATE_SHA1="c" * 40,
-                        APPLE_SIGNING_IDENTITY="WebCodex Fixture")
+        self.env.update(ZXCZ_MACOS_SIGNING_MODE="self-signed",
+                        ZXCZ_MACOS_CERTIFICATE_SHA1="c" * 40,
+                        APPLE_SIGNING_IDENTITY="zxcz Fixture")
         self.run_setup(False)
         self.assertFalse(self.certificate.exists())
         self.assertFalse(self.keychain.exists())
@@ -106,8 +106,8 @@ class MacosSigningSetupTests(unittest.TestCase):
                                      ("release", "self-signed", True),
                                      ("release", "developer-id", False)):
             with self.subTest(kind=kind, mode=mode):
-                env = dict(self.env, BUILD_KIND=kind, WEBCODEX_MACOS_SIGNING_MODE=mode,
-                           WEBCODEX_MACOS_CERTIFICATE_SHA1="b" * 40)
+                env = dict(self.env, BUILD_KIND=kind, ZXCZ_MACOS_SIGNING_MODE=mode,
+                           ZXCZ_MACOS_CERTIFICATE_SHA1="b" * 40)
                 for name in ("APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"):
                     env.pop(name, None)
                 result = subprocess.run(["bash", str(ROOT / "scripts/macos_ci_signing_setup.sh")],
@@ -117,7 +117,7 @@ class MacosSigningSetupTests(unittest.TestCase):
 
     def test_public_default_never_generates_or_falls_back_without_material(self) -> None:
         env = dict(self.env, BUILD_KIND="release")
-        env.pop("WEBCODEX_MACOS_SIGNING_MODE", None)
+        env.pop("ZXCZ_MACOS_SIGNING_MODE", None)
         env.pop("APPLE_CERTIFICATE", None)
         result = subprocess.run(["bash", str(ROOT / "scripts/macos_ci_signing_setup.sh")],
                                 env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
@@ -126,12 +126,12 @@ class MacosSigningSetupTests(unittest.TestCase):
         self.assertFalse((self.root / "github-env").exists())
 
     def test_explicit_configured_developer_id_remains_available(self) -> None:
-        env = dict(self.env, BUILD_KIND="release", WEBCODEX_MACOS_SIGNING_MODE="developer-id",
+        env = dict(self.env, BUILD_KIND="release", ZXCZ_MACOS_SIGNING_MODE="developer-id",
                    APPLE_ID="fixture@example.invalid", APPLE_PASSWORD="fixture", APPLE_TEAM_ID="FIXTURE")
         result = subprocess.run(["bash", str(ROOT / "scripts/macos_ci_signing_setup.sh")],
                                 env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("WEBCODEX_MACOS_SIGNING_MODE=developer-id", (self.root / "github-env").read_text())
+        self.assertIn("ZXCZ_MACOS_SIGNING_MODE=developer-id", (self.root / "github-env").read_text())
 
     def calls(self) -> list[dict]:
         path = self.root / "calls.jsonl"
@@ -141,7 +141,7 @@ class MacosSigningSetupTests(unittest.TestCase):
         self.run_setup(True)
         self.assertFalse(self.certificate.exists())
         self.assertTrue(self.keychain.is_file())
-        self.assertIn("WEBCODEX_SIGNING_KEYCHAIN=", (self.root / "github-env").read_text())
+        self.assertIn("ZXCZ_SIGNING_KEYCHAIN=", (self.root / "github-env").read_text())
         decode = next(call for call in self.calls() if call["operation"] == "base64")
         self.assertEqual(decode["certificate_mode"], 0o600)
 

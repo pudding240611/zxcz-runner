@@ -277,7 +277,7 @@ fn run_runner_file_read_request_locally(req: &RunnerRequest) -> (i32, String, St
     match file_read_range::read_range(&target, range) {
         Ok(result) => {
             let output = json!({
-                "format": "webcodex.file_read_range.v1",
+                "format": "zxcz.file_read_range.v1",
                 "content": result.content,
                 "sha256": result.sha256,
                 "total_lines": result.total_lines,
@@ -313,17 +313,18 @@ fn run_runner_skill_list_packages_locally(req: &RunnerRequest) -> (i32, String, 
         .and_then(|value| value["limit"].as_u64())
         .map(|value| value as usize)
         .unwrap_or(257);
-    let entries =
-        match std::fs::read_dir(&root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (
                 0,
-                json!({"format":"webcodex.skill_package_list.v1","entries":[],"truncated":false})
+                json!({"format":"zxcz.skill_package_list.v1","entries":[],"truncated":false})
                     .to_string(),
                 String::new(),
-            ),
-            Err(error) => return (-1, String::new(), error.to_string()),
-        };
+            )
+        }
+        Err(error) => return (-1, String::new(), error.to_string()),
+    };
     let mut items = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
@@ -344,7 +345,7 @@ fn run_runner_skill_list_packages_locally(req: &RunnerRequest) -> (i32, String, 
     (
         0,
         json!({
-            "format":"webcodex.skill_package_list.v1",
+            "format":"zxcz.skill_package_list.v1",
             "entries":items,
             "truncated":truncated
         })
@@ -426,7 +427,7 @@ fn run_runner_skill_read_file_locally(req: &RunnerRequest) -> (i32, String, Stri
     (
         0,
         json!({
-            "format":"webcodex.skill_file_read.v1",
+            "format":"zxcz.skill_file_read.v1",
             "content":result.content,
             "sha256":result.sha256,
             "file_bytes":file_bytes,
@@ -1013,7 +1014,7 @@ pub(in crate::tool_runtime::tests) async fn register_agent_with_shell_profiles(
     .await;
 }
 
-/// Build a canonical `webcodex.file_read_range.v1` envelope for the full file
+/// Build a canonical `zxcz.file_read_range.v1` envelope for the full file
 /// `content` under the ToolRuntime default effective range (start_line=1,
 /// limit=2000). The selected window, SHA-256, total line count, and range
 /// fields are all derived through the shared range reader so the envelope is
@@ -1027,7 +1028,7 @@ pub(in crate::tool_runtime::tests) fn canonical_agent_file_read_output(
     canonical_agent_file_read_range(content, 1, 2000)
 }
 
-/// Build a canonical `webcodex.file_read_range.v1` envelope for the full file
+/// Build a canonical `zxcz.file_read_range.v1` envelope for the full file
 /// `content` under an explicit effective request range. The selected window is
 /// computed by the shared range reader so content, total_lines, start_line,
 /// and limit are internally consistent and match the ToolRuntime validation.
@@ -1041,7 +1042,7 @@ pub(in crate::tool_runtime::tests) fn canonical_agent_file_read_range(
     let result = file_read_range::read_range_from(content.as_bytes(), range)
         .expect("canonical agent file read fixture range fits budget");
     serde_json::json!({
-        "format": "webcodex.file_read_range.v1",
+        "format": "zxcz.file_read_range.v1",
         "content": result.content,
         "sha256": result.sha256,
         "total_lines": result.total_lines,

@@ -526,7 +526,7 @@ fn ops_help_only_short_circuits_at_the_start_of_known_commands() {
 #[tokio::test]
 async fn ops_rejects_agent_token_from_env_file_without_leaking_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let env_file = tmp.path().join("webcodex.env");
+    let env_file = tmp.path().join("zxcz.env");
     let secret = "wc_agent_do_not_echo_ops_env_file_0123456789";
     std::fs::write(&env_file, format!("ZXCZ_TOKEN={secret}\n")).unwrap();
     let mut opts = ops_common_opts("http://127.0.0.1:1".to_string());
@@ -689,7 +689,7 @@ async fn ops_http_error_output_does_not_leak_token_value() {
 
 fn runtime_status_fixture() -> Value {
     json!({
-        "service": "webcodex",
+        "service": "zxcz",
         "version": "0.2.0",
         "build": {
             "git_commit": "15138884e3a8ddcf294cae98183ecaac37af7230",
@@ -761,7 +761,7 @@ fn ops_reports_emit_only_runner_keys_from_canonical_input() {
 
 fn runner_runtime_status_fixture() -> Value {
     json!({
-        "service": "webcodex",
+        "service": "zxcz",
         "build": {
             "git_commit": "server123456",
             "git_dirty": false
@@ -797,7 +797,7 @@ fn projects_fixture(recommended: bool) -> Value {
                 "agent_status": "online",
                 "connected": true,
                 "allow_patch": true,
-                "path": "/srv/webcodex-smoke",
+                "path": "/srv/zxcz-smoke",
                 "capabilities": {
                     "git_available": true,
                     "safe_smoke_project": true,
@@ -933,7 +933,7 @@ async fn run_ops_with_routes(
     routes: Vec<(&'static str, OpsHttpResponse)>,
 ) -> String {
     let _env_guard = env_test_guard();
-    let _env = EnvGuard::new().remove("ZXCZ_TOKEN").remove("WEBCODEX_PAT");
+    let _env = EnvGuard::new().remove("ZXCZ_TOKEN").remove("ZXCZ_PAT");
     let (server_url, stop_tx, handle) = spawn_ops_route_server(routes);
     let command = match command {
         OpsCommand::Status(mut opts) => {
@@ -1324,7 +1324,7 @@ fn ops_projects_disconnected_and_stale_warns() {
                 "agent_status": "online",
                 "connected": true,
                 "allow_patch": true,
-                "path": "/srv/webcodex-smoke",
+                "path": "/srv/zxcz-smoke",
                 "capabilities": {
                     "git_available": true,
                     "safe_smoke_project": true,
@@ -1337,7 +1337,7 @@ fn ops_projects_disconnected_and_stale_warns() {
                 "agent_status": "online",
                 "connected": false,
                 "allow_patch": true,
-                "path": "/srv/webcodex-disconnected",
+                "path": "/srv/zxcz-disconnected",
                 "capabilities": {
                     "git_available": true,
                     "safe_smoke_project": false,
@@ -1350,7 +1350,7 @@ fn ops_projects_disconnected_and_stale_warns() {
                 "agent_status": "stale",
                 "connected": true,
                 "allow_patch": true,
-                "path": "/srv/webcodex-stale",
+                "path": "/srv/zxcz-stale",
                 "capabilities": {
                     "git_available": true,
                     "safe_smoke_project": false,
@@ -1383,7 +1383,7 @@ fn ops_projects_recommended_smoke_offline_warns() {
                 "agent_status": "online",
                 "connected": true,
                 "allow_patch": true,
-                "path": "/srv/webcodex-online",
+                "path": "/srv/zxcz-online",
                 "capabilities": {
                     "git_available": true,
                     "safe_smoke_project": false,
@@ -1396,7 +1396,7 @@ fn ops_projects_recommended_smoke_offline_warns() {
                 "agent_status": "stale",
                 "connected": false,
                 "allow_patch": true,
-                "path": "/srv/webcodex-offline-smoke",
+                "path": "/srv/zxcz-offline-smoke",
                 "capabilities": {
                     "git_available": true,
                     "safe_smoke_project": true,

@@ -21,7 +21,7 @@ async function inspect(page, width, theme, language, collapsed = false) {
   assert.equal(await languageMenu.getByRole('menuitemradio').count(), 7);
   await languageMenu.getByRole('menuitemradio', { name: language === 'en' ? 'English' : '简体中文', exact: true }).click();
   await page.waitForFunction(language => document.documentElement.lang === language, language);
-  assert.equal(await page.evaluate(() => localStorage.getItem('webcodex.runtime.language.v1')), language);
+  assert.equal(await page.evaluate(() => localStorage.getItem('zxcz.runtime.language.v1')), language);
   const geometry = await controls.evaluateAll(elements => elements.map(control => {
     const box = node => { const b = node.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height, right: b.right, bottom: b.bottom, cx: b.x + b.width / 2, cy: b.y + b.height / 2 }; };
     return { ...box(control), text: control.innerText, icon: box(control.querySelector('svg, .mantine-ColorSwatch-root')) };
@@ -51,11 +51,11 @@ async function inspect(page, width, theme, language, collapsed = false) {
   await palette.screenshot({ path: new URL(`palette-${width}-${theme}-${language}${collapsed ? '-collapsed' : ''}.png`, output).pathname });
   await swatches.nth(3).click();
   await palette.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => localStorage.getItem('webcodex.ui.accent.v1') === '#7c3aed');
+  await page.waitForFunction(() => localStorage.getItem('zxcz.ui.accent.v1') === '#7c3aed');
   await page.waitForFunction(selector => document.activeElement === document.querySelector(selector), `${root} .runtime-preference-buttons > button`);
   await controls.nth(0).click();
   await palette.getByRole('textbox').fill('#135abc');
-  await page.waitForFunction(() => localStorage.getItem('webcodex.ui.accent.v1') === '#135abc');
+  await page.waitForFunction(() => localStorage.getItem('zxcz.ui.accent.v1') === '#135abc');
   await page.keyboard.press('Escape');
   await palette.waitFor({ state: 'hidden' });
   if (width <= 700) assert(await page.locator(root).isVisible(), 'Escape closes child popup before mobile preferences');
@@ -64,7 +64,7 @@ async function inspect(page, width, theme, language, collapsed = false) {
   const cycle = theme === 'light' ? ['dark', 'system', 'light'] : ['system', 'light', 'dark'];
   for (const appearance of cycle) {
     await controls.nth(1).click();
-    await page.waitForFunction(appearance => localStorage.getItem('webcodex.runtime.appearance.v1') === appearance, appearance);
+    await page.waitForFunction(appearance => localStorage.getItem('zxcz.runtime.appearance.v1') === appearance, appearance);
     assert.equal(await page.locator('html').getAttribute('data-theme'), appearance);
   }
   await controls.nth(2).focus(); await page.keyboard.press('Enter');
@@ -110,7 +110,7 @@ try {
       for (const language of ['en', 'zh-CN']) {
         const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' });
         page.on('pageerror', error => report.errors.push(error.message));
-        await page.addInitScript(theme => localStorage.setItem('webcodex.runtime.appearance.v1', theme), theme);
+        await page.addInitScript(theme => localStorage.setItem('zxcz.runtime.appearance.v1', theme), theme);
         await page.goto(fixture.url + '/runtime/');
         await page.getByTestId('work-window-row-' + '4700'.repeat(16)).waitFor();
         await inspect(page, width, theme, language);

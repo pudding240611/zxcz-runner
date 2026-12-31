@@ -37,7 +37,7 @@ try {
       await route.fulfill({ json: response });
     });
     page.on('pageerror', error => report.errors.push(error.message));
-    await page.addInitScript(theme => localStorage.setItem('webcodex.runtime.appearance.v1', theme), theme);
+    await page.addInitScript(theme => localStorage.setItem('zxcz.runtime.appearance.v1', theme), theme);
     await page.goto(fixture.url + '/runtime/');
     const row = page.getByTestId('work-window-row-' + '4700'.repeat(16));
     await row.waitFor();
@@ -81,7 +81,7 @@ try {
     await page.locator('.window-board-title h2.window-board-default-name').waitFor();
     await page.getByRole('dialog', { name: 'Rename Window', exact: true }).waitFor({ state: 'detached' });
     if (width <= 700) {
-      assert.deepEqual(await page.evaluate(() => history.state), { webcodexWindowDetail: true });
+      assert.deepEqual(await page.evaluate(() => history.state), { zxczWindowDetail: true });
       await page.getByRole('button', { name: 'Back', exact: true }).click();
     } else {
       await detail.focus(); await page.keyboard.press('Escape');

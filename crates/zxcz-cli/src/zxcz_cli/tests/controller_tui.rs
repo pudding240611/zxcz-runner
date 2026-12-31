@@ -10,7 +10,7 @@ use std::os::unix::process::ExitStatusExt;
 #[test]
 fn controller_tui_sigterm_restores_terminal() {
     use std::os::{fd::FromRawFd, unix::process::CommandExt};
-    const FIXTURE: &str = "WEBCODEX_TUI_PTY_FIXTURE";
+    const FIXTURE: &str = "ZXCZ_TUI_PTY_FIXTURE";
     if std::env::var_os(FIXTURE).is_some() {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -345,7 +345,7 @@ fn log_cache_bounds_count_bytes_and_escapes_terminal_controls() {
 #[test]
 fn observer_commands_are_exact_read_only_argv_and_scope_credentials() {
     let target = Target {
-        executable: "/opt/web codex/webcodex".into(),
+        executable: "/opt/web codex/zxcz".into(),
         config: "/tmp/custom config".into(),
         service_file: "/tmp/custom.service".into(),
         user_token_file: Some("/tmp/user-token".into()),
@@ -392,7 +392,7 @@ fn observer_commands_are_exact_read_only_argv_and_scope_credentials() {
         ),
     ] {
         let command = target.command(query);
-        assert_eq!(command.get_program(), "/opt/web codex/webcodex");
+        assert_eq!(command.get_program(), "/opt/web codex/zxcz");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             expected
@@ -449,7 +449,7 @@ fn fixture(script: &str) -> Command {
 fn controller_fixture_path_probe_runs_with_broken_inherited_path() {
     assert_eq!(
         std::env::var("PATH").ok().as_deref(),
-        Some("/nonexistent-webcodex-fixture-path")
+        Some("/nonexistent-zxcz-fixture-path")
     );
     let cancel = Arc::new(AtomicBool::new(false));
     let output = observe(
@@ -474,7 +474,7 @@ fn controller_fixture_command_lookup_ignores_polluted_inherited_path() {
             "--ignored",
             "controller_fixture_path_probe_runs_with_broken_inherited_path",
         ])
-        .env("PATH", "/nonexistent-webcodex-fixture-path")
+        .env("PATH", "/nonexistent-zxcz-fixture-path")
         .output()
         .unwrap();
     let report = String::from_utf8_lossy(&output.stdout);

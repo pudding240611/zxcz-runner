@@ -122,8 +122,8 @@ Run:
 ```sh
 npm --prefix frontend run build:work-result
 node --test frontend/test/pdf-document-reader.test.mjs frontend/test/pdf-continuous-preview.test.mjs
-cargo test --locked -p zxcz --lib pdf_document
-cargo test --locked -p zxcz --lib pdf_document_app
+cargo test --locked -p zxcz-server --lib pdf_document
+cargo test --locked -p zxcz-server --lib pdf_document_app
 npm --prefix scripts/ui-smoke ci
 npm --prefix scripts/ui-smoke exec -- playwright install chromium
 npm --prefix scripts/ui-smoke run test:pdf

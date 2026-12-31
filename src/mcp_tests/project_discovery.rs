@@ -30,7 +30,7 @@ async fn bounded_project_discovery_zxcz_v1_surface() {
     let projects = (0..211)
         .map(|index| {
             let id = if index == 210 {
-                "webcodex".to_string()
+                "zxcz".to_string()
             } else {
                 format!("project-{index:04}")
             };
@@ -99,13 +99,13 @@ async fn bounded_project_discovery_zxcz_v1_surface() {
     assert!(text.contains("matched_count: 211"), "{text}");
     assert!(error_text.len() < 6000, "{error_text}");
     assert_eq!(error["result"]["isError"], true);
-    assert_eq!(error_text.matches("agent:bounded:webcodex").count(), 1);
+    assert_eq!(error_text.matches("agent:bounded:zxcz").count(), 1);
 
     let full = call(
         &runtime,
         &auth,
         "list_projects",
-        json!({"summary_only":false,"project":"agent:bounded:webcodex"}),
+        json!({"summary_only":false,"project":"agent:bounded:zxcz"}),
     )
     .await;
     assert_eq!(

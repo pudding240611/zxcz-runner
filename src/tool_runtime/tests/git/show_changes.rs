@@ -1254,7 +1254,7 @@ async fn show_changes_include_diff_agent_command_does_not_enqueue_python_helper(
 #[test]
 fn show_changes_clean_worktree() {
     let output = parse_show_changes_output(
-            "agent:oe:webcodex",
+            "agent:oe:zxcz",
             "## main...origin/main",
             "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix: route anchor edit file ops through agent dispatch",
             "",
@@ -1280,7 +1280,7 @@ fn show_changes_clean_worktree() {
 #[test]
 fn show_changes_without_session_id_treats_dirty_workspace_as_advisory() {
     let mut output = parse_show_changes_output(
-        "agent:oe:webcodex",
+        "agent:oe:zxcz",
         "## main\n M src/lib.rs",
         "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
         " src/lib.rs | 2 +-",
@@ -1308,7 +1308,7 @@ fn show_changes_without_session_id_treats_dirty_workspace_as_advisory() {
 #[test]
 fn show_changes_with_missing_session_id_returns_warning_not_panic() {
     let mut output = parse_show_changes_output(
-        "agent:oe:webcodex",
+        "agent:oe:zxcz",
         "## main",
         "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
         "",
@@ -1332,7 +1332,7 @@ fn show_changes_with_missing_session_id_returns_warning_not_panic() {
 #[test]
 fn show_changes_reports_modified_file() {
     let output = parse_show_changes_output(
-        "agent:oe:webcodex",
+        "agent:oe:zxcz",
         "## main\n M src/users_http.rs",
         "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
         " src/users_http.rs | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
@@ -1359,8 +1359,8 @@ fn show_changes_reports_modified_file() {
 #[test]
 fn show_changes_reports_untracked_file() {
     let output = parse_show_changes_output(
-        "agent:oe:webcodex",
-        "## main\n?? webcodex-anchor-edit-smoke-c99f7de.txt",
+        "agent:oe:zxcz",
+        "## main\n?? zxcz-anchor-edit-smoke-c99f7de.txt",
         "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
         "",
         None,
@@ -1387,7 +1387,7 @@ fn show_changes_reports_untracked_file() {
 #[test]
 fn show_changes_reports_conflicted_file() {
     let output = parse_show_changes_output(
-        "agent:oe:webcodex",
+        "agent:oe:zxcz",
         "## main\nUU conflicted.rs",
         "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
         "",
@@ -1441,7 +1441,7 @@ index 1111111..2222222 100644
  omega
 ";
     let output = parse_show_changes_output(
-        "agent:oe:webcodex",
+        "agent:oe:zxcz",
         "## main\n M src/lib.rs",
         "commit=b47e4fb000000000000000000000000000000000\nshort=b47e4fb\nsummary=fix",
         " src/lib.rs | 4 ++--",
@@ -1476,7 +1476,7 @@ async fn show_changes_clean_repo_include_diff_false_has_no_untracked_previews() 
 async fn show_changes_untracked_text_include_diff_false_omits_preview() {
     let tmp = tempfile::tempdir().unwrap();
     init_git_repo(tmp.path());
-    let content = "webcodex untracked preview body";
+    let content = "zxcz untracked preview body";
     fs::write(tmp.path().join("notes.txt"), content).unwrap();
 
     let output = show_changes_output_from_command(tmp.path(), false);
@@ -1599,7 +1599,7 @@ async fn git_diff_hunks_rejects_unsafe_paths_before_project_dispatch() {
     let runtime = test_runtime();
     let result = runtime
         .git_diff_hunks(
-            "agent:oe:webcodex".to_string(),
+            "agent:oe:zxcz".to_string(),
             Some(vec!["../outside".to_string()]),
             None,
             None,

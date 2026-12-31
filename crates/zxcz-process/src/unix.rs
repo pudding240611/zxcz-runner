@@ -154,18 +154,29 @@ impl ManagedChild {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = options;
-        let spawn_result = command.spawn();
         #[cfg(target_os = "linux")]
-        pre_exec_consumed.store(true, Ordering::Release);
-        let child = spawn_result?;
-        let pgid = child.id();
-        #[cfg(target_os = "linux")]
-        let pidfd = try_open_pidfd(pgid);
+        let (child, pgid, pidfd, pgid_signal_fenced) = {
+            let _spawn_guard = PIDFD_SPAWN_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let spawn_result = command.spawn();
+            pre_exec_consumed.store(true, Ordering::Release);
+            let child = spawn_result?;
+            let pgid = child.id();
+            let (pidfd, leader_lost_echild) = try_open_verified_pidfd(pgid);
+            (child, pgid, pidfd, leader_lost_echild)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (child, pgid, pgid_signal_fenced) = {
+            let child = command.spawn()?;
+            let pgid = child.id();
+            (child, pgid, false)
+        };
         Ok(Self {
             child,
             pgid,
             tree_exited: AtomicBool::new(false),
-            pgid_signal_fenced: AtomicBool::new(false),
+            pgid_signal_fenced: AtomicBool::new(pgid_signal_fenced),
             leader_status: None,
             leader_reaped: false,
             cgroup,
@@ -1049,20 +1060,80 @@ enum PidfdSignalOutcome {
     Error(i32),
 }
 
+/// Process-local lock serializing Linux `command.spawn()` + `pidfd_open()` +
+/// `waitid_peek_leader()` so no sibling thread can spawn a new child reusing
+/// the same PID within the microsecond window between `spawn()` and verification.
 #[cfg(target_os = "linux")]
-fn try_open_pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
-    use std::os::fd::FromRawFd;
+static PIDFD_SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    let pid = libc::pid_t::try_from(pid).ok()?;
+#[cfg(target_os = "linux")]
+fn should_retain_pidfd_after_probe(outcome: &PidfdSignalOutcome) -> bool {
+    *outcome == PidfdSignalOutcome::Delivered
+}
+
+#[cfg(target_os = "linux")]
+fn send_signal_raw_pidfd(fd: std::os::fd::RawFd, signal: i32) -> PidfdSignalOutcome {
+    // SAFETY: `fd` is a valid pidfd, `siginfo` is NULL, and `flags` is 0 per
+    // `pidfd_send_signal(2)`.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd,
+            signal,
+            std::ptr::null::<libc::siginfo_t>(),
+            0 as libc::c_uint,
+        )
+    };
+    if rc == 0 {
+        PidfdSignalOutcome::Delivered
+    } else {
+        let errno = io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EINVAL);
+        classify_pidfd_send_signal_errno(errno)
+    }
+}
+
+/// Open a Linux `pidfd` for `pid` and verify both:
+/// 1. `waitid_peek_leader(pid, false)` does NOT fail with `ECHILD` (proving the
+///    direct child was not externally reaped and PID-reused before `pidfd_open`).
+/// 2. `pidfd_send_signal(fd, 0)` succeeds (proving seccomp/kernel permits
+///    `pidfd_send_signal`; otherwise gracefully degrade to `None`).
+///
+/// Returns `(pidfd, leader_lost_echild)`.
+#[cfg(target_os = "linux")]
+fn try_open_verified_pidfd(pid: u32) -> (Option<std::os::fd::OwnedFd>, bool) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return (None, false);
+    };
     // SAFETY: `SYS_pidfd_open` with flags=0 opens a close-on-exec file
     // descriptor referring to `pid` on Linux >= 5.3. Returns -1 with ENOSYS on
     // older kernels, in which case we gracefully fall back to `None`.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
-    if fd >= 0 {
-        // SAFETY: `fd` is a newly created, owned file descriptor from the kernel.
-        Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) })
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0 as libc::c_uint) };
+    if fd < 0 {
+        return (None, false);
+    }
+    // SAFETY: `fd` is a newly created, owned file descriptor from the kernel.
+    let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) };
+
+    // Verify the direct child is still our unreaped child (live or zombie).
+    // If `ECHILD`, an external reaper consumed it before `pidfd_open`; discard
+    // the pidfd and fence `-pgid` signaling immediately.
+    if let Err(err) = waitid_peek_leader(pid, false) {
+        if err.raw_os_error() == Some(libc::ECHILD) {
+            return (None, true);
+        }
+    }
+
+    // Probe `pidfd_send_signal(fd, 0)` so environments that allow `pidfd_open`
+    // but block `pidfd_send_signal` (e.g. seccomp) cleanly degrade to `None`.
+    let probe = send_signal_raw_pidfd(owned.as_raw_fd(), 0);
+    if should_retain_pidfd_after_probe(&probe) {
+        (Some(owned), false)
     } else {
-        None
+        (None, false)
     }
 }
 
@@ -1092,25 +1163,7 @@ impl ManagedChild {
         let Some(ref fd) = self.pidfd else {
             return PidfdSignalOutcome::Fallback;
         };
-        // SAFETY: `fd` is a valid pidfd owned by `self`, `siginfo` is NULL, and
-        // `flags` is 0 per `pidfd_send_signal(2)`.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                fd.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0 as libc::c_uint,
-            )
-        };
-        if rc == 0 {
-            PidfdSignalOutcome::Delivered
-        } else {
-            let errno = io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EINVAL);
-            classify_pidfd_send_signal_errno(errno)
-        }
+        send_signal_raw_pidfd(fd.as_raw_fd(), signal)
     }
 }
 
@@ -1132,6 +1185,18 @@ mod linux_pidfd_tests {
             classify_pidfd_send_signal_errno(libc::EPERM),
             PidfdSignalOutcome::Error(libc::EPERM)
         );
+        assert!(should_retain_pidfd_after_probe(
+            &PidfdSignalOutcome::Delivered
+        ));
+        assert!(!should_retain_pidfd_after_probe(
+            &PidfdSignalOutcome::Fallback
+        ));
+        assert!(!should_retain_pidfd_after_probe(
+            &PidfdSignalOutcome::Exited
+        ));
+        assert!(!should_retain_pidfd_after_probe(
+            &PidfdSignalOutcome::Error(libc::EPERM)
+        ));
     }
 
     #[test]

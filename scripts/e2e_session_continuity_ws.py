@@ -52,7 +52,7 @@ def stop(process: subprocess.Popen | None) -> None:
 
 
 class Smoke:
-    def __init__(self, bin_dir: Path, root: Path):
+    def __init__(self, bin_dir: Path, root: Path, strip_env_prefixes: tuple[str, ...] = ("ZXCZ",)):
         self.bin_dir, self.root = bin_dir, root
         self.server = self.runner = None
         self.logs = []
@@ -64,8 +64,9 @@ class Smoke:
             self.port = listener.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
         self.bootstrap = secrets.token_urlsafe(32)
+        stripped = tuple(f"{p}_" for p in strip_env_prefixes) + ("GIT_",)
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("ZXCZ_", "GIT_"))}
+                    if not k.startswith(stripped)}
         self.env.update({"XDG_CONFIG_HOME": str(root / "config"),
                          "XDG_DATA_HOME": str(root / "xdg-data"),
                          "XDG_STATE_HOME": str(root / "state"), "RUST_LOG": "warn",

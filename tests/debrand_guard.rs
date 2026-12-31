@@ -13,7 +13,7 @@ const SCAN_ROOTS: &[&str] = &[
     "src", "crates", "scripts", "deploy", "docs", "tests", ".github",
 ];
 
-const SKIP_ROOT_ENTRIES: &[&str] = &[".git", ".gitignore", "Cargo.lock", "target"];
+const SKIP_ROOT_ENTRIES: &[&str] = &[".git", ".gitignore", "target"];
 
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz", "tar", "woff", "woff2", "ttf",
@@ -79,12 +79,15 @@ fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
     for entry in entries {
         let entry = entry.unwrap_or_else(|e| panic!("dir entry error in {}: {e}", root.display()));
         let path = entry.path();
-        if path.is_dir() {
+        let file_type = entry
+            .file_type()
+            .unwrap_or_else(|e| panic!("failed to stat {}: {e}", path.display()));
+        if file_type.is_dir() {
             if path.file_name().is_some_and(|n| n == "__pycache__") {
                 continue;
             }
             collect_files(&path, out);
-        } else if path.is_file() {
+        } else if file_type.is_file() {
             out.push(path);
         }
     }
@@ -98,9 +101,14 @@ fn zero_forbidden_brand_leakage_across_repository() {
     let mut files = Vec::new();
     for root_rel in SCAN_ROOTS {
         let root_abs = manifest_dir.join(root_rel);
-        if root_abs.exists() {
-            collect_files(&root_abs, &mut files);
-        }
+        let meta = fs::symlink_metadata(&root_abs)
+            .unwrap_or_else(|e| panic!("failed to stat scan root {}: {e}", root_abs.display()));
+        assert!(
+            meta.is_dir(),
+            "expected scan root {} to be a directory",
+            root_abs.display()
+        );
+        collect_files(&root_abs, &mut files);
     }
     let scan_root_set: BTreeSet<&str> = SCAN_ROOTS.iter().copied().collect();
     let skip_root_set: BTreeSet<&str> = SKIP_ROOT_ENTRIES.iter().copied().collect();
@@ -112,7 +120,10 @@ fn zero_forbidden_brand_leakage_across_repository() {
             continue;
         }
         let path = entry.path();
-        if path.is_file() {
+        let file_type = entry
+            .file_type()
+            .unwrap_or_else(|e| panic!("failed to stat {}: {e}", path.display()));
+        if file_type.is_file() {
             files.push(path);
         }
     }

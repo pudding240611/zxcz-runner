@@ -50,10 +50,27 @@ def oauth_client(smoke, owner):
         conn.close()
 
 
+def profile_for(bin_dir: Path) -> tuple[str, str, str]:
+    if (Path(bin_dir) / "zxcz-server").exists():
+        return ("zxcz-server", "zxcz-runner", "ZXCZ")
+    return ("webcodex-server", "webcodex-runner", "WEBCODEX")
+
+
+def apply_oauth_env(smoke, prefix: str) -> None:
+    for old_prefix in ("ZXCZ", "WEBCODEX"):
+        smoke.env.pop(f"{old_prefix}_OAUTH2_ENABLED", None)
+        smoke.env.pop(f"{old_prefix}_OAUTH2_ISSUER", None)
+    smoke.env.update({
+        f"{prefix}_OAUTH2_ENABLED": "true",
+        f"{prefix}_OAUTH2_ISSUER": smoke.url,
+    })
+
+
 def run(smoke, released, candidate):
     project = "agent:upgrade-runner:fixture"
-    smoke.env.update({"WEBCODEX_OAUTH2_ENABLED": "true", "WEBCODEX_OAUTH2_ISSUER": smoke.url})
-    smoke.start_server(server_bin="webcodex-server", env_prefix="WEBCODEX")
+    server_bin, _, env_prefix = profile_for(smoke.bin_dir)
+    apply_oauth_env(smoke, env_prefix)
+    smoke.start_server(server_bin=server_bin, env_prefix=env_prefix)
     check(smoke.post("/api/users/create", {"username": "owner"}, smoke.bootstrap)["success"],
           "could not create test owner")
     owner = smoke.pat("owner", SCOPES + ["account:manage"])
@@ -88,7 +105,8 @@ def run(smoke, released, candidate):
 
     def runner(*, enabled=True):
         nonlocal last_instance
-        smoke.runner = smoke.launch("webcodex-runner", ["--config", str(config)], smoke.env)
+        _, runner_bin, _ = profile_for(smoke.bin_dir)
+        smoke.runner = smoke.launch(runner_bin, ["--config", str(config)], smoke.env)
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             check(smoke.runner.poll() is None, "temporary Runner exited")
@@ -108,7 +126,9 @@ def run(smoke, released, candidate):
         smoke.runner = None
         stop(smoke.server)
         smoke.bin_dir = binaries
-        smoke.start_server()
+        server_bin, _, env_prefix = profile_for(smoke.bin_dir)
+        apply_oauth_env(smoke, env_prefix)
+        smoke.start_server(server_bin=server_bin, env_prefix=env_prefix)
         runner()
 
     def call(name, success=True, **params):

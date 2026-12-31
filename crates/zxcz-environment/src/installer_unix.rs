@@ -181,9 +181,35 @@ fn authorized_response(frozen: &FrozenInstallerUpgrade, request: Request) -> Res
                 }
                 match operation {
                     ServiceOperation::Install => {
-                        ServiceManager::install(&spec, None).map_err(crate::native::service_error)
+                        let status = ServiceManager::install(&spec, None)
+                            .map_err(crate::native::service_error)?;
+                        #[cfg(target_os = "macos")]
+                        if spec.component == crate::service::Component::Runner
+                            && spec.scope.is_system()
+                        {
+                            let dir = spec
+                                .args
+                                .last()
+                                .map(Path::new)
+                                .ok_or_else(SetupDiagnostic::io)?;
+                            crate::session_service::install_session_helper(&spec, dir)
+                                .map_err(crate::native::service_error)?;
+                        }
+                        Ok(status)
                     }
                     ServiceOperation::Uninstall => {
+                        #[cfg(target_os = "macos")]
+                        if spec.component == crate::service::Component::Runner
+                            && spec.scope.is_system()
+                        {
+                            let dir = spec
+                                .args
+                                .last()
+                                .map(Path::new)
+                                .ok_or_else(SetupDiagnostic::io)?;
+                            crate::session_service::remove_session_helper(&spec, dir)
+                                .map_err(crate::native::service_error)?;
+                        }
                         ServiceManager::uninstall(&spec).map_err(crate::native::service_error)
                     }
                     ServiceOperation::Start | ServiceOperation::Stop => {

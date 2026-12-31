@@ -284,9 +284,9 @@ fn snapshot_desktop(
     });
     #[cfg(unix)]
     desktop_tree::copy(&target, &backup)?;
-    let sha256 = desktop_installed_hash(&backup)?;
+    let sha256 = desktop_installed_hash_for_target(&backup, &target)?;
     let directory_modes_sha256 = desktop_directory_modes_hash(&backup)?;
-    if desktop_installed_hash(&target)? != sha256
+    if desktop_installed_hash_for_target(&target, &target)? != sha256
         || desktop_directory_modes_hash(&target)? != directory_modes_sha256
     {
         return Err(error(
@@ -2088,7 +2088,9 @@ impl NativeEnvironment {
                         "The candidate has no Desktop payload evidence",
                     )
                 })?;
-                if desktop_installed_hash(desktop_path)? != candidate.sha256 {
+                if desktop_installed_hash_for_target(desktop_path, desktop_path)?
+                    != candidate.sha256
+                {
                     return Err(error(
                         "upgrade_installed_hash",
                         "The installed Desktop tree differs from the published candidate",
@@ -2139,14 +2141,27 @@ impl NativeEnvironment {
                 .cloned()
                 .collect();
             for old_spec in &journal.all_services {
-                let _ = crate::privilege::service_operation_spec(
+                let status = ServiceManager::inspect_for_control(old_spec)
+                    .map_err(crate::native::service_error)?;
+                if status.ownership == Ownership::Absent && !status.installed {
+                    continue;
+                }
+                crate::privilege::service_operation_spec(
                     store,
                     &journal.record,
                     old_spec.clone(),
                     ServiceOperation::Uninstall,
                     None,
                 )
-                .await;
+                .await?;
+                let after = ServiceManager::inspect_for_control(old_spec)
+                    .map_err(crate::native::service_error)?;
+                if after.ownership != Ownership::Absent || after.installed {
+                    return Err(error(
+                        "upgrade_service_uninstall",
+                        "An old service unit remained installed after uninstall",
+                    ));
+                }
             }
             for new_spec in &migrated_all {
                 crate::privilege::service_operation_spec(
@@ -2266,7 +2281,10 @@ impl NativeEnvironment {
                     .iter()
                     .any(|backup| digest(&backup.target).ok().as_deref() != Some(&backup.sha256))
                 || journal.desktop.as_ref().is_some_and(|backup| {
-                    desktop_installed_hash(&backup.target).ok().as_deref() != Some(&backup.sha256)
+                    desktop_installed_hash_for_target(&backup.target, &backup.target)
+                        .ok()
+                        .as_deref()
+                        != Some(&backup.sha256)
                         || (!backup.directory_modes_sha256.is_empty()
                             && desktop_directory_modes_hash(&backup.target).ok().as_deref()
                                 != Some(&backup.directory_modes_sha256))
@@ -2774,9 +2792,17 @@ pub(crate) fn restore_programs_from_journal(
         ));
     }
     verify_service_inventory(&journal)?;
+    let is_legacy_migration = canonical_migration_targets(
+        &journal.record.request.binaries,
+        journal.candidate.package_flavor,
+    )
+    .is_some();
     for spec in &journal.all_services {
         let status =
             ServiceManager::inspect_for_control(spec).map_err(crate::native::service_error)?;
+        if is_legacy_migration && status.ownership == Ownership::Absent && !status.installed {
+            continue;
+        }
         if status.ownership != Ownership::Owned || status.running != Some(false) {
             return Err(error(
                 "upgrade_restore_authorization",
@@ -2791,7 +2817,10 @@ pub(crate) fn restore_programs_from_journal(
         .iter()
         .any(|item| digest(&item.target).ok().as_deref() != Some(&item.sha256))
         || journal.desktop.as_ref().is_some_and(|item| {
-            desktop_installed_hash(&item.target).ok().as_deref() != Some(&item.sha256)
+            desktop_installed_hash_for_target(&item.target, &item.target)
+                .ok()
+                .as_deref()
+                != Some(&item.sha256)
                 || desktop_directory_modes_hash(&item.target).ok().as_deref()
                     != Some(&item.directory_modes_sha256)
         });
@@ -2819,13 +2848,16 @@ pub(crate) fn restore_programs_from_journal(
             ));
         }
         for ancestor in item.target.ancestors() {
-            let metadata =
-                std::fs::symlink_metadata(ancestor).map_err(|_| SetupDiagnostic::io())?;
-            if metadata.is_symlink() {
-                return Err(error(
-                    "upgrade_restore_authorization",
-                    "A restore target contains a link",
-                ));
+            match std::fs::symlink_metadata(ancestor) {
+                Ok(metadata) if metadata.is_symlink() => {
+                    return Err(error(
+                        "upgrade_restore_authorization",
+                        "A restore target contains a link",
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) if is_legacy_migration && err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(SetupDiagnostic::io()),
             }
         }
         checked_owner(&item.backup, &journal.record.request.account.identity)?;
@@ -2836,6 +2868,21 @@ pub(crate) fn restore_programs_from_journal(
             ));
         }
         if digest(&item.target).ok().as_deref() != Some(&item.sha256) {
+            if is_legacy_migration {
+                if let Some(parent) = item.target.parent() {
+                    if !parent.exists() {
+                        std::fs::create_dir_all(parent).map_err(|_| SetupDiagnostic::io())?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                parent,
+                                std::fs::Permissions::from_mode(0o755),
+                            );
+                        }
+                    }
+                }
+            }
             restore_program(item)?;
         }
     }
@@ -2854,7 +2901,7 @@ pub(crate) fn restore_programs_from_journal(
                 "The Desktop recovery target changed",
             ));
         }
-        if desktop_installed_hash(&desktop.backup)? != desktop.sha256
+        if desktop_installed_hash_for_target(&desktop.backup, &desktop.target)? != desktop.sha256
             || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
         {
             return Err(error(

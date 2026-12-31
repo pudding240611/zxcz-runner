@@ -38,7 +38,7 @@ mod source;
 mod strict_json;
 
 pub use cache::PrivateUpdateCache;
-pub(crate) use install::package::InstalledPackageBrand;
+pub use install::package::InstalledPackageBrand;
 #[cfg(unix)]
 pub use installer::{
     apply_verified_installer, verify_installed_update_cli, verify_installed_update_cli_for_brand,

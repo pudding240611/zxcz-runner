@@ -46,21 +46,80 @@ fn require_system_installer() -> SetupResultValue<()> {
 }
 
 pub(crate) fn system_runtime_directory() -> SetupResultValue<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(PathBuf::from("/usr/lib/zxcz/zxcz-runtime"))
+    system_runtime_directory_for_brand(crate::unified_update::InstalledPackageBrand::Canonical)
+}
+
+pub(crate) fn system_runtime_directory_for_brand(
+    brand: crate::unified_update::InstalledPackageBrand,
+) -> SetupResultValue<PathBuf> {
+    match brand {
+        crate::unified_update::InstalledPackageBrand::Canonical => {
+            #[cfg(target_os = "linux")]
+            {
+                Ok(PathBuf::from("/usr/lib/zxcz/zxcz-runtime"))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                Ok(PathBuf::from("/Library/Application Support/zxcz/runtime"))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                Err(diagnostic(
+                    "installer_authority",
+                    "A system package target is unavailable on this platform",
+                ))
+            }
+        }
+        crate::unified_update::InstalledPackageBrand::Legacy => {
+            #[cfg(target_os = "linux")]
+            {
+                Ok(PathBuf::from(
+                    zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR,
+                ))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                Ok(PathBuf::from(
+                    zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR,
+                ))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                Err(diagnostic(
+                    "installer_authority",
+                    "A system package target is unavailable on this platform",
+                ))
+            }
+        }
     }
-    #[cfg(target_os = "macos")]
-    {
-        Ok(PathBuf::from("/Library/Application Support/zxcz/runtime"))
+}
+
+pub(crate) fn system_runtime_directory_for_receipt(
+    receipt: &PreparedInstallationReceipt,
+) -> SetupResultValue<(PathBuf, crate::unified_update::InstalledPackageBrand)> {
+    for brand in [
+        crate::unified_update::InstalledPackageBrand::Canonical,
+        crate::unified_update::InstalledPackageBrand::Legacy,
+    ] {
+        let Ok(dir) = system_runtime_directory_for_brand(brand) else {
+            continue;
+        };
+        let Ok(canonical_dir) = dir.canonicalize() else {
+            continue;
+        };
+        if !receipt.targets.is_empty()
+            && receipt
+                .targets
+                .values()
+                .all(|target| target.parent() == Some(canonical_dir.as_path()))
+        {
+            return Ok((dir, brand));
+        }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        Err(diagnostic(
-            "installer_authority",
-            "A system package target is unavailable on this platform",
-        ))
-    }
+    Err(diagnostic(
+        "installer_targets",
+        "The package destinations do not match a managed system runtime",
+    ))
 }
 
 /// Match package destinations to the user's original executable locations.
@@ -81,13 +140,46 @@ pub fn verify_installer_targets(
             "The previous runtime directory is unavailable",
         )
     })?;
-    for name in ["zxcz", "zxcz-server", "zxcz-runner"] {
-        let expected = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        if receipt.targets.get(name) != Some(&expected) {
+    if receipt.targets.len() != 3 {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match the prepared runtime",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    let is_legacy_system_dir =
+        directory == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR);
+    #[cfg(target_os = "macos")]
+    let is_legacy_system_dir =
+        directory == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let is_legacy_system_dir = false;
+
+    let canonical_keys = ["zxcz", "zxcz-server", "zxcz-runner"];
+    if is_legacy_system_dir {
+        let legacy_names = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+        let matches_with_keys = |keys: [&str; 3]| {
+            keys.iter().zip(legacy_names.iter()).all(|(key, bin_name)| {
+                let expected =
+                    directory.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
+                receipt.targets.get(*key) == Some(&expected)
+            })
+        };
+        if !matches_with_keys(canonical_keys) && !matches_with_keys(legacy_names) {
             return Err(diagnostic(
                 "installer_targets",
                 "The package destinations do not match the prepared runtime",
             ));
+        }
+    } else {
+        for name in canonical_keys {
+            let expected = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if receipt.targets.get(name) != Some(&expected) {
+                return Err(diagnostic(
+                    "installer_targets",
+                    "The package destinations do not match the prepared runtime",
+                ));
+            }
         }
     }
     #[cfg(target_os = "linux")]
@@ -164,7 +256,8 @@ pub async fn authorize_prepared_installation_for_target(
     if expected.is_some() {
         verify_installer_package_target(&receipt, expected)?;
     }
-    verify_installer_targets(&receipt, &system_runtime_directory()?)?;
+    let (runtime_dir, _) = system_runtime_directory_for_receipt(&receipt)?;
+    verify_installer_targets(&receipt, &runtime_dir)?;
     let store = EnvironmentStore::open(system_directory()?)?;
     let _lock = store.lock()?;
     let authorization = Authorization {
@@ -218,7 +311,8 @@ pub(crate) fn load_authorized_upgrade(
             "The installer authorization is invalid",
         ));
     }
-    verify_installer_targets(&authorization.receipt, &system_runtime_directory()?)?;
+    let (runtime_dir, _) = system_runtime_directory_for_receipt(&authorization.receipt)?;
+    verify_installer_targets(&authorization.receipt, &runtime_dir)?;
     if authorization.frozen.installer_target != authorization.receipt.installer_target
         || authorization.frozen.package_flavor != authorization.receipt.package_flavor
         || authorization.frozen.root != authorization.receipt.environment_dir
@@ -295,7 +389,8 @@ pub async fn verify_installer_authorization(
             "The original user's prepared operation changed after authorization",
         ));
     }
-    verify_installer_targets(&receipt, &system_runtime_directory()?)?;
+    let (runtime_dir, _) = system_runtime_directory_for_receipt(&receipt)?;
+    verify_installer_targets(&receipt, &runtime_dir)?;
     Ok(receipt)
 }
 

@@ -576,7 +576,11 @@ pub(super) fn uninstall(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceErro
         match observed.ownership {
             Ownership::Absent => continue,
             Ownership::Owned => {
-                if observed.running != Some(false) {
+                let active_state = show(spec, &name)?
+                    .get("ActiveState")
+                    .cloned()
+                    .unwrap_or_default();
+                if !matches!(active_state.as_str(), "inactive" | "failed") {
                     return Err(ServiceError::new(
                         ServiceErrorCode::Busy,
                         "stop all service units before uninstall",

@@ -573,7 +573,8 @@ async fn apply(
     }
     #[cfg(target_os = "linux")]
     {
-        unified::verify_installed_update_cli(&context.binaries.cli).map_err(update_error)?;
+        unified::verify_installed_update_cli_for_brand(&context.binaries.cli, context.brand)
+            .map_err(update_error)?;
         // Obtain normal terminal authorization before pausing owned services.
         // Only the narrow trusted helper is elevated during the later handoff.
         let status = tokio::process::Command::new("/usr/bin/sudo")
@@ -666,6 +667,7 @@ mod tests {
                 .then(|| "/private-canary/Desktop".into()),
             build: zxcz_build_info::machine_build_info("zxcz"),
             target,
+            brand: unified::InstalledPackageBrand::Canonical,
         }
     }
     fn target(flavor: unified::PackageFlavor) -> unified::InstallerTarget {

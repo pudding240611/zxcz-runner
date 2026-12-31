@@ -82,6 +82,32 @@ pub(super) fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result
 fn label(spec: &ServiceSpec) -> String {
     format!("org.zxcz.{}", spec.id)
 }
+fn legacy_label(spec: &ServiceSpec) -> String {
+    format!(
+        "{}{}",
+        zxcz_core::legacy_compat::LEGACY_MACOS_LABEL_PREFIX,
+        spec.id
+    )
+}
+fn plist_dir(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
+    if spec.scope == ServiceScope::User {
+        Ok(scope::user_account(spec)?.1.join("Library/LaunchAgents"))
+    } else {
+        Ok(PathBuf::from(DAEMON_DIR))
+    }
+}
+fn existing_label_for_control(spec: &ServiceSpec) -> Result<String, ServiceError> {
+    let dir = plist_dir(spec)?;
+    let canonical = label(spec);
+    if dir.join(format!("{canonical}.plist")).exists() {
+        return Ok(canonical);
+    }
+    let legacy = legacy_label(spec);
+    if dir.join(format!("{legacy}.plist")).exists() {
+        return Ok(legacy);
+    }
+    Ok(canonical)
+}
 fn domain(spec: &ServiceSpec) -> Result<String, ServiceError> {
     if spec.scope == ServiceScope::User {
         Ok(format!("gui/{}", scope::user_account(spec)?.0))
@@ -90,15 +116,14 @@ fn domain(spec: &ServiceSpec) -> Result<String, ServiceError> {
     }
 }
 fn target(spec: &ServiceSpec) -> Result<String, ServiceError> {
-    Ok(format!("{}/{}", domain(spec)?, label(spec)))
+    Ok(format!(
+        "{}/{}",
+        domain(spec)?,
+        existing_label_for_control(spec)?
+    ))
 }
 fn plist_path(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
-    let directory = if spec.scope == ServiceScope::User {
-        scope::user_account(spec)?.1.join("Library/LaunchAgents")
-    } else {
-        PathBuf::from(DAEMON_DIR)
-    };
-    Ok(directory.join(format!("{}.plist", label(spec))))
+    Ok(plist_dir(spec)?.join(format!("{}.plist", existing_label_for_control(spec)?)))
 }
 fn launchctl(args: &[&str]) -> Result<String, ServiceError> {
     let output = Command::new("/bin/launchctl")

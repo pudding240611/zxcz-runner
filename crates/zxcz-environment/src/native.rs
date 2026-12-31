@@ -217,7 +217,7 @@ impl NativeEnvironment {
         let mut request = record.request.clone();
         request.project = Some(path.clone());
         validate_existing_request(store, &request)?;
-        let token = read_secret(&store.root().join("zxcz-user-token"))?;
+        let token = read_secret(&user_token_path_for_read(store.root()))?;
         let mut pending: ProjectAddition =
             store
                 .read_json("add-project.json")?
@@ -380,7 +380,7 @@ impl NativeEnvironment {
                 "The saved project identity is invalid",
             ));
         }
-        let token = read_secret(&store.root().join("zxcz-user-token"))?;
+        let token = read_secret(&user_token_path_for_read(store.root()))?;
         let selector = format!("{prefix}{id}");
         let inventory = self
             .post(
@@ -687,7 +687,7 @@ impl NativeEnvironment {
             }
         }
         if result.observation.authenticated {
-            match read_secret(&store.root().join("zxcz-user-token")) {
+            match read_secret(&user_token_path_for_read(store.root())) {
                 Ok(token) => {
                     match self.authenticated(record, token.expose()).await {
                         Ok(overview) => {
@@ -1189,7 +1189,7 @@ impl NativeEnvironment {
                     username: record.username.clone().ok_or_else(|| {
                         diagnostic("user_identity", "User authentication is incomplete")
                     })?,
-                    user_token: read_secret(&store.root().join("zxcz-user-token"))?
+                    user_token: read_secret(&user_token_path_for_read(store.root()))?
                         .expose()
                         .to_string(),
                     runner_token: generate_token("wc_agent_"),
@@ -1523,7 +1523,7 @@ impl EnvironmentBackend for NativeEnvironment {
                     && record.runner_client_id.is_none()
                     && store.root().join("zxcz-user-token").exists()
                 {
-                    let token = read_secret(&store.root().join("zxcz-user-token"))?;
+                    let token = read_secret(&user_token_path_for_read(store.root()))?;
                     let identity = self.authenticated(record, token.expose()).await?;
                     let username = authenticated_username(&identity)?;
                     if record
@@ -1701,7 +1701,7 @@ impl EnvironmentBackend for NativeEnvironment {
             runner_online: record.request.local_runner().then_some(false),
             ..Default::default()
         };
-        let token = match read_secret(&store.root().join("zxcz-user-token")) {
+        let token = match read_secret(&user_token_path_for_read(store.root())) {
             Ok(token) => token,
             Err(error) => {
                 observation.diagnostics.push(error);
@@ -2400,7 +2400,7 @@ fn project_record(path: &Path) -> ProjectRecord {
 }
 pub(crate) fn bootstrap_token(store: &EnvironmentStore) -> SetupResultValue<Secret> {
     env_value(
-        read_secret(&store.root().join("server/zxcz.env"))?.expose(),
+        read_secret(&server_env_path_for_read(store.root()))?.expose(),
         "ZXCZ_TOKEN",
     )
     .map(Secret::new)
@@ -2411,6 +2411,38 @@ pub(crate) fn bootstrap_token(store: &EnvironmentStore) -> SetupResultValue<Secr
         )
     })
 }
+/// Resolve the user token path for read-only access, preferring canonical
+/// `zxcz-user-token` and falling back to legacy `webcodex-user-token` if
+/// present on an upgraded installation.
+pub(crate) fn user_token_path_for_read(root: &Path) -> PathBuf {
+    let canonical = root.join("zxcz-user-token");
+    if canonical.exists() {
+        return canonical;
+    }
+    let legacy = root.join(zxcz_core::legacy_compat::LEGACY_USER_TOKEN_FILENAME);
+    if legacy.exists() {
+        return legacy;
+    }
+    canonical
+}
+
+/// Resolve the server env file path for read-only access, preferring canonical
+/// `server/zxcz.env` and falling back to legacy `server/webcodex.env` if
+/// present on an upgraded installation.
+pub(crate) fn server_env_path_for_read(root: &Path) -> PathBuf {
+    let canonical = root.join("server/zxcz.env");
+    if canonical.exists() {
+        return canonical;
+    }
+    let legacy = root
+        .join("server")
+        .join(zxcz_core::legacy_compat::LEGACY_ENV_FILENAME);
+    if legacy.exists() {
+        return legacy;
+    }
+    canonical
+}
+
 pub(crate) fn env_value(content: &str, key: &str) -> Option<String> {
     content
         .lines()

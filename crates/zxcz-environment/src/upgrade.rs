@@ -1325,7 +1325,7 @@ impl NativeEnvironment {
         let token = if record.request.local_server() {
             crate::native::bootstrap_token(store)?
         } else {
-            read_secret(&store.root().join("zxcz-user-token"))?
+            read_secret(&crate::native::user_token_path_for_read(store.root()))?
         };
         let runtime = self
             .post(
@@ -1337,7 +1337,7 @@ impl NativeEnvironment {
             .await?;
         let runner = if !record.request.local_server() {
             if let Some(client_id) = &record.runner_client_id {
-                let token = read_secret(&store.root().join("zxcz-user-token"))?;
+                let token = read_secret(&crate::native::user_token_path_for_read(store.root()))?;
                 Some(
                     self.post(
                         &record.request.server_url,
@@ -1627,11 +1627,18 @@ impl NativeEnvironment {
                 }
             }
             let data = if record.request.local_server() {
-                let env = read_secret(&store.root().join("server/zxcz.env"))?;
+                let env = read_secret(&crate::native::server_env_path_for_read(store.root()))?;
                 let data = PathBuf::from(
-                    crate::native::env_value(env.expose(), "ZXCZ_DATA").ok_or_else(|| {
-                        error("upgrade_data_path", "Server data location is unavailable")
-                    })?,
+                    crate::native::env_value(env.expose(), "ZXCZ_DATA")
+                        .or_else(|| {
+                            crate::native::env_value(
+                                env.expose(),
+                                zxcz_core::legacy_compat::LEGACY_ENV_DATA,
+                            )
+                        })
+                        .ok_or_else(|| {
+                            error("upgrade_data_path", "Server data location is unavailable")
+                        })?,
                 );
                 if !data.is_absolute() {
                     return Err(error(
@@ -2201,7 +2208,7 @@ impl NativeEnvironment {
             let token = if journal.record.request.local_server() {
                 crate::native::bootstrap_token(store)?
             } else {
-                read_secret(&store.root().join("zxcz-user-token"))?
+                read_secret(&crate::native::user_token_path_for_read(store.root()))?
             };
             self.post(
                 &journal.record.request.server_url,
@@ -2217,7 +2224,8 @@ impl NativeEnvironment {
                         "The original Runner identity is missing",
                     )
                 })?;
-                let user_token = read_secret(&store.root().join("zxcz-user-token"))?;
+                let user_token =
+                    read_secret(&crate::native::user_token_path_for_read(store.root()))?;
                 let runner = self
                     .post(
                         &journal.record.request.server_url,

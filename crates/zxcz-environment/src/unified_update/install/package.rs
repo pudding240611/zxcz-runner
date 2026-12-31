@@ -48,6 +48,14 @@ fn installed_package_for(inspection: PackageInspection) -> Option<InstallerTarge
     for (name, flavor) in [
         ("zxcz", PackageFlavor::Full),
         ("zxcz-runtime", PackageFlavor::Runtime),
+        (
+            zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_FULL,
+            PackageFlavor::Full,
+        ),
+        (
+            zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_RUNTIME,
+            PackageFlavor::Runtime,
+        ),
     ] {
         if query(
             "/usr/bin/dpkg-query",

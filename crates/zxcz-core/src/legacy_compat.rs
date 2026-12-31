@@ -87,6 +87,22 @@ pub const LEGACY_FILE_READ_RANGE_FORMAT: &str = "webcodex.file_read_range.v1";
 pub const LEGACY_EXTERNAL_PROVIDER_ERROR_FORMAT: &str = "webcodex.external_provider_error.v1";
 pub const LEGACY_SEARCH_MARKER_KEY: &str = "webcodex_search";
 
+/// Transitional wire markers emitted by `zxcz-runner` so a newly upgraded
+/// Runner remains compatible with both pre-0.8.3 Servers and new Servers
+/// (which dual-read canonical `zxcz.*` and legacy `webcodex.*` envelopes).
+pub const WIRE_FILE_READ_RANGE_FORMAT: &str = LEGACY_FILE_READ_RANGE_FORMAT;
+pub const WIRE_SEARCH_MARKER_KEY: &str = LEGACY_SEARCH_MARKER_KEY;
+
+/// Legacy package names and system runtime paths recognized as valid in-place
+/// upgrade origins (new installations target canonical `zxcz` paths).
+pub const LEGACY_LINUX_PACKAGE_FULL: &str = "webcodex";
+pub const LEGACY_LINUX_PACKAGE_RUNTIME: &str = "webcodex-runtime";
+pub const LEGACY_LINUX_RUNTIME_DIR: &str = "/usr/lib/webcodex/webcodex-runtime";
+pub const LEGACY_LINUX_DESKTOP_BIN: &str = "/usr/lib/webcodex/webcodex-desktop";
+pub const LEGACY_MACOS_RUNTIME_DIR: &str = "/Library/Application Support/WebCodex/runtime";
+pub const LEGACY_MACOS_DESKTOP_APP: &str = "/Applications/WebCodex Desktop.app";
+pub const LEGACY_MACOS_LABEL_PREFIX: &str = "org.webcodex.";
+
 /// Legacy systemd unit names and paths detected during in-place service
 /// status, conflict checking, and uninstall/migration.
 pub const LEGACY_SERVER_UNITS: &[&str] = &["webcodex-server.service", "webcodex.service"];

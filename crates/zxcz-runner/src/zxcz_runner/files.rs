@@ -1256,7 +1256,7 @@ fn handle_file_read_range_request(
     match file_read_range::read_range_from_with_budget(file, range, max) {
         Ok(result) => {
             let envelope = FileReadRangeEnvelope {
-                format: "zxcz.file_read_range.v1",
+                format: zxcz_core::legacy_compat::WIRE_FILE_READ_RANGE_FORMAT,
                 content: &result.content,
                 sha256: &result.sha256,
                 total_lines: result.total_lines,

@@ -91,11 +91,25 @@ pub fn verify_installer_targets(
         }
     }
     #[cfg(target_os = "linux")]
-    let desktop = (directory == Path::new("/usr/lib/zxcz/zxcz-runtime"))
-        .then(|| PathBuf::from("/usr/lib/zxcz/zxcz-desktop"));
+    let desktop = if directory == Path::new("/usr/lib/zxcz/zxcz-runtime") {
+        Some(PathBuf::from("/usr/lib/zxcz/zxcz-desktop"))
+    } else if directory == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR) {
+        Some(PathBuf::from(
+            zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN,
+        ))
+    } else {
+        None
+    };
     #[cfg(target_os = "macos")]
-    let desktop = (directory == Path::new("/Library/Application Support/zxcz/runtime"))
-        .then(|| PathBuf::from("/Applications/zxcz Desktop.app"));
+    let desktop = if directory == Path::new("/Library/Application Support/zxcz/runtime") {
+        Some(PathBuf::from("/Applications/zxcz Desktop.app"))
+    } else if directory == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR) {
+        Some(PathBuf::from(
+            zxcz_core::legacy_compat::LEGACY_MACOS_DESKTOP_APP,
+        ))
+    } else {
+        None
+    };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let desktop: Option<PathBuf> = None;
     if receipt.package_flavor == crate::unified_update::PackageFlavor::Runtime {

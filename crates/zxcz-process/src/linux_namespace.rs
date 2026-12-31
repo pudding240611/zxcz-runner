@@ -425,6 +425,8 @@ const ERR_MOUNT_NET: i32 = 15;
 const ERR_VERIFY: i32 = 16;
 #[cfg(target_os = "linux")]
 const ERR_STAGE2_SECCOMP: i32 = 19;
+#[cfg(target_os = "linux")]
+const ERR_RESTORE_DUMPABLE: i32 = 20;
 
 #[cfg(target_os = "linux")]
 unsafe fn write_new_readonly_file(path: *const libc::c_char, data: &[u8]) -> Result<(), i32> {
@@ -571,7 +573,9 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
             0 as libc::c_ulong,
         ) != 0
     {
-        return Err(map_result.err().unwrap_or_else(|| fail(ERR_ID_MAP_UID)));
+        return Err(map_result
+            .err()
+            .unwrap_or_else(|| fail(ERR_RESTORE_DUMPABLE)));
     }
     map_result?;
 
@@ -1156,6 +1160,12 @@ fn classify_child_exit_failure(exit_code: i32, raw_errno: Option<i32>) -> LinuxN
         ERR_STAGE2_SECCOMP => LinuxNamespaceProbeError::new(
             LinuxNamespaceUnavailableReason::SeccompBlocked,
             "stage2_seccomp",
+            raw_errno,
+            None,
+        ),
+        ERR_RESTORE_DUMPABLE => LinuxNamespaceProbeError::new(
+            LinuxNamespaceUnavailableReason::ProbeVerificationFailed,
+            "restore_dumpable",
             raw_errno,
             None,
         ),
@@ -1824,6 +1834,17 @@ mod tests {
             LinuxNamespaceUnavailableReason::ProbeVerificationFailed
         );
         assert_eq!(verify_err.stage, "verify_isolation");
+
+        let restore_dumpable_err =
+            classify_child_exit_failure(ERR_RESTORE_DUMPABLE, Some(libc::EINVAL));
+        assert_eq!(
+            restore_dumpable_err.reason,
+            LinuxNamespaceUnavailableReason::ProbeVerificationFailed
+        );
+        assert_eq!(restore_dumpable_err.stage, "restore_dumpable");
+        assert!(restore_dumpable_err
+            .diagnostic_summary()
+            .contains("stage=restore_dumpable"));
     }
 
     #[cfg(target_os = "linux")]
@@ -2015,10 +2036,13 @@ mod tests {
     fn uid_gid_map_succeeds_under_pr_set_dumpable_zero_and_restores_dumpable() {
         let stage = tempfile::tempdir().unwrap();
         let cfg = LinuxNamespaceConfig::prepare(Some(stage.path())).expect("prepare namespace cfg");
-        if probe_linux_namespace_isolation_detailed(&cfg).is_err() {
-            // Host/container restricts unprivileged user namespaces.
-            return;
-        }
+        let probe_res = probe_linux_namespace_isolation_detailed(&cfg);
+        let probe_ok = probe_res.is_ok();
+        let euid = unsafe { libc::geteuid() };
+        eprintln!(
+            "uid_gid_map_dumpable_test: euid={euid} probe_ok={probe_ok} probe_res={probe_res:?}"
+        );
+
         let result = run_bounded_probe_child(std::time::Duration::from_secs(2), || unsafe {
             if libc::prctl(
                 libc::PR_SET_DUMPABLE,
@@ -2033,7 +2057,12 @@ mod tests {
                     errno: raw_errno(),
                 });
             }
-            apply_linux_namespace_in_child(&cfg)?;
+
+            let apply_res = apply_linux_namespace_in_child(&cfg);
+
+            // Regardless of whether apply_linux_namespace_in_child succeeded or
+            // failed (e.g. AppArmor restricting unshare), PR_GET_DUMPABLE must
+            // strictly be restored to 0.
             let dumpable = libc::prctl(
                 libc::PR_GET_DUMPABLE,
                 0 as libc::c_ulong,
@@ -2043,15 +2072,62 @@ mod tests {
             );
             if dumpable != 0 {
                 return Err(ChildNamespaceFailure {
-                    code: ERR_VERIFY,
+                    code: ERR_RESTORE_DUMPABLE,
                     errno: libc::EINVAL,
                 });
             }
-            Ok(())
+
+            match apply_res {
+                Ok(()) => {
+                    // Verify /proc/self/uid_map and /proc/self/gid_map contain
+                    // non-empty mapping entries inside the new user namespace.
+                    for map_path in [
+                        b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>(),
+                        b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>(),
+                    ] {
+                        let fd = libc::open(map_path, libc::O_RDONLY | libc::O_CLOEXEC);
+                        if fd < 0 {
+                            return Err(ChildNamespaceFailure {
+                                code: ERR_VERIFY,
+                                errno: raw_errno(),
+                            });
+                        }
+                        let mut buf = [0u8; 128];
+                        let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+                        let err = if n < 0 { raw_errno() } else { 0 };
+                        libc::close(fd);
+                        if n <= 0 {
+                            return Err(ChildNamespaceFailure {
+                                code: ERR_VERIFY,
+                                errno: err,
+                            });
+                        }
+                    }
+                    Ok(())
+                }
+                Err(failure) => {
+                    if probe_ok {
+                        // When host permits unprivileged userns, mapping under
+                        // PR_SET_DUMPABLE=0 must succeed.
+                        Err(failure)
+                    } else if (failure.code == ERR_ID_MAP_UID || failure.code == ERR_ID_MAP_GID)
+                        && failure.errno == libc::EACCES
+                    {
+                        // Even on restricted hosts (where AppArmor may return
+                        // EPERM on unshare or uid_map), failure must never be
+                        // EACCES(13) caused by PR_SET_DUMPABLE=0.
+                        Err(failure)
+                    } else {
+                        // Restricted host failed before ID-map (e.g. unshare
+                        // EPERM), and we already verified dumpable == 0 above.
+                        Ok(())
+                    }
+                }
+            }
         });
         assert!(
             result.is_ok(),
-            "user namespace uid_map/gid_map must succeed with PR_SET_DUMPABLE=0 and restore dumpable=0: {result:?}"
+            "user namespace uid_map/gid_map must succeed with PR_SET_DUMPABLE=0 (or restore dumpable=0 on restricted hosts): {result:?}"
         );
     }
 }

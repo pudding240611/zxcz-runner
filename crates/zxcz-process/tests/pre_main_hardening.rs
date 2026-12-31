@@ -5,6 +5,12 @@
 
 #[cfg(unix)]
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("ZXCZ_HARDENING_ISOLATED_CHILD").is_some() {
+        run_isolated_child_checks();
+        return;
+    }
+
     std::env::set_var("LD_PRELOAD", "/nonexistent/preload.so");
     std::env::set_var("LD_LIBRARY_PATH", "/nonexistent/lib");
     std::env::set_var("LD_AUDIT", "/nonexistent/audit.so");
@@ -67,14 +73,19 @@ fn main() {
 
         match zxcz_process::probe_linux_namespace_isolation_detailed(&cfg) {
             Ok(()) => {
+                let euid = unsafe { libc::geteuid() };
+                eprintln!(
+                    "pre_main_hardening: probe=Ok(()) euid={euid} parent_dumpable={}",
+                    get_dumpable()
+                );
                 assert_eq!(
                     get_dumpable(),
                     0,
                     "parent PR_GET_DUMPABLE must remain 0 after namespace probe"
                 );
-                let mut cmd = std::process::Command::new("sh");
-                cmd.arg("-c")
-                    .arg("uname -n")
+                let exe = std::env::current_exe().expect("resolve current_exe");
+                let mut cmd = std::process::Command::new(exe);
+                cmd.env("ZXCZ_HARDENING_ISOLATED_CHILD", "1")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
@@ -83,6 +94,7 @@ fn main() {
                 let mut child = zxcz_process::ManagedChild::spawn_with_options(&mut cmd, options)
                     .expect("spawn isolated child under PR_SET_DUMPABLE=0");
                 let mut stdout = String::new();
+                let mut stderr = String::new();
                 use std::io::Read;
                 child
                     .child_mut()
@@ -91,13 +103,19 @@ fn main() {
                     .expect("child stdout")
                     .read_to_string(&mut stdout)
                     .expect("read child stdout");
+                child
+                    .child_mut()
+                    .stderr
+                    .take()
+                    .expect("child stderr")
+                    .read_to_string(&mut stderr)
+                    .expect("read child stderr");
                 let status = child.wait().expect("wait isolated child");
-                assert!(status.success(), "isolated child failed: {status:?}");
-                assert_eq!(
-                    stdout.trim(),
-                    zxcz_process::SANDBOX_HOSTNAME,
-                    "child must run inside isolated UTS namespace"
+                assert!(
+                    status.success(),
+                    "isolated child failed: {status:?}, stdout={stdout:?}, stderr={stderr:?}"
                 );
+                eprintln!("pre_main_hardening: isolated child ok: {}", stdout.trim());
                 assert_eq!(
                     get_dumpable(),
                     0,
@@ -105,6 +123,11 @@ fn main() {
                 );
             }
             Err(err) => {
+                eprintln!(
+                    "pre_main_hardening: probe=Err({}) parent_dumpable={}",
+                    err.diagnostic_summary(),
+                    get_dumpable()
+                );
                 assert!(
                     !(err.reason
                         == zxcz_process::LinuxNamespaceUnavailableReason::IdMapUnavailable
@@ -120,6 +143,61 @@ fn main() {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn run_isolated_child_checks() {
+    let mut name_buf = [0u8; 64];
+    let rc = unsafe { libc::gethostname(name_buf.as_mut_ptr().cast(), name_buf.len()) };
+    assert_eq!(rc, 0, "gethostname failed in isolated child");
+    let nul = name_buf
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(name_buf.len());
+    let hostname = std::str::from_utf8(&name_buf[..nul]).expect("utf8 hostname");
+    assert_eq!(
+        hostname,
+        zxcz_process::SANDBOX_HOSTNAME,
+        "child must run inside isolated UTS namespace"
+    );
+
+    let euid = unsafe { libc::geteuid() };
+    let egid = unsafe { libc::getegid() };
+    let uid_map = std::fs::read_to_string("/proc/self/uid_map").expect("read /proc/self/uid_map");
+    let gid_map = std::fs::read_to_string("/proc/self/gid_map").expect("read /proc/self/gid_map");
+
+    let parse_first_map = |content: &str| -> (u32, u32, u32) {
+        let mut parts = content.split_whitespace();
+        let inside: u32 = parts
+            .next()
+            .expect("missing inside id")
+            .parse()
+            .expect("parse inside id");
+        let outside: u32 = parts
+            .next()
+            .expect("missing outside id")
+            .parse()
+            .expect("parse outside id");
+        let length: u32 = parts
+            .next()
+            .expect("missing length")
+            .parse()
+            .expect("parse length");
+        (inside, outside, length)
+    };
+    let (u_in, u_out, u_len) = parse_first_map(&uid_map);
+    let (g_in, g_out, g_len) = parse_first_map(&gid_map);
+    assert_eq!(
+        (u_in, u_out, u_len),
+        (euid, euid, 1),
+        "unexpected uid_map: {uid_map:?}"
+    );
+    assert_eq!(
+        (g_in, g_out, g_len),
+        (egid, egid, 1),
+        "unexpected gid_map: {gid_map:?}"
+    );
+    println!("hostname={hostname} euid={euid} egid={egid} uid_map={u_in}:{u_out}:{u_len} gid_map={g_in}:{g_out}:{g_len}");
 }
 
 #[cfg(not(unix))]

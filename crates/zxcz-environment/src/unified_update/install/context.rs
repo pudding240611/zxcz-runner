@@ -16,6 +16,21 @@ pub struct InstallContext {
     pub desktop: Option<PathBuf>,
     pub build: MachineBuildInfo,
     pub target: InstallerTarget,
+    pub brand: super::package::InstalledPackageBrand,
+}
+
+impl InstallContext {
+    fn expected_component_names(&self) -> ([&'static str; 3], &'static str) {
+        match self.brand {
+            super::package::InstalledPackageBrand::Canonical => {
+                (["zxcz", "zxcz-server", "zxcz-runner"], "zxcz-desktop")
+            }
+            super::package::InstalledPackageBrand::Legacy => (
+                zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+                zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+            ),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -302,6 +317,11 @@ fn assess_installation_for_target(
             desktop: Some(desktop),
             build,
             target,
+            brand: if is_legacy_runtime {
+                super::package::InstalledPackageBrand::Legacy
+            } else {
+                super::package::InstalledPackageBrand::Canonical
+            },
         })
     })();
     match context {
@@ -365,13 +385,14 @@ pub(super) async fn verify_installed_generation(
     {
         return Err(UpdateError::ProvenanceFailed);
     }
+    let (runtime_names, desktop_name) = context.expected_component_names();
     for (name, path) in [
-        ("zxcz", &context.binaries.cli),
-        ("zxcz-server", &context.binaries.server),
-        ("zxcz-runner", &context.binaries.runner),
+        (runtime_names[0], &context.binaries.cli),
+        (runtime_names[1], &context.binaries.server),
+        (runtime_names[2], &context.binaries.runner),
     ]
     .into_iter()
-    .chain(context.desktop.as_ref().map(|p| ("zxcz-desktop", p)))
+    .chain(context.desktop.as_ref().map(|p| (desktop_name, p)))
     {
         let expected = published
             .source
@@ -755,13 +776,14 @@ pub(super) async fn verify_observed_generation(
     }
     #[cfg(unix)]
     unified::verify_installed_update_cli(&context.binaries.cli)?;
+    let (runtime_names, desktop_name) = context.expected_component_names();
     for (name, path) in [
-        ("zxcz", &context.binaries.cli),
-        ("zxcz-server", &context.binaries.server),
-        ("zxcz-runner", &context.binaries.runner),
+        (runtime_names[0], &context.binaries.cli),
+        (runtime_names[1], &context.binaries.server),
+        (runtime_names[2], &context.binaries.runner),
     ]
     .into_iter()
-    .chain(context.desktop.as_ref().map(|p| ("zxcz-desktop", p)))
+    .chain(context.desktop.as_ref().map(|p| (desktop_name, p)))
     {
         if source.component_sha256(name) != Some(hash_program(path).await?.as_str()) {
             return Err(UpdateError::ProvenanceFailed);
@@ -833,6 +855,7 @@ async fn assess_runtime_installation(
         desktop: None,
         build: builds[0].clone(),
         target,
+        brand,
     };
     Ok((InstallationKind::Managed, Some(context), builds))
 }

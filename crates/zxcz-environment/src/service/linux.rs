@@ -103,6 +103,18 @@ fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
     }
     (spec.id.clone(), false)
 }
+fn active_socket_id(spec: &ServiceSpec) -> (String, bool) {
+    let dir = Path::new(UNIT_DIR);
+    if std::fs::symlink_metadata(dir.join(format!("{}.socket", spec.id))).is_ok() {
+        return (spec.id.clone(), false);
+    }
+    let legacy = legacy_service_id(&spec.id);
+    if legacy != spec.id && std::fs::symlink_metadata(dir.join(format!("{legacy}.socket"))).is_ok()
+    {
+        return (legacy, true);
+    }
+    (spec.id.clone(), false)
+}
 pub(super) fn unit_name(spec: &ServiceSpec) -> String {
     format!("{}.service", active_service_id(spec).0)
 }
@@ -110,7 +122,7 @@ fn unit_path(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
     Ok(unit_dir_for_spec(spec)?.join(unit_name(spec)))
 }
 fn socket_name(spec: &ServiceSpec) -> String {
-    format!("{}.socket", active_service_id(spec).0)
+    format!("{}.socket", active_socket_id(spec).0)
 }
 fn socket_path(spec: &ServiceSpec) -> PathBuf {
     Path::new(UNIT_DIR).join(socket_name(spec))
@@ -782,7 +794,7 @@ pub(super) fn render_socket(spec: &ServiceSpec) -> Result<String, ServiceError> 
             "socket address must be a fixed IP:port",
         )
     })?;
-    let (_, is_legacy) = active_service_id(spec);
+    let (sock_id, is_legacy) = active_socket_id(spec);
     let (marker, brand, fd_name) = if is_legacy {
         (
             legacy_ownership_marker(spec),
@@ -792,7 +804,7 @@ pub(super) fn render_socket(spec: &ServiceSpec) -> Result<String, ServiceError> 
     } else {
         (ownership_marker(spec), "zxcz", "zxcz-http")
     };
-    Ok(format!("# {marker}\n[Unit]\nDescription={brand} HTTP Socket\n\n[Socket]\nListenStream={}\nService={}\nFileDescriptorName={fd_name}\n\n[Install]\nWantedBy=sockets.target\n", socket.listen, unit_name(spec)))
+    Ok(format!("# {marker}\n[Unit]\nDescription={brand} HTTP Socket\n\n[Socket]\nListenStream={}\nService={sock_id}.service\nFileDescriptorName={fd_name}\n\n[Install]\nWantedBy=sockets.target\n", socket.listen))
 }
 
 #[cfg(test)]

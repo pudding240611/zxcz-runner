@@ -41,9 +41,8 @@ pub(crate) fn installed_package() -> Option<InstallerTarget> {
     installed_package_for(PackageInspection::Installed)
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InstalledPackageBrand {
+pub enum InstalledPackageBrand {
     Canonical,
     Legacy,
 }

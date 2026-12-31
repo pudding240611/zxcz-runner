@@ -101,6 +101,7 @@ pub const LEGACY_LINUX_RUNTIME_DIR: &str = "/usr/lib/webcodex/webcodex-runtime";
 pub const LEGACY_LINUX_CLI_BIN: &str = "/usr/lib/webcodex/webcodex-runtime/webcodex";
 pub const LEGACY_LINUX_DESKTOP_BIN: &str = "/usr/lib/webcodex/webcodex-desktop";
 pub const LEGACY_RUNTIME_BINARIES: [&str; 3] = ["webcodex", "webcodex-server", "webcodex-runner"];
+pub const LEGACY_DESKTOP_BINARY: &str = "webcodex-desktop";
 pub const LEGACY_MACOS_APP_BIN_DIR: &str = "/Applications/WebCodex Desktop.app/Contents/MacOS";
 pub const LEGACY_MACOS_RUNTIME_DIR: &str = "/Library/Application Support/WebCodex/runtime";
 pub const LEGACY_MACOS_DESKTOP_APP: &str = "/Applications/WebCodex Desktop.app";

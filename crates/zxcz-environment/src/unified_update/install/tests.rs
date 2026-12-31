@@ -258,6 +258,7 @@ async fn loaded_manager_install_rejects_externally_pending_handoff_before_writes
         desktop: Some(temp.path().join("zxcz-desktop")),
         build: build("98.0.0"),
         target: identity.target,
+        brand: super::package::InstalledPackageBrand::Canonical,
     };
     let target = UpgradeTarget {
         environment_id: context.environment_id.clone(),

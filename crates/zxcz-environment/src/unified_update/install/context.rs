@@ -296,11 +296,17 @@ fn assess_installation_for_target(
             runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let is_legacy_runtime = false;
-        let expected_names = if is_legacy_runtime {
-            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES
+        let (expected_desktop, expected_names) = if is_legacy_runtime {
+            (
+                zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+                zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+            )
         } else {
-            ["zxcz", "zxcz-server", "zxcz-runner"]
+            ("zxcz-desktop", ["zxcz", "zxcz-server", "zxcz-runner"])
         };
+        if !aligned_release_build_for_names(&build, &binaries, expected_desktop, &expected_names) {
+            return None;
+        }
         for (stored, resolved, name) in [
             (
                 &record.request.binaries.cli,
@@ -391,8 +397,8 @@ pub(super) async fn verify_installed_generation(
         return Err(UpdateError::ProvenanceFailed);
     }
     #[cfg(unix)]
-    unified::verify_installed_update_cli(&context.binaries.cli)?;
-    let published = unified::fetch_release(&context.build.version, target)
+    unified::verify_installed_update_cli_for_brand(&context.binaries.cli, context.brand)?;
+    let published = unified::fetch_release_for_brand(&context.build.version, target, context.brand)
         .await?
         .ok_or(UpdateError::ProvenanceFailed)?;
     if context.build.git_commit.as_deref() != Some(published.source.source_sha.as_str())
@@ -738,7 +744,8 @@ pub async fn assess_headless_installation(
             }
             #[cfg(target_os = "macos")]
             {
-                PathBuf::from(zxcz_core::legacy_compat::LEGACY_MACOS_APP_BIN_DIR).join("WebCodex")
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_MACOS_APP_BIN_DIR)
+                    .join(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX)
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             {
@@ -816,7 +823,7 @@ pub(super) async fn verify_observed_generation(
     let source = match cached_source {
         Some(source) => source,
         None => {
-            published = unified::fetch_release(&observed.version, target)
+            published = unified::fetch_release_for_brand(&observed.version, target, context.brand)
                 .await?
                 .ok_or(UpdateError::ProvenanceFailed)?;
             &published.source
@@ -830,7 +837,7 @@ pub(super) async fn verify_observed_generation(
         return Err(UpdateError::ProvenanceFailed);
     }
     #[cfg(unix)]
-    unified::verify_installed_update_cli(&context.binaries.cli)?;
+    unified::verify_installed_update_cli_for_brand(&context.binaries.cli, context.brand)?;
     let (runtime_names, desktop_name) = context.expected_component_names();
     for (name, path) in [
         (runtime_names[0], &context.binaries.cli),
@@ -891,11 +898,12 @@ async fn assess_runtime_installation(
         .take(unified::MAX_SOURCE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| UpdateError::ProvenanceFailed)?;
-    let source = unified::verify_source_manifest_for_flavor(
+    let source = unified::verify_source_manifest_for_flavor_and_brand(
         &bytes,
         &builds[0].version,
         target.platform,
         target.flavor,
+        brand,
     )?;
     if builds
         .iter()

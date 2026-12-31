@@ -90,9 +90,33 @@ fn package_program(
 /// during an authorization dialog: every ancestor must also be root-owned and
 /// non-writable by the original user. This never adjusts permissions itself.
 pub fn verify_installed_update_cli(cli: &Path) -> UpdateResult<()> {
-    let expected = system_runtime_directory()
-        .map_err(|_| UpdateError::UpgradePreflightFailed)?
-        .join("zxcz");
+    verify_installed_update_cli_for_brand(cli, super::InstalledPackageBrand::Canonical)
+}
+
+pub fn verify_installed_update_cli_for_brand(
+    cli: &Path,
+    brand: super::InstalledPackageBrand,
+) -> UpdateResult<()> {
+    let expected = match brand {
+        super::InstalledPackageBrand::Canonical => system_runtime_directory()
+            .map_err(|_| UpdateError::UpgradePreflightFailed)?
+            .join("zxcz"),
+        super::InstalledPackageBrand::Legacy => {
+            #[cfg(target_os = "linux")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_LINUX_CLI_BIN)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+                    .join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0])
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                return Err(UpdateError::UpgradePreflightFailed);
+            }
+        }
+    };
     if cli != expected {
         return Err(UpdateError::UpgradePreflightFailed);
     }

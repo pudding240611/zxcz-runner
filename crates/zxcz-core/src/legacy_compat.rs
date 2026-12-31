@@ -109,6 +109,14 @@ pub const LEGACY_MACOS_INSTALLER_RECEIPT: &str =
     "/var/db/receipts/dev.webcodex.unified-installer.plist";
 pub const LEGACY_MACOS_LABEL_PREFIX: &str = "org.webcodex.";
 pub const LEGACY_MANAGED_BRAND_PREFIX: &str = "WebCodex";
+pub const LEGACY_OFFICIAL_REPOSITORY: &str = "yyjeqhc/webcodex";
+pub const LEGACY_WINDOWS_DESKTOP_EXE: &str = "WebCodex.exe";
+pub const LEGACY_WINDOWS_MANAGED_FILES: [(&str, &str); 4] = [
+    ("WebCodex.exe", "webcodex-desktop"),
+    ("webcodex-runtime/webcodex.exe", "webcodex"),
+    ("webcodex-runtime/webcodex-server.exe", "webcodex-server"),
+    ("webcodex-runtime/webcodex-runner.exe", "webcodex-runner"),
+];
 
 /// Legacy systemd unit names and paths detected during in-place service
 /// status, conflict checking, and uninstall/migration.

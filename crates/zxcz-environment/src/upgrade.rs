@@ -130,39 +130,121 @@ fn managed_desktop_target(binaries: &RuntimeBinaries) -> Option<PathBuf> {
     // Linux .desktop entries, NSIS metadata, and OS launcher registrations
     // belong to the package manager's installation transaction.
     let runtime = binaries.cli.parent()?;
-    if binaries.cli != runtime.join(format!("zxcz{}", std::env::consts::EXE_SUFFIX))
-        || binaries.server != runtime.join(format!("zxcz-server{}", std::env::consts::EXE_SUFFIX))
-        || binaries.runner != runtime.join(format!("zxcz-runner{}", std::env::consts::EXE_SUFFIX))
+    let is_canonical_bins = binaries.cli
+        == runtime.join(format!("zxcz{}", std::env::consts::EXE_SUFFIX))
+        && binaries.server == runtime.join(format!("zxcz-server{}", std::env::consts::EXE_SUFFIX))
+        && binaries.runner == runtime.join(format!("zxcz-runner{}", std::env::consts::EXE_SUFFIX));
+    let legacy = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+    let is_legacy_bins = binaries.cli
+        == runtime.join(format!("{}{}", legacy[0], std::env::consts::EXE_SUFFIX))
+        && binaries.server
+            == runtime.join(format!("{}{}", legacy[1], std::env::consts::EXE_SUFFIX))
+        && binaries.runner
+            == runtime.join(format!("{}{}", legacy[2], std::env::consts::EXE_SUFFIX));
+    #[cfg(target_os = "linux")]
+    {
+        if is_canonical_bins && runtime == Path::new("/usr/lib/zxcz/zxcz-runtime") {
+            return Some(PathBuf::from("/usr/lib/zxcz/zxcz-desktop"));
+        }
+        if is_legacy_bins
+            && runtime == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR)
+        {
+            return Some(PathBuf::from(
+                zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN,
+            ));
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if is_canonical_bins && runtime == Path::new("/Library/Application Support/zxcz/runtime") {
+            return Some(PathBuf::from("/Applications/zxcz Desktop.app"));
+        }
+        if is_legacy_bins
+            && runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+        {
+            return Some(PathBuf::from(
+                zxcz_core::legacy_compat::LEGACY_MACOS_DESKTOP_APP,
+            ));
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (is_canonical_bins, is_legacy_bins);
+        None
+    }
+}
+
+fn canonical_migration_targets(
+    binaries: &RuntimeBinaries,
+    flavor: PackageFlavor,
+) -> Option<(RuntimeBinaries, Option<PathBuf>)> {
+    let runtime = binaries.cli.parent()?;
+    let legacy = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+    if binaries.cli != runtime.join(format!("{}{}", legacy[0], std::env::consts::EXE_SUFFIX))
+        || binaries.server != runtime.join(format!("{}{}", legacy[1], std::env::consts::EXE_SUFFIX))
+        || binaries.runner != runtime.join(format!("{}{}", legacy[2], std::env::consts::EXE_SUFFIX))
     {
         return None;
     }
     #[cfg(target_os = "linux")]
-    {
-        (runtime == Path::new("/usr/lib/zxcz/zxcz-runtime"))
-            .then(|| PathBuf::from("/usr/lib/zxcz/zxcz-desktop"))
+    if runtime == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR) {
+        let canonical_dir = Path::new("/usr/lib/zxcz/zxcz-runtime");
+        let canonical_bins = RuntimeBinaries {
+            cli: canonical_dir.join("zxcz"),
+            server: canonical_dir.join("zxcz-server"),
+            runner: canonical_dir.join("zxcz-runner"),
+        };
+        let desktop = flavor
+            .is_full()
+            .then(|| PathBuf::from("/usr/lib/zxcz/zxcz-desktop"));
+        return Some((canonical_bins, desktop));
     }
     #[cfg(target_os = "macos")]
-    {
-        (runtime == Path::new("/Library/Application Support/zxcz/runtime"))
-            .then(|| PathBuf::from("/Applications/zxcz Desktop.app"))
+    if runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR) {
+        let canonical_dir = Path::new("/Library/Application Support/zxcz/runtime");
+        let canonical_bins = RuntimeBinaries {
+            cli: canonical_dir.join("zxcz"),
+            server: canonical_dir.join("zxcz-server"),
+            runner: canonical_dir.join("zxcz-runner"),
+        };
+        let desktop = flavor
+            .is_full()
+            .then(|| PathBuf::from("/Applications/zxcz Desktop.app"));
+        return Some((canonical_bins, desktop));
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        None
-    }
+    let _ = flavor;
+    None
 }
+
 fn desktop_installed_hash(path: &Path) -> SetupResultValue<String> {
+    desktop_installed_hash_for_target(path, path)
+}
+
+fn desktop_installed_hash_for_target(
+    tree_path: &Path,
+    target_desktop_path: &Path,
+) -> SetupResultValue<String> {
     #[cfg(target_os = "linux")]
     {
-        desktop_tree::digest_named(path, Some("zxcz-desktop"))
+        let main_name = if target_desktop_path
+            == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN)
+        {
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY
+        } else {
+            "zxcz-desktop"
+        };
+        desktop_tree::digest_named(tree_path, Some(main_name))
     }
     #[cfg(target_os = "macos")]
     {
-        desktop_tree::digest(path)
+        let _ = target_desktop_path;
+        desktop_tree::digest(tree_path)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = path;
+        let _ = (tree_path, target_desktop_path);
         Err(SetupDiagnostic::io())
     }
 }
@@ -486,6 +568,26 @@ pub(crate) struct FrozenInstallerUpgrade {
     pub installed_cli: PathBuf,
     pub candidate_cli_sha256: String,
     pub backup_cli: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_binaries: Option<RuntimeBinaries>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_desktop: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrated_services: Vec<ServiceSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrated_all_services: Vec<ServiceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_record_fingerprint: Option<String>,
+}
+
+#[cfg(unix)]
+impl FrozenInstallerUpgrade {
+    pub(crate) fn target_cli(&self) -> &Path {
+        self.migrated_binaries
+            .as_ref()
+            .map(|b| b.cli.as_path())
+            .unwrap_or(&self.installed_cli)
+    }
 }
 
 #[cfg(unix)]
@@ -594,7 +696,7 @@ pub(crate) fn freeze_installer_upgrade(
             } else {
                 "desktop"
             })
-            || desktop_installed_hash(&item.backup)? != item.sha256
+            || desktop_installed_hash_for_target(&item.backup, &item.target)? != item.sha256
             || desktop_directory_modes_hash(&item.backup)? != item.directory_modes_sha256
         {
             return Err(error(
@@ -618,6 +720,38 @@ pub(crate) fn freeze_installer_upgrade(
                 "The retained CLI backup is missing",
             )
         })?;
+    let (
+        migrated_binaries,
+        migrated_desktop,
+        migrated_services,
+        migrated_all_services,
+        migrated_record_fingerprint,
+    ) = if let Some((canonical_bins, canonical_desktop)) = canonical_migration_targets(
+        &journal.record.request.binaries,
+        journal.candidate.package_flavor,
+    ) {
+        let mut migrated_record = journal.record.clone();
+        migrated_record.request.binaries = canonical_bins.clone();
+        let store = EnvironmentStore::open(root.clone())?;
+        let migrated_all = configured_specs(&store, &migrated_record)?;
+        let running_components: Vec<Component> =
+            journal.services.iter().map(|s| s.component).collect();
+        let migrated_running: Vec<ServiceSpec> = migrated_all
+            .iter()
+            .filter(|s| running_components.contains(&s.component))
+            .cloned()
+            .collect();
+        let fp = hex(&serde_json::to_vec(&migrated_record).map_err(|_| SetupDiagnostic::io())?);
+        (
+            Some(canonical_bins),
+            canonical_desktop,
+            migrated_running,
+            migrated_all,
+            Some(fp),
+        )
+    } else {
+        (None, None, Vec::new(), Vec::new(), None)
+    };
     Ok(FrozenInstallerUpgrade {
         package_flavor: receipt.package_flavor,
         installer_target: receipt.installer_target,
@@ -639,6 +773,11 @@ pub(crate) fn freeze_installer_upgrade(
         ),
         candidate_cli_sha256: cli.sha256.clone(),
         backup_cli: backup_cli.backup.clone(),
+        migrated_binaries,
+        migrated_desktop,
+        migrated_services,
+        migrated_all_services,
+        migrated_record_fingerprint,
     })
 }
 
@@ -662,18 +801,27 @@ pub(crate) fn check_frozen_installer_transition(
             )
         })
         .collect();
+    let record_fp = hex(&serde_json::to_vec(&journal.record).map_err(|_| SetupDiagnostic::io())?);
+    let matches_original = record_fp == frozen.record_fingerprint
+        && journal.services == frozen.services
+        && journal.all_services == frozen.all_services;
+    let matches_migrated = frozen
+        .migrated_record_fingerprint
+        .as_deref()
+        .is_some_and(|fp| {
+            record_fp == fp
+                && journal.services == frozen.migrated_services
+                && journal.all_services == frozen.migrated_all_services
+        });
     if journal.installer_target != frozen.installer_target
         || journal.candidate.package_flavor != frozen.package_flavor
         || journal.operation_id != frozen.operation_id
         || journal.record.environment_id != frozen.environment_id
         || journal.record.request.account != frozen.owner
         || journal.candidate.manifest_sha256 != frozen.manifest_sha256
-        || hex(&serde_json::to_vec(&journal.record).map_err(|_| SetupDiagnostic::io())?)
-            != frozen.record_fingerprint
+        || (!matches_original && !matches_migrated)
         || hex(&serde_json::to_vec(&journal.candidate).map_err(|_| SetupDiagnostic::io())?)
             != frozen.candidate_fingerprint
-        || journal.services != frozen.services
-        || journal.all_services != frozen.all_services
         || programs != frozen.programs
         || journal.desktop != frozen.desktop
     {
@@ -694,7 +842,13 @@ pub(crate) fn check_frozen_installer_transition(
 
 #[cfg(unix)]
 pub(crate) fn installed_cli_matches(frozen: &FrozenInstallerUpgrade) -> bool {
-    digest(&frozen.installed_cli).ok().as_deref() == Some(&frozen.candidate_cli_sha256)
+    let target = frozen.target_cli();
+    if frozen.migrated_binaries.is_some()
+        && crate::unified_update::verify_installed_update_cli(target).is_err()
+    {
+        return false;
+    }
+    digest(target).ok().as_deref() == Some(&frozen.candidate_cli_sha256)
 }
 fn error(code: &str, message: &str) -> SetupDiagnostic {
     SetupDiagnostic::new(code, message, "Keep the installed version and saved credentials; inspect environment doctor before resuming this upgrade")
@@ -1912,25 +2066,56 @@ impl NativeEnvironment {
     ) -> SetupResultValue<()> {
         journal.phase = Phase::Verifying;
         save(store, journal)?;
-        for backup in &journal.programs {
-            let artifact = &journal.candidate.artifacts[&backup.name];
-            if digest(&backup.target)? != artifact.sha256 {
-                return Err(error("upgrade_installed_hash", "An installed component does not match the verified candidate; restore the previous installation"));
+        let migration = canonical_migration_targets(
+            &journal.record.request.binaries,
+            journal.candidate.package_flavor,
+        );
+        if let Some((ref canonical_bins, ref canonical_desktop)) = migration {
+            for (name, path) in [
+                ("zxcz", &canonical_bins.cli),
+                ("zxcz-server", &canonical_bins.server),
+                ("zxcz-runner", &canonical_bins.runner),
+            ] {
+                let artifact = &journal.candidate.artifacts[name];
+                if digest(path)? != artifact.sha256 {
+                    return Err(error("upgrade_installed_hash", "An installed component does not match the verified candidate; restore the previous installation"));
+                }
             }
-        }
-        if let Some(desktop) = &journal.desktop {
-            let candidate = journal.candidate.desktop.as_ref().ok_or_else(|| {
-                error(
-                    "upgrade_desktop_missing",
-                    "The candidate has no Desktop payload evidence",
-                )
-            })?;
-            let expected = &candidate.sha256;
-            if desktop_installed_hash(&desktop.target)? != *expected {
-                return Err(error(
-                    "upgrade_installed_hash",
-                    "The installed Desktop tree differs from the published candidate",
-                ));
+            if let Some(desktop_path) = canonical_desktop {
+                let candidate = journal.candidate.desktop.as_ref().ok_or_else(|| {
+                    error(
+                        "upgrade_desktop_missing",
+                        "The candidate has no Desktop payload evidence",
+                    )
+                })?;
+                if desktop_installed_hash(desktop_path)? != candidate.sha256 {
+                    return Err(error(
+                        "upgrade_installed_hash",
+                        "The installed Desktop tree differs from the published candidate",
+                    ));
+                }
+            }
+        } else {
+            for backup in &journal.programs {
+                let artifact = &journal.candidate.artifacts[&backup.name];
+                if digest(&backup.target)? != artifact.sha256 {
+                    return Err(error("upgrade_installed_hash", "An installed component does not match the verified candidate; restore the previous installation"));
+                }
+            }
+            if let Some(desktop) = &journal.desktop {
+                let candidate = journal.candidate.desktop.as_ref().ok_or_else(|| {
+                    error(
+                        "upgrade_desktop_missing",
+                        "The candidate has no Desktop payload evidence",
+                    )
+                })?;
+                let expected = &candidate.sha256;
+                if desktop_installed_hash(&desktop.target)? != *expected {
+                    return Err(error(
+                        "upgrade_installed_hash",
+                        "The installed Desktop tree differs from the published candidate",
+                    ));
+                }
             }
         }
         if !journal.replacement_started {
@@ -1939,6 +2124,62 @@ impl NativeEnvironment {
                     return Err(error("upgrade_data_changed", "Server data changed after the installation snapshot; it was not overwritten"));
                 }
             }
+        }
+        if let Some((canonical_bins, _)) = migration {
+            journal.replacement_started = true;
+            save(store, journal)?;
+            let mut migrated_record = journal.record.clone();
+            migrated_record.request.binaries = canonical_bins;
+            let migrated_all = configured_specs(store, &migrated_record)?;
+            let running_components: Vec<Component> =
+                journal.services.iter().map(|s| s.component).collect();
+            let migrated_running: Vec<ServiceSpec> = migrated_all
+                .iter()
+                .filter(|s| running_components.contains(&s.component))
+                .cloned()
+                .collect();
+            for old_spec in &journal.all_services {
+                let _ = crate::privilege::service_operation_spec(
+                    store,
+                    &journal.record,
+                    old_spec.clone(),
+                    ServiceOperation::Uninstall,
+                    None,
+                )
+                .await;
+            }
+            for new_spec in &migrated_all {
+                crate::privilege::service_operation_spec(
+                    store,
+                    &migrated_record,
+                    new_spec.clone(),
+                    ServiceOperation::Install,
+                    None,
+                )
+                .await?;
+            }
+            for component in [Component::Server, Component::Runner, Component::Tunnel] {
+                for spec in migrated_running
+                    .iter()
+                    .filter(|spec| spec.component == component)
+                {
+                    crate::privilege::service_operation_spec(
+                        store,
+                        &migrated_record,
+                        spec.clone(),
+                        ServiceOperation::Start,
+                        None,
+                    )
+                    .await?;
+                }
+            }
+            journal.record = migrated_record.clone();
+            journal.all_services = migrated_all;
+            journal.services = migrated_running;
+            self.verify_original_running(store, journal).await?;
+            store.save_environment(&migrated_record)?;
+            persist_final_decision(store, journal, Phase::Committed)?;
+            return crate::upgrade_transport::end_maintenance(store, &journal.record).await;
         }
         for component in [Component::Server, Component::Runner, Component::Tunnel] {
             if component == Component::Server

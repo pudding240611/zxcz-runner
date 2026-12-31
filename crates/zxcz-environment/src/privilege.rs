@@ -192,6 +192,15 @@ fn apply(
         ServiceOperation::Restart => ServiceManager::restart(spec).map_err(service_error),
         ServiceOperation::Uninstall => {
             let status = ServiceManager::inspect_for_control(spec).map_err(service_error)?;
+            #[cfg(target_os = "linux")]
+            if status.ownership == service::Ownership::Absent {
+                return Err(SetupDiagnostic::new(
+                    "service_stop_required",
+                    "Confirm the owned service is stopped before uninstalling",
+                    "Stop this component explicitly, then retry",
+                ));
+            }
+            #[cfg(not(target_os = "linux"))]
             if status.running != Some(false) || status.ownership != service::Ownership::Owned {
                 return Err(SetupDiagnostic::new(
                     "service_stop_required",

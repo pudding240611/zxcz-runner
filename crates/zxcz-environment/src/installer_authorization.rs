@@ -122,6 +122,86 @@ pub(crate) fn system_runtime_directory_for_receipt(
     ))
 }
 
+/// Verify targets for an already-authorized receipt during or after package
+/// replacement. When a legacy system runtime directory has been removed by the
+/// new canonical package, verify against the fixed legacy paths (and confirm
+/// every surviving ancestor is non-symlink) without failing on `NotFound`.
+pub(crate) fn verify_authorized_receipt_targets(
+    receipt: &PreparedInstallationReceipt,
+) -> SetupResultValue<()> {
+    if let Ok((runtime_dir, _)) = system_runtime_directory_for_receipt(receipt) {
+        return verify_installer_targets(receipt, &runtime_dir);
+    }
+    let Ok(legacy_dir) =
+        system_runtime_directory_for_brand(crate::unified_update::InstalledPackageBrand::Legacy)
+    else {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match a managed system runtime",
+        ));
+    };
+    if receipt.targets.len() != 3 {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match the prepared runtime",
+        ));
+    }
+    for ancestor in legacy_dir.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(diagnostic(
+                    "installer_targets",
+                    "The previous runtime directory contains an unsafe symlink ancestor",
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(diagnostic(
+                    "installer_targets",
+                    "The previous runtime directory is unavailable",
+                ));
+            }
+        }
+    }
+    let canonical_keys = ["zxcz", "zxcz-server", "zxcz-runner"];
+    let legacy_names = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+    let matches_with_keys = |keys: [&str; 3]| {
+        keys.iter().zip(legacy_names.iter()).all(|(key, bin_name)| {
+            let expected = legacy_dir.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
+            receipt.targets.get(*key) == Some(&expected)
+        })
+    };
+    if !matches_with_keys(canonical_keys) && !matches_with_keys(legacy_names) {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match the prepared runtime",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    let expected_desktop = Some(PathBuf::from(
+        zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN,
+    ));
+    #[cfg(target_os = "macos")]
+    let expected_desktop = Some(PathBuf::from(
+        zxcz_core::legacy_compat::LEGACY_MACOS_DESKTOP_APP,
+    ));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let expected_desktop: Option<PathBuf> = None;
+    let expected_desktop = if receipt.package_flavor.is_full() {
+        expected_desktop
+    } else {
+        None
+    };
+    if receipt.desktop_target != expected_desktop {
+        return Err(diagnostic(
+            "installer_targets",
+            "The Desktop destination does not match the prepared runtime",
+        ));
+    }
+    Ok(())
+}
+
 /// Match package destinations to the user's original executable locations.
 /// A package must not change an arbitrary path supplied in a user receipt.
 pub fn verify_installer_targets(
@@ -311,8 +391,7 @@ pub(crate) fn load_authorized_upgrade(
             "The installer authorization is invalid",
         ));
     }
-    let (runtime_dir, _) = system_runtime_directory_for_receipt(&authorization.receipt)?;
-    verify_installer_targets(&authorization.receipt, &runtime_dir)?;
+    verify_authorized_receipt_targets(&authorization.receipt)?;
     if authorization.frozen.installer_target != authorization.receipt.installer_target
         || authorization.frozen.package_flavor != authorization.receipt.package_flavor
         || authorization.frozen.root != authorization.receipt.environment_dir
@@ -389,8 +468,7 @@ pub async fn verify_installer_authorization(
             "The original user's prepared operation changed after authorization",
         ));
     }
-    let (runtime_dir, _) = system_runtime_directory_for_receipt(&receipt)?;
-    verify_installer_targets(&receipt, &runtime_dir)?;
+    verify_authorized_receipt_targets(&receipt)?;
     Ok(receipt)
 }
 
@@ -489,6 +567,11 @@ mod tests {
             installed_cli: receipt.targets["zxcz"].clone(),
             candidate_cli_sha256: "c".repeat(64),
             backup_cli: receipt.environment_dir.join("backup-zxcz"),
+            migrated_binaries: None,
+            migrated_desktop: None,
+            migrated_services: Vec::new(),
+            migrated_all_services: Vec::new(),
+            migrated_record_fingerprint: None,
         }
     }
 

@@ -1074,7 +1074,7 @@ enum PidfdSignalOutcome {
     Error(i32),
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn should_retain_pidfd_after_probe(outcome: &PidfdSignalOutcome) -> bool {
     *outcome == PidfdSignalOutcome::Delivered
 }

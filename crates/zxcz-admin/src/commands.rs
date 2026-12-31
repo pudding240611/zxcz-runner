@@ -561,7 +561,7 @@ fn resolve_token(opts: &AdminOptions, env_key: &str) -> Result<String, String> {
         return Ok(token);
     }
     let fallback_keys: &[&str] = if env_key == "ZXCZ_TOKEN" {
-        &["ZXCZ_TOKEN", zxcz_core::legacy_compat::LEGACY_ENV_TOKEN]
+        &["ZXCZ_TOKEN", crate::legacy_compat::LEGACY_ENV_TOKEN]
     } else {
         &[env_key]
     };

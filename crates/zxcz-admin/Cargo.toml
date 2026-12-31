@@ -7,7 +7,6 @@ edition.workspace = true
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
 serde_json = "1"
-zxcz-core = { path = "../zxcz-core" }
 
 [dev-dependencies]
 tempfile = "3"

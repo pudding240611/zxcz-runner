@@ -98,9 +98,14 @@ pub const WIRE_SEARCH_MARKER_KEY: &str = LEGACY_SEARCH_MARKER_KEY;
 pub const LEGACY_LINUX_PACKAGE_FULL: &str = "webcodex";
 pub const LEGACY_LINUX_PACKAGE_RUNTIME: &str = "webcodex-runtime";
 pub const LEGACY_LINUX_RUNTIME_DIR: &str = "/usr/lib/webcodex/webcodex-runtime";
+pub const LEGACY_LINUX_CLI_BIN: &str = "/usr/lib/webcodex/webcodex-runtime/webcodex";
 pub const LEGACY_LINUX_DESKTOP_BIN: &str = "/usr/lib/webcodex/webcodex-desktop";
+pub const LEGACY_RUNTIME_BINARIES: [&str; 3] = ["webcodex", "webcodex-server", "webcodex-runner"];
+pub const LEGACY_MACOS_APP_BIN_DIR: &str = "/Applications/WebCodex Desktop.app/Contents/MacOS";
 pub const LEGACY_MACOS_RUNTIME_DIR: &str = "/Library/Application Support/WebCodex/runtime";
 pub const LEGACY_MACOS_DESKTOP_APP: &str = "/Applications/WebCodex Desktop.app";
+pub const LEGACY_MACOS_INSTALLER_RECEIPT: &str =
+    "/var/db/receipts/dev.webcodex.unified-installer.plist";
 pub const LEGACY_MACOS_LABEL_PREFIX: &str = "org.webcodex.";
 
 /// Legacy systemd unit names and paths detected during in-place service

@@ -140,22 +140,42 @@ fn package_layout(target: InstallerTarget, executable: &Path, runtime: &Path) ->
     let _ = target;
     #[cfg(target_os = "macos")]
     {
-        executable.parent() == Some(Path::new("/Applications/zxcz Desktop.app/Contents/MacOS"))
+        let canonical = executable.parent()
+            == Some(Path::new("/Applications/zxcz Desktop.app/Contents/MacOS"))
             && runtime == Path::new("/Library/Application Support/zxcz/runtime")
-            && Path::new("/var/db/receipts/dev.zxcz.unified-installer.plist").is_file()
+            && Path::new("/var/db/receipts/dev.zxcz.unified-installer.plist").is_file();
+        let legacy = executable.parent()
+            == Some(Path::new(
+                zxcz_core::legacy_compat::LEGACY_MACOS_APP_BIN_DIR,
+            ))
+            && runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+            && Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_INSTALLER_RECEIPT).is_file();
+        canonical || legacy
     }
     #[cfg(target_os = "linux")]
     {
-        let provenance = match target.format {
-            PackageFormat::Deb => Path::new("/usr/share/doc/zxcz/unified-source-manifest.json"),
-            PackageFormat::Rpm => Path::new("/usr/share/zxcz/unified-source-manifest.json"),
-            _ => return false,
+        let Some((installed, brand)) = super::package::installed_package_with_brand(
+            super::package::PackageInspection::Installed,
+        ) else {
+            return false;
         };
-        super::package::installed_package() == Some(target)
-            && target.flavor.is_full()
-            && executable == Path::new("/usr/lib/zxcz/zxcz-desktop")
-            && runtime == Path::new("/usr/lib/zxcz/zxcz-runtime")
-            && provenance.is_file()
+        if installed != target || !target.flavor.is_full() {
+            return false;
+        }
+        let Some(provenance) = super::package::provenance_path_for_brand(target, brand) else {
+            return false;
+        };
+        let (expected_exec, expected_runtime) = match brand {
+            super::package::InstalledPackageBrand::Canonical => (
+                Path::new("/usr/lib/zxcz/zxcz-desktop"),
+                Path::new("/usr/lib/zxcz/zxcz-runtime"),
+            ),
+            super::package::InstalledPackageBrand::Legacy => (
+                Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN),
+                Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR),
+            ),
+        };
+        executable == expected_exec && runtime == expected_runtime && provenance.is_file()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {

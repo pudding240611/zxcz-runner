@@ -82,11 +82,18 @@ pub(super) fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result
 fn label(spec: &ServiceSpec) -> String {
     format!("org.zxcz.{}", spec.id)
 }
+fn legacy_service_id(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("zxcz") {
+        format!("{}{rest}", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
+    } else {
+        id.to_owned()
+    }
+}
 fn legacy_label(spec: &ServiceSpec) -> String {
     format!(
         "{}{}",
         zxcz_core::legacy_compat::LEGACY_MACOS_LABEL_PREFIX,
-        spec.id
+        legacy_service_id(&spec.id)
     )
 }
 fn plist_dir(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
@@ -183,7 +190,8 @@ fn load_state(spec: &ServiceSpec) -> Result<Option<bool>, ServiceError> {
 }
 
 pub(super) fn inspect(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
-    let expected = render_plist(spec)?;
+    let active_label = existing_label_for_control(spec)?;
+    let expected = render_plist_with_label(spec, &active_label)?;
     let path = plist_path(spec)?;
     let loaded = load_state(spec)?;
     let running = loaded.unwrap_or(false);
@@ -481,6 +489,10 @@ fn xml(value: &str) -> Result<String, ServiceError> {
 }
 
 pub(super) fn render_plist(spec: &ServiceSpec) -> Result<String, ServiceError> {
+    render_plist_with_label(spec, &label(spec))
+}
+
+fn render_plist_with_label(spec: &ServiceSpec, active_label: &str) -> Result<String, ServiceError> {
     let ServiceAccount::SystemUser {
         name, group, home, ..
     } = &spec.account
@@ -500,7 +512,7 @@ pub(super) fn render_plist(spec: &ServiceSpec) -> Result<String, ServiceError> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n");
     out.push_str(&format!(
         "<key>Label</key><string>{}</string>\n",
-        xml(&label(spec))?
+        xml(active_label)?
     ));
     out.push_str(&format!("<!-- {} -->\n", xml(&ownership_marker(spec))?));
     if spec.scope == ServiceScope::System {

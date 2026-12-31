@@ -1521,7 +1521,7 @@ impl EnvironmentBackend for NativeEnvironment {
                 if record.request.local_runner()
                     && !record.request.local_server()
                     && record.runner_client_id.is_none()
-                    && store.root().join("zxcz-user-token").exists()
+                    && user_token_path_for_read(store.root()).exists()
                 {
                     let token = read_secret(&user_token_path_for_read(store.root()))?;
                     let identity = self.authenticated(record, token.expose()).await?;
@@ -2192,7 +2192,7 @@ pub fn service_spec(
         expected_identity: account.identity.clone(),
         home: Some(account.home.clone()),
     };
-    let env_file = (component != Component::Runner).then(|| store.root().join("server/zxcz.env"));
+    let env_file = (component != Component::Runner).then(|| server_env_path_for_read(store.root()));
     let (program, mut args) = match component {
         Component::Runner => (
             record.request.binaries.runner.clone(),

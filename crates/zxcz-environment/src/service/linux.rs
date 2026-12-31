@@ -52,6 +52,11 @@ pub(crate) fn set_test_systemd_overrides(
     TestSystemdGuard { prev }
 }
 
+#[cfg(test)]
+pub(crate) fn has_test_system_unit_dir_override() -> bool {
+    TEST_SYSTEMD_OVERRIDES.with(|cell| cell.borrow().system_unit_dir.is_some())
+}
+
 fn system_unit_dir() -> PathBuf {
     #[cfg(test)]
     if let Some(dir) = TEST_SYSTEMD_OVERRIDES.with(|cell| cell.borrow().system_unit_dir.clone()) {
@@ -519,7 +524,17 @@ pub(super) fn install(
     spec: &ServiceSpec,
     credential: Option<&ServiceCredential>,
 ) -> Result<ServiceStatus, ServiceError> {
-    if spec.scope == ServiceScope::System && unsafe { libc::geteuid() } != 0 {
+    let skip_root_check = {
+        #[cfg(test)]
+        {
+            has_test_system_unit_dir_override()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    };
+    if spec.scope == ServiceScope::System && !skip_root_check && unsafe { libc::geteuid() } != 0 {
         return Err(ServiceError::new(
             ServiceErrorCode::PermissionDenied,
             "system service installation requires root authorization",

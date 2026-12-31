@@ -421,6 +421,10 @@ fn elevation_required() -> SetupDiagnostic {
 }
 
 fn elevated() -> SetupResultValue<bool> {
+    #[cfg(all(test, target_os = "linux"))]
+    if crate::service::has_test_system_unit_dir_override() {
+        return Ok(true);
+    }
     #[cfg(unix)]
     {
         Ok(unsafe { libc::geteuid() } == 0)

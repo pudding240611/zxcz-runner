@@ -233,6 +233,8 @@ fn desktop_installed_hash_for_target(
     {
         let main_name = if target_desktop_path
             == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN)
+            || target_desktop_path.file_name().and_then(|n| n.to_str())
+                == Some(zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY)
         {
             zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY
         } else {
@@ -2369,89 +2371,14 @@ impl NativeEnvironment {
                     let mut migrated_record = legacy_record.clone();
                     migrated_record.request.binaries = canonical_bins;
                     let migrated_all = configured_specs(store, &migrated_record)?;
-                    for component in [Component::Tunnel, Component::Runner, Component::Server] {
-                        for new_spec in migrated_all
-                            .iter()
-                            .filter(|spec| spec.component == component)
-                        {
-                            let exact_new_spec = new_spec.clone().with_exact_brand();
-                            let status = ServiceManager::inspect_for_control(&exact_new_spec)
-                                .map_err(crate::native::service_error)?;
-                            if status.ownership == Ownership::Foreign {
-                                return Err(error(
-                                    "upgrade_service_foreign",
-                                    "A foreign service occupies a canonical migration target",
-                                ));
-                            }
-                            if status.ownership == Ownership::Owned
-                                || (cfg!(target_os = "linux")
-                                    && status.installed
-                                    && status.ownership == Ownership::Unknown)
-                            {
-                                crate::privilege::service_operation_spec(
-                                    store,
-                                    &migrated_record,
-                                    exact_new_spec.clone(),
-                                    ServiceOperation::Stop,
-                                    None,
-                                )
-                                .await?;
-                            }
-                            let after_stop = ServiceManager::inspect_for_control(&exact_new_spec)
-                                .map_err(crate::native::service_error)?;
-                            if after_stop.ownership != Ownership::Absent || after_stop.installed {
-                                crate::privilege::service_operation_spec(
-                                    store,
-                                    &migrated_record,
-                                    exact_new_spec.clone(),
-                                    ServiceOperation::Uninstall,
-                                    None,
-                                )
-                                .await?;
-                                let after_uninstall =
-                                    ServiceManager::inspect_for_control(&exact_new_spec)
-                                        .map_err(crate::native::service_error)?;
-                                if after_uninstall.ownership != Ownership::Absent
-                                    || after_uninstall.installed
-                                {
-                                    return Err(error(
-                                        "upgrade_service_uninstall",
-                                        "A canonical service unit remained installed during rollback",
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    for component in [Component::Tunnel, Component::Runner, Component::Server] {
-                        for old_spec in legacy_all_services
-                            .iter()
-                            .filter(|spec| spec.component == component)
-                        {
-                            let status = ServiceManager::inspect_for_control(old_spec)
-                                .map_err(crate::native::service_error)?;
-                            if status.ownership == Ownership::Absent && !status.installed {
-                                continue;
-                            }
-                            if status.ownership == Ownership::Foreign
-                                || status.ownership == Ownership::Unknown
-                            {
-                                return Err(error(
-                                    "upgrade_service_ownership",
-                                    "Cannot confirm legacy service ownership during rollback",
-                                ));
-                            }
-                            if status.running != Some(false) {
-                                crate::privilege::service_operation_spec(
-                                    store,
-                                    legacy_record,
-                                    old_spec.clone(),
-                                    ServiceOperation::Stop,
-                                    None,
-                                )
-                                .await?;
-                            }
-                        }
-                    }
+                    rollback_cleanup_canonical_and_prepare_legacy(
+                        store,
+                        legacy_record,
+                        &migrated_record,
+                        &migrated_all,
+                        legacy_all_services,
+                    )
+                    .await?;
                 }
             } else {
                 for component in [Component::Tunnel, Component::Runner, Component::Server] {
@@ -2479,20 +2406,12 @@ impl NativeEnvironment {
             )
             .await?;
             if let Some((ref legacy_record, _, ref legacy_all_services)) = migration_origin {
-                for old_spec in legacy_all_services {
-                    let status = ServiceManager::inspect_for_control(old_spec)
-                        .map_err(crate::native::service_error)?;
-                    if status.ownership == Ownership::Absent && !status.installed {
-                        crate::privilege::service_operation_spec(
-                            store,
-                            legacy_record,
-                            old_spec.clone(),
-                            ServiceOperation::Install,
-                            None,
-                        )
-                        .await?;
-                    }
-                }
+                rollback_reinstall_missing_legacy_services(
+                    store,
+                    legacy_record,
+                    legacy_all_services,
+                )
+                .await?;
                 store.save_environment(legacy_record)?;
             }
             if journal.replacement_started {
@@ -2804,6 +2723,152 @@ fn configured_specs(
     }
     Ok(out)
 }
+async fn rollback_cleanup_canonical_and_prepare_legacy(
+    store: &EnvironmentStore,
+    legacy_record: &EnvironmentRecord,
+    migrated_record: &EnvironmentRecord,
+    migrated_all: &[ServiceSpec],
+    legacy_all_services: &[ServiceSpec],
+) -> SetupResultValue<()> {
+    for component in [Component::Tunnel, Component::Runner, Component::Server] {
+        for new_spec in migrated_all
+            .iter()
+            .filter(|spec| spec.component == component)
+        {
+            let exact_new_spec = new_spec.clone().with_exact_brand();
+            let status = ServiceManager::inspect_for_control(&exact_new_spec)
+                .map_err(crate::native::service_error)?;
+            if status.ownership == Ownership::Foreign {
+                return Err(error(
+                    "upgrade_service_foreign",
+                    "A foreign service occupies a canonical migration target",
+                ));
+            }
+            if status.ownership == Ownership::Owned
+                || (cfg!(target_os = "linux")
+                    && status.installed
+                    && status.ownership == Ownership::Unknown)
+            {
+                crate::privilege::service_operation_spec(
+                    store,
+                    migrated_record,
+                    exact_new_spec.clone(),
+                    ServiceOperation::Stop,
+                    None,
+                )
+                .await?;
+            }
+            let after_stop = ServiceManager::inspect_for_control(&exact_new_spec)
+                .map_err(crate::native::service_error)?;
+            if after_stop.ownership != Ownership::Absent || after_stop.installed {
+                crate::privilege::service_operation_spec(
+                    store,
+                    migrated_record,
+                    exact_new_spec.clone(),
+                    ServiceOperation::Uninstall,
+                    None,
+                )
+                .await?;
+                let after_uninstall = ServiceManager::inspect_for_control(&exact_new_spec)
+                    .map_err(crate::native::service_error)?;
+                if after_uninstall.ownership != Ownership::Absent || after_uninstall.installed {
+                    return Err(error(
+                        "upgrade_service_uninstall",
+                        "A canonical service unit remained installed during rollback",
+                    ));
+                }
+            }
+        }
+    }
+    for component in [Component::Tunnel, Component::Runner, Component::Server] {
+        for old_spec in legacy_all_services
+            .iter()
+            .filter(|spec| spec.component == component)
+        {
+            let status = ServiceManager::inspect_for_control(old_spec)
+                .map_err(crate::native::service_error)?;
+            if status.ownership == Ownership::Absent && !status.installed {
+                continue;
+            }
+            if status.ownership == Ownership::Foreign {
+                return Err(error(
+                    "upgrade_service_ownership",
+                    "Cannot confirm legacy service ownership during rollback",
+                ));
+            }
+            if cfg!(target_os = "linux")
+                && status.installed
+                && status.ownership == Ownership::Unknown
+            {
+                crate::privilege::service_operation_spec(
+                    store,
+                    legacy_record,
+                    old_spec.clone(),
+                    ServiceOperation::Stop,
+                    None,
+                )
+                .await?;
+                crate::privilege::service_operation_spec(
+                    store,
+                    legacy_record,
+                    old_spec.clone(),
+                    ServiceOperation::Uninstall,
+                    None,
+                )
+                .await?;
+                let after_uninstall = ServiceManager::inspect_for_control(old_spec)
+                    .map_err(crate::native::service_error)?;
+                if after_uninstall.ownership != Ownership::Absent || after_uninstall.installed {
+                    return Err(error(
+                        "upgrade_service_uninstall",
+                        "A partial legacy service unit remained installed during rollback",
+                    ));
+                }
+                continue;
+            }
+            if status.ownership == Ownership::Unknown {
+                return Err(error(
+                    "upgrade_service_ownership",
+                    "Cannot confirm legacy service ownership during rollback",
+                ));
+            }
+            if status.running != Some(false) {
+                crate::privilege::service_operation_spec(
+                    store,
+                    legacy_record,
+                    old_spec.clone(),
+                    ServiceOperation::Stop,
+                    None,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn rollback_reinstall_missing_legacy_services(
+    store: &EnvironmentStore,
+    legacy_record: &EnvironmentRecord,
+    legacy_all_services: &[ServiceSpec],
+) -> SetupResultValue<()> {
+    for old_spec in legacy_all_services {
+        let status =
+            ServiceManager::inspect_for_control(old_spec).map_err(crate::native::service_error)?;
+        if status.ownership == Ownership::Absent && !status.installed {
+            crate::privilege::service_operation_spec(
+                store,
+                legacy_record,
+                old_spec.clone(),
+                ServiceOperation::Install,
+                None,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 fn verify_stopped(_store: &EnvironmentStore, journal: &UpgradeJournal) -> SetupResultValue<()> {
     verify_service_inventory(journal)?;
     for spec in &journal.all_services {
@@ -3805,8 +3870,20 @@ mod tests {
         desktop_tree::copy(&target, &backup).unwrap();
 
         let sha256 = desktop_installed_hash_for_target(&target, &target).unwrap();
+        assert_ne!(
+            sha256,
+            "6382c9e4bd54598d91fd4195bbc8a5e0f78972fb45da40ae73c3194ec453470c"
+        );
         assert_eq!(
             desktop_installed_hash_for_target(&backup, &target).unwrap(),
+            sha256
+        );
+        assert_eq!(
+            desktop_installed_hash_for_target(
+                &backup,
+                Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN)
+            )
+            .unwrap(),
             sha256
         );
         // Hashing with a mismatched target name would produce a different digest when
@@ -3835,12 +3912,13 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_half_migrated_canonical_exact_brand_does_not_touch_legacy_socket_and_reinstalls_legacy(
+    #[tokio::test]
+    async fn linux_half_migrated_canonical_exact_brand_does_not_touch_legacy_socket_and_reinstalls_legacy(
     ) {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
+        let store = EnvironmentStore::open(dir.path().join("env")).unwrap();
         let unit_dir = dir.path().join("systemd");
         std::fs::create_dir_all(&unit_dir).unwrap();
         let fake_bin = dir.path().join("bin");
@@ -3866,12 +3944,19 @@ mod tests {
             format!(
                 "#!/bin/sh\n\
                  case \"$*\" in\n\
-                   *show*zxcz.service*)\n\
-                     if [ -f '{}' ]; then\n\
+                   *show*)\n\
+                     unit=\"\"\n\
+                     for arg in \"$@\"; do\n\
+                       case \"$arg\" in\n\
+                         *.service|*.socket) unit=\"$arg\" ;;\n\
+                       esac\n\
+                     done\n\
+                     path=\"{}/$unit\"\n\
+                     if [ -n \"$unit\" ] && [ -f \"$path\" ]; then\n\
                        echo \"LoadState=loaded\"\n\
                        echo \"ActiveState=inactive\"\n\
                        echo \"UnitFileState=disabled\"\n\
-                       echo \"FragmentPath={}\"\n\
+                       echo \"FragmentPath=$path\"\n\
                      else\n\
                        echo \"LoadState=not-found\"\n\
                        echo \"ActiveState=inactive\"\n\
@@ -3880,25 +3965,9 @@ mod tests {
                      fi\n\
                      exit 0\n\
                      ;;\n\
-                   *show*{legacy_socket_name}*)\n\
-                     echo \"LoadState=loaded\"\n\
-                     echo \"ActiveState=inactive\"\n\
-                     echo \"UnitFileState=disabled\"\n\
-                     echo \"FragmentPath={}\"\n\
-                     exit 0\n\
-                     ;;\n\
-                   *show*)\n\
-                     echo \"LoadState=not-found\"\n\
-                     echo \"ActiveState=inactive\"\n\
-                     echo \"UnitFileState=\"\n\
-                     echo \"FragmentPath=\"\n\
-                     exit 0\n\
-                     ;;\n\
                    *) exit 0 ;;\n\
                  esac\n",
-                canonical_service_path.display(),
-                canonical_service_path.display(),
-                legacy_socket_path.display(),
+                unit_dir.display(),
             ),
         )
         .unwrap();
@@ -3909,11 +3978,11 @@ mod tests {
             Some(unit_dir.clone()),
         );
         let account = crate::current_account().expect("current account");
-        let exact_new_spec = ServiceSpec {
+        let canonical_spec = ServiceSpec {
             scope: crate::service::ServiceScope::System,
             id: "zxcz".into(),
             component: Component::Server,
-            program: fake_server,
+            program: fake_server.clone(),
             args: vec![],
             working_directory: dir.path().to_path_buf(),
             account: ServiceAccount::SystemUser {
@@ -3928,36 +3997,91 @@ mod tests {
             linux_socket: Some(crate::service::LinuxSocketSpec {
                 listen: "127.0.0.1:18081".into(),
             }),
-            exact_brand: true,
+            exact_brand: false,
         };
-        let canonical_unit_body =
-            ServiceManager::render_unit_for_test(&exact_new_spec).expect("render canonical unit");
-        std::fs::write(&canonical_service_path, &canonical_unit_body).unwrap();
-        std::fs::write(&legacy_socket_path, b"legacy socket preserved").unwrap();
-
-        // exact_brand=true must see only zxcz.service (Owned) + zxcz.socket (Absent),
-        // never cross-read webcodex.socket as Foreign, and cleanly stop + uninstall zxcz.service.
-        let status = ServiceManager::inspect_for_control(&exact_new_spec).unwrap();
-        assert_ne!(status.ownership, Ownership::Foreign);
-        ServiceManager::stop(&exact_new_spec).expect("stop half-migrated canonical");
-        ServiceManager::uninstall(&exact_new_spec).expect("uninstall half-migrated canonical");
-        assert!(!canonical_service_path.exists());
-        assert!(
-            legacy_socket_path.exists(),
-            "exact_brand canonical uninstall must never delete legacy socket"
-        );
-
-        // Reinstalling old_spec (even when legacy service file is absent) must write legacy unit.
-        let mut old_spec = exact_new_spec.clone();
+        let mut old_spec = canonical_spec.clone();
         old_spec.id = zxcz_core::legacy_compat::LEGACY_SERVICE_NAME.into();
-        old_spec.program = fake_legacy_server;
-        old_spec.linux_socket = None;
-        old_spec.exact_brand = false;
-        let legacy_body =
-            ServiceManager::render_unit_for_test(&old_spec).expect("render legacy unit");
-        assert!(legacy_body.contains(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX));
-        std::fs::write(&legacy_service_path, &legacy_body).unwrap();
+        old_spec.program = fake_legacy_server.clone();
+
+        let canonical_unit_body =
+            ServiceManager::render_unit_for_test(&canonical_spec.clone().with_exact_brand())
+                .expect("render canonical unit");
+        let legacy_socket_body =
+            ServiceManager::render_socket_for_test(&old_spec).expect("render legacy socket");
+        std::fs::write(&canonical_service_path, &canonical_unit_body).unwrap();
+        std::fs::write(&legacy_socket_path, &legacy_socket_body).unwrap();
+
+        let legacy_record = crate::EnvironmentRecord {
+            schema_version: 1,
+            environment_id: "server:mig".into(),
+            configured: true,
+            username: Some(account.name.clone()),
+            runner_client_id: None,
+            projects: Vec::new(),
+            request: crate::SetupRequest {
+                mode: crate::EnvironmentMode::Create {
+                    listen: "127.0.0.1:18081".into(),
+                },
+                account: account.clone(),
+                service_scope: crate::service::ServiceScope::System,
+                binaries: RuntimeBinaries {
+                    cli: fake_bin.join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0]),
+                    server: fake_legacy_server,
+                    runner: fake_bin.join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]),
+                },
+                server_url: "http://127.0.0.1:18081".into(),
+                project: None,
+                runner: None,
+                runner_display_name: None,
+            },
+        };
+        let mut migrated_record = legacy_record.clone();
+        migrated_record.request.binaries = RuntimeBinaries {
+            cli: fake_bin.join("zxcz"),
+            server: fake_server,
+            runner: fake_bin.join("zxcz-runner"),
+        };
+
+        // Pass 1: clean half-migrated canonical zxcz.service and half-migrated legacy webcodex.socket,
+        // then reinstall full legacy webcodex.service + webcodex.socket.
+        rollback_cleanup_canonical_and_prepare_legacy(
+            &store,
+            &legacy_record,
+            &migrated_record,
+            &[canonical_spec.clone()],
+            &[old_spec.clone()],
+        )
+        .await
+        .expect("cleanup half-migrated canonical and legacy");
+        assert!(!canonical_service_path.exists());
+        assert!(!legacy_socket_path.exists());
+
+        rollback_reinstall_missing_legacy_services(&store, &legacy_record, &[old_spec.clone()])
+            .await
+            .expect("reinstall legacy service + socket");
         assert!(legacy_service_path.exists());
+        assert!(legacy_socket_path.exists());
+        let restored_service = std::fs::read_to_string(&legacy_service_path).unwrap();
+        let restored_socket = std::fs::read_to_string(&legacy_socket_path).unwrap();
+        assert!(restored_service.contains(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX));
+        assert!(restored_socket.contains(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX));
+        assert!(restored_socket.contains(zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME));
+
+        // Pass 2: verify idempotent retry succeeds cleanly.
+        rollback_cleanup_canonical_and_prepare_legacy(
+            &store,
+            &legacy_record,
+            &migrated_record,
+            &[canonical_spec],
+            &[old_spec.clone()],
+        )
+        .await
+        .expect("idempotent retry cleanup");
+        rollback_reinstall_missing_legacy_services(&store, &legacy_record, &[old_spec])
+            .await
+            .expect("idempotent retry reinstall");
+        assert!(legacy_service_path.exists());
+        assert!(legacy_socket_path.exists());
     }
 
     #[test]

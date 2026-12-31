@@ -283,9 +283,7 @@ mod platform {
                 "Computer helper account home owner changed",
             ));
         }
-        Ok(home
-            .join("Library/LaunchAgents")
-            .join(format!("{}{}.plist", plan.label_prefix, plan.id)))
+        Ok(home.join(super::helper_plist_rel_path(plan)))
     }
     fn validate_dir(plan: &HelperPlan) -> Result<(), ServiceError> {
         let meta = fs::symlink_metadata(&plan.session_dir).map_err(|_| {
@@ -303,19 +301,7 @@ mod platform {
         Ok(())
     }
     fn render_plist(plan: &HelperPlan) -> Result<String, ServiceError> {
-        let program = plan.program.to_str().ok_or_else(|| {
-            ServiceError::new(
-                ServiceErrorCode::InvalidSpec,
-                "Computer helper program path is not UTF-8",
-            )
-        })?;
-        let dir = plan.session_dir.to_str().ok_or_else(|| {
-            ServiceError::new(
-                ServiceErrorCode::InvalidSpec,
-                "Computer session path is not UTF-8",
-            )
-        })?;
-        Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{}{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n", plan.label_prefix, xml(&plan.id), xml(program), xml(dir), xml(&plan.marker)))
+        super::render_helper_plist(plan)
     }
     pub(super) fn inspect(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
         validate_dir(plan)?;

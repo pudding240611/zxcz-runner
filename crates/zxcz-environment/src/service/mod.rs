@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use linux::set_test_systemd_overrides;
+pub(crate) use linux::{has_test_system_unit_dir_override, set_test_systemd_overrides};
 mod log;
 mod scope;
 pub use scope::ServiceScope;
@@ -269,6 +269,11 @@ impl ServiceManager {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn render_unit_for_test(spec: &ServiceSpec) -> Result<String, ServiceError> {
         linux::render_unit(spec)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn render_socket_for_test(spec: &ServiceSpec) -> Result<String, ServiceError> {
+        linux::render_socket(spec)
     }
 
     /// Observe the owner and its live action PID.

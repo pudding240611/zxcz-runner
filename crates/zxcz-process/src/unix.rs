@@ -426,10 +426,17 @@ impl ManagedChild {
             #[cfg(target_os = "linux")]
             {
                 if self.leader_reaped {
-                    Ok(())
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "leader already exited while process-group signaling is fenced without cgroup; descendant termination cannot be confirmed",
+                    ))
                 } else {
                     match self.signal_leader_pidfd(libc::SIGKILL) {
-                        PidfdSignalOutcome::Delivered | PidfdSignalOutcome::Exited => Ok(()),
+                        PidfdSignalOutcome::Delivered => Ok(()),
+                        PidfdSignalOutcome::Exited => Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "leader already exited while process-group signaling is fenced without cgroup; descendant termination cannot be confirmed",
+                        )),
                         PidfdSignalOutcome::Error(errno) => {
                             Err(io::Error::from_raw_os_error(errno))
                         }
@@ -1050,9 +1057,10 @@ mod pgid_pinning_tests {
             !managed.tree_exited.load(Ordering::Acquire),
             "fenced request_terminate_tree without cgroup must not set tree_exited=true"
         );
-        managed
+        let err = managed
             .terminate_tree()
-            .expect("fenced terminate_tree must be a safe no-op");
+            .expect_err("fenced terminate_tree without cgroup must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[cfg(target_os = "linux")]
@@ -1430,11 +1438,15 @@ mod linux_pidfd_tests {
         let mut child = ManagedChild::spawn(&mut cmd).expect("spawn sleep child");
 
         if !child.has_pidfd() {
-            // Kernel < 5.3 or restricted container without pidfd_open: verify
-            // graceful fallback still terminates cleanly.
+            // Kernel < 5.3 or restricted container without pidfd_open: `-pgid`
+            // is fenced without cgroup/pidfd, so terminate_tree fails closed.
             assert_eq!(child.signal_leader_pidfd(0), PidfdSignalOutcome::Fallback);
-            child.terminate_tree().expect("fallback terminate_tree");
-            assert!(child.wait_tree_exit(Duration::from_secs(5)).unwrap());
+            assert_eq!(
+                child.terminate_tree().unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            let _ = child.child_mut().kill();
+            let _ = child.wait();
             return;
         }
 
@@ -1511,8 +1523,36 @@ mod linux_pidfd_tests {
             !child2.tree_exited.load(Ordering::Acquire),
             "fenced PGID without cgroup must never mark tree_exited=true"
         );
-        child2.terminate_tree().expect("terminate fenced child");
+        if child2.has_pidfd() {
+            child2.terminate_tree().expect("terminate fenced child");
+        } else {
+            assert_eq!(
+                child2.terminate_tree().unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            let _ = child2.child_mut().kill();
+        }
         let _ = child2.wait();
+    }
+
+    #[test]
+    fn terminate_tree_returns_error_when_leader_reaped_and_fenced_without_cgroup_or_tree_exited() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("exit 0")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn short-lived child");
+        let status = child.wait().expect("reap leader");
+        assert!(status.success());
+        child.pgid_signal_fenced.store(true, Ordering::Release);
+        child.tree_exited.store(false, Ordering::Release);
+
+        let err = child
+            .terminate_tree()
+            .expect_err("reaped leader with fenced pgid and tree_exited=false must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

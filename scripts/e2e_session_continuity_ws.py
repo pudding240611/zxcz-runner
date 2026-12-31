@@ -51,8 +51,28 @@ def stop(process: subprocess.Popen | None) -> None:
         process.wait(timeout=5)
 
 
+def resolve_binaries(bin_dir: Path) -> tuple[str, str, str]:
+    bin_dir = Path(bin_dir)
+    if (bin_dir / "zxcz-server").is_file():
+        server_bin = "zxcz-server"
+    elif (bin_dir / "webcodex-server").is_file():
+        server_bin = "webcodex-server"
+    else:
+        check(False, f"no server binary found in {bin_dir}")
+        raise AssertionError("unreachable")
+    if (bin_dir / "zxcz-runner").is_file():
+        runner_bin = "zxcz-runner"
+    elif (bin_dir / "webcodex-runner").is_file():
+        runner_bin = "webcodex-runner"
+    else:
+        check(False, f"no runner binary found in {bin_dir}")
+        raise AssertionError("unreachable")
+    env_prefix = "ZXCZ" if server_bin == "zxcz-server" else "WEBCODEX"
+    return (server_bin, runner_bin, env_prefix)
+
+
 class Smoke:
-    def __init__(self, bin_dir: Path, root: Path, strip_env_prefixes: tuple[str, ...] = ("ZXCZ",)):
+    def __init__(self, bin_dir: Path, root: Path, strip_env_prefixes: tuple[str, ...] = ("ZXCZ", "WEBCODEX")):
         self.bin_dir, self.root = bin_dir, root
         self.server = self.runner = None
         self.logs = []
@@ -110,7 +130,11 @@ class Smoke:
             time.sleep(0.2)
         raise AssertionError("temporary Server/Runner readiness deadline exceeded")
 
-    def start_server(self, server_bin: str = "zxcz-server", env_prefix: str = "ZXCZ") -> None:
+    def start_server(self, server_bin: str | None = None, env_prefix: str | None = None) -> None:
+        if server_bin is None or env_prefix is None:
+            resolved_server, _, resolved_prefix = resolve_binaries(self.bin_dir)
+            server_bin = server_bin or resolved_server
+            env_prefix = env_prefix or resolved_prefix
         env = self.env | {f"{env_prefix}_ADDR": f"127.0.0.1:{self.port}",
                           f"{env_prefix}_DATA": str(self.root / "data"),
                           f"{env_prefix}_TOKEN": self.bootstrap}

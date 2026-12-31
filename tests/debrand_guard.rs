@@ -51,6 +51,7 @@ const WEBCODEX_ALLOWLIST: &[&str] = &[
     "deploy/docker/bootstrap.sh",
     "deploy/zxcz-runner-server.service.example",
     "scripts/tests/test_server_docker_bootstrap.py",
+    "scripts/e2e_session_continuity_ws.py",
     "scripts/e2e_session_upgrade.py",
     // Fork provenance, deployment migration, and compatibility policy documentation.
     "AGENTS.md",
@@ -110,6 +111,14 @@ fn zero_forbidden_brand_leakage_across_repository() {
         );
         collect_files(&root_abs, &mut files);
     }
+    let cargo_lock = manifest_dir.join("Cargo.lock");
+    let lock_meta = fs::symlink_metadata(&cargo_lock)
+        .unwrap_or_else(|e| panic!("mandatory Cargo.lock missing or unreadable: {e}"));
+    assert!(
+        lock_meta.file_type().is_file(),
+        "Cargo.lock must be a regular file, not a symlink or directory"
+    );
+
     let scan_root_set: BTreeSet<&str> = SCAN_ROOTS.iter().copied().collect();
     let skip_root_set: BTreeSet<&str> = SKIP_ROOT_ENTRIES.iter().copied().collect();
     for entry in fs::read_dir(&manifest_dir).expect("read repository root") {

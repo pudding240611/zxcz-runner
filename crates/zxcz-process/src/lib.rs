@@ -93,7 +93,7 @@ pub enum GracefulTermination {
 }
 
 /// Options that influence how a [`ManagedChild`] is spawned.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SpawnOptions {
     #[cfg(unix)]
     pub(crate) linux_namespace: Option<std::sync::Arc<LinuxNamespaceConfig>>,
@@ -105,12 +105,44 @@ pub struct SpawnOptions {
     pub(crate) linux_seccomp: Option<std::sync::Arc<PreparedSeccompFilter>>,
     #[cfg(target_os = "linux")]
     pub(crate) require_linux_seccomp: bool,
+    /// When `true` (default), [`ManagedChild`] assumes exclusive reaping
+    /// ownership of the direct child (`wait`/`try_wait` are not called
+    /// externally via `waitpid(-1)` or `SIGCHLD` auto-reap), enabling
+    /// process-group signaling. Set to `false` when external reapers may run
+    /// in the same process to permanently fence numeric `-pgid` signaling.
+    pub(crate) exclusive_reap: bool,
+}
+
+impl Default for SpawnOptions {
+    fn default() -> Self {
+        Self {
+            #[cfg(unix)]
+            linux_namespace: None,
+            #[cfg(unix)]
+            linux_cgroup_limits: None,
+            #[cfg(unix)]
+            linux_landlock: None,
+            #[cfg(unix)]
+            linux_seccomp: None,
+            #[cfg(target_os = "linux")]
+            require_linux_seccomp: false,
+            exclusive_reap: true,
+        }
+    }
 }
 
 impl SpawnOptions {
     /// Default options.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Control whether [`ManagedChild`] assumes exclusive reaping ownership of
+    /// the direct child. Setting `false` permanently fences numeric `-pgid`
+    /// signaling from spawn time so only `pidfd_send_signal` or cgroups are used.
+    pub fn with_exclusive_reap(mut self, exclusive: bool) -> Self {
+        self.exclusive_reap = exclusive;
+        self
     }
 
     /// Attach a pre-probed Linux namespace isolation configuration.

@@ -18,6 +18,26 @@ const TREE_POLL: Duration = Duration::from_millis(20);
 /// Maximum time `Drop` spends trying to reap the direct child after SIGKILL.
 const DROP_REAP_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// Process-local reader/writer lock serializing managed child reaping
+/// (`.write()`) against `[confirm_or_fence_pgid_ownership -> signal_group]`
+/// (`.read()`), preventing intra-process reap/signal races.
+static REAP_SIGNAL_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(all(test, target_os = "linux"))]
+type TryTreeExitProbeHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(all(test, target_os = "linux"))]
+static TRY_TREE_EXIT_PROBE_HOOK: std::sync::Mutex<Option<TryTreeExitProbeHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum ChildPidfdMessage {
+    Fd(std::os::fd::OwnedFd),
+    OpenError(i32),
+    None,
+}
+
 /// A managed child process plus its entire descendant tree.
 pub struct ManagedChild {
     child: Child,
@@ -171,6 +191,7 @@ impl ManagedChild {
                 });
             }
         }
+        let exclusive_reap = options.exclusive_reap;
         #[cfg(not(target_os = "linux"))]
         let _ = options;
         #[cfg(target_os = "linux")]
@@ -185,8 +206,15 @@ impl ManagedChild {
             let pgid = child.id();
             let leader_start_ticks =
                 read_proc_stat_pgrp_and_starttime(pgid).map(|(_, start)| start);
-            let (pidfd, pgid_signal_fenced) = receive_and_verify_pidfd(parent_sock.as_ref(), pgid);
-            (child, pgid, pidfd, pgid_signal_fenced, leader_start_ticks)
+            let (pidfd, fenced) =
+                receive_and_verify_pidfd(parent_sock.as_ref(), pgid, leader_start_ticks);
+            (
+                child,
+                pgid,
+                pidfd,
+                fenced || !exclusive_reap,
+                leader_start_ticks,
+            )
         } else {
             // Keep the default `posix_spawn` fast path (preserving native Linux
             // `ENOEXEC` behavior without `pre_exec` forcing `fork + execvp`),
@@ -198,14 +226,20 @@ impl ManagedChild {
             let pgid = child.id();
             let leader_start_ticks =
                 read_proc_stat_pgrp_and_starttime(pgid).map(|(_, start)| start);
-            let (pidfd, pgid_signal_fenced) = open_and_verify_post_spawn_pidfd(pgid);
-            (child, pgid, pidfd, pgid_signal_fenced, leader_start_ticks)
+            let (pidfd, fenced) = open_and_verify_post_spawn_pidfd(pgid, leader_start_ticks);
+            (
+                child,
+                pgid,
+                pidfd,
+                fenced || !exclusive_reap,
+                leader_start_ticks,
+            )
         };
         #[cfg(not(target_os = "linux"))]
         let (child, pgid, pgid_signal_fenced) = {
             let child = command.spawn()?;
             let pgid = child.id();
-            (child, pgid, false)
+            (child, pgid, !exclusive_reap)
         };
         Ok(Self {
             child,
@@ -443,14 +477,19 @@ impl ManagedChild {
                     pgrp == self.pgid
                         && self
                             .leader_start_ticks
-                            .is_none_or(|expected| start == expected)
+                            .is_some_and(|expected| start == expected)
                 });
             if !owned {
                 self.pgid_signal_fenced.store(true, Ordering::Release);
             }
             owned
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "ios"
+        ))]
         {
             let owned = waitid_peek_leader(self.pgid, false).is_ok();
             if !owned {
@@ -458,58 +497,83 @@ impl ManagedChild {
             }
             owned
         }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "ios"
+        )))]
+        {
+            self.pgid_signal_fenced.store(true, Ordering::Release);
+            false
+        }
     }
 
     pub fn terminate_tree(&mut self) -> io::Result<()> {
         if self.tree_exited.load(Ordering::Acquire) {
             return Ok(());
         }
-        let cgroup_err = self.cgroup.as_ref().and_then(|cg| cg.kill_all().err());
-        let pgid_res = if self.confirm_or_fence_pgid_ownership() {
-            match signal_group(self.pgid, libc::SIGKILL) {
-                Ok(true) => Ok(()),
-                Ok(false) => {
+        let cgroup_err = match self.cgroup.as_ref() {
+            Some(cg) => match cg.kill_all() {
+                Ok(()) => {
                     self.pgid_signal_fenced.store(true, Ordering::Release);
-                    if self.cgroup.as_ref().is_none_or(|cg| !cg.is_populated()) {
-                        self.tree_exited.store(true, Ordering::Release);
-                    }
-                    Ok(())
+                    None
                 }
-                Err(err) => Err(err),
-            }
-        } else if self.cgroup.is_some() {
-            Ok(())
-        } else {
-            #[cfg(target_os = "linux")]
-            {
-                if self.leader_reaped {
-                    Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "leader already exited while process-group signaling is fenced without cgroup; descendant termination cannot be confirmed",
-                    ))
-                } else {
-                    match self.signal_leader_pidfd(libc::SIGKILL) {
-                        PidfdSignalOutcome::Delivered => Ok(()),
-                        PidfdSignalOutcome::Exited => Err(io::Error::new(
+                Err(err) => Some(err),
+            },
+            None => None,
+        };
+        let pgid_res = {
+            let _read_guard = REAP_SIGNAL_LOCK
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.confirm_or_fence_pgid_ownership() {
+                match signal_group(self.pgid, libc::SIGKILL) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => {
+                        self.pgid_signal_fenced.store(true, Ordering::Release);
+                        if self.cgroup.as_ref().is_none_or(|cg| !cg.is_populated()) {
+                            self.tree_exited.store(true, Ordering::Release);
+                        }
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            } else if self.cgroup.is_some() {
+                Ok(())
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    if self.leader_reaped {
+                        Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "leader already exited while process-group signaling is fenced without cgroup; descendant termination cannot be confirmed",
-                        )),
-                        PidfdSignalOutcome::Error(errno) => {
-                            Err(io::Error::from_raw_os_error(errno))
+                        ))
+                    } else {
+                        match self.signal_leader_pidfd(libc::SIGKILL) {
+                            PidfdSignalOutcome::Delivered => Ok(()),
+                            PidfdSignalOutcome::Exited => Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                "leader already exited while process-group signaling is fenced without cgroup; descendant termination cannot be confirmed",
+                            )),
+                            PidfdSignalOutcome::Error(errno) => {
+                                Err(io::Error::from_raw_os_error(errno))
+                            }
+                            PidfdSignalOutcome::Fallback => Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                "process-group signaling is fenced and no cgroup or pidfd backend is available",
+                            )),
                         }
-                        PidfdSignalOutcome::Fallback => Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "process-group signaling is fenced and no cgroup or pidfd backend is available",
-                        )),
                     }
                 }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "process-group signaling is fenced and no cgroup or pidfd backend is available",
-                ))
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "process-group signaling is fenced and no cgroup or pidfd backend is available",
+                    ))
+                }
             }
         };
         if let Some(err) = cgroup_err {
@@ -550,7 +614,18 @@ impl ManagedChild {
             // been recycled by the kernel; do not probe an unowned PGID.
             return Ok(false);
         }
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(hook) = TRY_TREE_EXIT_PROBE_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            hook();
+        }
         let exited = !group_has_live_members(self.pgid);
+        if !self.confirm_or_fence_pgid_ownership() {
+            return Ok(false);
+        }
         if exited {
             self.pgid_signal_fenced.store(true, Ordering::Release);
             self.tree_exited.store(true, Ordering::Release);
@@ -569,6 +644,9 @@ impl ManagedChild {
         if self.tree_exited.load(Ordering::Acquire) {
             return Ok(GracefulTermination::AlreadyExited);
         }
+        let _read_guard = REAP_SIGNAL_LOCK
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !self.confirm_or_fence_pgid_ownership() {
             return match self.cgroup.as_ref() {
                 Some(cg) if !cg.is_populated() => {
@@ -662,13 +740,20 @@ impl Drop for ManagedChild {
         // handle still owns the PGID and has not fenced `-pgid` signaling.
         // Atomically fence `pgid_signal_fenced` before reaping the direct
         // child so no later path can ever signal a recycled PGID.
-        if self.confirm_or_fence_pgid_ownership() {
-            let _ = signal_group(self.pgid, libc::SIGKILL);
-            self.pgid_signal_fenced.store(true, Ordering::Release);
-        } else {
-            #[cfg(target_os = "linux")]
-            if !self.leader_reaped {
-                let _ = self.signal_leader_pidfd(libc::SIGKILL);
+        {
+            let _read_guard = REAP_SIGNAL_LOCK
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.cgroup.as_ref().is_some_and(|cg| cg.kill_all().is_ok()) {
+                self.pgid_signal_fenced.store(true, Ordering::Release);
+            } else if self.confirm_or_fence_pgid_ownership() {
+                let _ = signal_group(self.pgid, libc::SIGKILL);
+                self.pgid_signal_fenced.store(true, Ordering::Release);
+            } else {
+                #[cfg(target_os = "linux")]
+                if !self.leader_reaped {
+                    let _ = self.signal_leader_pidfd(libc::SIGKILL);
+                }
             }
         }
         if self.leader_reaped {
@@ -1245,7 +1330,10 @@ fn waitid_peek_pidfd(fd: std::os::fd::RawFd) -> PidfdWaitProbe {
 /// Post-spawn `pidfd_open` verification for the non-`pre_exec` `posix_spawn`
 /// path. Returns `(pidfd, pgid_signal_fenced)`.
 #[cfg(target_os = "linux")]
-fn open_and_verify_post_spawn_pidfd(pgid: u32) -> (Option<std::os::fd::OwnedFd>, bool) {
+fn open_and_verify_post_spawn_pidfd(
+    pgid: u32,
+    leader_start_ticks: Option<u64>,
+) -> (Option<std::os::fd::OwnedFd>, bool) {
     use std::os::fd::{AsRawFd, FromRawFd};
 
     if sigchld_auto_reaps_children() {
@@ -1254,13 +1342,18 @@ fn open_and_verify_post_spawn_pidfd(pgid: u32) -> (Option<std::os::fd::OwnedFd>,
     let Ok(raw_pid) = libc::pid_t::try_from(pgid) else {
         return (None, true);
     };
+    let verify_fallback_ownership = || {
+        waitid_peek_leader(pgid, false).is_ok()
+            && read_proc_stat_pgrp_and_starttime(pgid).is_some_and(|(pgrp, start)| {
+                pgrp == pgid && leader_start_ticks.is_some_and(|expected| start == expected)
+            })
+    };
     // SAFETY: `SYS_pidfd_open` opens a close-on-exec pidfd for `raw_pid`.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0 as libc::c_uint) };
     if fd < 0 {
         let err = io::Error::last_os_error().raw_os_error();
         if matches!(err, Some(libc::ENOSYS | libc::EPERM | libc::EACCES)) {
-            let owned = waitid_peek_leader(pgid, false).is_ok()
-                && unsafe { libc::getpgid(raw_pid) } == raw_pid;
+            let owned = verify_fallback_ownership();
             return (None, !owned);
         }
         return (None, true);
@@ -1272,7 +1365,7 @@ fn open_and_verify_post_spawn_pidfd(pgid: u32) -> (Option<std::os::fd::OwnedFd>,
         PidfdSignalOutcome::Delivered => match waitid_peek_pidfd(owned_fd.as_raw_fd()) {
             PidfdWaitProbe::Owned if pgid_matches => (Some(owned_fd), false),
             PidfdWaitProbe::Unsupported if pgid_matches => {
-                let owned = waitid_peek_leader(pgid, false).is_ok();
+                let owned = verify_fallback_ownership();
                 (None, !owned)
             }
             _ => (None, true),
@@ -1281,7 +1374,7 @@ fn open_and_verify_post_spawn_pidfd(pgid: u32) -> (Option<std::os::fd::OwnedFd>,
             let owned = pgid_matches
                 && match waitid_peek_pidfd(owned_fd.as_raw_fd()) {
                     PidfdWaitProbe::Owned => true,
-                    PidfdWaitProbe::Unsupported => waitid_peek_leader(pgid, false).is_ok(),
+                    PidfdWaitProbe::Unsupported => verify_fallback_ownership(),
                     PidfdWaitProbe::NotChild => false,
                 };
             (None, !owned)
@@ -1353,6 +1446,16 @@ fn try_create_pidfd_socketpair() -> Option<(std::os::fd::OwnedFd, std::os::fd::O
 unsafe fn send_self_pidfd_in_child(sock_fd: libc::c_int) {
     let pfd = libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0 as libc::c_uint);
     if pfd < 0 {
+        let errno = io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EINVAL);
+        let neg_errno = (-errno).to_ne_bytes();
+        let _ = libc::send(
+            sock_fd,
+            neg_errno.as_ptr().cast(),
+            neg_errno.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        );
         return;
     }
     let pfd_int = pfd as libc::c_int;
@@ -1386,13 +1489,13 @@ unsafe fn send_self_pidfd_in_child(sock_fd: libc::c_int) {
 }
 
 #[cfg(target_os = "linux")]
-fn recv_pidfd_from_parent_sock(sock_fd: libc::c_int) -> Option<std::os::fd::OwnedFd> {
+fn recv_pidfd_from_parent_sock(sock_fd: libc::c_int) -> ChildPidfdMessage {
     use std::os::fd::FromRawFd;
 
-    let mut byte = [0u8; 1];
+    let mut buf = [0u8; 4];
     let mut iov = libc::iovec {
-        iov_base: byte.as_mut_ptr().cast(),
-        iov_len: 1,
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
     };
     let mut cmsg_buf = [0u64; 8];
     // SAFETY: Stack buffers are properly aligned and sized for one `c_int` fd.
@@ -1408,7 +1511,7 @@ fn recv_pidfd_from_parent_sock(sock_fd: libc::c_int) -> Option<std::os::fd::Owne
             libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC,
         );
         if n <= 0 {
-            return None;
+            return ChildPidfdMessage::None;
         }
         let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
         while !cmsg.is_null() {
@@ -1420,43 +1523,66 @@ fn recv_pidfd_from_parent_sock(sock_fd: libc::c_int) -> Option<std::os::fd::Owne
                     std::mem::size_of::<libc::c_int>(),
                 );
                 if fd >= 0 {
-                    return Some(std::os::fd::OwnedFd::from_raw_fd(fd));
+                    return ChildPidfdMessage::Fd(std::os::fd::OwnedFd::from_raw_fd(fd));
                 }
             }
             cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
         }
+        if n == 4 {
+            let neg_errno = i32::from_ne_bytes(buf);
+            if neg_errno < 0 {
+                return ChildPidfdMessage::OpenError(-neg_errno);
+            }
+        }
     }
-    None
+    ChildPidfdMessage::None
 }
 
 /// Receive the atomically opened child `pidfd` from `parent_sock`, probe
-/// `pidfd_send_signal(fd, 0)` capability, and verify direct-child ownership via
-/// `waitid_peek_leader` so any external reap immediately fences `-pgid`.
+/// `pidfd_send_signal(fd, 0)` capability, and verify direct-child ownership
+/// using the same capability/ownership classification as the post-spawn path.
 #[cfg(target_os = "linux")]
 fn receive_and_verify_pidfd(
     parent_sock: Option<&std::os::fd::OwnedFd>,
     pgid: u32,
+    leader_start_ticks: Option<u64>,
 ) -> (Option<std::os::fd::OwnedFd>, bool) {
     use std::os::fd::AsRawFd;
 
     let auto_reap = sigchld_auto_reaps_children();
-    let received = parent_sock.and_then(|sock| recv_pidfd_from_parent_sock(sock.as_raw_fd()));
+    let verify_fallback_ownership = || {
+        !auto_reap
+            && waitid_peek_leader(pgid, false).is_ok()
+            && read_proc_stat_pgrp_and_starttime(pgid).is_some_and(|(pgrp, start)| {
+                pgrp == pgid && leader_start_ticks.is_some_and(|expected| start == expected)
+            })
+    };
+    let received = parent_sock
+        .map(|sock| recv_pidfd_from_parent_sock(sock.as_raw_fd()))
+        .unwrap_or(ChildPidfdMessage::None);
     match received {
-        Some(fd) => match send_signal_raw_pidfd(fd.as_raw_fd(), 0) {
-            PidfdSignalOutcome::Delivered => {
-                let fenced = auto_reap || waitid_peek_leader(pgid, false).is_err();
-                (Some(fd), fenced)
+        ChildPidfdMessage::Fd(fd) => match send_signal_raw_pidfd(fd.as_raw_fd(), 0) {
+            PidfdSignalOutcome::Delivered => match waitid_peek_pidfd(fd.as_raw_fd()) {
+                PidfdWaitProbe::Owned => (Some(fd), auto_reap),
+                PidfdWaitProbe::Unsupported => (None, !verify_fallback_ownership()),
+                PidfdWaitProbe::NotChild => (None, true),
+            },
+            PidfdSignalOutcome::Fallback
+            | PidfdSignalOutcome::Error(libc::EPERM | libc::EACCES) => {
+                let owned = !auto_reap
+                    && match waitid_peek_pidfd(fd.as_raw_fd()) {
+                        PidfdWaitProbe::Owned => true,
+                        PidfdWaitProbe::Unsupported => verify_fallback_ownership(),
+                        PidfdWaitProbe::NotChild => false,
+                    };
+                (None, !owned)
             }
-            PidfdSignalOutcome::Exited => (None, true),
-            PidfdSignalOutcome::Fallback | PidfdSignalOutcome::Error(_) => {
-                let fenced = auto_reap || waitid_peek_leader(pgid, false).is_err();
-                (None, fenced)
-            }
+            PidfdSignalOutcome::Exited | PidfdSignalOutcome::Error(_) => (None, true),
         },
-        None => {
-            let fenced = auto_reap || waitid_peek_leader(pgid, false).is_err();
-            (None, fenced)
+        ChildPidfdMessage::OpenError(libc::ENOSYS | libc::EPERM | libc::EACCES) => {
+            (None, !verify_fallback_ownership())
         }
+        ChildPidfdMessage::OpenError(_) | ChildPidfdMessage::None => (None, true),
     }
 }
 
@@ -1745,5 +1871,73 @@ mod linux_pidfd_tests {
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn try_tree_exit_post_check_catches_reap_during_probe_window() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("exit 0")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn short child");
+        let pid = child.id() as libc::pid_t;
+        *TRY_TREE_EXIT_PROBE_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(move || {
+            let mut status: libc::c_int = 0;
+            let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+            assert_eq!(rc, pid);
+        }));
+
+        let exited = child.try_tree_exit().expect("try_tree_exit");
+        assert!(
+            !exited,
+            "reap during probe window must not falsely report tree_exited=true"
+        );
+        assert!(child.pgid_signal_fenced.load(Ordering::Acquire));
+        assert!(!child.tree_exited.load(Ordering::Acquire));
+        assert_eq!(
+            child.terminate_tree().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn non_exclusive_reap_fences_pgid_from_spawn_and_uses_pidfd_only() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = ManagedChild::spawn_with_options(
+            &mut cmd,
+            SpawnOptions::new().with_exclusive_reap(false),
+        )
+        .expect("spawn non-exclusive child");
+        assert!(
+            child.pgid_signal_fenced.load(Ordering::Acquire),
+            "exclusive_reap=false must fence numeric -pgid from spawn"
+        );
+        if child.has_pidfd() {
+            assert_eq!(
+                child.request_terminate_tree().expect("pidfd sigterm"),
+                GracefulTermination::Requested
+            );
+            child.terminate_tree().expect("pidfd sigkill");
+            let _ = child.wait();
+        } else {
+            assert_eq!(
+                child.request_terminate_tree().expect("unsupported"),
+                GracefulTermination::Unsupported
+            );
+            assert_eq!(
+                child.terminate_tree().unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            let _ = child.child_mut().kill();
+            let _ = child.wait();
+        }
     }
 }

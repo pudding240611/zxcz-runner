@@ -107,6 +107,7 @@ pub const LEGACY_MACOS_DESKTOP_APP: &str = "/Applications/WebCodex Desktop.app";
 pub const LEGACY_MACOS_INSTALLER_RECEIPT: &str =
     "/var/db/receipts/dev.webcodex.unified-installer.plist";
 pub const LEGACY_MACOS_LABEL_PREFIX: &str = "org.webcodex.";
+pub const LEGACY_MANAGED_BRAND_PREFIX: &str = "WebCodex";
 
 /// Legacy systemd unit names and paths detected during in-place service
 /// status, conflict checking, and uninstall/migration.

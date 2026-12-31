@@ -258,17 +258,34 @@ fn assess_installation_for_target(
     let context = (|| {
         let root = environment_root.clone();
         let record = assessed_environment(&root, &environment_id)?;
+        #[cfg(target_os = "linux")]
+        let is_legacy_runtime =
+            runtime == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR);
+        #[cfg(target_os = "macos")]
+        let is_legacy_runtime =
+            runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let is_legacy_runtime = false;
+        let expected_names = if is_legacy_runtime {
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES
+        } else {
+            ["zxcz", "zxcz-server", "zxcz-runner"]
+        };
         for (stored, resolved, name) in [
-            (&record.request.binaries.cli, &binaries.binaries.cli, "zxcz"),
+            (
+                &record.request.binaries.cli,
+                &binaries.binaries.cli,
+                expected_names[0],
+            ),
             (
                 &record.request.binaries.server,
                 &binaries.binaries.server,
-                "zxcz-server",
+                expected_names[1],
             ),
             (
                 &record.request.binaries.runner,
                 &binaries.binaries.runner,
-                "zxcz-runner",
+                expected_names[2],
             ),
         ] {
             let exact = runtime.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -764,23 +781,33 @@ async fn assess_runtime_installation(
     Vec<MachineBuildInfo>,
 )> {
     use std::io::Read;
-    if super::package::installed_package() != Some(target)
-        || !super::package::owned_layout(target, &record.request.binaries)
-    {
+    let Some((installed, brand)) =
+        super::package::installed_package_with_brand(super::package::PackageInspection::Installed)
+    else {
+        return Ok((InstallationKind::UnmanagedInstallation, None, vec![]));
+    };
+    if installed != target || !super::package::owned_layout(target, &record.request.binaries) {
         return Ok((InstallationKind::UnmanagedInstallation, None, vec![]));
     }
+    let expected_names = match brand {
+        super::package::InstalledPackageBrand::Canonical => ["zxcz", "zxcz-server", "zxcz-runner"],
+        super::package::InstalledPackageBrand::Legacy => {
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES
+        }
+    };
     let mut builds = Vec::new();
     for (name, path) in [
-        ("zxcz", &record.request.binaries.cli),
-        ("zxcz-server", &record.request.binaries.server),
-        ("zxcz-runner", &record.request.binaries.runner),
+        (expected_names[0], &record.request.binaries.cli),
+        (expected_names[1], &record.request.binaries.server),
+        (expected_names[2], &record.request.binaries.runner),
     ] {
         match probe_installed_build(path, name).await {
             Ok(info) => builds.push(info),
             Err(_) => return Ok((InstallationKind::UnmanagedInstallation, None, builds)),
         }
     }
-    let path = super::package::provenance_path(target).ok_or(UpdateError::ProvenanceFailed)?;
+    let path = super::package::provenance_path_for_brand(target, brand)
+        .ok_or(UpdateError::ProvenanceFailed)?;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .map_err(|_| UpdateError::ProvenanceFailed)?

@@ -83,19 +83,34 @@ pub(super) fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result
     Ok(())
 }
 
+fn unit_dir_for_spec(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
+    if spec.scope == ServiceScope::User {
+        Ok(scope::user_account(spec)?.1.join(".config/systemd/user"))
+    } else {
+        Ok(PathBuf::from(UNIT_DIR))
+    }
+}
+fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
+    let Ok(dir) = unit_dir_for_spec(spec) else {
+        return (spec.id.clone(), false);
+    };
+    if dir.join(format!("{}.service", spec.id)).exists() {
+        return (spec.id.clone(), false);
+    }
+    let legacy = legacy_service_id(&spec.id);
+    if legacy != spec.id && dir.join(format!("{legacy}.service")).exists() {
+        return (legacy, true);
+    }
+    (spec.id.clone(), false)
+}
 pub(super) fn unit_name(spec: &ServiceSpec) -> String {
-    format!("{}.service", spec.id)
+    format!("{}.service", active_service_id(spec).0)
 }
 fn unit_path(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
-    let directory = if spec.scope == ServiceScope::User {
-        scope::user_account(spec)?.1.join(".config/systemd/user")
-    } else {
-        PathBuf::from(UNIT_DIR)
-    };
-    Ok(directory.join(unit_name(spec)))
+    Ok(unit_dir_for_spec(spec)?.join(unit_name(spec)))
 }
 fn socket_name(spec: &ServiceSpec) -> String {
-    format!("{}.socket", spec.id)
+    format!("{}.socket", active_service_id(spec).0)
 }
 fn socket_path(spec: &ServiceSpec) -> PathBuf {
     Path::new(UNIT_DIR).join(socket_name(spec))
@@ -683,9 +698,17 @@ pub(super) fn render_unit(spec: &ServiceSpec) -> Result<String, ServiceError> {
                 "invalid systemd executable path",
             )
         })?;
+    let (_, is_legacy) = active_service_id(spec);
+    let (marker, brand) = if is_legacy {
+        (
+            legacy_ownership_marker(spec),
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+        )
+    } else {
+        (ownership_marker(spec), "zxcz")
+    };
     let mut out = format!(
-        "# {}\n[Unit]\nDescription=zxcz {}\n",
-        ownership_marker(spec),
+        "# {marker}\n[Unit]\nDescription={brand} {}\n",
         spec.component.as_str()
     );
     if spec.linux_socket.is_some() {
@@ -759,7 +782,17 @@ pub(super) fn render_socket(spec: &ServiceSpec) -> Result<String, ServiceError> 
             "socket address must be a fixed IP:port",
         )
     })?;
-    Ok(format!("# {}\n[Unit]\nDescription=zxcz HTTP Socket\n\n[Socket]\nListenStream={}\nService={}\nFileDescriptorName=zxcz-http\n\n[Install]\nWantedBy=sockets.target\n", ownership_marker(spec), socket.listen, unit_name(spec)))
+    let (_, is_legacy) = active_service_id(spec);
+    let (marker, brand, fd_name) = if is_legacy {
+        (
+            legacy_ownership_marker(spec),
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+            zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME,
+        )
+    } else {
+        (ownership_marker(spec), "zxcz", "zxcz-http")
+    };
+    Ok(format!("# {marker}\n[Unit]\nDescription={brand} HTTP Socket\n\n[Socket]\nListenStream={}\nService={}\nFileDescriptorName={fd_name}\n\n[Install]\nWantedBy=sockets.target\n", socket.listen, unit_name(spec)))
 }
 
 #[cfg(test)]

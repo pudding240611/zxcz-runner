@@ -646,6 +646,25 @@ fn ownership_marker(spec: &ServiceSpec) -> String {
 }
 
 #[cfg(unix)]
+fn legacy_ownership_marker(spec: &ServiceSpec) -> String {
+    format!(
+        "{} managed v1 component={} identity={}",
+        zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+        spec.component.as_str(),
+        hex_identity(&spec.config_identity)
+    )
+}
+
+#[cfg(unix)]
+fn legacy_service_id(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("zxcz") {
+        format!("{}{rest}", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
+    } else {
+        id.to_owned()
+    }
+}
+
+#[cfg(unix)]
 fn ensure_safe_new_path(path: &Path) -> Result<(), ServiceError> {
     let parent = path.parent().ok_or_else(|| {
         ServiceError::new(ServiceErrorCode::InvalidSpec, "service path lacks parent")

@@ -82,13 +82,6 @@ pub(super) fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result
 fn label(spec: &ServiceSpec) -> String {
     format!("org.zxcz.{}", spec.id)
 }
-fn legacy_service_id(id: &str) -> String {
-    if let Some(rest) = id.strip_prefix("zxcz") {
-        format!("{}{rest}", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
-    } else {
-        id.to_owned()
-    }
-}
 fn legacy_label(spec: &ServiceSpec) -> String {
     format!(
         "{}{}",
@@ -191,7 +184,8 @@ fn load_state(spec: &ServiceSpec) -> Result<Option<bool>, ServiceError> {
 
 pub(super) fn inspect(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
     let active_label = existing_label_for_control(spec)?;
-    let expected = render_plist_with_label(spec, &active_label)?;
+    let is_legacy = active_label != label(spec);
+    let expected = render_plist_with_label(spec, &active_label, is_legacy)?;
     let path = plist_path(spec)?;
     let loaded = load_state(spec)?;
     let running = loaded.unwrap_or(false);
@@ -489,10 +483,14 @@ fn xml(value: &str) -> Result<String, ServiceError> {
 }
 
 pub(super) fn render_plist(spec: &ServiceSpec) -> Result<String, ServiceError> {
-    render_plist_with_label(spec, &label(spec))
+    render_plist_with_label(spec, &label(spec), false)
 }
 
-fn render_plist_with_label(spec: &ServiceSpec, active_label: &str) -> Result<String, ServiceError> {
+fn render_plist_with_label(
+    spec: &ServiceSpec,
+    active_label: &str,
+    is_legacy: bool,
+) -> Result<String, ServiceError> {
     let ServiceAccount::SystemUser {
         name, group, home, ..
     } = &spec.account
@@ -514,7 +512,12 @@ fn render_plist_with_label(spec: &ServiceSpec, active_label: &str) -> Result<Str
         "<key>Label</key><string>{}</string>\n",
         xml(active_label)?
     ));
-    out.push_str(&format!("<!-- {} -->\n", xml(&ownership_marker(spec))?));
+    let marker = if is_legacy {
+        legacy_ownership_marker(spec)
+    } else {
+        ownership_marker(spec)
+    };
+    out.push_str(&format!("<!-- {} -->\n", xml(&marker)?));
     if spec.scope == ServiceScope::System {
         out.push_str(&format!(
             "<key>UserName</key><string>{}</string>\n",

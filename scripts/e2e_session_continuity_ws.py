@@ -51,21 +51,25 @@ def stop(process: subprocess.Popen | None) -> None:
         process.wait(timeout=5)
 
 
+def _is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 def resolve_binaries(bin_dir: Path) -> tuple[str, str, str]:
     bin_dir = Path(bin_dir)
-    if (bin_dir / "zxcz-server").is_file():
+    if _is_executable_file(bin_dir / "zxcz-server"):
         server_bin = "zxcz-server"
-    elif (bin_dir / "webcodex-server").is_file():
+    elif _is_executable_file(bin_dir / "webcodex-server"):
         server_bin = "webcodex-server"
     else:
-        check(False, f"no server binary found in {bin_dir}")
+        check(False, f"no executable server binary found in {bin_dir}")
         raise AssertionError("unreachable")
-    if (bin_dir / "zxcz-runner").is_file():
+    if _is_executable_file(bin_dir / "zxcz-runner"):
         runner_bin = "zxcz-runner"
-    elif (bin_dir / "webcodex-runner").is_file():
+    elif _is_executable_file(bin_dir / "webcodex-runner"):
         runner_bin = "webcodex-runner"
     else:
-        check(False, f"no runner binary found in {bin_dir}")
+        check(False, f"no executable runner binary found in {bin_dir}")
         raise AssertionError("unreachable")
     env_prefix = "ZXCZ" if server_bin == "zxcz-server" else "WEBCODEX"
     return (server_bin, runner_bin, env_prefix)
@@ -242,7 +246,8 @@ class Smoke:
         runner_config = self.root / "runner.toml"
         runner_config.write_text("\n".join(config) + "\n")
         runner_config.chmod(0o600)
-        self.runner = self.launch("zxcz-runner", ["--config", str(runner_config)],
+        _, runner_bin, _ = resolve_binaries(self.bin_dir)
+        self.runner = self.launch(runner_bin, ["--config", str(runner_config)],
                                   self.env | {"CONTINUITY_API_KEY": "local-fixture-credential"})
         project = "agent:continuity-runner:continuity"
         self.wait_ready(project, first)
@@ -346,8 +351,7 @@ def main() -> None:
     args = parser.parse_args()
     check(sys.version_info >= (3, 10), "Python 3.10+ is required")
     check(shutil.which("git") is not None, "git is required")
-    for binary in ["zxcz-server", "zxcz-runner"]:
-        check((args.bin_dir / binary).is_file(), "build dogfood Server/Runner binaries first")
+    resolve_binaries(args.bin_dir)
     with tempfile.TemporaryDirectory(prefix="zxcz-continuity-e2e-") as root:
         smoke = Smoke(args.bin_dir.resolve(), Path(root))
         try:

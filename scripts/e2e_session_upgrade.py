@@ -13,7 +13,7 @@ import tempfile
 from urllib.parse import parse_qs, urlencode, urlsplit
 import time
 
-from e2e_session_continuity_ws import Smoke, SCOPES, check, stop
+from e2e_session_continuity_ws import Smoke, SCOPES, check, resolve_binaries, stop
 
 
 def oauth_client(smoke, owner):
@@ -50,12 +50,6 @@ def oauth_client(smoke, owner):
         conn.close()
 
 
-def profile_for(bin_dir: Path) -> tuple[str, str, str]:
-    if (Path(bin_dir) / "zxcz-server").exists():
-        return ("zxcz-server", "zxcz-runner", "ZXCZ")
-    return ("webcodex-server", "webcodex-runner", "WEBCODEX")
-
-
 def apply_oauth_env(smoke, prefix: str) -> None:
     for old_prefix in ("ZXCZ", "WEBCODEX"):
         smoke.env.pop(f"{old_prefix}_OAUTH2_ENABLED", None)
@@ -68,7 +62,7 @@ def apply_oauth_env(smoke, prefix: str) -> None:
 
 def run(smoke, released, candidate):
     project = "agent:upgrade-runner:fixture"
-    server_bin, _, env_prefix = profile_for(smoke.bin_dir)
+    server_bin, _, env_prefix = resolve_binaries(smoke.bin_dir)
     apply_oauth_env(smoke, env_prefix)
     smoke.start_server(server_bin=server_bin, env_prefix=env_prefix)
     check(smoke.post("/api/users/create", {"username": "owner"}, smoke.bootstrap)["success"],
@@ -105,7 +99,7 @@ def run(smoke, released, candidate):
 
     def runner(*, enabled=True):
         nonlocal last_instance
-        _, runner_bin, _ = profile_for(smoke.bin_dir)
+        _, runner_bin, _ = resolve_binaries(smoke.bin_dir)
         smoke.runner = smoke.launch(runner_bin, ["--config", str(config)], smoke.env)
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
@@ -126,7 +120,7 @@ def run(smoke, released, candidate):
         smoke.runner = None
         stop(smoke.server)
         smoke.bin_dir = binaries
-        server_bin, _, env_prefix = profile_for(smoke.bin_dir)
+        server_bin, _, env_prefix = resolve_binaries(smoke.bin_dir)
         apply_oauth_env(smoke, env_prefix)
         smoke.start_server(server_bin=server_bin, env_prefix=env_prefix)
         runner()
@@ -329,6 +323,8 @@ if __name__ == "__main__":
     for version in ("v050", "v051", "candidate"):
         parser.add_argument("--" + version, type=Path, required=True, help="Server/Runner bin directory")
     args = parser.parse_args()
+    for bin_dir in (args.v050.resolve(), args.v051.resolve(), args.candidate.resolve()):
+        resolve_binaries(bin_dir)
     for intermediate in (args.v051.resolve(), None):
         with tempfile.TemporaryDirectory(prefix="webcodex-upgrade-") as root:
             fixture = Smoke(args.v050.resolve(), Path(root))

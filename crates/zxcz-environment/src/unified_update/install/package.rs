@@ -145,10 +145,6 @@ pub(super) fn provenance_path_for_brand(
     }
 }
 #[cfg(target_os = "linux")]
-pub(super) fn provenance_path(target: InstallerTarget) -> Option<PathBuf> {
-    provenance_path_for_brand(target, InstalledPackageBrand::Canonical)
-}
-#[cfg(target_os = "linux")]
 fn root_protected(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     path.ancestors().all(|ancestor| {
